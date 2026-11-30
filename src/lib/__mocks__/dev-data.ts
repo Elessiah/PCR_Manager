@@ -400,6 +400,25 @@ function verifierControleMock(type: string, statut: string, dateRealisation: str
   }
 }
 
+/** Miroir de serait_un_doublon (Rust) : l'interne, redevenu planifié, serait-il supprimé
+ * par nettoyer_cq_internes_doublons (règle A : partiel du formulaire, règle B : doublon exact) ? */
+export function seraitUnDoublonMock(cur: ControleQualite, controles: ControleQualite[]): boolean {
+  const nonRealise = (c: ControleQualite) => c.statut !== 'realise' && !c.date_realisation;
+  const ext = controles.find(c => c.id === cur.controle_externe_id && c.type_ === 'externe');
+  if (!ext) return false;
+  const freres = controles.filter(c => c.controle_externe_id === ext.id);
+  if (cur.type_ === 'partiel_interne' && freres.length > 3) {
+    const [y, m, d] = ext.date_echeance.slice(0, 10).split('-').map(Number);
+    const iso = (dt: Date) => dt.toISOString().slice(0, 10);
+    const sansBornage = (n: number) => iso(new Date(Date.UTC(y, m - 1 + n, d)));
+    const finDeMois = (n: number) => iso(new Date(Date.UTC(y, m - 1 + n + 1, 0)));
+    const generes = [sansBornage(3), sansBornage(9), finDeMois(3), finDeMois(9)];
+    const jours = (Date.parse(cur.date_echeance.slice(0, 10)) - Date.UTC(y, m - 1, d)) / 86_400_000;
+    if (!generes.includes(cur.date_echeance.slice(0, 10)) && [90, 180, 270].some(j => Math.abs(jours - j) <= 1)) return true;
+  }
+  return freres.some(k => k.id < cur.id && k.type_ === cur.type_ && k.date_echeance === cur.date_echeance && nonRealise(k));
+}
+
 export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> {
   try {
     return await handleCommand<T>(cmd, args);
@@ -922,9 +941,15 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
             fail("L'échéance d'un contrôle qualité interne est fixée par le cycle (3, 6 ou 9 mois après le contrôle externe) et ne se modifie pas.");
           }
           const externe = controles.find(c => c.id === cur.controle_externe_id);
-          const reference = externe ? (externe.date_realisation || externe.date_echeance) : null;
-          if (dateRealisation && reference && dateRealisation < reference) {
+          const reference = externe ? (externe.date_realisation || externe.date_echeance).slice(0, 10) : null;
+          // Contrôlé seulement si la date change (ligne héritée datée avant l'externe : modifiable).
+          const dateChange = (dateRealisation?.slice(0, 10) ?? null) !== (cur.date_realisation ? cur.date_realisation.slice(0, 10) : null);
+          if (dateChange && dateRealisation && reference && dateRealisation < reference) {
             fail('Un contrôle qualité interne ne peut pas être réalisé avant le contrôle externe de son cycle.');
+          }
+          const etaitRealise = cur.statut === 'realise' || !!cur.date_realisation;
+          if (etaitRealise && a?.statut !== 'realise' && seraitUnDoublonMock(cur, controles)) {
+            fail("Ce contrôle qualité interne est un doublon hérité d'une ancienne version : le cycle a déjà ses 3 contrôles internes, sa réalisation ne peut pas être annulée.");
           }
         }
         controles[idx] = { ...controles[idx], type_: a?.type as string, date_realisation: dateRealisation, date_echeance: dateEcheance, organisme: (a?.organisme as string | null) ?? null, realise_par: (a?.realisePar as string | null) ?? null, statut: (a?.statut as string), observations: (a?.observations as string | null) ?? null };

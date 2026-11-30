@@ -248,7 +248,7 @@ export default function AppareilFiche() {
             {internes.length > 0 && (
               <div className="space-y-2">
                 {internes.map((controle, idx) => {
-                  const realise = controle.statut === 'realise';
+                  const realise = isRealise(controle);
                   const status = statusFromDate(controle.date_echeance, 3);
                   const isLast = idx === internes.length - 1;
                   const typeLabel = interneLabel(controle, cqCycles.current);

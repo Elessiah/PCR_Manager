@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { devMockInvoke } from '../__mocks__/dev-data';
+import { devMockInvoke, seraitUnDoublonMock } from '../__mocks__/dev-data';
 import type { ControleQualite } from '../../types/domain';
 
 const list = () => devMockInvoke<ControleQualite[]>('controle_qualite_list');
@@ -96,5 +96,30 @@ describe('dev mock — contrôles qualité', () => {
     await expect(devMockInvoke('controle_qualite_update', { ...base, dateEcheance: '2026-02-01', dateRealisation: '2026-01-15' })).rejects.toMatch(/dates d'un contrôle qualité externe/);
     await devMockInvoke('controle_qualite_update', { ...base, dateEcheance: '2026-02-01', dateRealisation: '2026-02-01', organisme: 'Org' });
     expect((await list()).find(c => c.id === id)).toMatchObject({ organisme: 'Org' });
+  });
+  it("ligne héritée datée avant l'externe : modifiable tant que la date ne change pas", async () => {
+    const id = await creerExterne('2026-02-01');
+    const [p3] = (await list()).filter(c => c.controle_externe_id === id);
+    const base = { id: p3.id, appareilId: 1, type: p3.type_, controleExterneId: id, dateEcheance: p3.date_echeance, statut: 'realise' };
+    // Simule une ligne héritée (ancien formulaire) datée avant l'externe.
+    const store = await list();
+    store.find(c => c.id === p3.id)!.date_realisation = '2026-01-20';
+    store.find(c => c.id === p3.id)!.statut = 'realise';
+    await expect(devMockInvoke('controle_qualite_update', { ...base, dateRealisation: '2026-01-20', observations: 'ok' })).resolves.toBeUndefined();
+    await expect(devMockInvoke('controle_qualite_update', { ...base, dateRealisation: '2026-01-21' })).rejects.toMatch(/avant le contrôle externe/);
+  });
+
+  it("seraitUnDoublonMock : partiel du formulaire (+180 j) et doublon exact (miroir Rust)", () => {
+    const cq = (id: number, type_: string, date_echeance: string, extra: Partial<ControleQualite> = {}) =>
+      ({ id, appareil_id: 1, type_, date_echeance, date_realisation: null, controle_externe_id: 1, statut: 'planifie', ...extra }) as ControleQualite;
+    const externe = cq(1, 'externe', '2026-01-15', { controle_externe_id: null, statut: 'realise', date_realisation: '2026-01-15' });
+    const generes = [cq(2, 'partiel_interne', '2026-04-15'), cq(3, 'complet_interne', '2026-07-15'), cq(4, 'partiel_interne', '2026-10-15')];
+    const formulaire = cq(5, 'partiel_interne', '2026-07-14', { statut: 'realise', date_realisation: '2026-07-10' });
+    const tous = [externe, ...generes, formulaire];
+    expect(seraitUnDoublonMock(formulaire, tous)).toBe(true);
+    expect(seraitUnDoublonMock(generes[0], tous)).toBe(false);
+    const exact = cq(6, 'complet_interne', '2026-07-15', { statut: 'realise', date_realisation: '2026-07-10' });
+    expect(seraitUnDoublonMock(exact, [externe, ...generes, exact])).toBe(true);
+    expect(seraitUnDoublonMock(generes[1], [externe, ...generes])).toBe(false);
   });
 });

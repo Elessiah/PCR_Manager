@@ -630,6 +630,20 @@ describe('AppareilFiche', () => {
       });
     });
 
+    it("interne hérité « en retard » mais daté : traité comme réalisé ; « Enregistrer » désactivé pendant la confirmation", async () => {
+      const user = userEvent.setup();
+      mockFiche({
+        controles: [externeOk, cq(12, 'complet_interne', '2026-07-10', 'en_retard', { date_realisation: '2026-02-15' })],
+      });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /^Modifier la réalisation/ }));
+      expect(screen.getByRole('button', { name: 'Enregistrer' })).toBeEnabled();
+      await user.click(screen.getByRole('button', { name: 'Annuler la réalisation' }));
+      expect(screen.getByRole('button', { name: 'Enregistrer' })).toBeDisabled();
+      await user.click(screen.getByRole('button', { name: 'Non, conserver' }));
+      expect(screen.getByRole('button', { name: 'Enregistrer' })).toBeEnabled();
+    });
+
     it("Entrée pendant la confirmation d'annulation n'enregistre pas la réalisation", async () => {
       const user = userEvent.setup();
       mockFiche({

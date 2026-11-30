@@ -152,10 +152,14 @@ pub fn verifier_modification(
     if echeance_actuelle != date_echeance {
         return Err("L'échéance d'un contrôle qualité interne est fixée par le cycle (3, 6 ou 9 mois après le contrôle externe) et ne se modifie pas.".into());
     }
-    if let (Some(d), Some(externe)) = (date_realisation, controle_externe_id) {
+    // Contrôlé seulement si la date change : une ligne héritée déjà datée avant son externe
+    // reste modifiable (réalisé par, observations).
+    let jour = |d: &str| d.get(..10).unwrap_or(d).to_string();
+    let date_change = date_realisation.map(jour) != realisation_actuelle.as_deref().map(jour);
+    if let (Some(d), Some(externe), true) = (date_realisation, controle_externe_id, date_change) {
         let reference: Option<String> = conn
             .query_row(
-                "SELECT COALESCE(NULLIF(date_realisation, ''), date_echeance) FROM controle_qualite WHERE id = ?1",
+                "SELECT substr(COALESCE(NULLIF(date_realisation, ''), date_echeance), 1, 10) FROM controle_qualite WHERE id = ?1",
                 [externe],
                 |r| r.get(0),
             )
@@ -760,6 +764,13 @@ mod tests {
         conn.execute("UPDATE controle_qualite SET statut = 'realise', date_realisation = '2026-02-01' WHERE id = ?1", [e]).unwrap();
         assert!(verifier_modification(&conn, interne, 1, "partiel_interne", Some(e), &ech, Some("2026-01-20"), r).is_err());
         assert!(verifier_modification(&conn, interne, 1, "partiel_interne", Some(e), &ech, Some("2026-02-01"), r).is_ok());
+        // Externe stocké avec une heure : même jour accepté (comparaison sur AAAA-MM-JJ).
+        conn.execute("UPDATE controle_qualite SET date_realisation = '2026-02-01T00:00:00' WHERE id = ?1", [e]).unwrap();
+        assert!(verifier_modification(&conn, interne, 1, "partiel_interne", Some(e), &ech, Some("2026-02-01"), r).is_ok());
+        // Ligne héritée déjà datée avant l'externe : modifiable tant que la date ne change pas.
+        conn.execute("UPDATE controle_qualite SET statut = 'realise', date_realisation = '2026-01-20' WHERE id = ?1", [interne]).unwrap();
+        assert!(verifier_modification(&conn, interne, 1, "partiel_interne", Some(e), &ech, Some("2026-01-20"), r).is_ok());
+        assert!(verifier_modification(&conn, interne, 1, "partiel_interne", Some(e), &ech, Some("2026-01-21"), r).is_err());
     }
 
     #[test]

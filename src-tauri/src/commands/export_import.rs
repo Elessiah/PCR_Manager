@@ -813,9 +813,10 @@ pub async fn data_import_encrypted(
 /// Les doublons hérités de l'ancien formulaire sont ensuite nettoyés.
 ///
 /// L'import fusionne par id (`INSERT OR IGNORE`) : si l'id d'un CQ externe du fichier
-/// existe déjà dans la base, cet externe n'est pas importé et ses internes ne le sont pas
-/// non plus (sinon ils se rattacheraient à l'externe déjà présent, qui aurait alors plus
-/// de 3 internes).
+/// existe déjà dans la base, cet externe n'est pas importé. Ses internes ne sont pas
+/// rattachés à l'externe déjà présent (qui aurait alors plus de 3 internes) : les
+/// internes planifiés sont ignorés, les internes réalisés (traces réglementaires) sont
+/// importés sans rattachement (historique).
 fn importer_controles_qualite(
     conn: &rusqlite::Connection,
     controles: &[serde_json::Value],
@@ -835,8 +836,14 @@ fn importer_controles_qualite(
         .map_err(fail())?;
     let mut added = 0;
     for cq in controles {
-        if cq["controle_externe_id"].as_i64().is_some_and(|e| externes_deja_presents.contains(&e)) {
-            continue;
+        let mut controle_externe_id = cq["controle_externe_id"].as_i64();
+        if controle_externe_id.is_some_and(|e| externes_deja_presents.contains(&e)) {
+            let realise = cq["statut"].as_str() == Some("realise")
+                || cq["date_realisation"].as_str().is_some_and(|d| !d.is_empty());
+            if !realise {
+                continue;
+            }
+            controle_externe_id = None;
         }
         let rows = conn.execute(
             "INSERT OR IGNORE INTO controle_qualite \
@@ -849,7 +856,7 @@ fn importer_controles_qualite(
                 cq["type_"].as_str(),
                 cq["date_realisation"].as_str(),
                 cq["date_echeance"].as_str(),
-                cq["controle_externe_id"].as_i64(),
+                controle_externe_id,
                 cq["organisme"].as_str(),
                 cq["realise_par"].as_str(),
                 cq["statut"].as_str(),
@@ -1124,8 +1131,47 @@ mod tests {
         ).unwrap();
         let avant = lignes_cq(&dst);
         assert_eq!(avant.len(), 4);
-        assert_eq!(importer(&mut dst, &payload), 0);
-        assert_eq!(lignes_cq(&dst), avant, "l'externe existant garde exactement ses 3 internes");
+        // Seul le partiel réalisé du fichier est importé (sans rattachement) ; les planifiés sont ignorés.
+        assert_eq!(importer(&mut dst, &payload), 1);
+        let rattaches: i64 = dst
+            .query_row("SELECT COUNT(*) FROM controle_qualite WHERE controle_externe_id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rattaches, 3, "l'externe existant garde exactement ses 3 internes");
+    }
+
+    #[test]
+    fn test_import_interne_realise_d_un_externe_deja_present_garde_sans_rattachement() {
+        let src = source_avec_un_externe(); // externe id 1, internes 2..4
+        let mut payload = exporter_cq(&src);
+        for cq in payload.iter_mut().filter(|c| c["type_"] != "externe") {
+            cq["id"] = json!(cq["id"].as_i64().unwrap() + 100);
+        }
+        // Un interne du fichier est réalisé : c'est une trace à conserver.
+        let realise = payload.iter_mut().find(|c| c["type_"] == "complet_interne").unwrap();
+        realise["statut"] = json!("realise");
+        realise["date_realisation"] = json!("2026-01-10");
+        let id_realise = realise["id"].as_i64().unwrap();
+        let mut dst = db_avec_appareil();
+        dst.execute(
+            "INSERT INTO controle_qualite (id, appareil_id, type, date_realisation, date_echeance, statut)
+             VALUES (1, 1, 'externe', '2025-06-01', '2025-06-01', 'realise')",
+            [],
+        ).unwrap();
+        // Le partiel déjà réalisé de la source + le complet réalisé ci-dessus.
+        assert_eq!(importer(&mut dst, &payload), 2);
+        let (externe, date): (Option<i64>, String) = dst
+            .query_row(
+                "SELECT controle_externe_id, date_realisation FROM controle_qualite WHERE id = ?1",
+                [id_realise],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(externe, None, "importé sans rattachement à l'externe déjà présent");
+        assert_eq!(date, "2026-01-10");
+        let n: i64 = dst
+            .query_row("SELECT COUNT(*) FROM controle_qualite WHERE controle_externe_id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 3, "l'externe existant garde exactement ses 3 internes");
     }
 
     #[test]

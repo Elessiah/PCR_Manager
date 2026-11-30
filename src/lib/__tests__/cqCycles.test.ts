@@ -132,6 +132,8 @@ describe('currentCycleControles / filterCurrentCycles', () => {
 describe('libellés de cycle', () => {
   it("décalage brut en mois depuis la date de l'externe (fin de mois bornée)", () => {
     expect(cycleOffsetMonths(ext(1, '2025-11-30'), { date_echeance: '2026-02-28' })).toBe(3);
+    // Date de réalisation vide (héritée) : repli sur l'échéance.
+    expect(cycleOffsetMonths({ date_echeance: '2026-01-15', date_realisation: '' }, { date_echeance: '2026-04-15' })).toBe(3);
   });
 
   it('jalons 3 / 6 / 9 mois calculés dans le cycle (deux partiels distincts)', () => {

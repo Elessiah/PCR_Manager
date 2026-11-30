@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { X, Users } from 'lucide-react';
 import { api } from '../../lib/api';
 import { addMonthsIso, formatDateFr, todayIso, validateDate } from '../../lib/dates';
+import { isRealise } from '../../lib/cqCycles';
 import { getErrorMessage } from '../../lib/errors';
 import type { Appareil, ControleQualite } from '../../types/domain';
 import { Button } from '../../components/ui/Button';
@@ -517,7 +518,7 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
   const controle = liste?.find(c => c.id === snapshot.id) ?? snapshot;
   const [confirmAnnulation, setConfirmAnnulation] = useState(false);
   const minDate = externeDate ? externeDate.slice(0, 10) : null;
-  const dejaRealise = snapshot.statut === 'realise';
+  const dejaRealise = isRealise(snapshot);
   const [dateRealisation, setDateRealisation] = useState(snapshot.date_realisation?.slice(0, 10) || todayIso());
   const [realisePar, setRealisePar] = useState(snapshot.realise_par ?? '');
   const [observations, setObservations] = useState(snapshot.observations ?? '');
@@ -613,7 +614,7 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
           ) : <span />}
           <div className="flex gap-2">
             <Button type="button" variant="ghost" onClick={onClose}>Annuler</Button>
-            <Button type="submit" variant="primary" disabled={mutation.isPending}>
+            <Button type="submit" variant="primary" disabled={mutation.isPending || confirmAnnulation}>
               {mutation.isPending ? 'Enregistrement…' : 'Enregistrer'}
             </Button>
           </div>

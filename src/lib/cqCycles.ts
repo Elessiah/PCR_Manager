@@ -129,7 +129,7 @@ export function filterCurrentCycles<T extends CqLike & Pick<ControleQualite, 'ap
   return controles.filter(c => kept.has(c));
 }
 
-/** CQ externe le plus récent (date d'échéance, puis id). */
+/** CQ externe de référence : réalisé d'abord, puis date de réalisation (à défaut échéance) la plus récente, puis id. */
 export function latestExterne<T extends CqLike>(controles: T[]): T | undefined {
   return controles.filter(c => c.type_ === 'externe').sort(compareExterneDesc)[0];
 }
@@ -139,7 +139,7 @@ type InterneDates = Pick<ControleQualite, 'type_' | 'date_echeance'>;
 
 /** Décalage brut en mois entre la date de l'externe et l'échéance d'un interne, ou null. */
 export function cycleOffsetMonths(externe: ExterneDates, interne: Pick<ControleQualite, 'date_echeance'>): number | null {
-  const [ey, em] = (externe.date_realisation ?? externe.date_echeance).slice(0, 7).split('-').map(Number);
+  const [ey, em] = (externe.date_realisation || externe.date_echeance).slice(0, 7).split('-').map(Number);
   const [iy, im] = interne.date_echeance.slice(0, 7).split('-').map(Number);
   if ([ey, em, iy, im].some(n => !Number.isFinite(n))) return null;
   const diff = (iy - ey) * 12 + (im - em);
