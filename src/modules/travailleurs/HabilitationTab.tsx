@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useFocusTrap } from '../../lib/useFocusTrap';
 import { useNavigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -46,6 +47,8 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
   const [selectedAppareilIds, setSelectedAppareilIds] = useState<number[]>([]);
   const [appareilSearchQuery, setAppareilSearchQuery] = useState('');
   const [editingGeneralComp, setEditingGeneralComp] = useState<EditingGeneralComp | null>(null);
+  const generalDialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(generalDialogRef, editingGeneralComp !== null);
   const [editGeneralDate, setEditGeneralDate] = useState('');
   const [generalDateTouched, setGeneralDateTouched] = useState(false);
   const [generalSaveError, setGeneralSaveError] = useState<string | null>(null);
@@ -117,6 +120,11 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     const comp = generalCompetences.find(c => c.competence_ref_id === ref.id);
     const st = competenceStatus(comp?.validated, comp?.date_peremption, ref.duree_alerte_mois);
     return st === 'valide' || st === 'a_prevoir';
+  }).length;
+
+  const aRenouvelerGeneralCount = competencesGenerales.filter(ref => {
+    const comp = generalCompetences.find(c => c.competence_ref_id === ref.id);
+    return competenceStatus(comp?.validated, comp?.date_peremption, ref.duree_alerte_mois) === 'a_prevoir';
   }).length;
 
   const handleUpdateHabilitation = async (
@@ -581,13 +589,13 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
                 <div></div>
                 <div className="flex items-center gap-2">
                   <span className="text-textMuted text-xs mono">
-                    {validatedGeneralCount}/{competencesGenerales.length}
+                    {validatedGeneralCount}/{competencesGenerales.length}{aRenouvelerGeneralCount > 0 && ` · ${aRenouvelerGeneralCount} à renouveler`}
                   </span>
                   <Badge variant={
                     validatedGeneralCount === competencesGenerales.length ? 'ok' :
                     validatedGeneralCount > 0 ? 'warn' : 'neutral'
                   }>
-                    {validatedGeneralCount === competencesGenerales.length ? 'Validé' :
+                    {validatedGeneralCount === competencesGenerales.length ? 'Complète' :
                      validatedGeneralCount > 0 ? 'Partielle' : 'Non validée'}
                   </Badge>
                 </div>
@@ -638,12 +646,12 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
 
       {editingGeneralComp && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-surface rounded-lg shadow-lg w-80 p-6">
+          <div ref={generalDialogRef} role="dialog" aria-modal="true" aria-label="Validation de la compétence" className="bg-surface rounded-lg shadow-lg w-80 p-6">
             <div className="flex items-center justify-between mb-1">
               <h2 className="text-lg font-semibold">
                 {editingGeneralComp.isValidated ? 'Modifier la validation' : 'Valider la compétence'}
               </h2>
-              <button onClick={() => setEditingGeneralComp(null)} className="text-textMuted hover:text-text">
+              <button type="button" onClick={() => setEditingGeneralComp(null)} className="text-textMuted hover:text-text" aria-label="Fermer">
                 <X className="w-5 h-5" />
               </button>
             </div>

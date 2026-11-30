@@ -99,7 +99,53 @@ describe('CompetencesList — appareils concernés', () => {
     await user.click(appareilBox('Arceau'));
     expect(screen.getByRole('alert')).toHaveTextContent('travailleurs sur Arceau seront supprimées');
     await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+    // Première validation : rien n'est supprimé tant que l'utilisateur n'a pas confirmé.
+    expect(calls('competence_ref_update')).toEqual([]);
+    expect(calls('appareil_competence_remove')).toEqual([]);
+    await user.click(screen.getByRole('button', { name: 'Confirmer la suppression des validations' }));
     await waitFor(() => expect(calls('appareil_competence_remove')).toEqual([{ appareilId: 11, competenceRefId: 1 }]));
+  });
+
+  it('modale_confirmationSuppression_reinitialiseeSiOnRecocheLAppareil', async () => {
+    setup([{ appareil_id: 11, competence_ref_id: 1 }]);
+    const user = await openEdit('Mise sous tension');
+    await waitFor(() => expect(appareilBox('Arceau')).toBeChecked());
+    await user.click(appareilBox('Arceau'));
+    await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+    expect(screen.getByRole('button', { name: 'Confirmer la suppression des validations' })).toBeInTheDocument();
+    await user.click(appareilBox('Arceau'));
+    expect(screen.getByRole('button', { name: 'Enregistrer' })).toBeInTheDocument();
+  });
+
+  it('modale_ctrlN_neRemplacePasLeDialogueOuvert', async () => {
+    setup([{ appareil_id: 11, competence_ref_id: 1 }]);
+    const user = await openEdit('Mise sous tension');
+    await user.keyboard('{Control>}n{/Control}');
+    expect(screen.getByRole('dialog', { name: 'Modifier la compétence' })).toBeInTheDocument();
+    expect(screen.queryByText('Ajouter une compétence', { selector: 'h2' })).not.toBeInTheDocument();
+  });
+
+  it('page_boutonsDeLigne_ontUnNomAccessibleParCompetence', async () => {
+    setup([]);
+    renderWithProviders(<CompetencesList />, { route: '/competences' });
+    expect(await screen.findByRole('button', { name: 'Éditer Mise sous tension' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Supprimer Réglage collimateur' })).toBeInTheDocument();
+  });
+
+  it('suppression_dialogueNomme_etFocusPieges', async () => {
+    setup([]);
+    const user = userEvent.setup();
+    renderWithProviders(<CompetencesList />, { route: '/competences' });
+    await user.click(await screen.findByRole('button', { name: 'Supprimer Mise sous tension' }));
+    const dialog = screen.getByRole('dialog', { name: 'Supprimer la compétence ?' });
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    const annuler = within(dialog).getByRole('button', { name: 'Annuler' });
+    const supprimer = within(dialog).getByRole('button', { name: 'Supprimer' });
+    supprimer.focus();
+    await user.tab();
+    expect(annuler).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(supprimer).toHaveFocus();
   });
 
   it('modale_creationAvecAppareil_creePuisLieAvecLeNouvelId', async () => {
@@ -159,6 +205,8 @@ describe('CompetencesList — appareils concernés', () => {
     await waitFor(() => expect(appareilBox('Scanner')).toBeEnabled());
     await user.click(appareilBox('Scanner'));
     await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+    const confirmer = screen.queryByRole('button', { name: 'Confirmer la suppression des validations' });
+    if (confirmer) await user.click(confirmer);
     await waitFor(() => expect(calls('competence_ref_update')).toHaveLength(1));
     await waitFor(() => expect(screen.queryByText('Modifier la compétence')).not.toBeInTheDocument());
     expect(calls('appareil_competence_add')).toEqual([]);
@@ -174,5 +222,17 @@ describe('CompetencesList — appareils concernés', () => {
     await waitFor(() => expect(calls('competence_ref_update')).toHaveLength(1));
     expect(calls('appareil_competence_remove')).toEqual([]);
     expect(calls('appareil_competence_add')).toEqual([]);
+  });
+});
+
+describe('CompetencesList — focus des dialogues', () => {
+  it('suppression_fermeture_rendLeFocusAuBoutonDeclencheur', async () => {
+    setup([]);
+    const user = userEvent.setup();
+    renderWithProviders(<CompetencesList />, { route: '/competences' });
+    const declencheur = await screen.findByRole('button', { name: 'Supprimer Mise sous tension' });
+    await user.click(declencheur);
+    await user.click(screen.getByRole('button', { name: 'Annuler' }));
+    await waitFor(() => expect(declencheur).toHaveFocus());
   });
 });

@@ -59,7 +59,7 @@ export default function CompetenceCard({ libelle, alertMonths, competence, numer
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className={`flex items-center gap-3 px-3 py-2.5 rounded border-1 transition-colors cursor-pointer ${cardClass}`}
+      className={`flex items-center gap-3 px-3 py-2.5 rounded border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60 disabled:cursor-not-allowed enabled:cursor-pointer ${cardClass}`}
     >
       <div className={`w-5 h-5 rounded-[3px] border-[1.5px] flex-shrink-0 flex items-center justify-center ${checkboxClass}`}>
         {st === 'en_retard'

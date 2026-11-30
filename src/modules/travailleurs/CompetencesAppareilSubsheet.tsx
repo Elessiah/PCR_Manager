@@ -1,4 +1,5 @@
-import { useState, useEffect, type FormEvent } from 'react';
+import { useState, useEffect, useRef, type FormEvent } from 'react';
+import { useFocusTrap } from '../../lib/useFocusTrap';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import { X } from 'lucide-react';
@@ -29,6 +30,8 @@ export default function CompetencesAppareilSubsheet({
 }: CompetencesAppareilSubsheetProps) {
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<EditingState | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, editing !== null);
   const [editDate, setEditDate] = useState('');
   const [dateTouched, setDateTouched] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -126,6 +129,10 @@ export default function CompetencesAppareilSubsheet({
     const st = competenceStatus(comp?.validated, comp?.date_peremption, ref.duree_alerte_mois);
     return st === 'valide' || st === 'a_prevoir';
   }).length;
+  const aRenouvelerCount = filteredRefs.filter(ref => {
+    const comp = appareilCompetences.find(c => c.competence_ref_id === ref.id);
+    return competenceStatus(comp?.validated, comp?.date_peremption, ref.duree_alerte_mois) === 'a_prevoir';
+  }).length;
   const variant = validatedCount === filteredRefs.length && filteredRefs.length > 0 ? 'ok' : validatedCount > 0 ? 'warn' : 'neutral';
 
   return (
@@ -137,7 +144,9 @@ export default function CompetencesAppareilSubsheet({
           <div className="flex items-center justify-between mb-4">
             <div></div>
             <div className="flex items-center gap-2">
-              <span className="text-textMuted text-xs mono">{validatedCount}/{filteredRefs.length}</span>
+              <span className="text-textMuted text-xs mono">
+                {validatedCount}/{filteredRefs.length}{aRenouvelerCount > 0 && ` · ${aRenouvelerCount} à renouveler`}
+              </span>
               <Badge variant={variant}>
                 {validatedCount === filteredRefs.length ? 'Complète' : validatedCount > 0 ? 'Partielle' : 'Non validée'}
               </Badge>
@@ -162,12 +171,12 @@ export default function CompetencesAppareilSubsheet({
 
       {editing && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-surface rounded-lg shadow-lg w-80 p-6">
+          <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Validation de la compétence" className="bg-surface rounded-lg shadow-lg w-80 p-6">
             <div className="flex items-center justify-between mb-1">
               <h2 className="text-lg font-semibold">
                 {editing.isValidated ? 'Modifier la validation' : 'Valider la compétence'}
               </h2>
-              <button onClick={() => setEditing(null)} className="text-textMuted hover:text-text">
+              <button type="button" onClick={() => setEditing(null)} className="text-textMuted hover:text-text" aria-label="Fermer">
                 <X className="w-5 h-5" />
               </button>
             </div>

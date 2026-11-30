@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import { useFocusTrap } from '../../lib/useFocusTrap';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import type { Appareil, AppareilCompetenceLink, CompetenceRef } from '../../types/domain';
@@ -192,6 +193,12 @@ function CompetenceModal({
   });
 
   const isPending = saveMut.isPending;
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef);
+  // Retirer un appareil supprime des validations : une seconde confirmation est demandée à l'enregistrement.
+  const [confirmRemoval, setConfirmRemoval] = useState(false);
+  const removalKey = removedAppareils.join(',');
+  useEffect(() => { setConfirmRemoval(false); }, [removalKey]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -202,16 +209,24 @@ function CompetenceModal({
       return;
     }
     setMutError(null);
+    if (removedAppareils.length > 0 && !confirmRemoval) {
+      setConfirmRemoval(true);
+      return;
+    }
     saveMut.mutate();
   };
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
       <div
-        className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="competence-modal-title"
+        className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4 max-h-[90vh] overflow-y-auto"
         onClick={e => e.stopPropagation()}
       >
-        <h2 className="text-lg font-semibold">
+        <h2 id="competence-modal-title" className="text-lg font-semibold">
           {mode.type === 'create' ? 'Ajouter une compétence' : 'Modifier la compétence'}
         </h2>
         <form onSubmit={handleSubmit} className="space-y-4" noValidate>
@@ -281,7 +296,8 @@ function CompetenceModal({
               {removedAppareils.length > 0 && (
                 <p className="text-[12px] leading-snug text-warn" role="alert">
                   Les validations de cette compétence déjà saisies pour les travailleurs sur{' '}
-                  {designationsAppareils(appareils, removedAppareils).join(', ')} seront supprimées.
+                  {designationsAppareils(appareils, removedAppareils).join(', ')} seront supprimées. Cette action est
+                  irréversible.
                 </p>
               )}
             </Field>
@@ -327,8 +343,8 @@ function CompetenceModal({
           <FormError>{mutError}</FormError>
           <div className="flex gap-2 justify-end pt-2">
             <Button type="button" variant="ghost" onClick={onClose}>Annuler</Button>
-            <Button type="submit" variant="primary" disabled={isPending}>
-              {isPending ? 'Enregistrement…' : mode.type === 'create' ? 'Ajouter' : 'Enregistrer'}
+            <Button type="submit" variant={confirmRemoval ? 'dangerGhost' : 'primary'} disabled={isPending}>
+              {isPending ? 'Enregistrement…' : confirmRemoval ? 'Confirmer la suppression des validations' : mode.type === 'create' ? 'Ajouter' : 'Enregistrer'}
             </Button>
           </div>
         </form>
@@ -349,14 +365,20 @@ function DeleteConfirmModal({ competence, onClose }: { competence: CompetenceRef
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [onClose]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef);
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="competence-delete-title"
         className="bg-surface rounded-xl shadow-xl w-full max-w-sm p-6 space-y-4"
         onClick={e => e.stopPropagation()}
       >
-        <h2 className="text-lg font-semibold">Supprimer la compétence ?</h2>
+        <h2 id="competence-delete-title" className="text-lg font-semibold">Supprimer la compétence ?</h2>
         <p className="text-textSoft text-[14px]">
           <strong>{competence.libelle}</strong> sera supprimée définitivement.
           Les validations des travailleurs associées à cette compétence seront également supprimées.
@@ -385,6 +407,8 @@ export default function CompetencesList() {
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [displayLimit, setDisplayLimit] = useState(50);
+  const modalOpen = useRef(false);
+  modalOpen.current = modal !== null || deleteTarget !== null;
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -395,7 +419,11 @@ export default function CompetencesList() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.key === 'n') { e.preventDefault(); setModal({ type: 'create' }); }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'n') {
+        e.preventDefault();
+        // Un dialogue ouvert garde sa saisie : le raccourci ne le remplace pas.
+        if (!modalOpen.current) setModal({ type: 'create' });
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -527,6 +555,7 @@ export default function CompetencesList() {
                         <div className="flex gap-1.5 justify-end">
                           <button
                             onClick={() => setModal({ type: 'edit', competence: c })}
+                            aria-label={`Éditer ${c.libelle}`}
                             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-border hover:bg-surface2 transition-colors"
                           >
                             <Pencil size={12} />
@@ -534,6 +563,7 @@ export default function CompetencesList() {
                           </button>
                           <button
                             onClick={() => setDeleteTarget(c)}
+                            aria-label={`Supprimer ${c.libelle}`}
                             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-dangerBorder text-danger hover:bg-dangerBg transition-colors"
                           >
                             <Trash2 size={12} />

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { devMockInvoke } from '../__mocks__/dev-data';
-import type { AppareilCompetenceLink, CompetenceTravailleur, HabilitationStatus } from '../../types/domain';
+import type { AppareilCompetenceLink, CompetenceTravailleur, CompetenceTravailleurGeneral, HabilitationStatus } from '../../types/domain';
 
 // Le store du mock est partagé par le fichier : chaque test utilise ses propres identifiants.
 
@@ -43,5 +43,54 @@ describe('dev mock — compétences requises par appareil', () => {
     const status = await devMockInvoke<HabilitationStatus>('habilitation_compute', { travailleurId: 821 });
 
     expect(status.details.competences_ok).toBe(true);
+  });
+});
+
+describe('dev mock — péremption des compétences', () => {
+  const creer = (libelle: string, propreAppareil: number, ordre: number) =>
+    devMockInvoke<{ id: number }>('competence_ref_create', {
+      libelle, ordre, description: null, propreAppareil, dureeValiditeMois: 12, dureeAlerteMois: 3,
+    });
+
+  it('competence_general_set calcule date_peremption depuis la durée de validité', async () => {
+    const ref = await creer('Péremption mock A', 0, 941);
+    await devMockInvoke('competence_general_set', { travailleurId: 841, competenceRefId: ref.id, dateValidation: '2026-01-01', validated: 1 });
+
+    const [comp] = await devMockInvoke<CompetenceTravailleurGeneral[]>('competence_general_get_for_travailleur', { travailleurId: 841 });
+
+    expect(comp.date_peremption).toBe('2027-01-01');
+    expect(comp.validated).toBe(1);
+  });
+
+  it('une validation périmée est renvoyée désactivée avec sa date conservée (comme le backend)', async () => {
+    const ref = await creer('Péremption mock B', 0, 942);
+    await devMockInvoke('competence_general_set', { travailleurId: 842, competenceRefId: ref.id, dateValidation: '2020-01-01', validated: 1 });
+
+    const [comp] = await devMockInvoke<CompetenceTravailleurGeneral[]>('competence_general_get_for_travailleur', { travailleurId: 842 });
+
+    expect(comp.validated).toBe(0);
+    expect(comp.date_peremption).toBe('2021-01-01');
+  });
+
+  it('invalider à la main remet date_peremption à null', async () => {
+    const ref = await creer('Péremption mock C', 0, 943);
+    await devMockInvoke('competence_general_set', { travailleurId: 843, competenceRefId: ref.id, dateValidation: '2026-01-01', validated: 1 });
+    await devMockInvoke('competence_general_set', { travailleurId: 843, competenceRefId: ref.id, dateValidation: null, validated: 0 });
+
+    const [comp] = await devMockInvoke<CompetenceTravailleurGeneral[]>('competence_general_get_for_travailleur', { travailleurId: 843 });
+
+    expect(comp.date_peremption).toBeNull();
+  });
+
+  it('habilitation_compute considère une compétence par appareil périmée comme non validée', async () => {
+    const ref = await creer('Péremption mock D', 1, 944);
+    await devMockInvoke('travailleur_appareil_add', { travailleurId: 844, appareilId: 954 });
+    await devMockInvoke('appareil_competence_add', { appareilId: 954, competenceRefId: ref.id });
+    await devMockInvoke('habilitation_update', { travailleurId: 844 });
+    await devMockInvoke('competence_set', { travailleurId: 844, appareilId: 954, competenceRefId: ref.id, dateValidation: '2020-01-01', validated: 1 });
+
+    const status = await devMockInvoke<HabilitationStatus>('habilitation_compute', { travailleurId: 844 });
+
+    expect(status.details.competences_ok).toBe(false);
   });
 });

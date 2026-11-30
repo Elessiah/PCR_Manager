@@ -4,6 +4,7 @@ import { useQuery, useQueries } from '@tanstack/react-query';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../lib/api';
 import { statusFromDate } from '../../lib/status';
+import { competenceDeadlines } from '../../lib/competenceDeadlines';
 import { formatSiret } from '../../lib/formats';
 import { verificationDeadline } from '../../lib/deadlines';
 import { ALERT_MONTHS } from '../../lib/appareilStatus';
@@ -82,6 +83,24 @@ export default function Sidebar() {
     })),
   });
 
+  const { data: competenceRefs = [] } = useQuery({
+    queryKey: ['competenceRefs'],
+    queryFn: () => api.competence.list(),
+    staleTime: 60_000,
+  });
+  const competencesGeneralesQueries = useQueries({
+    queries: travailleurs.map((t) => ({
+      queryKey: ['competenceGeneral', t.id],
+      queryFn: () => api.competence.generalGetForTravailleur(t.id),
+    })),
+  });
+  const competencesAppareilQueries = useQueries({
+    queries: travailleurs.map((t) => ({
+      queryKey: ['competence', t.id],
+      queryFn: () => api.competence.getForTravailleur(t.id),
+    })),
+  });
+
   const alertConfig = useAlertDelayConfig();
 
   const computeActionsCounter = (): { count: number; variant: 'danger' | 'warn' | 'neutral' } => {
@@ -132,6 +151,16 @@ export default function Sidebar() {
     const habStatusMap = new Map<number, HabilitationStatus>();
     habStatusQueries.forEach((q, idx) => {
       if (q.data && travailleurs[idx]) habStatusMap.set(travailleurs[idx].id, q.data as HabilitationStatus);
+    });
+
+    // Compétences à renouveler / expirées : même règle que la page Actions (une par compétence).
+    travailleurs.forEach((_t, idx) => {
+      competenceDeadlines(
+        competenceRefs,
+        competencesGeneralesQueries[idx]?.data ?? [],
+        competencesAppareilQueries[idx]?.data ?? [],
+        () => undefined,
+      ).forEach((c) => tallyStatus(statusFromDate(c.deadline, c.alertMonths)));
     });
 
     travailleurs.forEach((t) => {

@@ -16,7 +16,7 @@ import type {
   CompetenceTravailleurGeneral,
 } from '../../types/domain';
 import { normalizeNss, validateNss, normalizeSiret, validateSiret, validateEmail } from '../formats';
-import { addMonthsIso } from '../dates';
+import { addMonthsIso, todayIso } from '../dates';
 
 // ── Stores ────────────────────────────────────────────────────────────────────
 
@@ -156,6 +156,20 @@ function checkDateWithMonths(dateStr: string, months: number): boolean {
   return new Date() <= deadline;
 }
 
+// Péremption d'une validation (comme calc_date_peremption côté Rust) : null si non validée ou sans durée.
+function competencePeremption(competenceRefId: number, validated: number, dateValidation: string | null): string | null {
+  if (validated !== 1) return null;
+  const months = competenceRefs.find(c => c.id === competenceRefId)?.duree_validite_mois;
+  if (months == null) return null;
+  return addMonthsIso(dateValidation ?? todayIso(), months);
+}
+
+// Comme desactiver_competences_perimees : une validation périmée passe à validated = 0, date conservée.
+function withExpiry<T extends { validated: number; date_peremption: string | null }>(ct: T): T {
+  if (ct.validated === 1 && ct.date_peremption && ct.date_peremption <= todayIso()) return { ...ct, validated: 0 };
+  return ct;
+}
+
 function computeHabilitation(travailleurId: number): HabilitationStatus {
   const hab = habilitationsMap.get(travailleurId);
   if (!hab) {
@@ -196,14 +210,14 @@ function computeHabilitation(travailleurId: number): HabilitationStatus {
       for (const compId of requiredComps) {
         // Seules les compétences propres à l'appareil se valident par appareil (cf. verify_competences_ok).
         if (competenceRefs.find(c => c.id === compId)?.propre_appareil !== 1) continue;
-        const ct = competencesTravailleur.get(`${travailleurId}_${appareilId}_${compId}`);
-        if (!ct || ct.validated !== 1) { competences_ok = false; break outer; }
+        const ct = withExpiry(competencesTravailleur.get(`${travailleurId}_${appareilId}_${compId}`) ?? { validated: 0, date_peremption: null });
+        if (ct.validated !== 1) { competences_ok = false; break outer; }
       }
     }
     if (competences_ok) {
       for (const comp of competenceRefs.filter(c => c.propre_appareil === 0)) {
-        const ctg = competencesTravailleurGeneral.get(`${travailleurId}_${comp.id}`);
-        if (!ctg || ctg.validated !== 1) { competences_ok = false; break; }
+        const ctg = withExpiry(competencesTravailleurGeneral.get(`${travailleurId}_${comp.id}`) ?? { validated: 0, date_peremption: null });
+        if (ctg.validated !== 1) { competences_ok = false; break; }
       }
     }
   }
@@ -713,19 +727,21 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     // ── Compétences travailleur (par appareil) ──────────────────────────────
     case 'competence_get_for_travailleur': {
       const tId = a?.travailleurId as number;
-      return Array.from(competencesTravailleur.values()).filter(ct => ct.travailleur_id === tId) as T;
+      return Array.from(competencesTravailleur.values()).filter(ct => ct.travailleur_id === tId).map(withExpiry) as T;
     }
     case 'competence_set': {
       const key = `${a?.travailleurId}_${a?.appareilId}_${a?.competenceRefId}`;
       const existing = competencesTravailleur.get(key);
+      const dv = optDate('Date de validation', a?.dateValidation);
+      const validated = (a?.validated as number) ?? 0;
       competencesTravailleur.set(key, {
         id: existing?.id ?? newId(),
         travailleur_id: a?.travailleurId as number,
         appareil_id: a?.appareilId as number,
         competence_ref_id: a?.competenceRefId as number,
-        date_validation: optDate('Date de validation', a?.dateValidation),
-        validated: (a?.validated as number) ?? 0,
-        date_peremption: null,
+        date_validation: dv,
+        validated,
+        date_peremption: competencePeremption(a?.competenceRefId as number, validated, dv),
       });
       saveStore();
       return undefined as T;
@@ -734,18 +750,20 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     // ── Compétences générales ───────────────────────────────────────────────
     case 'competence_general_get_for_travailleur': {
       const tId = a?.travailleurId as number;
-      return Array.from(competencesTravailleurGeneral.values()).filter(ct => ct.travailleur_id === tId) as T;
+      return Array.from(competencesTravailleurGeneral.values()).filter(ct => ct.travailleur_id === tId).map(withExpiry) as T;
     }
     case 'competence_general_set': {
       const key = `${a?.travailleurId}_${a?.competenceRefId}`;
       const existing = competencesTravailleurGeneral.get(key);
+      const dv = optDate('Date de validation', a?.dateValidation);
+      const validated = (a?.validated as number) ?? 0;
       competencesTravailleurGeneral.set(key, {
         id: existing?.id ?? newId(),
         travailleur_id: a?.travailleurId as number,
         competence_ref_id: a?.competenceRefId as number,
-        date_validation: optDate('Date de validation', a?.dateValidation),
-        date_peremption: null,
-        validated: (a?.validated as number) ?? 0,
+        date_validation: dv,
+        date_peremption: competencePeremption(a?.competenceRefId as number, validated, dv),
+        validated,
       });
       saveStore();
       return undefined as T;

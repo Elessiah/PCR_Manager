@@ -56,6 +56,15 @@ describe('CompetenceCard', () => {
     expect(screen.getByText('Valide · validée le 12/03/2025 · sans péremption')).toBeInTheDocument();
   });
 
+  it('CompetenceCard_desactivee_neDeclenchePasOnClick', async () => {
+    const onClick = vi.fn();
+    render(<CompetenceCard libelle="Mise sous tension" alertMonths={3} competence={undefined} disabled onClick={onClick} />);
+    const bouton = screen.getByRole('button', { name: /Mise sous tension/ });
+    expect(bouton).toBeDisabled();
+    await userEvent.click(bouton);
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
   it('CompetenceCard_clic_appelleOnClick', async () => {
     const onClick = vi.fn();
     render(<CompetenceCard libelle="Mise sous tension" alertMonths={3} competence={undefined} onClick={onClick} />);

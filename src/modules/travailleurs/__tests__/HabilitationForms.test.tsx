@@ -4,6 +4,7 @@ process.env.TZ = 'Europe/Paris'
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderWithProviders, screen, waitFor, fireEvent } from '../../../test/test-utils'
+import { within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { invoke } from '@tauri-apps/api/core'
 import HabilitationTab from '../HabilitationTab'
@@ -363,6 +364,32 @@ describe('HabilitationTab — compétences générales', () => {
         travailleurId: 1, competenceRefId: 10, validated: 0,
       }))
     })
+  })
+
+  it('modale de validation générale : dialogue nommé, bouton « Fermer » nommé, focus piégé et rendu', async () => {
+    const user = setup()
+    const carte = await screen.findByRole('button', { name: /Radioprotection générale/ })
+    carte.focus()
+    await user.click(carte)
+    const dialog = screen.getByRole('dialog', { name: 'Validation de la compétence' })
+    expect(dialog).toHaveAttribute('aria-modal', 'true')
+    const fermer = within(dialog).getByRole('button', { name: 'Fermer' })
+    const valider = within(dialog).getByRole('button', { name: /^Valider$/ })
+    valider.focus()
+    await user.tab()
+    expect(within(dialog).getByRole('button', { name: 'Fermer' })).toHaveFocus()
+    await user.tab({ shift: true })
+    expect(valider).toHaveFocus()
+    await user.click(fermer)
+    expect(screen.queryByRole('dialog', { name: 'Validation de la compétence' })).not.toBeInTheDocument()
+    expect(carte).toHaveFocus()
+  })
+
+  it('badge récapitulatif : « Complète » et nombre de compétences à renouveler', async () => {
+    setup({ general: [{ id: 1, travailleur_id: 1, competence_ref_id: 10, date_validation: '2023-06-01', date_peremption: '2026-06-01', validated: 1 }] })
+    await screen.findByRole('button', { name: /Radioprotection générale/ })
+    expect(screen.getByText('Complète')).toBeInTheDocument()
+    expect(screen.getByText('1/1 · 1 à renouveler')).toBeInTheDocument()
   })
 
   it('jamais validée : pas de bouton « Invalider »', async () => {
