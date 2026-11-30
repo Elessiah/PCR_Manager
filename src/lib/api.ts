@@ -5,6 +5,7 @@ import type {
   Habilitation,
   HabilitationStatus,
   HabilitationConfig,
+  AppareilCompetenceLink,
   CompetenceRef,
   CompetenceTravailleur,
   CompetenceTravailleurGeneral,
@@ -249,6 +250,9 @@ export const api = {
       invoke<void>('appareil_competence_remove', { appareilId, competenceRefId }),
     competenceList: (appareilId: number) =>
       invoke<number[]>('appareil_competence_list', { appareilId }),
+    /** Tous les liens appareil ↔ compétence requise (gérés depuis la page Compétences). */
+    competenceLinks: () =>
+      invoke<AppareilCompetenceLink[]>('appareil_competence_links'),
   },
 
   verification: {

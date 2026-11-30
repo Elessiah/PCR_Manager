@@ -262,7 +262,7 @@ describe('HabilitationTab — saisie des dates', () => {
 
   it('affiche les dates au format JJ/MM/AAAA dans la liste des items', async () => {
     await openItem('Formation RP travailleurs')
-    expect(screen.getAllByText('15/01/2024').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText(/15\/01\/2024/).length).toBeGreaterThanOrEqual(1)
   })
 
   it('refuse une date de réalisation dans le futur (dosimétrie passive)', async () => {

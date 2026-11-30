@@ -554,15 +554,15 @@ describe('AppareilFiche', () => {
       expect(await screen.findByText('Marque, modèle et n° de série non renseignés')).toBeInTheDocument();
     });
 
-    it("compétences requises : texte d'aide et coche → appareil_competence_add", async () => {
-      const user = userEvent.setup();
+    it("n'affiche plus les compétences requises (gérées depuis la page Compétences)", async () => {
       mockFiche({ competences: [{ id: 7, libelle: 'Réglage du collimateur', ordre: 1, description: null, propre_appareil: 1, duree_validite_mois: null, duree_alerte_mois: 3 }] });
       renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
-      expect(await screen.findByText(/Cochez les compétences qu'un travailleur doit avoir validées pour utiliser cet appareil/)).toBeInTheDocument();
-      await user.click(screen.getByRole('button', { name: /Réglage du collimateur/ }));
-      await waitFor(() => {
-        expect(vi.mocked(invoke)).toHaveBeenCalledWith('appareil_competence_add', { appareilId: 1, competenceRefId: 7 });
-      });
+      await screen.findByRole('heading', { name: mockAppareil.designation });
+      expect(screen.queryByText('Compétences requises')).not.toBeInTheDocument();
+      expect(screen.queryByText('Réglage du collimateur')).not.toBeInTheDocument();
+      const commands = vi.mocked(invoke).mock.calls.map(c => c[0]);
+      expect(commands).not.toContain('competence_list');
+      expect(commands).not.toContain('appareil_competence_list');
     });
 
     it('« Marquer effectué » : envoie la date du jour et conserve les champs ; erreur backend traduite', async () => {

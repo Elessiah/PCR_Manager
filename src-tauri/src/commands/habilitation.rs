@@ -352,7 +352,9 @@ fn verify_competences_ok(conn: &rusqlite::Connection, travailleur_id: i64) -> ru
 
     for appareil_id in appareil_ids {
         let mut stmt = conn.prepare(
-            "SELECT DISTINCT competence_ref_id FROM appareil_competence_ref WHERE appareil_id = ?1"
+            // Seules les compétences « propres à l'appareil » se valident par appareil : un lien
+            // hérité vers une compétence générale est ignoré (comme dans l'onglet Habilitation).
+            "SELECT DISTINCT acr.competence_ref_id FROM appareil_competence_ref acr              JOIN competence_ref cr ON cr.id = acr.competence_ref_id              WHERE acr.appareil_id = ?1 AND cr.propre_appareil = 1"
         )?;
 
         let competence_ids: Vec<i64> = stmt
@@ -486,6 +488,48 @@ mod tests {
         ).unwrap();
 
         assert_eq!(validated, 0);
+    }
+
+    /// Établissement + travailleur + appareil assigné ; renvoie (travailleur, appareil).
+    fn setup_travailleur_avec_appareil(conn: &rusqlite::Connection) -> (i64, i64) {
+        conn.execute("INSERT INTO etablissement (denomination) VALUES ('E')", []).unwrap();
+        let etab = conn.last_insert_rowid();
+        conn.execute("INSERT INTO travailleur (etablissement_id, nom, prenom) VALUES (?1, 'A', 'B')", [etab]).unwrap();
+        let trav = conn.last_insert_rowid();
+        conn.execute("INSERT INTO appareil (etablissement_id, designation) VALUES (?1, 'App')", [etab]).unwrap();
+        let app = conn.last_insert_rowid();
+        conn.execute("INSERT INTO travailleur_appareil (travailleur_id, appareil_id) VALUES (?1, ?2)", [trav, app]).unwrap();
+        (trav, app)
+    }
+
+    #[test]
+    fn test_competences_ok_exige_les_competences_propres_requises_par_l_appareil() {
+        let conn = setup_db();
+        let (trav, app) = setup_travailleur_avec_appareil(&conn);
+        assert!(verify_competences_ok(&conn, trav).unwrap(), "aucune compétence requise");
+        conn.execute("INSERT INTO appareil_competence_ref (appareil_id, competence_ref_id) VALUES (?1, 1)", [app]).unwrap();
+        assert!(!verify_competences_ok(&conn, trav).unwrap(), "compétence requise non validée");
+        conn.execute(
+            "INSERT INTO competence_travailleur (travailleur_id, appareil_id, competence_ref_id, validated) VALUES (?1, ?2, 1, 1)",
+            [trav, app],
+        ).unwrap();
+        assert!(verify_competences_ok(&conn, trav).unwrap(), "compétence requise validée");
+    }
+
+    #[test]
+    fn test_competences_ok_ignore_un_lien_appareil_vers_une_competence_generale() {
+        let conn = setup_db();
+        let (trav, app) = setup_travailleur_avec_appareil(&conn);
+        // Compétence 1 rendue générale et validée ; le lien hérité vers l'appareil est conservé.
+        conn.execute("UPDATE competence_ref SET propre_appareil = 0 WHERE id = 1", []).unwrap();
+        conn.execute("INSERT INTO appareil_competence_ref (appareil_id, competence_ref_id) VALUES (?1, 1)", [app]).unwrap();
+        conn.execute(
+            "INSERT INTO competence_travailleur_general (travailleur_id, competence_ref_id, validated) VALUES (?1, 1, 1)",
+            [trav],
+        ).unwrap();
+        assert!(verify_competences_ok(&conn, trav).unwrap(), "le lien vers une compétence générale ne bloque plus le statut");
+        let liens: i64 = conn.query_row("SELECT COUNT(*) FROM appareil_competence_ref", [], |r| r.get(0)).unwrap();
+        assert_eq!(liens, 1, "aucune donnée supprimée");
     }
 
     #[test]

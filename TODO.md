@@ -21,8 +21,10 @@ Décisions (2026-11-30) :
 
 ## Lot C — Compétences requises (feat)
 
-- [ ] **C1 · Retirer « Compétences requises » de la fiche appareil** (`src/modules/appareils/AppareilFiche.tsx`).
-- [ ] **C2 · Afficher les compétences dans l'habilitation du travailleur** (onglet Habilitation) avec leur statut (valide / à renouveler / expirée). Gestion de la liste uniquement dans la page Compétences. Vérifier ce que deviennent les données existantes liées aux appareils (`travailleur_appareil`, `CompetencesAppareilSubsheet.tsx`) — aucune perte de données ; si une migration est nécessaire, « décision requise » avant de supprimer quoi que ce soit.
+- [x] **C1 · Retirer « Compétences requises » de la fiche appareil** (`src/modules/appareils/AppareilFiche.tsx`).
+- [x] **C2 · Afficher les compétences dans l'habilitation du travailleur** (onglet Habilitation) avec leur statut (valide / à renouveler / expirée). Gestion de la liste uniquement dans la page Compétences. Vérifier ce que deviennent les données existantes liées aux appareils (`travailleur_appareil`, `CompetencesAppareilSubsheet.tsx`) — aucune perte de données ; si une migration est nécessaire, « décision requise » avant de supprimer quoi que ce soit.
+- [ ] **C3 · Compétences générales d'un travailleur sans appareil** — décision requise : `competences_ok` vaut « vrai » dès qu'aucun appareil n'est assigné (`verify_competences_ok`, vérité vide), donc les compétences générales non validées n'apparaissent ni dans Actions ni dans les compteurs, alors que l'onglet Habilitation les montre « Non validée ». Faut-il les exiger aussi sans appareil ?
+- [ ] **C4 · Retrait d'un appareil concerné** — décision requise : décocher un appareil d'une compétence (page Compétences, avertissement affiché) supprime les validations des travailleurs pour ce couple (comportement hérité de la fiche appareil, `appareil_competence_remove`). Conserver ces validations à la place ?
 
 ## Lot D — Fiche établissement : numéro d'enregistrement (feat)
 

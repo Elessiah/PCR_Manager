@@ -9,7 +9,7 @@ import { Card, CardBody, CardHead, CardTitle } from '../../components/ui/Card';
 import { PageHead } from '../../components/ui/PageHead';
 import { ReadField } from '../../components/ui/ReadField';
 import { FormError } from '../../components/ui/FormField';
-import { ChevronLeft, Pencil, Plus, Calendar, Check, Trash2 } from 'lucide-react';
+import { ChevronLeft, Pencil, Plus, Calendar, Trash2 } from 'lucide-react';
 import type { StatusColor } from '../../lib/status';
 import { formatDateFr, todayIso } from '../../lib/dates';
 import { getErrorMessage } from '../../lib/errors';
@@ -326,10 +326,6 @@ export default function AppareilFiche() {
             <CqHistorique history={cqCycles.history} orphans={cqCycles.orphans} />
           </CardBody>
         </Card>
-
-        <div className="col-span-2">
-          <CompetencesRequises appareilId={appareil.id} />
-        </div>
       </div>
 
       {showVerifModal && <VerificationFormModal appareilId={appareil.id} onClose={() => setShowVerifModal(false)} />}
@@ -365,124 +361,5 @@ export default function AppareilFiche() {
         </div>
       )}
     </div>
-  );
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Sous-composant : compétences requises par appareil
-// ─────────────────────────────────────────────────────────────────────────────
-
-function CompetencesRequises({ appareilId }: { appareilId: number }) {
-  const qc = useQueryClient();
-
-  const { data: allCompetences = [] } = useQuery({
-    queryKey: ['competences'],
-    queryFn: () => api.competence.list(),
-    staleTime: 60_000,
-  });
-
-  const { data: linkedIds = [] } = useQuery({
-    queryKey: ['appareilCompetences', appareilId],
-    queryFn: () => api.appareil.competenceList(appareilId),
-    staleTime: 0,
-  });
-
-  const linkedSet = new Set(linkedIds);
-
-  const invalidateAfterCompetenceChange = () => {
-    qc.invalidateQueries({ queryKey: ['appareilCompetences', appareilId] });
-    qc.invalidateQueries({ queryKey: ['habilitation'] });
-    qc.invalidateQueries({ queryKey: ['habilitationRaw'] });
-  };
-
-  const addMut = useMutation({
-    mutationFn: (competenceRefId: number) =>
-      api.appareil.competenceAdd(appareilId, competenceRefId),
-    onSuccess: invalidateAfterCompetenceChange,
-  });
-
-  const removeMut = useMutation({
-    mutationFn: (competenceRefId: number) =>
-      api.appareil.competenceRemove(appareilId, competenceRefId),
-    onSuccess: invalidateAfterCompetenceChange,
-  });
-
-  const toggle = (competenceRefId: number, isLinked: boolean) => {
-    if (isLinked) removeMut.mutate(competenceRefId);
-    else addMut.mutate(competenceRefId);
-  };
-
-  if (!allCompetences || allCompetences.length === 0) return null;
-
-  const linkedCount = linkedIds.length;
-
-  return (
-    <Card>
-      <CardHead>
-        <CardTitle>Compétences requises</CardTitle>
-        {linkedCount > 0 && (
-          <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-accentSoft text-accent border border-accentSoftBorder">
-            {linkedCount} sélectionnée{linkedCount > 1 ? 's' : ''}
-          </span>
-        )}
-      </CardHead>
-      <CardBody className="p-3">
-        <p className="text-[12.5px] text-textSoft px-1 pb-2.5 leading-relaxed">
-          Cochez les compétences qu'un travailleur doit avoir validées pour utiliser cet appareil. Elles
-          apparaîtront dans l'onglet « Habilitation » de chaque travailleur assigné à l'appareil.
-        </p>
-        <div className="grid gap-2">
-          {allCompetences.map(c => {
-            const linked = linkedSet.has(c.id);
-            const isPending =
-              (addMut.isPending && addMut.variables === c.id) ||
-              (removeMut.isPending && removeMut.variables === c.id);
-            return (
-              <button
-                key={c.id}
-                type="button"
-                onClick={() => toggle(c.id, linked)}
-                disabled={isPending}
-                className={[
-                  'w-full flex items-center gap-3 px-4 py-3 rounded-lg border text-left',
-                  'transition-all duration-150 cursor-pointer select-none',
-                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1',
-                  linked
-                    ? 'bg-accentSoft border-accentSoftBorder'
-                    : 'bg-surface border-border hover:border-accent/40 hover:bg-accent/5',
-                  isPending ? 'opacity-60' : '',
-                ].join(' ')}
-              >
-                <span
-                  className={[
-                    'flex-shrink-0 w-5 h-5 rounded-md border-2 flex items-center justify-center transition-all duration-150',
-                    linked
-                      ? 'bg-accent border-accent'
-                      : 'border-border bg-transparent',
-                  ].join(' ')}
-                >
-                  {linked && (
-                    <Check className="w-3 h-3 text-white stroke-[3]" />
-                  )}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <span className={[
-                    'block text-[13px] font-medium leading-tight',
-                    linked ? 'text-accent' : 'text-text',
-                  ].join(' ')}>
-                    {c.libelle}
-                  </span>
-                  {c.description && (
-                    <span className="block text-[11.5px] text-textSoft mt-0.5 leading-snug">
-                      {c.description}
-                    </span>
-                  )}
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </CardBody>
-    </Card>
   );
 }

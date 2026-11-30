@@ -194,6 +194,8 @@ function computeHabilitation(travailleurId: number): HabilitationStatus {
     outer: for (const appareilId of appareilIds) {
       const requiredComps = appareilCompetenceRefs.get(appareilId) ?? new Set<number>();
       for (const compId of requiredComps) {
+        // Seules les compétences propres à l'appareil se valident par appareil (cf. verify_competences_ok).
+        if (competenceRefs.find(c => c.id === compId)?.propre_appareil !== 1) continue;
         const ct = competencesTravailleur.get(`${travailleurId}_${appareilId}_${compId}`);
         if (!ct || ct.validated !== 1) { competences_ok = false; break outer; }
       }
@@ -774,6 +776,14 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       const aId = a?.appareilId as number;
       return Array.from(appareilCompetenceRefs.get(aId) ?? []) as T;
     }
+    case 'appareil_competence_links': {
+      const links: { appareil_id: number; competence_ref_id: number }[] = [];
+      for (const [appareil_id, refs] of appareilCompetenceRefs) {
+        for (const competence_ref_id of refs) links.push({ appareil_id, competence_ref_id });
+      }
+      links.sort((x, y) => x.competence_ref_id - y.competence_ref_id || x.appareil_id - y.appareil_id);
+      return links as T;
+    }
     case 'appareil_competence_add': {
       const aId = a?.appareilId as number;
       const cId = a?.competenceRefId as number;
@@ -784,7 +794,12 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     }
     case 'appareil_competence_remove': {
       const aId = a?.appareilId as number;
-      appareilCompetenceRefs.get(aId)?.delete(a?.competenceRefId as number);
+      const cId = a?.competenceRefId as number;
+      appareilCompetenceRefs.get(aId)?.delete(cId);
+      // Comme le backend : les validations des travailleurs pour ce couple sont supprimées.
+      for (const [key, ct] of Array.from(competencesTravailleur.entries())) {
+        if (ct.appareil_id === aId && ct.competence_ref_id === cId) competencesTravailleur.delete(key);
+      }
       saveStore();
       return undefined as T;
     }

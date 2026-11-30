@@ -11,9 +11,10 @@ import { DateInput, FormError, FormField, Input } from '../../components/ui';
 import { addMonthsIso, formatDateFr, isValidIsoDate, todayIso, validateDate } from '../../lib/dates';
 import { getErrorMessage } from '../../lib/errors';
 import { effectiveAlertDelay, useAlertDelayConfig, type HabItemType } from '../../lib/alertDelays';
-import { Activity, ArrowUpRight, ChevronRight, GraduationCap, X, Check, Monitor, Search, Users, Star } from 'lucide-react';
+import { Activity, ArrowUpRight, ChevronRight, GraduationCap, X, Monitor, Search, Users, Star } from 'lucide-react';
 import type { Habilitation } from '../../types/domain';
 import CompetencesAppareilSubsheet from './CompetencesAppareilSubsheet';
+import CompetenceCard from './CompetenceCard';
 
 interface HabilitationTabProps {
   travailleurId: number;
@@ -590,50 +591,15 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
               </div>
 
               <div className="grid grid-cols-2 gap-1">
-                {competencesGenerales.map((ref) => {
-                  const competence = generalCompetences.find(c => c.competence_ref_id === ref.id);
-                  const compSt = competenceStatus(competence?.validated, competence?.date_peremption, ref.duree_alerte_mois);
-
-                  const cardClass = compSt === null
-                    ? 'bg-surface border-border hover:border-textMuted'
-                    : compSt === 'en_retard' ? 'bg-dangerBg border-dangerBorder'
-                    : compSt === 'a_prevoir' ? 'bg-warnBg border-warnBorder'
-                    : 'bg-okBg border-okBorder';
-
-                  const checkboxClass = compSt === null
-                    ? 'bg-white border-borderStrong'
-                    : compSt === 'en_retard' ? 'bg-danger border-danger'
-                    : compSt === 'a_prevoir' ? 'bg-warn border-warn'
-                    : 'bg-ok border-ok';
-
-                  const textClass = compSt === null
-                    ? 'text-text'
-                    : compSt === 'en_retard' ? 'font-semibold text-danger'
-                    : compSt === 'a_prevoir' ? 'font-semibold text-warn'
-                    : 'font-semibold text-ok';
-
-                  return (
-                    <button
-                      key={ref.id}
-                      onClick={() => handleClickGeneralCompetence(ref.id, ref.libelle)}
-                      className={`flex items-center gap-3 px-3 py-2.5 rounded border-1 transition-colors cursor-pointer ${cardClass}`}
-                    >
-                      <div className={`w-5 h-5 rounded-[3px] border-[1.5px] flex-shrink-0 flex items-center justify-center ${checkboxClass}`}>
-                        {compSt !== null && <Check size={10} className="text-white" strokeWidth={3} />}
-                      </div>
-                      <div className="flex-1 min-w-0 text-left">
-                        <div className={`text-xs ${textClass}`}>
-                          {ref.libelle}
-                        </div>
-                        {compSt !== null && competence?.date_validation && (
-                          <div className="text-xs text-textMuted mt-0.5">
-                            {formatDate(competence.date_validation)}
-                          </div>
-                        )}
-                      </div>
-                    </button>
-                  );
-                })}
+                {competencesGenerales.map((ref) => (
+                  <CompetenceCard
+                    key={ref.id}
+                    libelle={ref.libelle}
+                    alertMonths={ref.duree_alerte_mois}
+                    competence={generalCompetences.find(c => c.competence_ref_id === ref.id)}
+                    onClick={() => handleClickGeneralCompetence(ref.id, ref.libelle)}
+                  />
+                ))}
               </div>
             </>
           )}

@@ -212,7 +212,11 @@ Le système valide les compétences des travailleurs sur chaque appareil. Neuf c
 8. Compétence 8
 9. Compétence 9
 
-**Validation** : chaque compétence est validée individuellement pour le couple (travailleur, appareil) via la table `competence_travailleur`. Un travailleur est considéré **compétent** sur un appareil quand **toutes 9 compétences** sont marquées `validated = 1`.
+**Gestion** : la liste des compétences se gère uniquement dans la page **Compétences** (`src/modules/competences/`). Une compétence est soit **générale** (`propre_appareil = 0`, validée une fois par travailleur, table `competence_travailleur_general`), soit **propre à l'appareil** (`propre_appareil = 1`). Pour une compétence propre à l'appareil, la modale de la page Compétences coche les **appareils concernés** (table `appareil_competence_ref`, commande `appareil_competence_links`). La fiche appareil n'affiche plus de section « Compétences requises ».
+
+**Validation** : une compétence propre à l'appareil est validée pour le couple (travailleur, appareil) via la table `competence_travailleur`, pour chaque appareil assigné au travailleur qui l'exige. `competences_ok` (statut d'habilitation) exige toutes ces validations plus toutes les compétences générales ; un lien hérité entre un appareil et une compétence devenue générale est ignoré (conservé en base).
+
+**Statut affiché** (onglet Habilitation, `competenceStatus` dans `src/lib/status.ts`) : **Valide**, **À renouveler** (péremption dans le délai d'alerte de la compétence) ou **Expirée** (péremption atteinte, y compris après la désactivation automatique `desactiver_competences_perimees` qui passe `validated` à 0 en conservant `date_peremption`). Une compétence invalidée à la main (`date_peremption` remise à NULL) est **Non validée**. Le tableau de bord compte les compétences avec ce même statut.
 
 ## Liens
 

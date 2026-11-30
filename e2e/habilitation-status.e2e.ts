@@ -3,7 +3,8 @@
  *
  * Prérequis : `npm run dev` sur http://localhost:1420 — lancer avec `npm run test:e2e`.
  *
- *  1. Crée l'appareil « Scanographe E2E » et lui ajoute une compétence requise
+ *  1. Crée l'appareil « Scanographe E2E » puis, depuis la page Compétences, le coche dans les
+ *     « Appareils concernés » de « Mise sous tension de l'appareil »
  *  2. Crée le travailleur « E2ETEST Hab » → badge « Non renseigné »
  *  3. Assigne l'appareil, renseigne les 5 items (dates valides) → « Partielle »
  *     (dates OK mais compétence requise non validée)
@@ -55,7 +56,7 @@ describe('Habilitation — cycle complet du badge (E2E)', { timeout: 180_000 }, 
     await s?.close();
   });
 
-  it('crée « Scanographe E2E » et lui ajoute la première compétence requise', async () => {
+  it('crée « Scanographe E2E » et le rend requis pour la première compétence (page Compétences)', async () => {
     await goto(page, '/appareils');
     await clickButton(page, 'Ajouter un appareil');
     await waitForModalOpen(page);
@@ -63,10 +64,27 @@ describe('Habilitation — cycle complet du badge (E2E)', { timeout: 180_000 }, 
     await pressEnterIn(page, 'Désignation');
     await waitForModalClosed(page);
 
+    // La fiche appareil ne gère plus les compétences requises.
     await clickRow(page, 'Scanographe E2E');
-    await waitForText(page, 'Compétences requises');
-    await clickButton(page, 'Mise sous tension');
-    await waitForText(page, '1 sélectionnée');
+    await waitForText(page, 'Informations générales');
+    expect(await page.evaluate(() => document.body.innerText.includes('Compétences requises'))).toBe(false);
+
+    await goto(page, '/competences');
+    const editBtn = await page.waitForFunction(() => {
+      const tr = Array.from(document.querySelectorAll('tbody tr')).find(r => r.textContent?.includes('Mise sous tension'));
+      return Array.from(tr?.querySelectorAll('button') ?? []).find(b => b.textContent?.includes('Éditer')) ?? null;
+    });
+    await (editBtn.asElement() as ElementHandle<Element>).click();
+    await waitForText(page, 'Appareils concernés');
+    const appareilBox = await page.waitForFunction(() =>
+      Array.from(document.querySelectorAll('[role="group"][aria-label="Appareils concernés"] label'))
+        .find(l => l.textContent?.includes('Scanographe E2E'))
+        ?.querySelector('input[type="checkbox"]:not(:disabled)') ?? null,
+    );
+    await (appareilBox.asElement() as ElementHandle<Element>).click();
+    await clickButton(page, 'Enregistrer', { exact: true });
+    await waitForModalClosed(page);
+    await waitForText(page, 'Appareils : Scanographe E2E');
   });
 
   it('crée « E2ETEST Hab » → badge initial « Non renseigné »', async () => {

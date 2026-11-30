@@ -10,9 +10,9 @@ import { Dot } from '../../components/ui/Dot';
 import { PageHead } from '../../components/ui/PageHead';
 import { Table, THead, TBody, TR, TH, TD } from '../../components/ui/Table';
 import { api } from '../../lib/api';
-import { statusFromDate, statusToBadgeVariant, type StatusColor } from '../../lib/status';
+import { competenceStatus, statusFromDate, statusToBadgeVariant, type StatusColor } from '../../lib/status';
 import { useMidnightRefresh } from '../../hooks/useMidnightRefresh';
-import { addMonthsIso, formatDateFr, todayIso } from '../../lib/dates';
+import { formatDateFr, todayIso } from '../../lib/dates';
 import { verificationDeadline } from '../../lib/deadlines';
 import { habilitationItemStatuses, useAlertDelayConfig, type HabItemType } from '../../lib/alertDelays';
 import { relativeDayLabel } from '../../lib/relativeDays';
@@ -362,16 +362,13 @@ export default function Dashboard() {
     const checkCompetenceExpiry = (
       comp: { validated: number; date_peremption: string | null; competence_ref_id: number }
     ) => {
-      if (comp.validated !== 1 || !comp.date_peremption) return;
       const compRef = competenceRefs.find(r => r.id === comp.competence_ref_id);
       if (!compRef) return;
-      const peremption = comp.date_peremption.slice(0, 10);
-      const alerteSeuil = addMonthsIso(peremption, -compRef.duree_alerte_mois);
-      const today = todayIso();
-      // Le jour même de la péremption compte comme échu (cf. statusFromDate).
-      if (today >= peremption) {
+      // Même statut que l'onglet Habilitation : une compétence désactivée à sa péremption reste « expirée ».
+      const st = competenceStatus(comp.validated, comp.date_peremption, compRef.duree_alerte_mois);
+      if (st === 'en_retard') {
         competencesDanger++;
-      } else if (today >= alerteSeuil) {
+      } else if (st === 'a_prevoir') {
         competencesWarn++;
       }
     };

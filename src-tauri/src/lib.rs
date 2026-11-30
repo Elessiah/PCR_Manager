@@ -98,6 +98,7 @@ pub fn run() {
             commands::competence::appareil_competence_add,
             commands::competence::appareil_competence_remove,
             commands::competence::appareil_competence_list,
+            commands::competence::appareil_competence_links,
             commands::competence::competence_general_set,
             commands::competence::competence_general_get_for_travailleur,
             commands::travailleur_appareil::travailleur_appareil_list,

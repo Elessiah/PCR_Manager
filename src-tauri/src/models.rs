@@ -81,6 +81,13 @@ pub struct CompetenceRef {
     pub duree_alerte_mois: i64,
 }
 
+/// Lien « compétence propre à l'appareil requise pour cet appareil » (table appareil_competence_ref).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppareilCompetenceLink {
+    pub appareil_id: i64,
+    pub competence_ref_id: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompetenceTravailleur {
     pub id: i64,

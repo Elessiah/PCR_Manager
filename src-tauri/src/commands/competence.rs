@@ -1,5 +1,5 @@
 use crate::db::DbState;
-use crate::models::{CompetenceRef, CompetenceTravailleur, CompetenceTravailleurGeneral};
+use crate::models::{AppareilCompetenceLink, CompetenceRef, CompetenceTravailleur, CompetenceTravailleurGeneral};
 use crate::auth_totp;
 use chrono::{NaiveDate, Months};
 
@@ -331,6 +331,30 @@ pub async fn appareil_competence_list(
     Ok(ids)
 }
 
+/// Tous les liens appareil ↔ compétence requise : la page Compétences gère ces liens
+/// (la fiche appareil ne les affiche plus).
+#[tauri::command]
+pub async fn appareil_competence_links(
+    session: tauri::State<'_, auth_totp::SessionState>,
+    state: tauri::State<'_, DbState>,
+) -> Result<Vec<AppareilCompetenceLink>, String> {
+    auth_totp::ensure_authenticated(&session)?;
+    let conn = state.get()?;
+    list_appareil_competence_links(&conn).map_err(|e| e.to_string())
+}
+
+fn list_appareil_competence_links(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<AppareilCompetenceLink>> {
+    let mut stmt = conn.prepare(
+        "SELECT appareil_id, competence_ref_id FROM appareil_competence_ref          ORDER BY competence_ref_id, appareil_id",
+    )?;
+    let links = stmt
+        .query_map([], |row| {
+            Ok(AppareilCompetenceLink { appareil_id: row.get(0)?, competence_ref_id: row.get(1)? })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(links)
+}
+
 /// Contrôles de saisie d'une compétence de référence.
 fn check_competence_ref_fields(
     libelle: &str,
@@ -499,6 +523,24 @@ mod tests {
             rusqlite::params![app_id, comp_id], |r| r.get(0),
         ).unwrap();
         assert_eq!(count, 0, "Le retrait d'une compétence d'un appareil doit supprimer les validations associées");
+    }
+
+    #[test]
+    fn test_list_appareil_competence_links_retourne_tous_les_liens_tries() {
+        let conn = setup_db();
+        conn.execute("INSERT INTO etablissement (denomination) VALUES ('E')", []).unwrap();
+        let etab = conn.last_insert_rowid();
+        conn.execute("INSERT INTO appareil (etablissement_id, designation) VALUES (?1, 'A1')", [etab]).unwrap();
+        let a1 = conn.last_insert_rowid();
+        conn.execute("INSERT INTO appareil (etablissement_id, designation) VALUES (?1, 'A2')", [etab]).unwrap();
+        let a2 = conn.last_insert_rowid();
+        assert!(list_appareil_competence_links(&conn).unwrap().is_empty());
+        for (app, comp) in [(a2, 2i64), (a1, 2), (a2, 1)] {
+            conn.execute("INSERT INTO appareil_competence_ref (appareil_id, competence_ref_id) VALUES (?1, ?2)", rusqlite::params![app, comp]).unwrap();
+        }
+        let links: Vec<(i64, i64)> = list_appareil_competence_links(&conn).unwrap()
+            .into_iter().map(|l| (l.competence_ref_id, l.appareil_id)).collect();
+        assert_eq!(links, vec![(1, a2), (2, a1), (2, a2)]);
     }
 
     // ── check_competence_ref_fields ──

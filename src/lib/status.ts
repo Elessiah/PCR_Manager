@@ -23,14 +23,21 @@ export function statusFromDate(
   return 'valide';
 }
 
-// Returns null if not validated, otherwise the expiry status derived from date_peremption.
-// date_peremption === null means no expiry → always 'valide'.
+export type CompetenceStatus = 'valide' | 'a_prevoir' | 'en_retard';
+
+// Statut d'une compétence de travailleur, dérivé de date_peremption.
+// null = jamais validée ou invalidée à la main (date_peremption remise à NULL).
+// Une compétence désactivée automatiquement à sa péremption (validated = 0, date_peremption
+// conservée par desactiver_competences_perimees) reste « expirée », pas « non validée ».
+// date_peremption === null sur une compétence validée = pas d'expiration → toujours 'valide'.
 export function competenceStatus(
   validated: number | undefined,
   datePeremption: string | null | undefined,
   alertMonths: number
-): 'valide' | 'a_prevoir' | 'en_retard' | null {
-  if (validated !== 1) return null;
+): CompetenceStatus | null {
+  if (validated !== 1) {
+    return datePeremption && statusFromDate(datePeremption, alertMonths) === 'en_retard' ? 'en_retard' : null;
+  }
   if (!datePeremption) return 'valide';
   const s = statusFromDate(datePeremption, alertMonths);
   return s === 'non_applicable' ? 'valide' : s;
@@ -41,4 +48,11 @@ export const statusToBadgeVariant: Record<StatusColor, 'ok' | 'warn' | 'danger' 
   a_prevoir: 'warn',
   en_retard: 'danger',
   non_applicable: 'neutral',
+};
+
+/** Libellés affichés dans l'onglet Habilitation (fiche travailleur). */
+export const competenceStatusLabel: Record<CompetenceStatus, string> = {
+  valide: 'Valide',
+  a_prevoir: 'À renouveler',
+  en_retard: 'Expirée',
 };

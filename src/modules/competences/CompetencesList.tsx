@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
-import type { CompetenceRef } from '../../types/domain';
+import type { Appareil, AppareilCompetenceLink, CompetenceRef } from '../../types/domain';
 import { PageHead } from '../../components/ui/PageHead';
 import { Table, THead, TBody, TR, TH, TD } from '../../components/ui/Table';
 import { Card } from '../../components/ui/Card';
@@ -11,6 +11,40 @@ import { getErrorMessage } from '../../lib/errors';
 import { Plus, Search, Pencil, Trash2 } from 'lucide-react';
 
 type ModalMode = { type: 'create' } | { type: 'edit'; competence: CompetenceRef };
+
+/** Appareils (liste + liens « compétence requise ») : la page Compétences est le seul endroit où on les gère. */
+function useAppareilsEtLiens() {
+  const { data: appareils } = useQuery({
+    queryKey: ['appareils'],
+    queryFn: () => api.appareil.list(),
+  });
+  const { data: links, isSuccess: linksLoaded } = useQuery({
+    queryKey: ['appareilCompetenceLinks'],
+    queryFn: () => api.appareil.competenceLinks(),
+  });
+  return { appareils: appareils ?? [], links: links ?? [], linksLoaded };
+}
+
+/** Identifiants des appareils qui exigent la compétence `competenceRefId`. */
+export function appareilsRequis(links: AppareilCompetenceLink[], competenceRefId: number): number[] {
+  return links.filter(l => l.competence_ref_id === competenceRefId).map(l => l.appareil_id);
+}
+
+/** Liens à ajouter / retirer pour passer de `before` à `after` (identifiants d'appareils). */
+export function diffAppareils(before: number[], after: number[]): { added: number[]; removed: number[] } {
+  return {
+    added: after.filter(id => !before.includes(id)),
+    removed: before.filter(id => !after.includes(id)),
+  };
+}
+
+/** Désignations des appareils (ordre alphabétique) ; les identifiants inconnus sont ignorés. */
+export function designationsAppareils(appareils: Appareil[], ids: number[]): string[] {
+  return appareils
+    .filter(a => ids.includes(a.id))
+    .map(a => a.designation)
+    .sort((x, y) => x.localeCompare(y, 'fr', { sensitivity: 'base' }));
+}
 
 const normalizeLibelle = (s: string) =>
   s.normalize('NFD').replace(/\p{Diacritic}/gu, '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -64,6 +98,16 @@ function CompetenceModal({
   existing: CompetenceRef[];
 }) {
   const qc = useQueryClient();
+  const { appareils, links, linksLoaded } = useAppareilsEtLiens();
+  // Compétence déjà créée lors d'un enregistrement dont les liens ont échoué : on la met à jour au lieu d'en recréer une.
+  const [created, setCreated] = useState<CompetenceRef | null>(null);
+  const editedId = mode.type === 'edit' ? mode.competence.id : created?.id ?? null;
+  const initialAppareils = editedId === null ? [] : appareilsRequis(links, editedId);
+  const [selectedAppareils, setSelectedAppareils] = useState<number[] | null>(null);
+  const appareilsChoisis = selectedAppareils ?? initialAppareils;
+  const toggleAppareil = (id: number) => setSelectedAppareils(
+    appareilsChoisis.includes(id) ? appareilsChoisis.filter(x => x !== id) : [...appareilsChoisis, id],
+  );
   const [attempted, setAttempted] = useState(false);
   const [touched, setTouched] = useState<Partial<Record<CompetenceField, boolean>>>({});
   const [mutError, setMutError] = useState<string | null>(null);
@@ -90,7 +134,7 @@ function CompetenceModal({
     return () => window.removeEventListener('keydown', handler);
   }, [onClose]);
 
-  const others = existing.filter(c => mode.type === 'create' || c.id !== mode.competence.id);
+  const others = existing.filter(c => c.id !== editedId);
   const errors = validateCompetence({ libelle, permanente, dureeMois, alerteMois }, others);
   const shown = (k: CompetenceField) => (attempted || touched[k] ? errors[k] : undefined);
   const blur = (k: CompetenceField) => () => setTouched(t => ({ ...t, [k]: true }));
@@ -103,21 +147,47 @@ function CompetenceModal({
     dureeAlerteMois: permanente ? 0 : Number(alerteMois.trim()),
   });
 
-  const createMut = useMutation({
-    mutationFn: () => api.competence.refCreate({ ...payload(), ordre: nextOrdre }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['competences'] }); onClose(); },
-    onError: (err: unknown) => setMutError(getErrorMessage(err, 'Impossible d\'ajouter la compétence')),
-  });
-  const updateMut = useMutation({
-    mutationFn: () => {
-      if (mode.type !== 'edit') return Promise.resolve();
-      return api.competence.refUpdate({ id: mode.competence.id, ordre: mode.competence.ordre, ...payload() });
+  // Les liens ne sont modifiés que pour une compétence propre à l'appareil : décocher « Propre à
+  // l'appareil » conserve les liens existants (ignorés tant que la compétence est générale).
+  const removedAppareils = propreAppareil && linksLoaded ? diffAppareils(initialAppareils, appareilsChoisis).removed : [];
+
+  const saveMut = useMutation({
+    mutationFn: async () => {
+      let id: number;
+      if (mode.type === 'edit') {
+        await api.competence.refUpdate({ id: mode.competence.id, ordre: mode.competence.ordre, ...payload() });
+        id = mode.competence.id;
+      } else if (created) {
+        await api.competence.refUpdate({ id: created.id, ordre: created.ordre, ...payload() });
+        id = created.id;
+      } else {
+        const ref = await api.competence.refCreate({ ...payload(), ordre: nextOrdre });
+        setCreated(ref);
+        id = ref.id;
+      }
+      if (!propreAppareil || !linksLoaded) return;
+      const { added, removed } = diffAppareils(initialAppareils, appareilsChoisis);
+      for (const appareilId of added) await api.appareil.competenceAdd(appareilId, id);
+      for (const appareilId of removed) await api.appareil.competenceRemove(appareilId, id);
     },
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['competences'] }); onClose(); },
-    onError: (err: unknown) => setMutError(getErrorMessage(err, 'Impossible d\'enregistrer la compétence')),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ['competences'] });
+      qc.invalidateQueries({ queryKey: ['competenceRefs'] });
+      qc.invalidateQueries({ queryKey: ['competence_list'] });
+      qc.invalidateQueries({ queryKey: ['appareilCompetenceLinks'] });
+      qc.invalidateQueries({ queryKey: ['appareilCompetences'] });
+      qc.invalidateQueries({ queryKey: ['competence'] });
+      qc.invalidateQueries({ queryKey: ['habilitation'] });
+      qc.invalidateQueries({ queryKey: ['habilitationRaw'] });
+    },
+    onSuccess: () => onClose(),
+    onError: (err: unknown) => setMutError(getErrorMessage(
+      err,
+      mode.type === 'create' && !created ? 'Impossible d\'ajouter la compétence' : 'Impossible d\'enregistrer la compétence',
+    )),
   });
 
-  const isPending = createMut.isPending || updateMut.isPending;
+  const isPending = saveMut.isPending;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -128,8 +198,7 @@ function CompetenceModal({
       return;
     }
     setMutError(null);
-    if (mode.type === 'create') createMut.mutate();
-    else updateMut.mutate();
+    saveMut.mutate();
   };
 
   return (
@@ -176,6 +245,39 @@ function CompetenceModal({
               Cochée : la compétence est validée appareil par appareil. Décochée : elle est générale.
             </p>
           </Field>
+          {propreAppareil && (
+            <Field>
+              <span className="text-sm font-medium">Appareils concernés</span>
+              <p className="text-[11px] leading-snug text-textSoft">
+                Cochez les appareils pour lesquels un travailleur doit avoir validé cette compétence. Elle apparaît
+                dans l'onglet « Habilitation » de chaque travailleur assigné à l'un de ces appareils.
+              </p>
+              {appareils.length === 0 ? (
+                <p className="text-[12.5px] text-textSoft">Aucun appareil enregistré.</p>
+              ) : (
+                <div className="max-h-40 overflow-y-auto border border-border rounded" role="group" aria-label="Appareils concernés">
+                  {appareils.map(a => (
+                    <label key={a.id} className="flex items-center gap-3 px-3 py-2 text-[13px] cursor-pointer hover:bg-surface2">
+                      <input
+                        type="checkbox"
+                        checked={appareilsChoisis.includes(a.id)}
+                        onChange={() => toggleAppareil(a.id)}
+                        disabled={!linksLoaded}
+                        className="w-4 h-4"
+                      />
+                      <span>{a.designation}</span>
+                    </label>
+                  ))}
+                </div>
+              )}
+              {removedAppareils.length > 0 && (
+                <p className="text-[12px] leading-snug text-warn" role="alert">
+                  Les validations de cette compétence déjà saisies pour les travailleurs sur{' '}
+                  {designationsAppareils(appareils, removedAppareils).join(', ')} seront supprimées.
+                </p>
+              )}
+            </Field>
+          )}
           <Field>
             <label className="flex items-center gap-3">
               <input
@@ -295,6 +397,7 @@ export default function CompetencesList() {
     queryKey: ['competences'],
     queryFn: () => api.competence.list(),
   });
+  const { appareils, links, linksLoaded } = useAppareilsEtLiens();
 
   const nextOrdre = competences.length > 0 ? Math.max(...competences.map(c => c.ordre)) + 1 : 1;
 
@@ -394,6 +497,12 @@ export default function CompetencesList() {
                           {c.description && (
                             <div className="text-textSoft text-xs mt-0.5">{c.description}</div>
                           )}
+                          {c.propre_appareil === 1 && linksLoaded && (() => {
+                            const noms = designationsAppareils(appareils, appareilsRequis(links, c.id));
+                            return noms.length > 0
+                              ? <div className="text-textSoft text-xs mt-0.5">Appareils : {noms.join(', ')}</div>
+                              : <div className="text-warn text-xs mt-0.5">Aucun appareil : exigée pour aucun travailleur</div>;
+                          })()}
                         </div>
                       </TD>
                       <TD>

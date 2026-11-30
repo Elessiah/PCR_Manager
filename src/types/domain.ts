@@ -84,6 +84,12 @@ export interface CompetenceRef {
   duree_alerte_mois: number;
 }
 
+/** Compétence propre à l'appareil requise pour un appareil (table appareil_competence_ref). */
+export interface AppareilCompetenceLink {
+  appareil_id: number;
+  competence_ref_id: number;
+}
+
 export interface CompetenceTravailleur {
   id: number;
   travailleur_id: number;
