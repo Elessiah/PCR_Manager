@@ -247,6 +247,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     try {
       await api.travailleurAppareil.remove(travailleurId, appareilId);
       queryClient.invalidateQueries({ queryKey: ['travailleurAppareils', travailleurId] });
+      queryClient.invalidateQueries({ queryKey: ['competence', travailleurId] });
       queryClient.invalidateQueries({ queryKey: ['habilitation', travailleurId] });
     } catch (err) {
       toast.error(getErrorMessage(err, 'Impossible de retirer l\'appareil'));
@@ -260,6 +261,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
         await api.travailleurAppareil.add(travailleurId, appareilId);
       }
       queryClient.invalidateQueries({ queryKey: ['travailleurAppareils', travailleurId] });
+      queryClient.invalidateQueries({ queryKey: ['competence', travailleurId] });
       queryClient.invalidateQueries({ queryKey: ['habilitation', travailleurId] });
       setSelectedAppareilIds([]);
     } catch (err) {

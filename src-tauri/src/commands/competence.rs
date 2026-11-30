@@ -152,10 +152,18 @@ pub async fn competence_get_for_travailleur(
 ) -> Result<Vec<CompetenceTravailleur>, String> {
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
-    let mut stmt = conn
-        .prepare("SELECT id, travailleur_id, appareil_id, competence_ref_id, date_validation, validated, date_peremption FROM competence_travailleur WHERE travailleur_id = ?1 ORDER BY id")
-        .map_err(|e| e.to_string())?;
+    // Même état que habilitation_compute : une validation périmée est lue désactivée.
+    let _ = crate::commands::habilitation::desactiver_competences_perimees(&conn);
+    list_competences_travailleur(&conn, travailleur_id).map_err(|e| e.to_string())
+}
 
+/// Validations par appareil d'un travailleur. `requis` : l'appareil est encore affecté au
+/// travailleur ET exige encore la compétence (sinon la validation est conservée mais n'est
+/// plus exigée : ni l'Habilitation, ni les échéances ne la montrent).
+fn list_competences_travailleur(conn: &rusqlite::Connection, travailleur_id: i64) -> rusqlite::Result<Vec<CompetenceTravailleur>> {
+    let mut stmt = conn.prepare(
+        "SELECT ct.id, ct.travailleur_id, ct.appareil_id, ct.competence_ref_id, ct.date_validation, ct.validated, ct.date_peremption,          EXISTS(SELECT 1 FROM travailleur_appareil ta WHERE ta.travailleur_id = ct.travailleur_id AND ta.appareil_id = ct.appareil_id)          AND EXISTS(SELECT 1 FROM appareil_competence_ref acr WHERE acr.appareil_id = ct.appareil_id AND acr.competence_ref_id = ct.competence_ref_id)          FROM competence_travailleur ct WHERE ct.travailleur_id = ?1 ORDER BY ct.id",
+    )?;
     let competences = stmt
         .query_map([travailleur_id], |row| {
             Ok(CompetenceTravailleur {
@@ -166,12 +174,10 @@ pub async fn competence_get_for_travailleur(
                 date_validation: row.get(4)?,
                 validated: row.get(5)?,
                 date_peremption: row.get(6)?,
+                requis: row.get(7)?,
             })
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(competences)
 }
 
@@ -228,6 +234,7 @@ pub async fn competence_general_get_for_travailleur(
 ) -> Result<Vec<CompetenceTravailleurGeneral>, String> {
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
+    let _ = crate::commands::habilitation::desactiver_competences_perimees(&conn);
     let mut stmt = conn
         .prepare("SELECT id, travailleur_id, competence_ref_id, date_validation, date_peremption, validated FROM competence_travailleur_general WHERE travailleur_id = ?1 ORDER BY id")
         .map_err(|e| e.to_string())?;
@@ -283,28 +290,60 @@ pub async fn appareil_competence_remove(
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
-    let conn = state.get()?;
-    conn.execute(
-        "DELETE FROM appareil_competence_ref WHERE appareil_id = ?1 AND competence_ref_id = ?2",
-        rusqlite::params![appareil_id, competence_ref_id],
-    )
-    .map_err(crate::validators::db_err(
+    let mut conn = state.get()?;
+    maj_liens_competence(&mut conn, competence_ref_id, &[], &[appareil_id]).map_err(crate::validators::db_err(
         "Impossible de retirer la compétence de l'appareil",
         "conflit de données.",
         "elle est encore liée à d'autres données.",
-    ))?;
-    // Supprime les validations des travailleurs pour cet appareil+compétence
-    // (la compétence n'étant plus requise, ces enregistrements n'ont plus de sens)
-    conn.execute(
-        "DELETE FROM competence_travailleur WHERE appareil_id = ?1 AND competence_ref_id = ?2",
-        rusqlite::params![appareil_id, competence_ref_id],
-    )
-    .map_err(crate::validators::db_err(
-        "Impossible de retirer la compétence de l'appareil",
+    ))
+}
+
+/// Ajoute et retire en une seule transaction les appareils qui exigent la compétence
+/// `competence_ref_id` (page Compétences). `retraits` ne contient que les appareils dont
+/// l'utilisateur a confirmé le retrait : un lien absent de son affichage n'est jamais supprimé.
+#[tauri::command]
+pub async fn appareil_competence_update_links(
+    competence_ref_id: i64,
+    ajouts: Vec<i64>,
+    retraits: Vec<i64>,
+    session: tauri::State<'_, auth_totp::SessionState>,
+    state: tauri::State<'_, DbState>,
+) -> Result<(), String> {
+    auth_totp::ensure_authenticated(&session)?;
+    let mut conn = state.get()?;
+    maj_liens_competence(&mut conn, competence_ref_id, &ajouts, &retraits).map_err(crate::validators::db_err(
+        "Impossible d'enregistrer les appareils concernés",
         "conflit de données.",
-        "elle est encore liée à d'autres données.",
-    ))?;
-    Ok(())
+        "un appareil ou la compétence n'existe plus. Rechargez la page.",
+    ))
+}
+
+/// Tout ou rien : le retrait d'un lien supprime aussi les validations des travailleurs pour ce
+/// seul couple appareil + compétence (la compétence n'étant plus requise, cf. décision C4).
+fn maj_liens_competence(
+    conn: &mut rusqlite::Connection,
+    competence_ref_id: i64,
+    ajouts: &[i64],
+    retraits: &[i64],
+) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    for appareil_id in ajouts {
+        tx.execute(
+            "INSERT OR IGNORE INTO appareil_competence_ref (appareil_id, competence_ref_id) VALUES (?1, ?2)",
+            rusqlite::params![appareil_id, competence_ref_id],
+        )?;
+    }
+    for appareil_id in retraits {
+        tx.execute(
+            "DELETE FROM appareil_competence_ref WHERE appareil_id = ?1 AND competence_ref_id = ?2",
+            rusqlite::params![appareil_id, competence_ref_id],
+        )?;
+        tx.execute(
+            "DELETE FROM competence_travailleur WHERE appareil_id = ?1 AND competence_ref_id = ?2",
+            rusqlite::params![appareil_id, competence_ref_id],
+        )?;
+    }
+    tx.commit()
 }
 
 #[tauri::command]
@@ -523,6 +562,91 @@ mod tests {
             rusqlite::params![app_id, comp_id], |r| r.get(0),
         ).unwrap();
         assert_eq!(count, 0, "Le retrait d'une compétence d'un appareil doit supprimer les validations associées");
+    }
+
+    /// Établissement + travailleur + 3 appareils ; renvoie (travailleur, [appareils]).
+    fn setup_trois_appareils(conn: &rusqlite::Connection) -> (i64, [i64; 3]) {
+        conn.execute("INSERT INTO etablissement (denomination) VALUES ('E')", []).unwrap();
+        let etab = conn.last_insert_rowid();
+        conn.execute("INSERT INTO travailleur (etablissement_id, nom, prenom) VALUES (?1, 'A', 'B')", [etab]).unwrap();
+        let trav = conn.last_insert_rowid();
+        let mut apps = [0i64; 3];
+        for (i, app) in apps.iter_mut().enumerate() {
+            conn.execute("INSERT INTO appareil (etablissement_id, designation) VALUES (?1, ?2)", rusqlite::params![etab, format!("A{i}")]).unwrap();
+            *app = conn.last_insert_rowid();
+        }
+        (trav, apps)
+    }
+
+    fn liens_de(conn: &rusqlite::Connection, comp: i64) -> Vec<i64> {
+        let mut stmt = conn.prepare("SELECT appareil_id FROM appareil_competence_ref WHERE competence_ref_id = ?1 ORDER BY appareil_id").unwrap();
+        stmt.query_map([comp], |r| r.get(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+    }
+
+    fn validations(conn: &rusqlite::Connection) -> Vec<(i64, i64)> {
+        let mut stmt = conn.prepare("SELECT appareil_id, competence_ref_id FROM competence_travailleur ORDER BY appareil_id, competence_ref_id").unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+    }
+
+    #[test]
+    fn maj_liens_competence_ajouts_et_retraits_supprime_seulement_les_validations_du_couple_retire() {
+        let mut conn = setup_db();
+        let (trav, [a1, a2, a3]) = setup_trois_appareils(&conn);
+        for app in [a1, a2] {
+            conn.execute("INSERT INTO appareil_competence_ref (appareil_id, competence_ref_id) VALUES (?1, 1)", [app]).unwrap();
+        }
+        for (app, comp) in [(a1, 1i64), (a1, 2), (a2, 1)] {
+            conn.execute(
+                "INSERT INTO competence_travailleur (travailleur_id, appareil_id, competence_ref_id, validated) VALUES (?1, ?2, ?3, 1)",
+                rusqlite::params![trav, app, comp],
+            ).unwrap();
+        }
+
+        maj_liens_competence(&mut conn, 1, &[a3], &[a1]).unwrap();
+
+        assert_eq!(liens_de(&conn, 1), vec![a2, a3]);
+        assert_eq!(validations(&conn), vec![(a1, 2), (a2, 1)], "seule la validation (A1, compétence 1) est supprimée");
+    }
+
+    #[test]
+    fn maj_liens_competence_ajout_invalide_rien_n_est_applique() {
+        let mut conn = setup_db();
+        conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+        let (trav, [a1, _, _]) = setup_trois_appareils(&conn);
+        conn.execute("INSERT INTO appareil_competence_ref (appareil_id, competence_ref_id) VALUES (?1, 1)", [a1]).unwrap();
+        conn.execute(
+            "INSERT INTO competence_travailleur (travailleur_id, appareil_id, competence_ref_id, validated) VALUES (?1, ?2, 1, 1)",
+            [trav, a1],
+        ).unwrap();
+
+        let res = maj_liens_competence(&mut conn, 1, &[999_999], &[a1]);
+
+        assert!(res.is_err(), "appareil inconnu : clé étrangère");
+        assert_eq!(liens_de(&conn, 1), vec![a1], "transaction annulée : le lien est conservé");
+        assert_eq!(validations(&conn), vec![(a1, 1)], "transaction annulée : la validation est conservée");
+    }
+
+    #[test]
+    fn list_competences_travailleur_requis_vrai_seulement_si_appareil_affecte_et_lien_present() {
+        let conn = setup_db();
+        let (trav, [affecte_lie, affecte_non_lie, non_affecte_lie]) = setup_trois_appareils(&conn);
+        for app in [affecte_lie, affecte_non_lie] {
+            conn.execute("INSERT INTO travailleur_appareil (travailleur_id, appareil_id) VALUES (?1, ?2)", [trav, app]).unwrap();
+        }
+        for app in [affecte_lie, non_affecte_lie] {
+            conn.execute("INSERT INTO appareil_competence_ref (appareil_id, competence_ref_id) VALUES (?1, 1)", [app]).unwrap();
+        }
+        for app in [affecte_lie, affecte_non_lie, non_affecte_lie] {
+            conn.execute(
+                "INSERT INTO competence_travailleur (travailleur_id, appareil_id, competence_ref_id, validated) VALUES (?1, ?2, 1, 1)",
+                [trav, app],
+            ).unwrap();
+        }
+
+        let requis: Vec<(i64, bool)> = list_competences_travailleur(&conn, trav).unwrap()
+            .into_iter().map(|c| (c.appareil_id, c.requis)).collect();
+
+        assert_eq!(requis, vec![(affecte_lie, true), (affecte_non_lie, false), (non_affecte_lie, false)]);
     }
 
     #[test]

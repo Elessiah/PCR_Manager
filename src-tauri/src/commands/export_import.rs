@@ -265,23 +265,9 @@ pub async fn data_export_encrypted(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
 
-    // Compétences
-    let mut stmt = conn
-        .prepare("SELECT id, libelle, ordre, description FROM competence_ref ORDER BY ordre")
-        .map_err(|e| e.to_string())?;
-
-    let competences: Vec<serde_json::Value> = stmt
-        .query_map([], |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "libelle": row.get::<_, String>(1)?,
-                "ordre": row.get::<_, i64>(2)?,
-                "description": row.get::<_, Option<String>>(3)?,
-            }))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+    // Compétences (avec leur type et leur validité : sans eux, une compétence générale
+    // redeviendrait « propre à l'appareil » à l'import)
+    let competences = exporter_competences(&conn).map_err(|e| e.to_string())?;
 
     // Habilitations
     let mut stmt = conn
@@ -668,19 +654,7 @@ pub async fn data_import_encrypted(
     }
 
     // Compétences
-    for c in &payload.competences {
-        let rows = tx.execute(
-            "INSERT OR IGNORE INTO competence_ref (id, libelle, ordre, description) \
-             VALUES (?1,?2,?3,?4)",
-            rusqlite::params![
-                c["id"].as_i64(),
-                c["libelle"].as_str(),
-                c["ordre"].as_i64(),
-                c["description"].as_str(),
-            ],
-        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
-        competences_added += rows;
-    }
+    competences_added += importer_competences(&tx, &payload.competences)?;
 
     // Habilitations
     for h in &payload.habilitations {
@@ -805,8 +779,6 @@ pub async fn data_import_encrypted(
     })
 }
 
-/// Importe les contrôles qualité (à appeler dans la transaction d'import).
-///
 /// Le fichier contient déjà les CQ internes : la génération automatique du trigger
 /// `trg_generer_cq_internes` est suspendue le temps de la boucle, sinon chaque CQ
 /// externe importé recréerait 3 internes (doublons, et ids pris aux internes importés).
@@ -846,6 +818,49 @@ fn importer_controles_qualite(
     Ok(added)
 }
 
+fn exporter_competences(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<serde_json::Value>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, libelle, ordre, description, propre_appareil, duree_validite_mois, duree_alerte_mois          FROM competence_ref ORDER BY ordre",
+    )?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(json!({
+                "id": row.get::<_, i64>(0)?,
+                "libelle": row.get::<_, String>(1)?,
+                "ordre": row.get::<_, i64>(2)?,
+                "description": row.get::<_, Option<String>>(3)?,
+                "propre_appareil": row.get::<_, i64>(4)?,
+                "duree_validite_mois": row.get::<_, Option<i64>>(5)?,
+                "duree_alerte_mois": row.get::<_, i64>(6)?,
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Importe les compétences de référence. Un export antérieur sans type ni validité reprend
+/// les valeurs par défaut du schéma (propre à l'appareil, sans péremption, alerte 3 mois).
+fn importer_competences(tx: &rusqlite::Transaction, competences: &[serde_json::Value]) -> Result<usize, String> {
+    let mut added = 0;
+    for c in competences {
+        added += tx.execute(
+            "INSERT OR IGNORE INTO competence_ref              (id, libelle, ordre, description, propre_appareil, duree_validite_mois, duree_alerte_mois)              VALUES (?1,?2,?3,?4,COALESCE(?5, 1),?6,COALESCE(?7, 3))",
+            rusqlite::params![
+                c["id"].as_i64(),
+                c["libelle"].as_str(),
+                c["ordre"].as_i64(),
+                c["description"].as_str(),
+                c["propre_appareil"].as_i64(),
+                c["duree_validite_mois"].as_i64(),
+                c["duree_alerte_mois"].as_i64(),
+            ],
+        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
+    }
+    Ok(added)
+}
+
+/// Importe les contrôles qualité (à appeler dans la transaction d'import).
+///
 #[tauri::command]
 pub async fn choose_save_path(
     session: tauri::State<'_, auth_totp::SessionState>,
@@ -920,6 +935,51 @@ mod tests {
         assert_eq!(decrypted.travailleurs.len(), 1);
         assert_eq!(decrypted.travailleurs[0]["nom"], "Dupont");
         assert_eq!(decrypted.travailleurs[0]["prenom"], "Jean");
+    }
+
+    fn db_vide() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("../schema.sql")).unwrap();
+        conn.execute("DELETE FROM competence_ref", []).unwrap();
+        conn
+    }
+
+    #[test]
+    fn exporter_importer_competences_round_trip_conserve_type_et_validite() {
+        let source = db_vide();
+        source.execute(
+            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil, duree_validite_mois, duree_alerte_mois) VALUES (1, 'Générale', 1, 0, 24, 2), (2, 'Par appareil', 2, 1, NULL, 0)",
+            [],
+        ).unwrap();
+        let exportees = exporter_competences(&source).unwrap();
+        let mut cible = db_vide();
+
+        let tx = cible.transaction().unwrap();
+        let ajoutees = importer_competences(&tx, &exportees).unwrap();
+        tx.commit().unwrap();
+
+        assert_eq!(ajoutees, 2);
+        let mut stmt = cible.prepare("SELECT id, propre_appareil, duree_validite_mois, duree_alerte_mois FROM competence_ref ORDER BY id").unwrap();
+        let lignes: Vec<(i64, i64, Option<i64>, i64)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap()
+            .collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(lignes, vec![(1, 0, Some(24), 2), (2, 1, None, 0)]);
+    }
+
+    #[test]
+    fn importer_competences_ancien_export_sans_type_ni_validite_valeurs_par_defaut() {
+        let mut cible = db_vide();
+        let ancien = vec![json!({"id": 7, "libelle": "Ancienne", "ordre": 7, "description": null})];
+
+        let tx = cible.transaction().unwrap();
+        importer_competences(&tx, &ancien).unwrap();
+        tx.commit().unwrap();
+
+        let ligne: (i64, Option<i64>, i64) = cible.query_row(
+            "SELECT propre_appareil, duree_validite_mois, duree_alerte_mois FROM competence_ref WHERE id = 7",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).unwrap();
+        assert_eq!(ligne, (1, None, 3));
     }
 
     #[test]

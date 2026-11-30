@@ -248,6 +248,9 @@ export const api = {
       invoke<void>('appareil_competence_add', { appareilId, competenceRefId }),
     competenceRemove: (appareilId: number, competenceRefId: number) =>
       invoke<void>('appareil_competence_remove', { appareilId, competenceRefId }),
+    /** Ajouts et retraits d'appareils concernés par une compétence, en une seule transaction. */
+    competenceUpdateLinks: (competenceRefId: number, ajouts: number[], retraits: number[]) =>
+      invoke<void>('appareil_competence_update_links', { competenceRefId, ajouts, retraits }),
     competenceList: (appareilId: number) =>
       invoke<number[]>('appareil_competence_list', { appareilId }),
     /** Tous les liens appareil ↔ compétence requise (gérés depuis la page Compétences). */

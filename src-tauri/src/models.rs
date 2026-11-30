@@ -97,6 +97,8 @@ pub struct CompetenceTravailleur {
     pub date_validation: Option<String>,
     pub validated: i64,
     pub date_peremption: Option<String>,
+    /// Appareil encore affecté au travailleur et exigeant encore la compétence (calculé, non stocké).
+    pub requis: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

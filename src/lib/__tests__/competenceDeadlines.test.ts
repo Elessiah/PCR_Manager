@@ -50,6 +50,14 @@ describe('competenceDeadlines', () => {
     expect(res).toEqual([{ id: 'a-7-2', libelle: 'Compétence expirée : Mise sous tension (Arceau)', deadline: '2026-01-10', alertMonths: 3 }]);
   });
 
+  it('competenceDeadlines_parAppareilNonRequis_ignoree', () => {
+    // Appareil retiré du travailleur ou n'exigeant plus la compétence : pas d'échéance (comme l'Habilitation).
+    const nonRequise = { ...parAppareil(1, 10, 0, '2026-01-10'), requis: false };
+    const requise = { ...parAppareil(1, 11, 0, '2026-01-10'), requis: true };
+    const res = competenceDeadlines([ref(1, 1)], [], [nonRequise, requise], noLabel);
+    expect(res.map(c => c.id)).toEqual(['a-11-1']);
+  });
+
   it('competenceDeadlines_referenceInconnue_ignoree', () => {
     expect(competenceDeadlines([], [general(9, 0, '2026-01-10')], [], noLabel)).toEqual([]);
   });

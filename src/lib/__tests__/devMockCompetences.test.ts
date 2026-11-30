@@ -31,6 +31,47 @@ describe('dev mock — compétences requises par appareil', () => {
     expect(restantes.map(c => c.competence_ref_id)).toEqual([2]);
   });
 
+  it('appareil_competence_update_links ajoute et retire en un appel, sans toucher aux autres couples', async () => {
+    await devMockInvoke('appareil_competence_add', { appareilId: 961, competenceRefId: 1 });
+    await devMockInvoke('competence_set', { travailleurId: 851, appareilId: 961, competenceRefId: 1, dateValidation: '2026-01-15', validated: 1 });
+    await devMockInvoke('competence_set', { travailleurId: 851, appareilId: 961, competenceRefId: 2, dateValidation: '2026-01-15', validated: 1 });
+
+    await devMockInvoke('appareil_competence_update_links', { competenceRefId: 1, ajouts: [962], retraits: [961] });
+
+    const links = await devMockInvoke<AppareilCompetenceLink[]>('appareil_competence_links');
+    expect(links.filter(l => l.appareil_id === 961 || l.appareil_id === 962)).toEqual([{ appareil_id: 962, competence_ref_id: 1 }]);
+    const restantes = await devMockInvoke<CompetenceTravailleur[]>('competence_get_for_travailleur', { travailleurId: 851 });
+    expect(restantes.map(c => c.competence_ref_id)).toEqual([2]);
+  });
+
+  it('competence_get_for_travailleur indique si la validation est encore exigée (requis)', async () => {
+    await devMockInvoke('travailleur_appareil_add', { travailleurId: 871, appareilId: 971 });
+    await devMockInvoke('travailleur_appareil_add', { travailleurId: 871, appareilId: 972 });
+    await devMockInvoke('appareil_competence_add', { appareilId: 971, competenceRefId: 1 });
+    await devMockInvoke('appareil_competence_add', { appareilId: 973, competenceRefId: 1 });
+    for (const appareilId of [971, 972, 973]) {
+      await devMockInvoke('competence_set', { travailleurId: 871, appareilId, competenceRefId: 1, dateValidation: '2026-01-15', validated: 1 });
+    }
+
+    const res = await devMockInvoke<CompetenceTravailleur[]>('competence_get_for_travailleur', { travailleurId: 871 });
+
+    expect(res.map(c => [c.appareil_id, c.requis])).toEqual([[971, true], [972, false], [973, false]]);
+  });
+
+  it('appareil_delete supprime aussi ses liens, validations et affectations (comme ON DELETE CASCADE)', async () => {
+    const app = await devMockInvoke<{ id: number }>('appareil_create', { etablissementId: 1, designation: 'Cascade', utilisationPartagee: 0 });
+    await devMockInvoke('travailleur_appareil_add', { travailleurId: 841, appareilId: app.id });
+    await devMockInvoke('appareil_competence_add', { appareilId: app.id, competenceRefId: 1 });
+    await devMockInvoke('competence_set', { travailleurId: 841, appareilId: app.id, competenceRefId: 1, dateValidation: '2026-01-15', validated: 1 });
+
+    await devMockInvoke('appareil_delete', { id: app.id });
+
+    const links = await devMockInvoke<AppareilCompetenceLink[]>('appareil_competence_links');
+    expect(links.filter(l => l.appareil_id === app.id)).toEqual([]);
+    expect(await devMockInvoke('competence_get_for_travailleur', { travailleurId: 841 })).toEqual([]);
+    expect(await devMockInvoke('travailleur_appareil_list', { travailleurId: 841 })).toEqual([]);
+  });
+
   it('habilitation_compute ignore un lien appareil vers une compétence générale', async () => {
     const ref = await devMockInvoke<{ id: number }>('competence_ref_create', {
       libelle: 'Générale liée mock', ordre: 921, description: null, propreAppareil: 0, dureeValiditeMois: null, dureeAlerteMois: 0,

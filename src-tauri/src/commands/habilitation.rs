@@ -3,14 +3,22 @@ use crate::models::{HabilitationStatus, HabilitationDetails, Habilitation, Habil
 use crate::auth_totp;
 use chrono::{NaiveDate, Months};
 
+/// Désactive (validated = 0, dates conservées) les compétences dont la péremption est atteinte :
+/// le jour de péremption compte déjà comme expiré, comme `competenceStatus` côté interface,
+/// sur la date locale (Europe/Paris) et non sur la date UTC de SQLite.
 pub fn desactiver_competences_perimees(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    desactiver_competences_perimees_au(conn, &today)
+}
+
+fn desactiver_competences_perimees_au(conn: &rusqlite::Connection, today: &str) -> rusqlite::Result<()> {
     conn.execute(
-        "UPDATE competence_travailleur SET validated = 0 WHERE validated = 1 AND date_peremption IS NOT NULL AND date_peremption < date('now')",
-        [],
+        "UPDATE competence_travailleur SET validated = 0 WHERE validated = 1 AND date_peremption IS NOT NULL AND date_peremption <= ?1",
+        [today],
     )?;
     conn.execute(
-        "UPDATE competence_travailleur_general SET validated = 0 WHERE validated = 1 AND date_peremption IS NOT NULL AND date_peremption < date('now')",
-        [],
+        "UPDATE competence_travailleur_general SET validated = 0 WHERE validated = 1 AND date_peremption IS NOT NULL AND date_peremption <= ?1",
+        [today],
     )?;
     Ok(())
 }
@@ -488,6 +496,45 @@ mod tests {
         ).unwrap();
 
         assert_eq!(validated, 0);
+    }
+
+    #[test]
+    fn test_desactiver_competences_perimees_le_jour_de_peremption_compte_comme_expire() {
+        let conn = setup_db();
+        let (trav, app) = setup_travailleur_avec_appareil(&conn);
+        conn.execute(
+            "INSERT INTO competence_travailleur (travailleur_id, appareil_id, competence_ref_id, validated, date_peremption) VALUES (?1, ?2, 1, 1, '2026-11-30'), (?1, ?2, 2, 1, '2026-12-01')",
+            [trav, app],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO competence_travailleur_general (travailleur_id, competence_ref_id, validated, date_peremption) VALUES (?1, 1, 1, '2026-11-30'), (?1, 2, 1, '2026-12-01')",
+            [trav],
+        ).unwrap();
+        desactiver_competences_perimees_au(&conn, "2026-11-30").unwrap();
+        let v = |table: &str, comp: i64| -> i64 {
+            conn.query_row(&format!("SELECT validated FROM {table} WHERE competence_ref_id = ?1"), [comp], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(v("competence_travailleur", 1), 0, "péremption aujourd'hui : expirée");
+        assert_eq!(v("competence_travailleur", 2), 1, "péremption demain : encore valide");
+        assert_eq!(v("competence_travailleur_general", 1), 0);
+        assert_eq!(v("competence_travailleur_general", 2), 1);
+        let date: String = conn.query_row("SELECT date_peremption FROM competence_travailleur WHERE competence_ref_id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(date, "2026-11-30", "la date est conservée");
+    }
+
+    #[test]
+    fn test_competences_ok_faux_le_jour_de_peremption() {
+        let conn = setup_db();
+        let (trav, app) = setup_travailleur_avec_appareil(&conn);
+        conn.execute("INSERT INTO appareil_competence_ref (appareil_id, competence_ref_id) VALUES (?1, 1)", [app]).unwrap();
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        conn.execute(
+            "INSERT INTO competence_travailleur (travailleur_id, appareil_id, competence_ref_id, validated, date_peremption) VALUES (?1, ?2, 1, 1, ?3)",
+            rusqlite::params![trav, app, today],
+        ).unwrap();
+        assert!(verify_competences_ok(&conn, trav).unwrap());
+        desactiver_competences_perimees(&conn).unwrap();
+        assert!(!verify_competences_ok(&conn, trav).unwrap(), "expirée le jour même, comme l'onglet Habilitation");
     }
 
     /// Établissement + travailleur + appareil assigné ; renvoie (travailleur, appareil).

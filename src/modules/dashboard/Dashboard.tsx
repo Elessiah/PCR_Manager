@@ -382,7 +382,8 @@ export default function Dashboard() {
     });
 
     competencesAppareilQueries.forEach((query) => {
-      (query.data || []).forEach((comp: CompetenceTravailleur) => checkCompetenceExpiry(comp, 1));
+      // Comme competenceDeadlines : une validation par appareil qui n'est plus exigée ne compte pas.
+      (query.data || []).forEach((comp: CompetenceTravailleur) => { if (comp.requis !== false) checkCompetenceExpiry(comp, 1); });
     });
 
     // Habilitations : délai d'alerte par item, comme la page Actions et la fiche travailleur ;
@@ -569,6 +570,9 @@ export default function Dashboard() {
           await qc.invalidateQueries({ queryKey: ['habilitationRaw'] });
           await qc.invalidateQueries({ queryKey: ['competenceGeneral'] });
           await qc.invalidateQueries({ queryKey: ['travailleurAppareils'] });
+          for (const key of ['competence', 'competenceRefs', 'competences', 'competence_list', 'appareilCompetenceLinks', 'appareilCompetences']) {
+            await qc.invalidateQueries({ queryKey: [key] });
+          }
         } catch (err) {
           const msg = importErrorMessage(err);
           setImportError(msg);

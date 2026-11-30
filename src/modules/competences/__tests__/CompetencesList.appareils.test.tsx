@@ -87,9 +87,9 @@ describe('CompetencesList — appareils concernés', () => {
     await waitFor(() => expect(appareilBox('Scanner')).toBeEnabled());
     await user.click(appareilBox('Scanner'));
     await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
-    await waitFor(() => expect(calls('appareil_competence_add')).toEqual([{ appareilId: 10, competenceRefId: 1 }]));
+    await waitFor(() => expect(calls('appareil_competence_update_links')).toEqual([{ competenceRefId: 1, ajouts: [10], retraits: [] }]));
     const order = vi.mocked(invoke).mock.calls.map(c => c[0]);
-    expect(order.indexOf('competence_ref_update')).toBeLessThan(order.indexOf('appareil_competence_add'));
+    expect(order.indexOf('competence_ref_update')).toBeLessThan(order.indexOf('appareil_competence_update_links'));
   });
 
   it('modale_decocherUnAppareilLie_avertitPuisRetireLeLien', async () => {
@@ -101,9 +101,9 @@ describe('CompetencesList — appareils concernés', () => {
     await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
     // Première validation : rien n'est supprimé tant que l'utilisateur n'a pas confirmé.
     expect(calls('competence_ref_update')).toEqual([]);
-    expect(calls('appareil_competence_remove')).toEqual([]);
+    expect(calls('appareil_competence_update_links')).toEqual([]);
     await user.click(screen.getByRole('button', { name: 'Confirmer la suppression des validations' }));
-    await waitFor(() => expect(calls('appareil_competence_remove')).toEqual([{ appareilId: 11, competenceRefId: 1 }]));
+    await waitFor(() => expect(calls('appareil_competence_update_links')).toEqual([{ competenceRefId: 1, ajouts: [], retraits: [11] }]));
   });
 
   it('modale_confirmationSuppression_reinitialiseeSiOnRecocheLAppareil', async () => {
@@ -158,13 +158,13 @@ describe('CompetencesList — appareils concernés', () => {
     await waitFor(() => expect(appareilBox('Arceau')).toBeEnabled());
     await user.click(appareilBox('Arceau'));
     await user.click(screen.getByRole('button', { name: 'Ajouter' }));
-    await waitFor(() => expect(calls('appareil_competence_add')).toEqual([{ appareilId: 11, competenceRefId: 99 }]));
+    await waitFor(() => expect(calls('appareil_competence_update_links')).toEqual([{ competenceRefId: 99, ajouts: [11], retraits: [] }]));
   });
 
   it('modale_lienEnEchecPuisReessai_metAJourSansRecreer', async () => {
     let echecs = 1;
     setup([], {
-      appareil_competence_add: () => (echecs-- > 0 ? Promise.reject('database is locked') : undefined),
+      appareil_competence_update_links: () => (echecs-- > 0 ? Promise.reject('database is locked') : undefined),
     });
     const user = userEvent.setup();
     renderWithProviders(<CompetencesList />, { route: '/competences' });
@@ -179,7 +179,7 @@ describe('CompetencesList — appareils concernés', () => {
 
     await user.click(screen.getByRole('button', { name: 'Ajouter' }));
 
-    await waitFor(() => expect(calls('appareil_competence_add')).toHaveLength(2));
+    await waitFor(() => expect(calls('appareil_competence_update_links')).toHaveLength(2));
     expect(calls('competence_ref_create')).toHaveLength(1);
     expect(calls('competence_ref_update')).toEqual([expect.objectContaining({ id: 99 })]);
   });
@@ -195,21 +195,32 @@ describe('CompetencesList — appareils concernés', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('modale_diff_calculeSurLesLiensRelus', async () => {
-    // Le cache initial ne connaît pas le lien Scanner, mais la relecture avant enregistrement le voit.
+  it('modale_cacheSansUnLienExistant_neRetireJamaisUnLienNonAffiche', async () => {
+    // Le cache ne connaît pas le lien Scanner (ajouté ailleurs) : enregistrer sans rien changer
+    // ne doit rien retirer, puisque ce retrait n'a été ni affiché ni confirmé.
     let lectures = 0;
     setup([], {
       appareil_competence_links: () => (lectures++ === 0 ? [] : [{ appareil_id: 10, competence_ref_id: 1 }]),
     });
     const user = await openEdit('Mise sous tension');
     await waitFor(() => expect(appareilBox('Scanner')).toBeEnabled());
-    await user.click(appareilBox('Scanner'));
     await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
-    const confirmer = screen.queryByRole('button', { name: 'Confirmer la suppression des validations' });
-    if (confirmer) await user.click(confirmer);
     await waitFor(() => expect(calls('competence_ref_update')).toHaveLength(1));
     await waitFor(() => expect(screen.queryByText('Modifier la compétence')).not.toBeInTheDocument());
+    expect(calls('appareil_competence_update_links')).toEqual([]);
+  });
+
+  it('modale_ajoutEtRetrait_unSeulAppelAtomique', async () => {
+    setup([{ appareil_id: 11, competence_ref_id: 1 }]);
+    const user = await openEdit('Mise sous tension');
+    await waitFor(() => expect(appareilBox('Arceau')).toBeChecked());
+    await user.click(appareilBox('Arceau'));
+    await user.click(appareilBox('Scanner'));
+    await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+    await user.click(screen.getByRole('button', { name: 'Confirmer la suppression des validations' }));
+    await waitFor(() => expect(calls('appareil_competence_update_links')).toEqual([{ competenceRefId: 1, ajouts: [10], retraits: [11] }]));
     expect(calls('appareil_competence_add')).toEqual([]);
+    expect(calls('appareil_competence_remove')).toEqual([]);
   });
 
   it('modale_proprAppareilDecoche_neModifiePasLesLiens', async () => {
@@ -220,8 +231,7 @@ describe('CompetencesList — appareils concernés', () => {
     expect(screen.queryByText('Appareils concernés')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
     await waitFor(() => expect(calls('competence_ref_update')).toHaveLength(1));
-    expect(calls('appareil_competence_remove')).toEqual([]);
-    expect(calls('appareil_competence_add')).toEqual([]);
+    expect(calls('appareil_competence_update_links')).toEqual([]);
   });
 });
 

@@ -164,6 +164,14 @@ function competencePeremption(competenceRefId: number, validated: number, dateVa
   return addMonthsIso(dateValidation ?? todayIso(), months);
 }
 
+// Comme le backend : retirer un lien supprime les validations des travailleurs pour ce seul couple.
+function retirerLienCompetence(appareilId: number, competenceRefId: number) {
+  appareilCompetenceRefs.get(appareilId)?.delete(competenceRefId);
+  for (const [key, ct] of Array.from(competencesTravailleur.entries())) {
+    if (ct.appareil_id === appareilId && ct.competence_ref_id === competenceRefId) competencesTravailleur.delete(key);
+  }
+}
+
 // Comme desactiver_competences_perimees : une validation périmée passe à validated = 0, date conservée.
 function withExpiry<T extends { validated: number; date_peremption: string | null }>(ct: T): T {
   if (ct.validated === 1 && ct.date_peremption && ct.date_peremption <= todayIso()) return { ...ct, validated: 0 };
@@ -666,6 +674,12 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       const id = a?.id as number;
       const idx = appareils.findIndex(ap => ap.id === id);
       if (idx >= 0) appareils.splice(idx, 1);
+      // Comme SQLite (ON DELETE CASCADE) : liens compétence, validations et affectations de l'appareil.
+      appareilCompetenceRefs.delete(id);
+      for (const [key, ct] of Array.from(competencesTravailleur.entries())) {
+        if (ct.appareil_id === id) competencesTravailleur.delete(key);
+      }
+      for (const set of travailleurAppareils.values()) set.delete(id);
       saveStore();
       return undefined as T;
     }
@@ -727,7 +741,14 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     // ── Compétences travailleur (par appareil) ──────────────────────────────
     case 'competence_get_for_travailleur': {
       const tId = a?.travailleurId as number;
-      return Array.from(competencesTravailleur.values()).filter(ct => ct.travailleur_id === tId).map(withExpiry) as T;
+      // Comme list_competences_travailleur : `requis` = appareil affecté ET exigeant la compétence.
+      return Array.from(competencesTravailleur.values())
+        .filter(ct => ct.travailleur_id === tId)
+        .map(ct => ({
+          ...withExpiry(ct),
+          requis: (travailleurAppareils.get(tId)?.has(ct.appareil_id) ?? false)
+            && (appareilCompetenceRefs.get(ct.appareil_id)?.has(ct.competence_ref_id) ?? false),
+        })) as T;
     }
     case 'competence_set': {
       const key = `${a?.travailleurId}_${a?.appareilId}_${a?.competenceRefId}`;
@@ -811,13 +832,18 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return undefined as T;
     }
     case 'appareil_competence_remove': {
-      const aId = a?.appareilId as number;
+      retirerLienCompetence(a?.appareilId as number, a?.competenceRefId as number);
+      saveStore();
+      return undefined as T;
+    }
+    case 'appareil_competence_update_links': {
+      // Comme maj_liens_competence (une transaction) : tout est appliqué d'un coup.
       const cId = a?.competenceRefId as number;
-      appareilCompetenceRefs.get(aId)?.delete(cId);
-      // Comme le backend : les validations des travailleurs pour ce couple sont supprimées.
-      for (const [key, ct] of Array.from(competencesTravailleur.entries())) {
-        if (ct.appareil_id === aId && ct.competence_ref_id === cId) competencesTravailleur.delete(key);
+      for (const aId of (a?.ajouts as number[] | undefined) ?? []) {
+        if (!appareilCompetenceRefs.has(aId)) appareilCompetenceRefs.set(aId, new Set());
+        appareilCompetenceRefs.get(aId)!.add(cId);
       }
+      for (const aId of (a?.retraits as number[] | undefined) ?? []) retirerLienCompetence(aId, cId);
       saveStore();
       return undefined as T;
     }

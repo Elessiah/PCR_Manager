@@ -97,6 +97,7 @@ pub fn run() {
             commands::export_import::save_export_file,
             commands::competence::appareil_competence_add,
             commands::competence::appareil_competence_remove,
+            commands::competence::appareil_competence_update_links,
             commands::competence::appareil_competence_list,
             commands::competence::appareil_competence_links,
             commands::competence::competence_general_set,

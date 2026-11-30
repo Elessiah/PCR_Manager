@@ -174,15 +174,10 @@ function CompetenceModal({
         id = ref.id;
       }
       if (!propreAppareil || !linksLoaded) return;
-      // Liens relus avant le diff : après un échec partiel, le cache peut ne pas être à jour.
-      const fresh = await qc.fetchQuery({
-        queryKey: ['appareilCompetenceLinks'],
-        queryFn: () => api.appareil.competenceLinks(),
-        staleTime: 0,
-      });
-      const { added, removed } = diffAppareils(appareilsRequis(fresh ?? [], id), appareilsChoisis);
-      for (const appareilId of added) await api.appareil.competenceAdd(appareilId, id);
-      for (const appareilId of removed) await api.appareil.competenceRemove(appareilId, id);
+      // Diff sur les appareils affichés : seuls les retraits listés dans la confirmation sont
+      // envoyés (un lien absent de l'affichage n'est jamais supprimé), le tout en une transaction.
+      const { added, removed } = diffAppareils(initialAppareils, appareilsChoisis);
+      if (added.length > 0 || removed.length > 0) await api.appareil.competenceUpdateLinks(id, added, removed);
     },
     onSettled: () => invalidateCompetenceQueries(qc),
     onSuccess: () => onClose(),

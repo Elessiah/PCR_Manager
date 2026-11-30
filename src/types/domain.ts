@@ -98,6 +98,8 @@ export interface CompetenceTravailleur {
   date_validation: string | null;
   validated: number;
   date_peremption: string | null;
+  /** Appareil encore affecté au travailleur et exigeant encore la compétence (calculé par le backend). */
+  requis?: boolean;
 }
 
 export interface Appareil {
