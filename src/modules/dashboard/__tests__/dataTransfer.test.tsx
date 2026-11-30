@@ -77,8 +77,9 @@ describe('Dashboard — modale d\'import', () => {
   });
 
   it("reformule l'erreur « Code incorrect ou fichier corrompu »", async () => {
+    // Le déchiffrement a lieu dès l'analyse (première étape) : rien n'est importé.
     vi.mocked(invoke).mockImplementation(async (cmd) => {
-      if (cmd === 'data_import_encrypted') throw 'Code incorrect ou fichier corrompu';
+      if (cmd === 'data_import_analyser') throw 'Code incorrect ou fichier corrompu';
       return [];
     });
     const user = await openImport();
@@ -89,7 +90,84 @@ describe('Dashboard — modale d\'import', () => {
     await waitFor(() => {
       expect(screen.getByText(/Code incorrect pour ce fichier/)).toBeInTheDocument();
     });
-    const call = vi.mocked(invoke).mock.calls.find(([cmd]) => cmd === 'data_import_encrypted');
+    const call = vi.mocked(invoke).mock.calls.find(([cmd]) => cmd === 'data_import_analyser');
     expect((call?.[1] as { code: string }).code).toBe('AB3KD7XQ2M');
+    expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'data_import_encrypted')).toBe(false);
+  });
+});
+
+describe('Dashboard — import : conflits avec l\'établissement existant', () => {
+  const conflits = [{
+    etablissement_id: 1,
+    denomination: 'Clinique Locale',
+    champs: [{ champ: 'denomination', libelle: 'Dénomination', est_date: false, valeur_actuelle: 'Clinique Locale', valeur_importee: 'Clinique Importée' }],
+  }];
+  const resultat = {
+    travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
+    etablissements_added: 0, etablissement_champs_modifies: 1, verifications_added: 0, controles_added: 0,
+  };
+
+  function mockImport(analyse: unknown[], importer: () => unknown = () => resultat) {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_analyser') return { conflits_etablissement: analyse };
+      if (cmd === 'data_import_encrypted') return importer();
+      return [];
+    });
+  }
+
+  const importCalls = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'data_import_encrypted');
+
+  const lancerImport = async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    renderWithProviders(<Dashboard />, { route: '/' });
+    await user.click(await screen.findByRole('button', { name: /Données/i }));
+    await user.click(screen.getByText('Importer (chiffré)'));
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+    return user;
+  };
+
+  it('import_sansConflit_importeDirectementSansChoix', async () => {
+    mockImport([]);
+    await lancerImport();
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    expect(importCalls()).toHaveLength(1);
+    expect((importCalls()[0][1] as { choixEtablissement: unknown[] }).choixEtablissement).toEqual([]);
+  });
+
+  it('import_avecConflits_afficheEtapeSansRienImporter', async () => {
+    mockImport(conflits);
+    await lancerImport();
+    expect(await screen.findByTestId('import-conflits')).toBeInTheDocument();
+    expect(screen.getByText('Clinique Importée')).toBeInTheDocument();
+    expect(importCalls()).toHaveLength(0);
+  });
+
+  it('import_confirmerAvecChoix_envoieLesChoixEtAfficheLeBilan', async () => {
+    mockImport(conflits);
+    const user = await lancerImport();
+    await user.click(await screen.findByLabelText('Dénomination : prendre la valeur importée'));
+    await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    expect(screen.getByText("1 champ(s) de l'établissement mis à jour")).toBeInTheDocument();
+    expect((importCalls()[0][1] as { choixEtablissement: unknown[] }).choixEtablissement)
+      .toEqual([{ etablissementId: 1, champsImportes: ['denomination'] }]);
+  });
+
+  it('import_annulerLesConflits_rienImporteEtMessage', async () => {
+    mockImport(conflits);
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Annuler l'import" }));
+    expect(screen.getByTestId('import-annule')).toHaveTextContent("aucune donnée n'a été modifiée");
+    expect(importCalls()).toHaveLength(0);
+  });
+
+  it('import_erreurApresChoix_etapeConserveeAvecMessage', async () => {
+    mockImport(conflits, () => { throw "Import interrompu, aucune donnée n'a été modifiée : choix incohérent"; });
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
+    expect(await screen.findByText(/choix incohérent/)).toBeInTheDocument();
+    expect(screen.getByTestId('import-conflits')).toBeInTheDocument();
   });
 });

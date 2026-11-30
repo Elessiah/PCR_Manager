@@ -37,5 +37,5 @@ La fiche établissement comporte trois sections (« fenêtres ») sur le modèle
 
 <!-- Problèmes trouvés en dehors du périmètre d'un lot. -->
 
-- [ ] **Import · établissement existant** : à l'import d'une sauvegarde, `INSERT OR IGNORE` laisse intacte la ligne `etablissement` n°1 déjà créée au premier lancement : dénomination, SIRET, adresse… de la sauvegarde ne sont pas repris (seules les échéances vides du lot D sont complétées). Trouvé pendant le lot D.
-  - décision requise : écraser, compléter les champs vides, ou demander à l'utilisateur ?
+- [x] **Import · établissement existant** : à l'import d'une sauvegarde, `INSERT OR IGNORE` laisse intacte la ligne `etablissement` n°1 déjà créée au premier lancement : dénomination, SIRET, adresse… de la sauvegarde ne sont pas repris (seules les échéances vides du lot D sont complétées). Trouvé pendant le lot D.
+  - décision (30/11/2026) : « Faire un système de résolution de conflits comme git ou alors simple, faire une copie. » → variante git : étape « conflits » dans l'import (valeur actuelle / valeur importée, choix par champ, garder par défaut, « Tout garder » / « Tout importer ») ; champ vide sur le poste → valeur importée sans question (numéro d'enregistrement / IRSN : groupe entier vide) ; rien n'est écrit avant confirmation, « Annuler l'import » ne modifie rien ; documents joints jamais modifiés. Fait sur le lot D (`data_import_analyser` + choix dans `data_import_encrypted`).

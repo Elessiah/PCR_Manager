@@ -178,6 +178,35 @@ export interface ImportResultExtended {
   competences_added: number;
   habilitations_added: number;
   etablissements_added: number;
+  /** Champs d'un établissement existant complétés ou remplacés à l'import. */
+  etablissement_champs_modifies: number;
   verifications_added: number;
   controles_added: number;
+}
+
+/** Champ dont la valeur importée diffère de la valeur actuelle (commands::import_etablissement). */
+export interface ChampConflitEtablissement {
+  champ: string;
+  libelle: string;
+  est_date: boolean;
+  /** null : champ vide sur ce poste. */
+  valeur_actuelle: string | null;
+  valeur_importee: string;
+}
+
+export interface ConflitEtablissement {
+  etablissement_id: number;
+  denomination: string;
+  champs: ChampConflitEtablissement[];
+}
+
+/** Résultat de `data_import_analyser` (rien n'est écrit). */
+export interface AnalyseImport {
+  conflits_etablissement: ConflitEtablissement[];
+}
+
+/** Champs pour lesquels l'utilisateur garde la valeur importée (les autres conflits gardent la valeur actuelle). */
+export interface ChoixEtablissement {
+  etablissementId: number;
+  champsImportes: string[];
 }

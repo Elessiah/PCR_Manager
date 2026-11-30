@@ -46,6 +46,8 @@ pub struct ImportResultExtended {
     pub competences_added: usize,
     pub habilitations_added: usize,
     pub etablissements_added: usize,
+    /// Champs d'un établissement existant complétés ou remplacés (choix de l'utilisateur).
+    pub etablissement_champs_modifies: usize,
     pub verifications_added: usize,
     pub controles_added: usize,
 }
@@ -507,110 +509,19 @@ pub async fn data_export_encrypted(
 // Import chiffré v2 uniquement
 // ────────────────────────────────────────────────────────────────────────────
 
-const IMPORT_FAIL: &str = "Import interrompu, aucune donnée n'a été modifiée";
-const IMPORT_FAIL_DETAIL: &str = "le fichier contient des données incohérentes avec la base actuelle (doublon ou élément lié manquant). Vérifiez que le fichier provient bien d'un export PCR Manager v2 non modifié.";
+pub(crate) const IMPORT_FAIL: &str = "Import interrompu, aucune donnée n'a été modifiée";
+pub(crate) const IMPORT_FAIL_DETAIL: &str = "le fichier contient des données incohérentes avec la base actuelle (doublon ou élément lié manquant). Vérifiez que le fichier provient bien d'un export PCR Manager v2 non modifié.";
 
-/// Importe les établissements : une ligne absente est créée ; une ligne déjà présente (même id,
-/// ex. l'établissement n°1 créé au premier lancement) n'est pas écrasée, mais son numéro
-/// d'enregistrement et son inventaire IRSN sont repris de l'export s'ils sont encore vides
-/// (chaque groupe numéro + échéance / envoi + échéance est repris en bloc, jamais mélangé).
-fn importer_etablissements(tx: &rusqlite::Transaction, etablissements: &[serde_json::Value]) -> Result<usize, String> {
-    let mut ajoutes = 0;
-    for e in etablissements {
-        let rows = tx.execute(
-            "INSERT OR IGNORE INTO etablissement \
-             (id, denomination, statut_juridique, siret, adresse, code_postal, \
-              ville, telephone, email, site_internet, kbis_chemin) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-            rusqlite::params![
-                e["id"].as_i64(),
-                e["denomination"].as_str(),
-                e["statut_juridique"].as_str(),
-                e["siret"].as_str(),
-                e["adresse"].as_str(),
-                e["code_postal"].as_str(),
-                e["ville"].as_str(),
-                e["telephone"].as_str(),
-                e["email"].as_str(),
-                e["site_internet"].as_str(),
-                e["kbis_chemin"].as_str(),
-            ],
-        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
-        ajoutes += rows;
-        // Ligne créée sans id dans le fichier : les échéances visent l'id attribué par SQLite
-        // (et non `NULL`, qui ne correspondrait à aucune ligne).
-        let cible = if rows > 0 { Some(tx.last_insert_rowid()) } else { e["id"].as_i64() };
-
-        // Export d'une version antérieure (champs absents) : rien à reprendre.
-        // Chaque groupe est validé à part : un inventaire IRSN incohérent n'efface pas le numéro
-        // d'enregistrement (et inversement) ; le groupe invalide est ignoré, le reste de l'import continue.
-        let texte = |cle: &str| e[cle].as_str().map(str::to_string);
-        if let Some(v) = echeances_importables(
-            "numéro d'enregistrement",
-            texte("numero_enregistrement"),
-            texte("enregistrement_date_echeance"),
-            None,
-            None,
-        ) {
-            tx.execute(
-                "UPDATE etablissement SET numero_enregistrement = ?1, enregistrement_date_echeance = ?2 \
-                 WHERE id = ?3 AND numero_enregistrement IS NULL AND enregistrement_date_echeance IS NULL \
-                   AND (?1 IS NOT NULL OR ?2 IS NOT NULL)",
-                rusqlite::params![v.numero_enregistrement, v.enregistrement_date_echeance, cible],
-            ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
-        }
-        if let Some(v) = echeances_importables(
-            "inventaire IRSN",
-            None,
-            None,
-            texte("irsn_date_envoi"),
-            texte("irsn_date_echeance"),
-        ) {
-            tx.execute(
-                "UPDATE etablissement SET irsn_date_envoi = ?1, irsn_date_echeance = ?2 \
-                 WHERE id = ?3 AND irsn_date_envoi IS NULL AND irsn_date_echeance IS NULL \
-                   AND (?1 IS NOT NULL OR ?2 IS NOT NULL)",
-                rusqlite::params![v.irsn_date_envoi, v.irsn_date_echeance, cible],
-            ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
-        }
-    }
-    Ok(ajoutes)
-}
-
-/// Valide un groupe d'échéances importé ; `None` (avec trace) s'il est incohérent.
-fn echeances_importables(
-    groupe: &str,
-    numero_enregistrement: Option<String>,
-    enregistrement_date_echeance: Option<String>,
-    irsn_date_envoi: Option<String>,
-    irsn_date_echeance: Option<String>,
-) -> Option<crate::commands::etablissement::EcheancesEtablissement> {
-    crate::commands::etablissement::valider_echeances(
-        numero_enregistrement,
-        enregistrement_date_echeance,
-        irsn_date_envoi,
-        irsn_date_echeance,
-    )
-    // Pas de valeur importée dans la trace : le fichier peut contenir n'importe quel texte.
-    .map_err(|_| eprintln!("[import] {groupe} de l'établissement ignoré : valeur invalide"))
-    .ok()
-}
-
-#[tauri::command]
-pub async fn data_import_encrypted(
-    state: tauri::State<'_, DbState>,
-    session: tauri::State<'_, auth_totp::SessionState>,
-    file_b64: String,
-    code: String,
-) -> Result<ImportResultExtended, String> {
-    auth_totp::ensure_authenticated(&session)?;
+/// Déchiffre et lit un fichier d'export (sans rien écrire) : utilisé par l'analyse
+/// (`data_import_analyser`) puis par l'import lui-même.
+pub(crate) fn lire_fichier_import(file_b64: &str, code: &str) -> Result<ExportPayload, String> {
     const MAX_B64: usize = 70 * 1024 * 1024;
     if file_b64.len() > MAX_B64 {
         return Err("Le fichier d'import est trop volumineux (70 Mo maximum). Vérifiez que vous avez choisi le bon fichier .pcrexp.".to_string());
     }
     // Décoder base64
     let file_bytes = general_purpose::STANDARD
-        .decode(&file_b64)
+        .decode(file_b64)
         .map_err(|e| { eprintln!("[import] base64: {}", e); "Ce fichier n'est pas un export PCR Manager valide (encodage incorrect). Choisissez le fichier .pcrexp produit par « Exporter les données ».".to_string() })?;
 
     // Vérifier magic
@@ -663,6 +574,19 @@ pub async fn data_import_encrypted(
     if payload.version != 2 {
         return Err(format!("Ce fichier d'export a été produit par une version de PCR Manager non compatible (format v{}, attendu v2). Mettez à jour PCR Manager sur les deux postes puis refaites l'export.", payload.version));
     }
+    Ok(payload)
+}
+
+#[tauri::command]
+pub async fn data_import_encrypted(
+    state: tauri::State<'_, DbState>,
+    session: tauri::State<'_, auth_totp::SessionState>,
+    file_b64: String,
+    code: String,
+    choix_etablissement: Option<Vec<crate::commands::import_etablissement::ChoixEtablissement>>,
+) -> Result<ImportResultExtended, String> {
+    auth_totp::ensure_authenticated(&session)?;
+    let payload = lire_fichier_import(&file_b64, &code)?;
 
     let mut conn = state.get()?;
     let tx = conn.transaction().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
@@ -675,7 +599,11 @@ pub async fn data_import_encrypted(
     let mut controles_added = 0;
 
     // Établissements
-    let etablissements_added = importer_etablissements(&tx, &payload.etablissements)?;
+    let bilan_etablissements = crate::commands::import_etablissement::importer_etablissements(
+        &tx,
+        &payload.etablissements,
+        choix_etablissement.as_deref().unwrap_or(&[]),
+    )?;
 
     // Travailleurs
     for t in &payload.travailleurs {
@@ -868,7 +796,8 @@ pub async fn data_import_encrypted(
         appareils_added,
         competences_added,
         habilitations_added,
-        etablissements_added,
+        etablissements_added: bilan_etablissements.ajoutes,
+        etablissement_champs_modifies: bilan_etablissements.champs_modifies,
         verifications_added,
         controles_added,
     })
@@ -1040,146 +969,6 @@ mod tests {
         const MAX_B64: usize = 70 * 1024 * 1024;
         let s = "y".repeat(MAX_B64 + 1);
         assert!(s.len() > MAX_B64);
-    }
-
-    // ── Import de l'établissement (numéro d'enregistrement, inventaire IRSN) ──
-
-    fn db_vide() -> rusqlite::Connection {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.execute_batch(include_str!("../schema.sql")).unwrap();
-        conn
-    }
-
-    fn importer_etabs(conn: &mut rusqlite::Connection, etabs: &[serde_json::Value]) -> usize {
-        let tx = conn.transaction().unwrap();
-        let n = importer_etablissements(&tx, etabs).unwrap();
-        tx.commit().unwrap();
-        n
-    }
-
-    type Echeances = (Option<String>, Option<String>, Option<String>, Option<String>);
-
-    fn echeances_etab(conn: &rusqlite::Connection, id: i64) -> Echeances {
-        conn.query_row(
-            "SELECT numero_enregistrement, enregistrement_date_echeance, irsn_date_envoi, irsn_date_echeance \
-             FROM etablissement WHERE id = ?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        ).unwrap()
-    }
-
-    fn s(v: &str) -> Option<String> {
-        Some(v.to_string())
-    }
-
-    fn etab_export_complet() -> serde_json::Value {
-        json!({
-            "id": 1, "denomination": "Clinique",
-            "numero_enregistrement": "CODEP-LYO-2024-012345",
-            "enregistrement_date_echeance": "2029-03-31",
-            "irsn_date_envoi": "2026-01-15",
-            "irsn_date_echeance": "2027-01-15",
-        })
-    }
-
-    #[test]
-    fn test_import_etablissement_sans_id_garde_ses_echeances() {
-        let mut dst = db_vide();
-        let etab = json!({"denomination": "C", "numero_enregistrement": "N-1", "irsn_date_envoi": "2026-01-15"});
-        assert_eq!(importer_etabs(&mut dst, &[etab]), 1);
-        let id = dst.last_insert_rowid();
-        assert_eq!(echeances_etab(&dst, id), (s("N-1"), None, s("2026-01-15"), s("2027-01-15")));
-    }
-
-    #[test]
-    fn test_import_etablissement_ne_modifie_pas_un_autre_etablissement() {
-        // Une ligne importée (nouvelle ou existante) ne touche jamais aux échéances d'une autre ligne.
-        let mut dst = db_vide();
-        dst.execute("INSERT INTO etablissement (id, denomination) VALUES (1, 'Existant')", []).unwrap();
-        dst.execute("INSERT INTO etablissement (id, denomination) VALUES (2, 'Autre')", []).unwrap();
-        let etab = json!({"id": 1, "denomination": "C", "numero_enregistrement": "N-1"});
-        let sans_id = json!({"denomination": "D", "irsn_date_envoi": "2026-01-15"});
-        importer_etabs(&mut dst, &[etab, sans_id]);
-        assert_eq!(echeances_etab(&dst, 1).0, s("N-1"));
-        assert_eq!(echeances_etab(&dst, 2), (None, None, None, None));
-    }
-
-    #[test]
-    fn test_import_etablissement_nouveau_avec_echeances() {
-        let mut dst = db_vide();
-        assert_eq!(importer_etabs(&mut dst, &[etab_export_complet()]), 1);
-        assert_eq!(
-            echeances_etab(&dst, 1),
-            (s("CODEP-LYO-2024-012345"), s("2029-03-31"), s("2026-01-15"), s("2027-01-15"))
-        );
-    }
-
-    #[test]
-    fn test_import_etablissement_existant_complete_les_echeances_vides() {
-        // Cas courant : l'établissement n°1 existe déjà (premier lancement), sans échéances.
-        let mut dst = db_vide();
-        dst.execute("INSERT INTO etablissement (id, denomination) VALUES (1, 'Existant')", []).unwrap();
-        assert_eq!(importer_etabs(&mut dst, &[etab_export_complet()]), 0, "ligne existante non recréée");
-        assert_eq!(
-            echeances_etab(&dst, 1),
-            (s("CODEP-LYO-2024-012345"), s("2029-03-31"), s("2026-01-15"), s("2027-01-15"))
-        );
-        let denom: String = dst.query_row("SELECT denomination FROM etablissement WHERE id = 1", [], |r| r.get(0)).unwrap();
-        assert_eq!(denom, "Existant", "les autres champs ne sont pas écrasés");
-    }
-
-    #[test]
-    fn test_import_etablissement_ne_remplace_pas_les_echeances_saisies() {
-        let mut dst = db_vide();
-        dst.execute_batch(
-            "INSERT INTO etablissement (id, denomination, numero_enregistrement, irsn_date_echeance)
-             VALUES (1, 'Existant', 'LOCAL-1', '2026-12-01');",
-        ).unwrap();
-        importer_etabs(&mut dst, &[etab_export_complet()]);
-        // Chaque groupe déjà (même partiellement) renseigné est conservé tel quel, sans mélange.
-        assert_eq!(echeances_etab(&dst, 1), (s("LOCAL-1"), None, None, s("2026-12-01")));
-    }
-
-    #[test]
-    fn test_import_etablissement_ancien_export_sans_echeances() {
-        let mut dst = db_vide();
-        dst.execute("INSERT INTO etablissement (id, denomination) VALUES (1, 'Existant')", []).unwrap();
-        importer_etabs(&mut dst, &[json!({"id": 1, "denomination": "Ancien export"})]);
-        assert_eq!(echeances_etab(&dst, 1), (None, None, None, None));
-    }
-
-    #[test]
-    fn test_import_etablissement_irsn_sans_echeance_prend_envoi_plus_un_an() {
-        let mut dst = db_vide();
-        importer_etabs(&mut dst, &[json!({"id": 1, "denomination": "C", "irsn_date_envoi": "2024-02-29"})]);
-        assert_eq!(echeances_etab(&dst, 1), (None, None, s("2024-02-29"), s("2025-02-28")));
-    }
-
-    #[test]
-    fn test_import_etablissement_irsn_incoherent_ignore_numero_conserve() {
-        let mut dst = db_vide();
-        let n = importer_etabs(&mut dst, &[json!({
-            "id": 1, "denomination": "C",
-            "numero_enregistrement": "N-1", "enregistrement_date_echeance": "2029-03-31",
-            "irsn_date_envoi": "2026-05-01", "irsn_date_echeance": "2026-04-01",
-        })]);
-        assert_eq!(n, 1, "l'établissement est importé");
-        assert_eq!(
-            echeances_etab(&dst, 1),
-            (s("N-1"), s("2029-03-31"), None, None),
-            "seul l'inventaire IRSN incohérent est ignoré"
-        );
-    }
-
-    #[test]
-    fn test_import_etablissement_numero_invalide_ignore_irsn_conserve() {
-        let mut dst = db_vide();
-        importer_etabs(&mut dst, &[json!({
-            "id": 1, "denomination": "C",
-            "numero_enregistrement": "A".repeat(101), "enregistrement_date_echeance": "2029-03-31",
-            "irsn_date_envoi": "2026-01-15", "irsn_date_echeance": "2027-01-15",
-        })]);
-        assert_eq!(echeances_etab(&dst, 1), (None, None, s("2026-01-15"), s("2027-01-15")));
     }
 
     // ── Import des contrôles qualité ─────────────────────────────────────────

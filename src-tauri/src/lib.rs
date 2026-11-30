@@ -94,6 +94,7 @@ pub fn run() {
             commands::document::document_open,
             commands::export_import::data_export_encrypted,
             commands::export_import::data_import_encrypted,
+            commands::import_etablissement::data_import_analyser,
             commands::export_import::choose_save_path,
             commands::export_import::save_export_file,
             commands::competence::appareil_competence_add,

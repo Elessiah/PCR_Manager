@@ -31,7 +31,8 @@ import {
   validateImportCode,
   validateImportFile,
 } from './dataTransfer';
-import type { ControleQualite, Habilitation, VerificationTechnique,HabilitationStatus, CompetenceTravailleurGeneral, CompetenceTravailleur, ImportResultExtended } from '../../types/domain';
+import type { ControleQualite, Habilitation, VerificationTechnique,HabilitationStatus, CompetenceTravailleurGeneral, CompetenceTravailleur, ImportResultExtended, ChoixEtablissement, ConflitEtablissement } from '../../types/domain';
+import { ImportConflitsEtablissement } from './ImportConflitsEtablissement';
 import { RefreshCw, FileCheck, CheckCircle, ShieldCheck, Activity, Zap, Database, ChevronDown, GraduationCap, X, Building2 } from 'lucide-react';
 
 // Mêmes catégories / libellés / seuils que la page Actions (src/modules/actions/Actions.tsx) :
@@ -109,6 +110,9 @@ export default function Dashboard() {
   const [importSuccess, setImportSuccess] = useState<ImportResultExtended | null>(null);
   const [importFileError, setImportFileError] = useState<string | null>(null);
   const [importCodeError, setImportCodeError] = useState<string | null>(null);
+  // Étape « conflits » : fichier déjà lu et analysé, en attente des choix de l'utilisateur.
+  const [importConflits, setImportConflits] = useState<{ fileB64: string; code: string; conflits: ConflitEtablissement[] } | null>(null);
+  const [importAnnule, setImportAnnule] = useState(false);
 
   // Close menu on outside click
   useEffect(() => {
@@ -140,6 +144,8 @@ export default function Dashboard() {
         setImportError('');
         setImportFileError(null);
         setImportCodeError(null);
+        setImportConflits(null);
+        setImportAnnule(false);
       }
     };
     document.addEventListener('keydown', handleKey);
@@ -553,6 +559,46 @@ export default function Dashboard() {
     setImportError('');
     setImportFileError(null);
     setImportCodeError(null);
+    setImportConflits(null);
+    setImportAnnule(false);
+  };
+
+  /** Seconde étape : import effectif (une seule transaction côté Rust), avec les choix de l'utilisateur. */
+  const appliquerImport = async (fileB64: string, code: string, choixEtablissement: ChoixEtablissement[]) => {
+    const result = await api.data.importEncrypted({ fileB64, code, choixEtablissement });
+    setImportSuccess(result);
+    resetImportForm();
+
+    // Invalider toutes les requêtes impactées par l'import
+    await qc.invalidateQueries({ queryKey: ['etablissement'] });
+    await qc.invalidateQueries({ queryKey: ['travailleurs'] });
+    await qc.invalidateQueries({ queryKey: ['appareils'] });
+    await qc.invalidateQueries({ queryKey: ['verifications'] });
+    await qc.invalidateQueries({ queryKey: ['controles'] });
+    await qc.invalidateQueries({ queryKey: ['habilitation'] });
+    await qc.invalidateQueries({ queryKey: ['habilitationRaw'] });
+    await qc.invalidateQueries({ queryKey: ['competenceGeneral'] });
+    await qc.invalidateQueries({ queryKey: ['travailleurAppareils'] });
+  };
+
+  const handleConfirmConflits = async (choix: ChoixEtablissement[]) => {
+    if (!importConflits || importLoading) return;
+    setImportLoading(true);
+    setImportError('');
+    try {
+      await appliquerImport(importConflits.fileB64, importConflits.code, choix);
+    } catch (err) {
+      // L'étape reste affichée : l'utilisateur peut corriger ses choix (rien n'a été écrit).
+      setImportError(importErrorMessage(err));
+    } finally {
+      setImportLoading(false);
+    }
+  };
+
+  const handleCancelConflits = () => {
+    setImportConflits(null);
+    setImportError('');
+    setImportAnnule(true);
   };
 
   const handleImport = async (e?: React.FormEvent) => {
@@ -570,6 +616,7 @@ export default function Dashboard() {
     setImportLoading(true);
     setImportError('');
     setImportSuccess(null);
+    setImportAnnule(false);
 
     try {
       const reader = new FileReader();
@@ -583,19 +630,15 @@ export default function Dashboard() {
           }
           const fileB64 = btoa(binaryString);
 
-          const result = await api.data.importEncrypted({ fileB64, code: cleanImportCode(importCode) });
-          setImportSuccess(result);
-          resetImportForm();
-
-          // Invalider toutes les requêtes impactées par l'import
-          await qc.invalidateQueries({ queryKey: ['travailleurs'] });
-          await qc.invalidateQueries({ queryKey: ['appareils'] });
-          await qc.invalidateQueries({ queryKey: ['verifications'] });
-          await qc.invalidateQueries({ queryKey: ['controles'] });
-          await qc.invalidateQueries({ queryKey: ['habilitation'] });
-          await qc.invalidateQueries({ queryKey: ['habilitationRaw'] });
-          await qc.invalidateQueries({ queryKey: ['competenceGeneral'] });
-          await qc.invalidateQueries({ queryKey: ['travailleurAppareils'] });
+          const code = cleanImportCode(importCode);
+          // Analyse d'abord (rien n'est écrit) : si l'établissement du fichier diffère de
+          // celui de ce poste, l'utilisateur choisit champ par champ avant tout import.
+          const analyse = await api.data.analyseImport({ fileB64, code });
+          if (analyse.conflits_etablissement.length > 0) {
+            setImportConflits({ fileB64, code, conflits: analyse.conflits_etablissement });
+            return;
+          }
+          await appliquerImport(fileB64, code, []);
         } catch (err) {
           const msg = importErrorMessage(err);
           setImportError(msg);
@@ -1042,17 +1085,32 @@ export default function Dashboard() {
       {/* Import Modal */}
       {importModalOpen && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="bg-surface rounded-lg shadow-lg max-w-md w-full p-6 max-h-[90vh] overflow-y-auto">
+          <div className={`bg-surface rounded-lg shadow-lg ${importConflits ? 'max-w-2xl' : 'max-w-md'} w-full p-6 max-h-[90vh] overflow-y-auto`}>
             <h2 className="text-lg font-semibold mb-4">Importer les données</h2>
 
-            {!importSuccess ? (
+            {importConflits && !importSuccess ? (
+              <ImportConflitsEtablissement
+                conflits={importConflits.conflits}
+                loading={importLoading}
+                error={importError}
+                onConfirm={handleConfirmConflits}
+                onCancel={handleCancelConflits}
+              />
+            ) : !importSuccess ? (
               <form noValidate onSubmit={handleImport} className="space-y-4">
                 {/* Sémantique réelle (export_import.rs) : INSERT OR IGNORE par identifiant, dans une transaction. */}
                 <p className="text-xs text-textSoft" data-testid="import-help">
                   Les données du fichier s'ajoutent à celles déjà présentes sur ce poste. Un élément qui existe déjà
                   (même identifiant) est conservé tel quel : il n'est ni remplacé ni mis à jour par l'import.
-                  Rien n'est supprimé.
+                  Seule exception, l'établissement : ses champs vides sont complétés et, si des valeurs diffèrent,
+                  vous choisissez champ par champ celle à garder avant que rien ne soit enregistré.
+                  Rien n'est supprimé, ni les documents joints.
                 </p>
+                {importAnnule && (
+                  <p role="status" className="text-xs text-textMuted" data-testid="import-annule">
+                    Import annulé : aucune donnée n'a été modifiée.
+                  </p>
+                )}
                 <FormError>{importError || null}</FormError>
 
                 <div className="flex flex-col gap-1.5">
@@ -1134,6 +1192,9 @@ export default function Dashboard() {
                 <div className="text-xs space-y-2">
                   {importSuccess.etablissements_added > 0 && (
                     <p>{importSuccess.etablissements_added} établissement(s) importé(s)</p>
+                  )}
+                  {importSuccess.etablissement_champs_modifies > 0 && (
+                    <p>{importSuccess.etablissement_champs_modifies} champ(s) de l'établissement mis à jour</p>
                   )}
                   {importSuccess.travailleurs_added > 0 && (
                     <p>{importSuccess.travailleurs_added} travailleur(s) importé(s)</p>

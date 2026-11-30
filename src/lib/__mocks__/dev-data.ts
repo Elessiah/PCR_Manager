@@ -423,6 +423,174 @@ function checkEtablissement(a: Record<string, unknown> | undefined) {
   return { siret: optSiret(a?.siret), email: optEmail(a?.email) };
 }
 
+// ── Import : établissement existant (miroir de commands::import_etablissement) ─
+
+type GroupeImport = 'identite' | 'enregistrement' | 'irsn';
+type FormatImport = 'texte' | 'siret' | 'email' | 'numero' | 'date';
+
+const CHAMPS_IMPORT_ETAB: ReadonlyArray<{ champ: string; libelle: string; groupe: GroupeImport; format: FormatImport }> = [
+  { champ: 'denomination', libelle: 'Dénomination', groupe: 'identite', format: 'texte' },
+  { champ: 'statut_juridique', libelle: 'Statut juridique', groupe: 'identite', format: 'texte' },
+  { champ: 'siret', libelle: 'SIRET', groupe: 'identite', format: 'siret' },
+  { champ: 'adresse', libelle: 'Adresse', groupe: 'identite', format: 'texte' },
+  { champ: 'code_postal', libelle: 'Code postal', groupe: 'identite', format: 'texte' },
+  { champ: 'ville', libelle: 'Ville', groupe: 'identite', format: 'texte' },
+  { champ: 'telephone', libelle: 'Téléphone', groupe: 'identite', format: 'texte' },
+  { champ: 'email', libelle: 'E-mail', groupe: 'identite', format: 'email' },
+  { champ: 'site_internet', libelle: 'Site internet', groupe: 'identite', format: 'texte' },
+  { champ: 'numero_enregistrement', libelle: "Numéro d'enregistrement", groupe: 'enregistrement', format: 'numero' },
+  { champ: 'enregistrement_date_echeance', libelle: "Date d'échéance du numéro d'enregistrement", groupe: 'enregistrement', format: 'date' },
+  { champ: 'irsn_date_envoi', libelle: "Date d'envoi de l'inventaire IRSN", groupe: 'irsn', format: 'date' },
+  { champ: 'irsn_date_echeance', libelle: "Date d'échéance de l'inventaire IRSN", groupe: 'irsn', format: 'date' },
+];
+
+type ValeursImport = Array<string | null>;
+type EtabFichier = Record<string, unknown>;
+
+/**
+ * Le mock ne déchiffre pas : le « fichier » importé est le JSON en clair
+ * `{ "etablissements": [...] }` (champs comme l'export Rust). Autre contenu → null
+ * (l'import se comporte alors comme avant : rien n'est importé).
+ */
+export function lireFichierImportMock(fileB64: unknown): EtabFichier[] | null {
+  try {
+    const bin = atob(String(fileB64 ?? ''));
+    const data = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0)))) as { etablissements?: unknown };
+    return Array.isArray(data?.etablissements) ? (data.etablissements as EtabFichier[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function sansErreur<T>(f: () => T): T | null {
+  try {
+    return f();
+  } catch (e) {
+    if (e instanceof MockCommandError) return null;
+    throw e;
+  }
+}
+
+/** Valeur importée normalisée, `null` si absente ou refusée par les validateurs de la fiche. */
+function valeurImportee(c: (typeof CHAMPS_IMPORT_ETAB)[number], brute: unknown): string | null {
+  const v = nonVide(brute);
+  if (v === null) return null;
+  switch (c.format) {
+    case 'texte': return v;
+    case 'siret': return sansErreur(() => optSiret(v));
+    case 'email': return sansErreur(() => optEmail(v));
+    case 'numero': return [...v].length > 100 ? null : v;
+    case 'date': return sansErreur(() => optDate(c.libelle, v));
+  }
+}
+
+const valeursImportees = (e: EtabFichier): ValeursImport => CHAMPS_IMPORT_ETAB.map(c => valeurImportee(c, e[c.champ]));
+const valeursActuelles = (e: Etablissement): ValeursImport =>
+  CHAMPS_IMPORT_ETAB.map(c => nonVide((e as unknown as Record<string, unknown>)[c.champ]));
+const groupeVide = (act: ValeursImport, g: GroupeImport) => CHAMPS_IMPORT_ETAB.every((c, i) => c.groupe !== g || act[i] === null);
+const reprisSansQuestion = (act: ValeursImport, i: number) =>
+  act[i] === null && (CHAMPS_IMPORT_ETAB[i].groupe === 'identite' || groupeVide(act, CHAMPS_IMPORT_ETAB[i].groupe));
+
+function indicesConflits(act: ValeursImport, imp: ValeursImport): number[] {
+  return CHAMPS_IMPORT_ETAB.map((_, i) => i).filter(i => imp[i] !== null && imp[i] !== act[i] && !reprisSansQuestion(act, i));
+}
+
+const CLES_ECHEANCES: Record<string, string> = {
+  numero_enregistrement: 'numeroEnregistrement',
+  enregistrement_date_echeance: 'enregistrementDateEcheance',
+  irsn_date_envoi: 'irsnDateEnvoi',
+  irsn_date_echeance: 'irsnDateEcheance',
+};
+
+/** Groupe d'échéances du fichier validé en bloc ; null s'il est vide ou incohérent. */
+function groupeEcheancesImporte(e: EtabFichier, g: GroupeImport): Record<string, string | null> | null {
+  const saisie: Record<string, unknown> = {};
+  for (const c of CHAMPS_IMPORT_ETAB) if (c.groupe === g) saisie[CLES_ECHEANCES[c.champ]] = e[c.champ];
+  const v = sansErreur(() => checkEcheancesEtablissement(saisie));
+  if (!v || Object.values(v).every(x => x === null)) return null;
+  return v;
+}
+
+function fusionnerEtablissement(act: ValeursImport, e: EtabFichier, champsImportes: string[]): ValeursImport {
+  const imp = valeursImportees(e);
+  const v = [...act];
+  CHAMPS_IMPORT_ETAB.forEach((c, i) => { if (c.groupe === 'identite' && act[i] === null) v[i] = imp[i]; });
+  for (const g of ['enregistrement', 'irsn'] as const) {
+    const groupe = groupeVide(act, g) ? groupeEcheancesImporte(e, g) : null;
+    if (groupe) CHAMPS_IMPORT_ETAB.forEach((c, i) => { if (c.groupe === g) v[i] = groupe[c.champ]; });
+  }
+  for (const i of indicesConflits(act, imp)) {
+    if (champsImportes.includes(CHAMPS_IMPORT_ETAB[i].champ)) v[i] = imp[i];
+  }
+  const saisie: Record<string, unknown> = {};
+  CHAMPS_IMPORT_ETAB.forEach((c, i) => { if (CLES_ECHEANCES[c.champ]) saisie[CLES_ECHEANCES[c.champ]] = v[i]; });
+  let ech: Record<string, string | null>;
+  try {
+    ech = checkEcheancesEtablissement(saisie);
+  } catch (err) {
+    if (!(err instanceof MockCommandError)) throw err;
+    fail(`Import interrompu, aucune donnée n'a été modifiée : établissement « ${act[0] ?? ''} » — ${err.message} Modifiez vos choix puis confirmez à nouveau.`);
+  }
+  CHAMPS_IMPORT_ETAB.forEach((c, i) => { if (c.champ in ech) v[i] = ech[c.champ]; });
+  return v;
+}
+
+/** data_import_analyser : conflits avec les établissements existants (rien n'est écrit). */
+export function analyserImportEtablissements(fichier: EtabFichier[]) {
+  const conflits: Array<{ etablissement_id: number; denomination: string; champs: unknown[] }> = [];
+  for (const e of fichier) {
+    const existant = etablissements.find(x => typeof e.id === 'number' && x.id === e.id);
+    if (!existant || conflits.some(c => c.etablissement_id === existant.id)) continue;
+    const act = valeursActuelles(existant);
+    const imp = valeursImportees(e);
+    const champs = indicesConflits(act, imp).map(i => ({
+      champ: CHAMPS_IMPORT_ETAB[i].champ,
+      libelle: CHAMPS_IMPORT_ETAB[i].libelle,
+      est_date: CHAMPS_IMPORT_ETAB[i].format === 'date',
+      valeur_actuelle: act[i],
+      valeur_importee: imp[i] as string,
+    }));
+    if (champs.length > 0) conflits.push({ etablissement_id: existant.id, denomination: act[0] ?? '', champs });
+  }
+  return conflits;
+}
+
+/** Partie « établissements » de data_import_encrypted, tout ou rien (comme la transaction Rust). */
+export function importerEtablissementsMock(
+  fichier: EtabFichier[],
+  choix: Array<{ etablissementId: number; champsImportes: string[] }>,
+): { ajoutes: number; champsModifies: number } {
+  const copie: Etablissement[] = etablissements.map(e => ({ ...e }));
+  let ajoutes = 0;
+  let champsModifies = 0;
+  const maintenant = new Date().toISOString();
+  for (const e of fichier) {
+    const idx = copie.findIndex(x => typeof e.id === 'number' && x.id === e.id);
+    if (idx < 0) {
+      const denomination = nonVide(e.denomination);
+      if (denomination === null) continue; // NOT NULL → INSERT OR IGNORE
+      const etab: Record<string, unknown> = { id: typeof e.id === 'number' ? e.id : newId(), created_at: maintenant, updated_at: maintenant, kbis_chemin: null };
+      for (const c of CHAMPS_IMPORT_ETAB) etab[c.champ] = c.groupe === 'identite' ? (typeof e[c.champ] === 'string' ? e[c.champ] : null) : null;
+      for (const g of ['enregistrement', 'irsn'] as const) Object.assign(etab, groupeEcheancesImporte(e, g) ?? {});
+      copie.push(etab as unknown as Etablissement);
+      ajoutes += 1;
+      continue;
+    }
+    const act = valeursActuelles(copie[idx]);
+    const champs = choix.find(c => c.etablissementId === copie[idx].id)?.champsImportes ?? [];
+    const v = fusionnerEtablissement(act, e, champs);
+    const maj: Record<string, unknown> = {};
+    CHAMPS_IMPORT_ETAB.forEach((c, i) => { if (v[i] !== act[i]) maj[c.champ] = v[i]; });
+    const n = Object.keys(maj).length;
+    if (n > 0) copie[idx] = { ...copie[idx], ...maj, updated_at: maintenant };
+    champsModifies += n;
+  }
+  etablissements.length = 0;
+  etablissements.push(...copie);
+  saveStore();
+  return { ajoutes, champsModifies };
+}
+
 // ── Handler principal ─────────────────────────────────────────────────────────
 
 export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> {
@@ -1013,8 +1181,20 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     // ── Export / Import ─────────────────────────────────────────────────────
     case 'data_export_encrypted':
       return { code: 'DEV-0000', file_b64: btoa('{}') } as T;
-    case 'data_import_encrypted':
-      return { travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, etablissements_added: 0, verifications_added: 0, controles_added: 0 } as T;
+    case 'data_import_analyser': {
+      const fichier = lireFichierImportMock(a?.fileB64);
+      return { conflits_etablissement: fichier ? analyserImportEtablissements(fichier) : [] } as T;
+    }
+    case 'data_import_encrypted': {
+      const fichier = lireFichierImportMock(a?.fileB64);
+      const choix = (a?.choixEtablissement as Array<{ etablissementId: number; champsImportes: string[] }> | undefined) ?? [];
+      const bilan = fichier ? importerEtablissementsMock(fichier, choix) : { ajoutes: 0, champsModifies: 0 };
+      return {
+        travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
+        etablissements_added: bilan.ajoutes, etablissement_champs_modifies: bilan.champsModifies,
+        verifications_added: 0, controles_added: 0,
+      } as T;
+    }
 
     default:
       console.warn(`[dev-mock] commande non gérée : ${cmd}`, args);

@@ -14,6 +14,8 @@ import type {
   Document,
   ExportEncryptedResult,
   ImportResultExtended,
+  AnalyseImport,
+  ChoixEtablissement,
 } from '../types/domain';
 
 export const api = {
@@ -344,10 +346,17 @@ export const api = {
   data: {
     exportEncrypted: () =>
       invoke<ExportEncryptedResult>('data_export_encrypted'),
-    importEncrypted: (input: { fileB64: string; code: string }) =>
+    /** Première étape de l'import : conflits avec l'établissement existant (rien n'est écrit). */
+    analyseImport: (input: { fileB64: string; code: string }) =>
+      invoke<AnalyseImport>('data_import_analyser', {
+        fileB64: input.fileB64,
+        code: input.code,
+      }),
+    importEncrypted: (input: { fileB64: string; code: string; choixEtablissement?: ChoixEtablissement[] }) =>
       invoke<ImportResultExtended>('data_import_encrypted', {
         fileB64: input.fileB64,
         code: input.code,
+        choixEtablissement: input.choixEtablissement ?? [],
       }),
   },
 
