@@ -163,8 +163,17 @@ const SCHEMA: &str = include_str!("schema.sql");
 const SEED_DEMO: &str = include_str!("seed_demo.sql");
 
 pub fn run_migrations(conn: &mut Connection) -> Result<()> {
+    // Les triggers sont déclarés en `CREATE TRIGGER IF NOT EXISTS` : on les supprime
+    // d'abord pour que schema.sql reste la seule source de vérité de leur définition
+    // (sinon une base existante garderait l'ancienne version).
+    conn.execute_batch("DROP TRIGGER IF EXISTS trg_generer_cq_internes;")
+        .context("Suppression de l'ancien trigger trg_generer_cq_internes")?;
     conn.execute_batch(SCHEMA)
         .map_err(|e| anyhow::anyhow!("Échec de l'initialisation du schéma: {e}"))?;
+    // Un drapeau de suspension ne peut pas survivre à un import (posé et retiré dans
+    // la même transaction), mais on le vide par sécurité.
+    conn.execute_batch("DELETE FROM cq_generation_suspendue;")
+        .context("Réinitialisation de cq_generation_suspendue")?;
 
     // Migration 1 : ajoute ON DELETE CASCADE sur competence_travailleur.competence_ref_id
     // SQLite ne supporte pas ALTER COLUMN : on recrée la table dans une transaction.
@@ -228,6 +237,21 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
         tx.pragma_update(None, "user_version", 2i64)
             .context("Migration 2 : user_version")?;
         tx.commit().context("Migration 2 : commit")?;
+    }
+
+    if user_version < 3 {
+        // Migration 3 : de mai à novembre 2026, le formulaire de CQ externe créait 3
+        // partiels internes (+90/+180/+270 j) en plus des 3 générés par le trigger.
+        // Supprime ces doublons non réalisés (jamais un contrôle réalisé).
+        let tx = conn.transaction().context("Migration 3 : begin")?;
+        let n = crate::commands::controle_qualite::nettoyer_cq_internes_doublons(&tx)
+            .context("Migration 3 : nettoyage des CQ internes en double")?;
+        if n > 0 {
+            eprintln!("[migration 3] {} contrôle(s) interne(s) en double supprimé(s)", n);
+        }
+        tx.pragma_update(None, "user_version", 3i64)
+            .context("Migration 3 : user_version")?;
+        tx.commit().context("Migration 3 : commit")?;
     }
 
     // Production : garantit qu'une ligne établissement id=1 existe (requise par FirstSetupModal).
@@ -309,6 +333,7 @@ mod tests {
             "competence_travailleur",
             "competence_travailleur_general",
             "controle_qualite",
+            "cq_generation_suspendue",
             "document",
             "etablissement",
             "habilitation",
@@ -361,6 +386,55 @@ mod tests {
         let k1 = generate_db_key();
         let k2 = generate_db_key();
         assert_ne!(k1, k2);
+    }
+
+    #[test]
+    fn test_migration_3_remplace_le_trigger_et_nettoie_les_doublons() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("Failed to run migrations");
+
+        // Simule une base v1.0 : ancien trigger (sans drapeau), user_version 2,
+        // un CQ externe avec 3 internes du trigger + 3 partiels de l'ancien formulaire.
+        conn.execute_batch(
+            "DROP TRIGGER trg_generer_cq_internes;
+             CREATE TRIGGER trg_generer_cq_internes AFTER INSERT ON controle_qualite
+             WHEN NEW.type = 'externe' BEGIN
+                 INSERT INTO controle_qualite (appareil_id, type, date_echeance, controle_externe_id, statut)
+                 VALUES (NEW.appareil_id, 'partiel_interne', date(NEW.date_echeance, '+3 months'), NEW.id, 'planifie');
+                 INSERT INTO controle_qualite (appareil_id, type, date_echeance, controle_externe_id, statut)
+                 VALUES (NEW.appareil_id, 'complet_interne', date(NEW.date_echeance, '+6 months'), NEW.id, 'planifie');
+                 INSERT INTO controle_qualite (appareil_id, type, date_echeance, controle_externe_id, statut)
+                 VALUES (NEW.appareil_id, 'partiel_interne', date(NEW.date_echeance, '+9 months'), NEW.id, 'planifie');
+             END;
+             PRAGMA user_version = 2;
+             INSERT OR IGNORE INTO etablissement (id, denomination) VALUES (1, 'Etab');
+             INSERT OR IGNORE INTO appareil (id, etablissement_id, designation, utilisation_partagee) VALUES (1, 1, 'App', 0);
+             INSERT INTO controle_qualite (id, appareil_id, type, date_realisation, date_echeance, statut)
+                 VALUES (100, 1, 'externe', '2026-06-10', '2026-06-10', 'realise');
+             INSERT INTO controle_qualite (appareil_id, type, date_echeance, controle_externe_id, statut) VALUES
+                 (1, 'partiel_interne', date('2026-06-10', '+90 days'),  100, 'planifie'),
+                 (1, 'partiel_interne', date('2026-06-10', '+180 days'), 100, 'planifie'),
+                 (1, 'partiel_interne', date('2026-06-10', '+270 days'), 100, 'planifie');",
+        ).unwrap();
+        let count = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM controle_qualite WHERE controle_externe_id = 100", [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(count(&conn), 6);
+
+        run_migrations(&mut conn).expect("Failed to re-run migrations");
+
+        assert_eq!(count(&conn), 3, "doublons du formulaire supprimés");
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 3);
+        let sql: String = conn.query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'trg_generer_cq_internes'",
+            [], |r| r.get(0),
+        ).unwrap();
+        assert!(sql.contains("cq_generation_suspendue"), "trigger remplacé par la version de schema.sql");
+
+        // Ré-exécution : rien ne bouge.
+        run_migrations(&mut conn).expect("Failed to re-run migrations");
+        assert_eq!(count(&conn), 3);
     }
 
     #[test]

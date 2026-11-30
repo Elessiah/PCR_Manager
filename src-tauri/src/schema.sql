@@ -331,26 +331,41 @@ CREATE TRIGGER IF NOT EXISTS trg_habilitation_updated
 -- ------------------------------------------------------------
 -- TRIGGER — génération automatique des CQ internes
 -- ------------------------------------------------------------
+-- Drapeau de suspension : tant qu'une ligne existe, le trigger ne génère rien.
+-- Posé par l'import (dans sa transaction) pour ne pas recréer les internes
+-- déjà présents dans le fichier importé ; vidé au démarrage par sécurité.
+CREATE TABLE IF NOT EXISTS cq_generation_suspendue (
+    id INTEGER PRIMARY KEY CHECK(id = 1)
+);
+
+-- Échéances à +3/+6/+9 mois bornées au dernier jour du mois (31/05 → 31/08, 30/11, 28/02)
+-- comme addMonthsIso côté front ; date() seul déborderait (31/05 + 6 mois → 01/12).
+-- NB : `run_migrations` fait un DROP TRIGGER avant d'exécuter ce fichier,
+-- donc toute modification ci-dessous s'applique aussi aux bases existantes.
 CREATE TRIGGER IF NOT EXISTS trg_generer_cq_internes
     AFTER INSERT ON controle_qualite
     WHEN NEW.type = 'externe'
+     AND NOT EXISTS (SELECT 1 FROM cq_generation_suspendue)
     BEGIN
         INSERT INTO controle_qualite
             (appareil_id, type, date_echeance, controle_externe_id, statut)
         VALUES
             (NEW.appareil_id, 'partiel_interne',
-             date(NEW.date_echeance, '+3 months'), NEW.id, 'planifie');
+             min(date(NEW.date_echeance, '+3 months'),
+                 date(NEW.date_echeance, 'start of month', '+4 months', '-1 day')), NEW.id, 'planifie');
 
         INSERT INTO controle_qualite
             (appareil_id, type, date_echeance, controle_externe_id, statut)
         VALUES
             (NEW.appareil_id, 'complet_interne',
-             date(NEW.date_echeance, '+6 months'), NEW.id, 'planifie');
+             min(date(NEW.date_echeance, '+6 months'),
+                 date(NEW.date_echeance, 'start of month', '+7 months', '-1 day')), NEW.id, 'planifie');
 
         INSERT INTO controle_qualite
             (appareil_id, type, date_echeance, controle_externe_id, statut)
         VALUES
             (NEW.appareil_id, 'partiel_interne',
-             date(NEW.date_echeance, '+9 months'), NEW.id, 'planifie');
+             min(date(NEW.date_echeance, '+9 months'),
+                 date(NEW.date_echeance, 'start of month', '+10 months', '-1 day')), NEW.id, 'planifie');
     END;
 
