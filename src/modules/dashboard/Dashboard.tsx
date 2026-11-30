@@ -1113,6 +1113,9 @@ export default function Dashboard() {
                   {importSuccess.competences_added > 0 && (
                     <p>{importSuccess.competences_added} compétence(s) importée(s)</p>
                   )}
+                  {importSuccess.competences_type_a_verifier > 0 && (
+                    <p>{importSuccess.competences_type_a_verifier} compétence(s) d'un ancien export importée(s) comme « propre à l'appareil » faute d'indication : vérifiez leur type dans la page Compétences.</p>
+                  )}
                   {importSuccess.habilitations_added > 0 && (
                     <p>{importSuccess.habilitations_added} habilitation(s) importée(s)</p>
                   )}

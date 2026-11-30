@@ -19,7 +19,7 @@ const appareil: Appareil = {
 describe('AppareilFiche — suppression', () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
-  it('deleteAppareil_succes_invalide_les_caches_competences_et_habilitation', async () => {
+  it('deleteAppareil_succes_invalide_les_caches_competences_habilitation_verifications_et_controles', async () => {
     // La base supprime en cascade liens, affectations et validations : leurs caches doivent suivre.
     vi.mocked(invoke).mockImplementation((command: string) => {
       switch (command) {
@@ -44,7 +44,7 @@ describe('AppareilFiche — suppression', () => {
     await waitFor(() => {
       const keys = invalidate.mock.calls.map(([filters]) => filters?.queryKey?.[0]);
       expect(keys).toEqual(expect.arrayContaining([
-        'appareils', 'appareilCompetenceLinks', 'appareilCompetences', 'travailleurAppareils',
+        'appareils', 'verifications', 'controles', 'appareilCompetenceLinks', 'appareilCompetences', 'travailleurAppareils',
         'competence', 'competenceGeneral', 'habilitation', 'habilitationRaw',
       ]));
     });

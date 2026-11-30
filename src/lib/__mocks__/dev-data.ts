@@ -839,9 +839,11 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'appareil_competence_update_links': {
       // Comme maj_liens_competence (une transaction) : tout est appliqué d'un coup.
       const cId = a?.competenceRefId as number;
-      // Clé étrangère côté Rust : un id inconnu annule tout, retraits compris.
-      if (!competenceRefs.some(c => c.id === cId)
-          || ((a?.ajouts as number[] | undefined) ?? []).some(aId => !appareils.some(ap => ap.id === aId))) {
+      // Clé étrangère côté Rust : seul un ajout vers un id inconnu échoue (et annule tout, retraits
+      // compris) ; sans ajout, les retraits d'une compétence inconnue ne suppriment rien.
+      const ajouts = (a?.ajouts as number[] | undefined) ?? [];
+      if (ajouts.length > 0 && (!competenceRefs.some(c => c.id === cId)
+          || ajouts.some(aId => !appareils.some(ap => ap.id === aId)))) {
         fail("Impossible d'enregistrer les appareils concernés : un appareil ou la compétence n'existe plus. Rechargez la page.");
       }
       for (const aId of (a?.ajouts as number[] | undefined) ?? []) {
@@ -978,7 +980,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'data_export_encrypted':
       return { code: 'DEV-0000', file_b64: btoa('{}') } as T;
     case 'data_import_encrypted':
-      return { travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, etablissements_added: 0, verifications_added: 0, controles_added: 0 } as T;
+      return { travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, etablissements_added: 0, verifications_added: 0, controles_added: 0, competences_type_a_verifier: 0 } as T;
 
     default:
       console.warn(`[dev-mock] commande non gérée : ${cmd}`, args);

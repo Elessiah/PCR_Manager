@@ -111,8 +111,9 @@ export default function AppareilFiche() {
   const deleteAppareilMutation = useMutation({
     mutationFn: () => api.appareil.delete(Number(id!)),
     onSuccess: () => {
-      // La suppression retire aussi en base les liens, affectations et validations de compétences.
-      for (const key of ['appareils', 'appareilCompetenceLinks', 'appareilCompetences', 'travailleurAppareils', 'competence', 'competenceGeneral', 'habilitation', 'habilitationRaw']) queryClient.invalidateQueries({ queryKey: [key] });
+      // La suppression retire aussi en base les liens, affectations, validations de compétences,
+      // vérifications et contrôles qualité de l'appareil.
+      for (const key of ['appareils', 'verifications', 'controles', 'appareilCompetenceLinks', 'appareilCompetences', 'travailleurAppareils', 'competence', 'competenceGeneral', 'habilitation', 'habilitationRaw']) queryClient.invalidateQueries({ queryKey: [key] });
       navigate('/appareils');
     },
   });

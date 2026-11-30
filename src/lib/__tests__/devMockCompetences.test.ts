@@ -70,6 +70,17 @@ describe('dev mock — compétences requises par appareil', () => {
     expect(links.filter(l => l.appareil_id === appareil)).toEqual([]);
   });
 
+  it('appareil_competence_update_links accepte une compétence inconnue sans ajout (comme Rust : les retraits ne suppriment rien)', async () => {
+    const appareil = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'Retrait seul', utilisationPartagee: 0 });
+    await devMockInvoke('appareil_competence_update_links', { competenceRefId: 1, ajouts: [appareil], retraits: [] });
+
+    await expect(devMockInvoke('appareil_competence_update_links', { competenceRefId: 999_999, ajouts: [], retraits: [appareil] }))
+      .resolves.toBeUndefined();
+
+    const links = await devMockInvoke<AppareilCompetenceLink[]>('appareil_competence_links');
+    expect(links.filter(l => l.appareil_id === appareil).map(l => l.competence_ref_id)).toEqual([1]);
+  });
+
   it('competence_get_for_travailleur indique si la validation est encore exigée (requis)', async () => {
     await devMockInvoke('travailleur_appareil_add', { travailleurId: 871, appareilId: 971 });
     await devMockInvoke('travailleur_appareil_add', { travailleurId: 871, appareilId: 972 });

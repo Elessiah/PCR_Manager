@@ -182,4 +182,6 @@ export interface ImportResultExtended {
   etablissements_added: number;
   verifications_added: number;
   controles_added: number;
+  /** Compétences d'un ancien export importées sans type connu (à vérifier). */
+  competences_type_a_verifier: number;
 }
