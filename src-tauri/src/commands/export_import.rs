@@ -816,7 +816,8 @@ pub async fn data_import_encrypted(
 /// existe déjà dans la base, cet externe n'est pas importé. Ses internes ne sont pas
 /// rattachés à l'externe déjà présent (qui aurait alors plus de 3 internes) : les
 /// internes planifiés sont ignorés, les internes réalisés (traces réglementaires) sont
-/// importés sans rattachement (historique).
+/// importés sans rattachement (historique), y compris un « Réalisé » sans date (laissé
+/// tel quel par `normaliser_statuts_cq` : pas de perte de « réalisé par » / observations).
 fn importer_controles_qualite(
     conn: &rusqlite::Connection,
     controles: &[serde_json::Value],
@@ -868,6 +869,9 @@ fn importer_controles_qualite(
     conn.execute("DELETE FROM cq_generation_suspendue", [])
         .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     crate::commands::controle_qualite::nettoyer_cq_internes_doublons(conn)
+        .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
+    // Même normalisation statut ⇔ date que la migration 4 (fichier d'une ancienne version).
+    crate::commands::controle_qualite::normaliser_statuts_cq(conn, &crate::commands::controle_qualite::aujourd_hui())
         .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     Ok(added)
 }
@@ -1172,6 +1176,54 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM controle_qualite WHERE controle_externe_id = 1", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 3, "l'externe existant garde exactement ses 3 internes");
+    }
+
+    #[test]
+    fn test_import_ancien_fichier_realise_sans_date_repasse_planifie() {
+        let src = source_avec_un_externe();
+        let mut payload = exporter_cq(&src);
+        let complet = payload.iter_mut().find(|c| c["type_"] == "complet_interne").unwrap();
+        complet["statut"] = json!("realise");
+        let id_complet = complet["id"].as_i64().unwrap();
+        let mut dst = db_avec_appareil();
+
+        importer(&mut dst, &payload);
+
+        let (statut, date): (String, Option<String>) = dst
+            .query_row("SELECT statut, date_realisation FROM controle_qualite WHERE id = ?1", [id_complet], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((statut.as_str(), date), ("planifie", None));
+    }
+
+    #[test]
+    fn test_import_realise_sans_date_d_un_externe_deja_present_garde_detache() {
+        let src = source_avec_un_externe(); // externe id 1, internes 2..4
+        let mut payload = exporter_cq(&src);
+        for cq in payload.iter_mut().filter(|c| c["type_"] != "externe") {
+            cq["id"] = json!(cq["id"].as_i64().unwrap() + 100);
+        }
+        let complet = payload.iter_mut().find(|c| c["type_"] == "complet_interne").unwrap();
+        complet["statut"] = json!("realise");
+        complet["realise_par"] = json!("Dr X");
+        let id_complet = complet["id"].as_i64().unwrap();
+        let mut dst = db_avec_appareil();
+        dst.execute(
+            "INSERT INTO controle_qualite (id, appareil_id, type, date_realisation, date_echeance, statut)
+             VALUES (1, 1, 'externe', '2025-06-01', '2025-06-01', 'realise')",
+            [],
+        ).unwrap();
+
+        importer(&mut dst, &payload);
+
+        // Pas de perte : laissé « Réalisé » sans date, détaché (décision requise).
+        let (externe, statut, par): (Option<i64>, String, Option<String>) = dst
+            .query_row(
+                "SELECT controle_externe_id, statut, realise_par FROM controle_qualite WHERE id = ?1",
+                [id_complet],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((externe, statut.as_str(), par.as_deref()), (None, "realise", Some("Dr X")));
     }
 
     #[test]

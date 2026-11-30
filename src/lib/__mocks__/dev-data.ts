@@ -108,6 +108,8 @@ function loadStore(): void {
     replace(appareils, data.appareils as Appareil[]);
     replace(verifications, data.verifications as VerificationTechnique[]);
     replace(controles, data.controles as ControleQualite[]);
+    // Store d'une version antérieure : même normalisation que la migration 4 / l'import.
+    normaliserStatutsCqMock(controles);
     replace(competenceRefs, data.competenceRefs as CompetenceRef[]);
 
     habilitationsMap.clear();
@@ -417,6 +419,44 @@ export function seraitUnDoublonMock(cur: ControleQualite, controles: ControleQua
     if (!generes.includes(cur.date_echeance.slice(0, 10)) && [90, 180, 270].some(j => Math.abs(jours - j) <= 1)) return true;
   }
   return freres.some(k => k.id < cur.id && k.type_ === cur.type_ && k.date_echeance === cur.date_echeance && nonRealise(k));
+}
+
+/** Miroir de normaliser_statuts_cq (Rust, migration 4 et import) : aligne le statut des CQ
+ * hérités sur leur date de réalisation. Date passée sans « Réalisé » → « Réalisé » ; « En retard »
+ * avant l'échéance → « Planifié » ; « Réalisé » sans date → « Planifié », sauf interne détaché ou
+ * doublon hérité (laissé tel quel, comme une date de réalisation future). Modifie `liste`. */
+export function normaliserStatutsCqMock(liste: ControleQualite[], today: string = todayIso()): { corriges: number; laisses: number[] } {
+  let corriges = 0;
+  const laisses: number[] = [];
+  const jour = (d: string | null | undefined) => (d ? d.slice(0, 10) : null);
+  liste.forEach((c, i) => {
+    const d = jour(c.date_realisation);
+    if (c.statut !== 'realise' && d && d <= today) {
+      liste[i] = { ...c, statut: 'realise' };
+      corriges++;
+    } else if (c.statut === 'en_retard' && !d && c.date_echeance.slice(0, 10) > today) {
+      liste[i] = { ...c, statut: 'planifie' };
+      corriges++;
+    }
+  });
+  const sansDate = liste.filter(c => c.statut === 'realise' && !c.date_realisation).map(c => c.id).sort((a, b) => a - b);
+  for (const id of sansDate) {
+    const i = liste.findIndex(c => c.id === id);
+    const c = liste[i];
+    const interne = c.type_ === 'partiel_interne' || c.type_ === 'complet_interne';
+    if (interne && (c.controle_externe_id == null || seraitUnDoublonMock(c, liste))) {
+      laisses.push(id);
+      continue;
+    }
+    liste[i] = { ...c, statut: 'planifie', date_realisation: null };
+    corriges++;
+  }
+  for (const c of liste) {
+    const d = jour(c.date_realisation);
+    if (d && d > today) laisses.push(c.id);
+  }
+  laisses.sort((a, b) => a - b);
+  return { corriges, laisses };
 }
 
 export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> {

@@ -16,8 +16,9 @@ import { getErrorMessage } from '../../lib/errors';
 import { AppareilFormModal, ControleExterneModal, ControleInterneRealisationModal, VerificationFormModal } from './AppareilModals';
 import type { ControleQualite } from '../../types/domain';
 import { appareilTypeLabel, nextVerificationDue, useEscapeKey } from './labels';
-import { cycleMilestoneMonths, interneLabel, isRealise, splitCqCycles } from '../../lib/cqCycles';
+import { cycleMilestoneMonths, externeDate, interneLabel, isRealise, splitCqCycles } from '../../lib/cqCycles';
 import CqHistorique from './CqHistorique';
+import CqExterneSuppression from './CqExterneSuppression';
 
 /** Nombre de jours entre aujourd'hui et une date ISO (négatif si passée), sans effet de fuseau horaire. */
 function daysFromToday(iso: string): number {
@@ -93,6 +94,10 @@ export default function AppareilFiche() {
   });
 
   const closeDelete = useCallback(() => setShowDeleteModal(false), []);
+  // Après la suppression d'un CQ externe, son bouton disparaît : le focus va à « Saisir CQ externe ».
+  const focusSaisirExterne = useCallback(() => {
+    setTimeout(() => document.getElementById('cq-saisir-externe-btn')?.focus(), 0);
+  }, []);
   useEscapeKey(closeDelete, showDeleteModal);
 
   if (!appareil) return null;
@@ -216,7 +221,7 @@ export default function AppareilFiche() {
         <Card className="col-span-2">
           <CardHead>
             <CardTitle>Contrôle qualité</CardTitle>
-            <Button variant="primary" size="sm" className="inline-flex items-center gap-1.5 text-[12px]" onClick={() => setShowCQModal(true)}>
+            <Button id="cq-saisir-externe-btn" variant="primary" size="sm" className="inline-flex items-center gap-1.5 text-[12px]" onClick={() => setShowCQModal(true)}>
               <Plus size={12} /> Saisir CQ externe
             </Button>
           </CardHead>
@@ -229,20 +234,34 @@ export default function AppareilFiche() {
               </p>
             )}
             {externe && (
-              <div className="flex items-center gap-3.5 px-3.5 py-3 bg-accentSoft border border-accentSoftBorder rounded-lg">
-                <div className="w-9 h-9 rounded bg-white border border-accentSoftBorder grid place-items-center text-accent">
-                  <Calendar size={16} />
-                </div>
-                <div className="flex-1">
-                  <div className="font-semibold text-[14px]">Contrôle qualité externe — point de départ du cycle</div>
-                  <div className="text-textSoft text-[12.5px] mt-px">
-                    Dernier contrôle externe : {formatDateFr(externe.date_realisation)} · les contrôles internes sont calculés automatiquement
+              <CqExterneSuppression
+                key={externe.id}
+                externe={externe}
+                internes={internes}
+                referenceSuivanteDate={cqCycles.history[0] ? externeDate(cqCycles.history[0].externe) : null}
+                onDeleted={focusSaisirExterne}
+              >
+                {boutonSupprimer => (
+                  <div className="flex items-center gap-3.5 px-3.5 py-3 bg-accentSoft border border-accentSoftBorder rounded-lg">
+                    <div className="w-9 h-9 rounded bg-white border border-accentSoftBorder grid place-items-center text-accent">
+                      <Calendar size={16} />
+                    </div>
+                    <div className="flex-1">
+                      <div className="font-semibold text-[14px]">Contrôle qualité externe — point de départ du cycle</div>
+                      <div className="text-textSoft text-[12.5px] mt-px">
+                        {isRealise(externe)
+                          ? `Dernier contrôle externe : ${formatDateFr(externe.date_realisation)}`
+                          : `Contrôle externe non réalisé (ancienne saisie), échéance le ${formatDateFr(externe.date_echeance)}`}
+                        {' '}· les contrôles internes sont calculés automatiquement
+                      </div>
+                    </div>
+                    <Badge variant="accent" icon={null}>
+                      Référence cycle
+                    </Badge>
+                    {boutonSupprimer}
                   </div>
-                </div>
-                <Badge variant="accent" icon={null}>
-                  Référence cycle
-                </Badge>
-              </div>
+                )}
+              </CqExterneSuppression>
             )}
 
             {internes.length > 0 && (
@@ -297,7 +316,7 @@ export default function AppareilFiche() {
                 })}
               </div>
             )}
-            <CqHistorique history={cqCycles.history} orphans={cqCycles.orphans} />
+            <CqHistorique history={cqCycles.history} orphans={cqCycles.orphans} onExterneDeleted={focusSaisirExterne} />
           </CardBody>
         </Card>
 

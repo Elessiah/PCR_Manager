@@ -6,6 +6,7 @@ import { Badge } from '../../components/ui/Badge';
 import { formatDateFr } from '../../lib/dates';
 import { externeDate, interneLabel, type CqCycleHistorique, type CqInterneHistorique } from '../../lib/cqCycles';
 import type { ControleQualite } from '../../types/domain';
+import CqExterneSuppression from './CqExterneSuppression';
 
 type Interne = CqInterneHistorique<ControleQualite>;
 
@@ -42,9 +43,10 @@ function InterneRow({ controle, cycle, closDate }: { controle: Interne; cycle?: 
   );
 }
 
-export default function CqHistorique({ history, orphans }: {
+export default function CqHistorique({ history, orphans, onExterneDeleted }: {
   history: Array<CqCycleHistorique<ControleQualite>>;
   orphans: Interne[];
+  onExterneDeleted?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const panelId = useId();
@@ -71,10 +73,17 @@ export default function CqHistorique({ history, orphans }: {
         <div id={panelId} className="mt-3 space-y-3">
           {history.map(cycle => (
             <section key={cycle.externe.id} className="rounded-lg border border-border" aria-label={`Cycle du ${formatDateFr(externeDate(cycle.externe))}`}>
-              <div className="px-3 py-2 text-[13px] font-semibold border-b border-border">
-                Cycle du {formatDateFr(externeDate(cycle.externe))}
-                <span className="font-normal text-textSoft"> · clos par le contrôle externe du {formatDateFr(cycle.closDate)}</span>
-              </div>
+              <CqExterneSuppression externe={cycle.externe} internes={cycle.internes} onDeleted={onExterneDeleted}>
+                {boutonSupprimer => (
+                  <div className="px-3 py-2 text-[13px] font-semibold border-b border-border flex items-center gap-3">
+                    <div className="flex-1">
+                      Cycle du {formatDateFr(externeDate(cycle.externe))}
+                      <span className="font-normal text-textSoft"> · clos par le contrôle externe du {formatDateFr(cycle.closDate)}</span>
+                    </div>
+                    {boutonSupprimer}
+                  </div>
+                )}
+              </CqExterneSuppression>
               {cycle.internes.length > 0 ? (
                 <ul className="divide-y divide-border">
                   {cycle.internes.map(c => (

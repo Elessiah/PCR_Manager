@@ -538,6 +538,90 @@ describe('AppareilFiche', () => {
         expect(screen.getByText(/Dernier contrôle externe : 10\/01\/2025/)).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /Historique/ })).not.toBeInTheDocument();
       });
+
+      describe('suppression d\'un CQ externe', () => {
+        const nomBouton = (date: string) => ({ name: `Supprimer le contrôle qualité externe du ${date}` });
+
+        it('cycle courant : la confirmation annonce le sort des internes, puis controle_qualite_delete', async () => {
+          const user = userEvent.setup();
+          const supprimer = vi.fn(() => undefined);
+          mockFiche({ verifs: verifsOk, controles: [...ancienCycle, ...cycleCourant], extra: { controle_qualite_delete: supprimer } });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+
+          await user.click(await screen.findByRole('button', nomBouton('01/09/2025')));
+
+          const confirmation = screen.getByRole('group', { name: 'Confirmer la suppression du contrôle qualité externe du 01/09/2025' });
+          expect(within(confirmation).getByText('Ses 2 contrôles internes non réalisés seront supprimés.')).toBeInTheDocument();
+          expect(within(confirmation).getByText("Son contrôle interne réalisé sera conservé dans l'historique (« Contrôles détachés »).")).toBeInTheDocument();
+          expect(within(confirmation).getByText(/Le contrôle externe du 10\/01\/2025 redevient la référence du cycle/)).toBeInTheDocument();
+          expect(within(confirmation).getByText('Cette action est irréversible.')).toBeInTheDocument();
+          expect(within(confirmation).getByRole('button', { name: 'Annuler' })).toHaveFocus();
+          expect(supprimer).not.toHaveBeenCalled();
+
+          await user.click(within(confirmation).getByRole('button', { name: 'Confirmer la suppression' }));
+
+          await waitFor(() => expect(supprimer).toHaveBeenCalledWith({ id: 10 }));
+          await waitFor(() => expect(screen.getByRole('button', { name: /Saisir CQ externe/ })).toHaveFocus());
+          const listes = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'controle_qualite_list');
+          expect(listes.length).toBeGreaterThan(1);
+        });
+
+        it('« Annuler » ou Échap : aucune suppression, focus rendu au bouton', async () => {
+          const user = userEvent.setup();
+          const supprimer = vi.fn(() => undefined);
+          mockFiche({ verifs: verifsOk, controles: [cycleCourant[0]], extra: { controle_qualite_delete: supprimer } });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+          const bouton = await screen.findByRole('button', nomBouton('01/09/2025'));
+
+          await user.click(bouton);
+          expect(screen.getByText('Aucun contrôle interne ne lui est rattaché.')).toBeInTheDocument();
+          await user.click(screen.getByRole('button', { name: 'Annuler' }));
+          await waitFor(() => expect(bouton).toHaveFocus());
+          await user.click(bouton);
+          await user.keyboard('{Escape}');
+
+          expect(screen.queryByRole('group', { name: /Confirmer la suppression/ })).not.toBeInTheDocument();
+          expect(supprimer).not.toHaveBeenCalled();
+        });
+
+        it('erreur backend affichée dans la confirmation', async () => {
+          const user = userEvent.setup();
+          mockFiche({
+            verifs: verifsOk,
+            controles: cycleCourant,
+            extra: { controle_qualite_delete: () => Promise.reject('Impossible de supprimer le contrôle qualité : conflit de données.') },
+          });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+          await user.click(await screen.findByRole('button', nomBouton('01/09/2025')));
+
+          await user.click(screen.getByRole('button', { name: 'Confirmer la suppression' }));
+
+          expect(await screen.findByText(/conflit de données/)).toBeInTheDocument();
+        });
+
+        it("ancien cycle de l'historique : supprimable, sans changer la référence", async () => {
+          const user = userEvent.setup();
+          const supprimer = vi.fn(() => undefined);
+          mockFiche({ verifs: verifsOk, controles: [...ancienCycle, ...cycleCourant], extra: { controle_qualite_delete: supprimer } });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+          await user.click(await screen.findByRole('button', { name: /Historique/ }));
+          const section = screen.getByRole('region', { name: 'Cycle du 10/01/2025' });
+
+          await user.click(within(section).getByRole('button', nomBouton('10/01/2025')));
+
+          expect(within(section).getByText('Ses 2 contrôles internes non réalisés seront supprimés.')).toBeInTheDocument();
+          expect(within(section).queryByText(/redevient la référence/)).not.toBeInTheDocument();
+          await user.click(within(section).getByRole('button', { name: 'Confirmer la suppression' }));
+          await waitFor(() => expect(supprimer).toHaveBeenCalledWith({ id: 1 }));
+        });
+
+        it('ancien CQ externe non réalisé (seul) : bannière explicite et supprimable', async () => {
+          mockFiche({ verifs: verifsOk, controles: [cq(30, 'externe', '2025-06-01', 'planifie')] });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+          expect(await screen.findByText(/Contrôle externe non réalisé \(ancienne saisie\), échéance le 01\/06\/2025/)).toBeInTheDocument();
+          expect(screen.getByRole('button', nomBouton('01/06/2025'))).toBeInTheDocument();
+        });
+      });
     });
 
     it('sous-titre : pas de « · · » quand marque et modèle sont vides', async () => {
@@ -677,7 +761,7 @@ describe('AppareilFiche', () => {
       const user = userEvent.setup();
       mockFiche({ extra: { appareil_delete: () => Promise.reject('FOREIGN KEY constraint failed') } });
       renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
-      await user.click(await screen.findByRole('button', { name: /Supprimer/ }));
+      await user.click(await screen.findByRole('button', { name: 'Supprimer' }));
       const dialog = screen.getByText(/Cette action est irréversible/).parentElement!;
       await user.click(within(dialog).getByRole('button', { name: 'Supprimer' }));
       expect(await screen.findByText(/Impossible de supprimer l'appareil : opération impossible/)).toBeInTheDocument();

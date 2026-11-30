@@ -1,0 +1,98 @@
+import { describe, it, expect } from 'vitest';
+import { normaliserStatutsCqMock } from '../__mocks__/dev-data';
+import type { ControleQualite } from '../../types/domain';
+
+const AUJ = '2026-11-30';
+
+function cq(id: number, over: Partial<ControleQualite> = {}): ControleQualite {
+  return {
+    id,
+    appareil_id: 1,
+    type_: 'partiel_interne',
+    date_realisation: null,
+    date_echeance: '2026-04-15',
+    controle_externe_id: 1,
+    organisme: null,
+    realise_par: null,
+    statut: 'planifie',
+    observations: null,
+    created_at: '2026-01-15T00:00:00Z',
+    ...over,
+  };
+}
+
+/** Externe 1 (15/01/2026) et ses 3 internes du trigger (ids 2, 3, 4). */
+function cycle(): ControleQualite[] {
+  return [
+    cq(1, { type_: 'externe', controle_externe_id: null, date_echeance: '2026-01-15', date_realisation: '2026-01-15', statut: 'realise' }),
+    cq(2, { date_echeance: '2026-04-15' }),
+    cq(3, { type_: 'complet_interne', date_echeance: '2026-07-15' }),
+    cq(4, { date_echeance: '2026-10-15' }),
+  ];
+}
+
+describe('normaliserStatutsCqMock (miroir de normaliser_statuts_cq)', () => {
+  it('date de réalisation passée sans statut « Réalisé » → « Réalisé »', () => {
+    const liste = cycle();
+    liste[1] = { ...liste[1], date_realisation: AUJ };
+
+    const bilan = normaliserStatutsCqMock(liste, AUJ);
+
+    expect(bilan).toEqual({ corriges: 1, laisses: [] });
+    expect(liste[1].statut).toBe('realise');
+  });
+
+  it('« En retard » avant l\'échéance → « Planifié » ; échéance atteinte : inchangé', () => {
+    const liste = cycle();
+    liste[1] = { ...liste[1], statut: 'en_retard', date_echeance: AUJ };
+    liste[3] = { ...liste[3], statut: 'en_retard', date_echeance: '2026-12-01' };
+
+    const bilan = normaliserStatutsCqMock(liste, AUJ);
+
+    expect(bilan.corriges).toBe(1);
+    expect(liste[1].statut).toBe('en_retard');
+    expect(liste[3].statut).toBe('planifie');
+  });
+
+  it('« Réalisé » sans date (externe ou interne rattaché) → « Planifié », date vidée', () => {
+    const liste = cycle();
+    liste[0] = { ...liste[0], date_realisation: null };
+    liste[2] = { ...liste[2], statut: 'realise', date_realisation: '' };
+
+    const bilan = normaliserStatutsCqMock(liste, AUJ);
+
+    expect(bilan).toEqual({ corriges: 2, laisses: [] });
+    expect(liste[0]).toMatchObject({ statut: 'planifie', date_realisation: null });
+    expect(liste[2]).toMatchObject({ statut: 'planifie', date_realisation: null });
+  });
+
+  it('« Réalisé » sans date d\'un interne détaché : laissé tel quel', () => {
+    const liste = [cq(7, { controle_externe_id: null, statut: 'realise' })];
+
+    const bilan = normaliserStatutsCqMock(liste, AUJ);
+
+    expect(bilan).toEqual({ corriges: 0, laisses: [7] });
+    expect(liste[0].statut).toBe('realise');
+  });
+
+  it('« Réalisé » sans date d\'un doublon exact : seul le premier repasse planifié', () => {
+    const liste = [...cycle(), cq(5, { date_echeance: '2026-04-15', statut: 'realise' })];
+    liste[1] = { ...liste[1], statut: 'realise' };
+
+    const bilan = normaliserStatutsCqMock(liste, AUJ);
+
+    expect(bilan).toEqual({ corriges: 1, laisses: [5] });
+    expect(liste.find(c => c.id === 2)?.statut).toBe('planifie');
+    expect(liste.find(c => c.id === 5)?.statut).toBe('realise');
+  });
+
+  it('date de réalisation future : laissée et listée', () => {
+    const liste = cycle();
+    liste[1] = { ...liste[1], date_realisation: '2026-12-01' };
+
+    const bilan = normaliserStatutsCqMock(liste, AUJ);
+
+    expect(bilan).toEqual({ corriges: 0, laisses: [2] });
+    expect(liste[1].statut).toBe('planifie');
+  });
+});

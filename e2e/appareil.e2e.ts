@@ -16,6 +16,7 @@ import {
   clickRow,
   expectedStatus,
   fill,
+  fillDate,
   goto,
   headerBadge,
   isoToFr,
@@ -59,6 +60,14 @@ async function echeancesInternes(page: Page): Promise<string[]> {
 }
 
 /** Première échéance interne en ISO. */
+/** Compteur de la page Actions dans la barre latérale. */
+async function compteurActions(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const lien = Array.from(document.querySelectorAll('nav a')).find(a => a.textContent?.includes('Actions'));
+    return Number(lien?.querySelector('span.tabular-nums')?.textContent ?? 0);
+  });
+}
+
 async function premiereEcheanceInterne(page: Page): Promise<string | null> {
   const [first] = await echeancesInternes(page);
   if (!first) return null;
@@ -219,5 +228,43 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
     // Les deux autres restent à saisir.
     const restants = await page.evaluate(() => Array.from(document.querySelectorAll('button')).filter(b => b.textContent?.trim() === 'Saisir la réalisation').length);
     expect(restants).toBe(2);
+  });
+
+  it('suppression du CQ externe : confirmation, internes réalisés conservés, ancien cycle et compteurs à jour', async () => {
+    // Ancien CQ externe (il y a 5 mois) : interne 3 mois en retard, 6 mois à prévoir, mais hors cycle courant.
+    const ancien = addMonthsIso(TODAY, -5);
+    await page.evaluate(() => (document.getElementById('cq-saisir-externe-btn') as HTMLButtonElement).click());
+    await waitForText(page, 'Nouveau contrôle qualité externe');
+    await fillDate(page, 'Date de réalisation', ancien);
+    await pressEnterIn(page, 'Date de réalisation');
+    await waitForModalClosed(page);
+    await waitForText(page, 'Historique (1 cycle précédent)');
+    const avant = await compteurActions(page);
+
+    await page.evaluate((label: string) => {
+      (document.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement).click();
+    }, `Supprimer le contrôle qualité externe du ${isoToFr(TODAY)}`);
+    await waitForText(page, 'Ses 2 contrôles internes non réalisés seront supprimés.');
+    await waitForText(page, "Son contrôle interne réalisé sera conservé dans l'historique");
+    await waitForText(page, `Le contrôle externe du ${isoToFr(ancien)} redevient la référence du cycle`);
+    await page.evaluate(() => {
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Confirmer la suppression')!.click();
+    });
+
+    await waitForText(page, `Dernier contrôle externe : ${isoToFr(ancien)}`);
+    await waitForText(page, 'Historique (1 contrôle détaché)');
+    expect(await internesAffiches(page)).toHaveLength(3);
+    // Les internes de l'ancien cycle (en retard + à prévoir) comptent à nouveau.
+    await page.waitForFunction(
+      (n: number) => {
+        const lien = Array.from(document.querySelectorAll('nav a')).find(a => a.textContent?.includes('Actions'));
+        return Number(lien?.querySelector('span.tabular-nums')?.textContent ?? 0) !== n;
+      },
+      { timeout: 10_000 },
+      avant,
+    ).catch(() => undefined);
+    expect(await compteurActions(page), `compteur Actions avant suppression : ${avant}`).toBe(avant + 2);
+    await goto(page, '/actions');
+    await waitForText(page, 'Contrôle qualité partiel interne (3 mois)');
   });
 });

@@ -10,7 +10,14 @@ Les PRAGMA essentiels sont activés au schéma :
 
 ## Migrations
 
-Les migrations sont gérées via `run_migrations()` (db.rs ligne 29), qui exécute le fichier `src-tauri/migrations/V1__initial.sql` lors du premier démarrage. Un suivi est maintenu dans la table `__migrations`, empêchant les ré-exécutions.
+Les migrations sont gérées par `run_migrations()` (`src-tauri/src/db.rs`) : `src/schema.sql` (idempotent, `IF NOT EXISTS`) est exécuté à chaque ouverture, puis les migrations numérotées s'appliquent selon `PRAGMA user_version`, chacune dans sa transaction. Une migration appliquée ne se modifie jamais : on en ajoute une nouvelle.
+
+| Version | Contenu |
+|---------|---------|
+| 1 | `competence_travailleur.competence_ref_id` en `ON DELETE CASCADE` (recréation de la table) |
+| 2 | Colonnes `delai_alerte_*` de `habilitation` + table `habilitation_config` |
+| 3 | Nettoyage des CQ internes en double créés par l'ancien formulaire (jamais un contrôle réalisé) |
+| 4 | Statut ⇔ date des CQ hérités (`normaliser_statuts_cq`) : « Réalisé » sans date → `planifie`, date passée sans statut → `realise`, `en_retard` avant l'échéance → `planifie`. Cas ambigus laissés tels quels et listés dans le journal (`[migration 4]`). Même normalisation en fin d'import. |
 
 ## Tables
 
