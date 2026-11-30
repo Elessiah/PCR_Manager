@@ -532,8 +532,9 @@ export function ControleInterneRealisationModal({ controle, libelle, onClose }: 
       dateEcheance: controle.date_echeance,
       controleExterneId: controle.controle_externe_id ?? null,
       organisme: controle.organisme ?? null,
-      realisePar: realise ? realisePar.trim() || null : controle.realise_par ?? null,
-      observations: realise ? observations.trim() || null : controle.observations ?? null,
+      // Annuler la réalisation efface aussi « réalisé par » et le résultat.
+      realisePar: realise ? realisePar.trim() || null : null,
+      observations: realise ? observations.trim() || null : null,
     }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['controles'] });

@@ -66,6 +66,8 @@ describe('dev mock — contrôles qualité', () => {
     await expect(devMockInvoke('controle_qualite_update', { ...base, statut: 'realise' })).rejects.toMatch(/date de réalisation/);
     await expect(devMockInvoke('controle_qualite_update', { ...base, type: 'complet_interne', statut: 'planifie' })).rejects.toMatch(/ne se modifient pas/);
     await expect(devMockInvoke('controle_qualite_update', { ...base, controleExterneId: null, statut: 'planifie' })).rejects.toMatch(/ne se modifient pas/);
+    await expect(devMockInvoke('controle_qualite_update', { ...base, dateEcheance: '2026-12-31', statut: 'planifie' })).rejects.toMatch(/fixée par le cycle/);
+    await expect(devMockInvoke('controle_qualite_create', { appareilId: 1, type: 'autre', dateEcheance: '2026-01-01', statut: 'planifie' })).rejects.toMatch(/Type de contrôle qualité inconnu/);
     expect((await list()).filter(c => c.controle_externe_id === id)).toHaveLength(3);
   });
 });

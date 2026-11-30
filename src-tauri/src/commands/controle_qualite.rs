@@ -93,7 +93,7 @@ pub fn verifier_controle(type_: &str, statut: &str, date_realisation: Option<&st
 /// complet +6 mois, partiel +9 mois) sont générés par le trigger `trg_generer_cq_internes`.
 pub fn verifier_creation(type_: &str, controle_externe_id: Option<i64>) -> Result<(), String> {
     if est_interne(type_) || controle_externe_id.is_some() {
-        return Err("Les contrôles qualité internes sont planifiés automatiquement après le contrôle externe             (partiel à 3 mois, complet à 6 mois, partiel à 9 mois) : saisissez leur réalisation depuis la fiche de l'appareil.".into());
+        return Err("Les contrôles qualité internes sont planifiés automatiquement après le contrôle externe (partiel à 3 mois, complet à 6 mois, partiel à 9 mois) : saisissez leur réalisation depuis la fiche de l'appareil.".into());
     }
     Ok(())
 }
@@ -106,12 +106,13 @@ pub fn verifier_modification(
     appareil_id: i64,
     type_: &str,
     controle_externe_id: Option<i64>,
+    date_echeance: &str,
 ) -> Result<(), String> {
-    let actuel: Option<(i64, String, Option<i64>)> = conn
+    let actuel: Option<(i64, String, Option<i64>, String)> = conn
         .query_row(
-            "SELECT appareil_id, type, controle_externe_id FROM controle_qualite WHERE id = ?1",
+            "SELECT appareil_id, type, controle_externe_id, date_echeance FROM controle_qualite WHERE id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .map(Some)
         .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
@@ -120,11 +121,15 @@ pub fn verifier_modification(
             "conflit de données.",
             "données liées introuvables. Rechargez la page.",
         ))?;
-    let Some((app_actuel, type_actuel, externe_actuel)) = actuel else {
+    let Some((app_actuel, type_actuel, externe_actuel, echeance_actuelle)) = actuel else {
         return Err("Ce contrôle qualité n'existe plus. Rechargez la page.".into());
     };
     if app_actuel != appareil_id || type_actuel != type_ || externe_actuel != controle_externe_id {
-        return Err("Le type, l'appareil et le rattachement d'un contrôle qualité ne se modifient pas :             supprimez le contrôle externe et saisissez-le à nouveau si besoin.".into());
+        return Err("Le type, l'appareil et le rattachement d'un contrôle qualité ne se modifient pas : supprimez le contrôle externe et saisissez-le à nouveau si besoin.".into());
+    }
+    // Échéances des internes = jalons du cycle (+3 / +6 / +9 mois), fixées par le trigger.
+    if est_interne(type_) && echeance_actuelle != date_echeance {
+        return Err("L'échéance d'un contrôle qualité interne est fixée par le cycle (3, 6 ou 9 mois après le contrôle externe) et ne se modifie pas.".into());
     }
     Ok(())
 }
@@ -197,7 +202,7 @@ pub async fn controle_qualite_update(
     let date_realisation = crate::validators::opt_date_field("Date de réalisation", date_realisation)?;
     verifier_controle(&type_, &statut, date_realisation.as_deref(), &aujourd_hui())?;
     let conn = state.get()?;
-    verifier_modification(&conn, id, appareil_id, &type_, controle_externe_id)?;
+    verifier_modification(&conn, id, appareil_id, &type_, controle_externe_id, &date_echeance)?;
     conn.execute(
         "UPDATE controle_qualite SET appareil_id = ?1, type = ?2, date_realisation = ?3, date_echeance = ?4, controle_externe_id = ?5, organisme = ?6, realise_par = ?7, statut = ?8, observations = ?9 WHERE id = ?10",
         rusqlite::params![
@@ -646,12 +651,14 @@ mod tests {
         let interne: i64 = conn.query_row(
             "SELECT MIN(id) FROM controle_qualite WHERE controle_externe_id = ?1", [e], |r| r.get(0),
         ).unwrap();
-        assert!(verifier_modification(&conn, interne, 1, "partiel_interne", Some(e)).is_ok());
-        assert!(verifier_modification(&conn, e, 1, "externe", None).is_ok());
-        assert!(verifier_modification(&conn, interne, 1, "complet_interne", Some(e)).is_err());
-        assert!(verifier_modification(&conn, interne, 1, "partiel_interne", None).is_err());
-        assert!(verifier_modification(&conn, interne, 2, "partiel_interne", Some(e)).is_err());
-        assert!(verifier_modification(&conn, 9999, 1, "externe", None).unwrap_err().contains("n'existe plus"));
+        let ech: String = conn.query_row("SELECT date_echeance FROM controle_qualite WHERE id = ?1", [interne], |r| r.get(0)).unwrap();
+        assert!(verifier_modification(&conn, interne, 1, "partiel_interne", Some(e), &ech).is_ok());
+        assert!(verifier_modification(&conn, e, 1, "externe", None, "2026-01-15").is_ok());
+        assert!(verifier_modification(&conn, interne, 1, "complet_interne", Some(e), &ech).is_err());
+        assert!(verifier_modification(&conn, interne, 1, "partiel_interne", None, &ech).is_err());
+        assert!(verifier_modification(&conn, interne, 2, "partiel_interne", Some(e), &ech).is_err());
+        assert!(verifier_modification(&conn, interne, 1, "partiel_interne", Some(e), "2026-12-31").unwrap_err().contains("fixée par le cycle"));
+        assert!(verifier_modification(&conn, 9999, 1, "externe", None, "2026-01-15").unwrap_err().contains("n'existe plus"));
         // Toujours exactement 3 internes rattachés.
         assert_eq!(internes(&conn, e).len(), 3);
     }

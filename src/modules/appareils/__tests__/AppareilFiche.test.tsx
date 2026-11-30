@@ -618,7 +618,7 @@ describe('AppareilFiche', () => {
       await user.click(screen.getByRole('button', { name: 'Annuler la réalisation' }));
       await waitFor(() => {
         expect(vi.mocked(invoke)).toHaveBeenCalledWith('controle_qualite_update', expect.objectContaining({
-          id: 12, statut: 'planifie', dateRealisation: null, controleExterneId: 10,
+          id: 12, statut: 'planifie', dateRealisation: null, controleExterneId: 10, realisePar: null, observations: null,
         }));
       });
     });
