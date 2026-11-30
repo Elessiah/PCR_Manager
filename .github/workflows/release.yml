@@ -1,0 +1,73 @@
+# Versionnage automatique et publication (release-please).
+#
+# 1. À chaque push sur main, release-please lit les messages de commit (Conventional Commits)
+#    et tient à jour une PR « chore(release): version X.Y.Z » : numéro de version calculé
+#    (fix → correctif, feat → mineure, « ! » ou BREAKING CHANGE → majeure), CHANGELOG.md, et
+#    version alignée dans package.json, Cargo.toml, Cargo.lock et tauri.conf.json.
+# 2. Fusionner cette PR crée le tag vX.Y.Z et la GitHub Release.
+# 3. Le job « macos » construit alors l'installeur universel et l'attache à la Release.
+#
+# Jeton : par défaut GITHUB_TOKEN. Les PR ouvertes avec GITHUB_TOKEN ne déclenchent pas la CI ;
+# pour que la PR de release passe la CI (nécessaire si « CI OK » est un check obligatoire),
+# créer un secret RELEASE_PLEASE_TOKEN (PAT fine-grained : Contents + Pull requests en écriture).
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      rebuild-tag:
+        description: Reconstruire et réattacher le .dmg d'une release existante (ex. v1.1.0)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: Version et release
+    if: ${{ inputs.rebuild-tag == '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.rp.outputs.release_created }}
+      tag_name: ${{ steps.rp.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@v4
+        id: rp
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  macos:
+    name: Installeur macOS
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build-macos.yml
+    with:
+      ref: ${{ needs.release-please.outputs.tag_name }}
+      release-tag: ${{ needs.release-please.outputs.tag_name }}
+    secrets: inherit
+
+  # Reconstruction manuelle (Actions → Release → Run workflow), par ex. si le build a échoué.
+  macos-rebuild:
+    name: Installeur macOS (reconstruction)
+    if: ${{ inputs.rebuild-tag != '' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build-macos.yml
+    with:
+      ref: ${{ inputs.rebuild-tag }}
+      release-tag: ${{ inputs.rebuild-tag }}
+    secrets: inherit
