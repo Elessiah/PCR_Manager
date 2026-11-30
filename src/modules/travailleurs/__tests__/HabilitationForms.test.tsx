@@ -166,7 +166,7 @@ describe('HabilitationTab — item daté (dosimétrie / formations)', () => {
     await screen.findByText("Items d'habilitation")
     await user.click(itemRow('Dosimétrie opérationnelle'))
     await user.click(screen.getByRole('button', { name: 'Utiliser la date du jour' }))
-    expect(screen.getByLabelText(/Date de réalisation/)).toHaveValue('01/03/2026')
+    await waitFor(() => expect(screen.getByLabelText(/Date de réalisation/)).toHaveValue('01/03/2026'))
   })
 
   it('jour/mois inversés : message explicite, aucun envoi', async () => {

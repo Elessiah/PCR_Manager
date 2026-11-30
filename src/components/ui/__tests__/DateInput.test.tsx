@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { useState } from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { DateInput } from '../DateInput';
 import { FormField } from '../FormField';
@@ -143,18 +143,19 @@ describe('DateInput — calendrier et synchronisation', () => {
     const input = screen.getByLabelText('date');
     expect(input).toHaveValue('15/03/2024');
 
+    // La resynchronisation passe par un useEffect (un rendu plus tard) : on attend.
     await userEvent.click(screen.getByRole('button', { name: 'reset' }));
-    expect(input).toHaveValue('');
+    await waitFor(() => expect(input).toHaveValue(''));
 
     await userEvent.click(screen.getByRole('button', { name: 'prefill' }));
-    expect(input).toHaveValue('31/12/2025');
+    await waitFor(() => expect(input).toHaveValue('31/12/2025'));
 
     // Une saisie partielle en cours puis un reset externe vide bien le champ.
     await userEvent.clear(input);
     await userEvent.type(input, '1503');
     expect(input).toHaveValue('15/03');
     await userEvent.click(screen.getByRole('button', { name: 'reset' }));
-    expect(input).toHaveValue('');
+    await waitFor(() => expect(input).toHaveValue(''));
   });
 
   it('ne remplace pas la saisie de l\'utilisateur quand la valeur émise est identique (15/3/2024 reste lisible)', async () => {
