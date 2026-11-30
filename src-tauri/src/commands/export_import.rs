@@ -722,27 +722,7 @@ pub async fn data_import_encrypted(
     }
 
     // ContrÃ´les qualitÃ©
-    for cq in &payload.controles_qualite {
-        let rows = tx.execute(
-            "INSERT OR IGNORE INTO controle_qualite \
-             (id, appareil_id, type, date_realisation, date_echeance, \
-              controle_externe_id, organisme, realise_par, statut, observations) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-            rusqlite::params![
-                cq["id"].as_i64(),
-                cq["appareil_id"].as_i64(),
-                cq["type_"].as_str(),
-                cq["date_realisation"].as_str(),
-                cq["date_echeance"].as_str(),
-                cq["controle_externe_id"].as_i64(),
-                cq["organisme"].as_str(),
-                cq["realise_par"].as_str(),
-                cq["statut"].as_str(),
-                cq["observations"].as_str(),
-            ],
-        ).map_err(|e| e.to_string())?;
-        controles_added += rows;
-    }
+    controles_added += importer_controles_qualite(&tx, &payload.controles_qualite)?;
 
     // CompÃ©tences travailleur
     for ct in &payload.competences_travailleur {
@@ -820,6 +800,47 @@ pub async fn data_import_encrypted(
         verifications_added,
         controles_added,
     })
+}
+
+/// Importe les contrôles qualité (à appeler dans la transaction d'import).
+///
+/// Le fichier contient déjà les CQ internes : la génération automatique du trigger
+/// `trg_generer_cq_internes` est suspendue le temps de la boucle, sinon chaque CQ
+/// externe importé recréerait 3 internes (doublons, et ids pris aux internes importés).
+/// Les doublons hérités de l'ancien formulaire sont ensuite nettoyés.
+fn importer_controles_qualite(
+    conn: &rusqlite::Connection,
+    controles: &[serde_json::Value],
+) -> Result<usize, String> {
+    conn.execute("INSERT OR IGNORE INTO cq_generation_suspendue (id) VALUES (1)", [])
+        .map_err(|e| e.to_string())?;
+    let mut added = 0;
+    for cq in controles {
+        let rows = conn.execute(
+            "INSERT OR IGNORE INTO controle_qualite \
+             (id, appareil_id, type, date_realisation, date_echeance, \
+              controle_externe_id, organisme, realise_par, statut, observations) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            rusqlite::params![
+                cq["id"].as_i64(),
+                cq["appareil_id"].as_i64(),
+                cq["type_"].as_str(),
+                cq["date_realisation"].as_str(),
+                cq["date_echeance"].as_str(),
+                cq["controle_externe_id"].as_i64(),
+                cq["organisme"].as_str(),
+                cq["realise_par"].as_str(),
+                cq["statut"].as_str(),
+                cq["observations"].as_str(),
+            ],
+        ).map_err(|e| e.to_string())?;
+        added += rows;
+    }
+    conn.execute("DELETE FROM cq_generation_suspendue", [])
+        .map_err(|e| e.to_string())?;
+    crate::commands::controle_qualite::nettoyer_cq_internes_doublons(conn)
+        .map_err(|e| e.to_string())?;
+    Ok(added)
 }
 
 #[tauri::command]
@@ -941,5 +962,160 @@ mod tests {
         const MAX_B64: usize = 70 * 1024 * 1024;
         let s = "y".repeat(MAX_B64 + 1);
         assert!(s.len() > MAX_B64);
+    }
+
+    // ── Import des contrôles qualité ─────────────────────────────────────────
+
+    fn db_avec_appareil() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("../schema.sql")).unwrap();
+        conn.execute_batch(
+            "INSERT INTO etablissement (id, denomination) VALUES (1, 'Etab');
+             INSERT INTO appareil (id, etablissement_id, designation, utilisation_partagee) VALUES (1, 1, 'App', 0);",
+        ).unwrap();
+        conn
+    }
+
+    /// Mêmes colonnes / clés JSON que `data_export_encrypted`.
+    fn exporter_cq(conn: &rusqlite::Connection) -> Vec<serde_json::Value> {
+        conn.prepare(
+            "SELECT id, appareil_id, type, date_realisation, date_echeance, \
+             controle_externe_id, organisme, realise_par, statut, observations \
+             FROM controle_qualite",
+        ).unwrap()
+        .query_map([], |row| Ok(json!({
+            "id": row.get::<_, i64>(0)?,
+            "appareil_id": row.get::<_, i64>(1)?,
+            "type_": row.get::<_, String>(2)?,
+            "date_realisation": row.get::<_, Option<String>>(3)?,
+            "date_echeance": row.get::<_, String>(4)?,
+            "controle_externe_id": row.get::<_, Option<i64>>(5)?,
+            "organisme": row.get::<_, Option<String>>(6)?,
+            "realise_par": row.get::<_, Option<String>>(7)?,
+            "statut": row.get::<_, String>(8)?,
+            "observations": row.get::<_, Option<String>>(9)?,
+        }))).unwrap()
+        .collect::<Result<_, _>>().unwrap()
+    }
+
+    fn lignes_cq(conn: &rusqlite::Connection) -> Vec<(i64, String, String, Option<i64>, String)> {
+        conn.prepare(
+            "SELECT id, type, date_echeance, controle_externe_id, statut FROM controle_qualite ORDER BY id",
+        ).unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap()
+        .collect::<Result<_, _>>().unwrap()
+    }
+
+    fn importer(conn: &mut rusqlite::Connection, cqs: &[serde_json::Value]) -> usize {
+        let tx = conn.transaction().unwrap();
+        let n = importer_controles_qualite(&tx, cqs).unwrap();
+        tx.commit().unwrap();
+        n
+    }
+
+    fn source_avec_un_externe() -> rusqlite::Connection {
+        let src = db_avec_appareil();
+        src.execute(
+            "INSERT INTO controle_qualite (appareil_id, type, date_realisation, date_echeance, organisme, statut)
+             VALUES (1, 'externe', '2026-01-15', '2026-01-15', 'APAVE', 'realise')",
+            [],
+        ).unwrap();
+        // Premier partiel réalisé : son statut doit survivre à l'import.
+        src.execute(
+            "UPDATE controle_qualite SET statut = 'realise', date_realisation = '2026-04-10'
+             WHERE type = 'partiel_interne' AND date_echeance = '2026-04-15'",
+            [],
+        ).unwrap();
+        src
+    }
+
+    #[test]
+    fn test_import_cq_externe_sans_doublons() {
+        let src = source_avec_un_externe();
+        let payload = exporter_cq(&src);
+        assert_eq!(payload.len(), 4);
+
+        let mut dst = db_avec_appareil();
+        assert_eq!(importer(&mut dst, &payload), 4);
+
+        assert_eq!(lignes_cq(&dst), lignes_cq(&src), "import à l'identique : ids, liens et statuts");
+        let suspendu: i64 = dst
+            .query_row("SELECT COUNT(*) FROM cq_generation_suspendue", [], |r| r.get(0)).unwrap();
+        assert_eq!(suspendu, 0, "le trigger est réactivé après l'import");
+
+        // Le trigger fonctionne toujours pour une création normale.
+        dst.execute(
+            "INSERT INTO controle_qualite (appareil_id, type, date_echeance, statut) VALUES (1, 'externe', '2027-01-15', 'planifie')",
+            [],
+        ).unwrap();
+        assert_eq!(lignes_cq(&dst).len(), 8);
+    }
+
+    #[test]
+    fn test_reimport_cq_idempotent() {
+        let src = source_avec_un_externe();
+        let payload = exporter_cq(&src);
+        let mut dst = db_avec_appareil();
+        importer(&mut dst, &payload);
+        assert_eq!(importer(&mut dst, &payload), 0);
+        assert_eq!(lignes_cq(&dst).len(), 4);
+    }
+
+    #[test]
+    fn test_import_cq_dans_base_non_vide() {
+        let src = source_avec_un_externe();
+        let payload = exporter_cq(&src); // ids 1..4
+        let mut dst = db_avec_appareil();
+        // Base de destination déjà peuplée avec des ids différents.
+        dst.execute_batch(
+            "INSERT INTO cq_generation_suspendue (id) VALUES (1);
+             INSERT INTO controle_qualite (id, appareil_id, type, date_echeance, statut)
+                 VALUES (10, 1, 'externe', '2025-06-01', 'realise');
+             DELETE FROM cq_generation_suspendue;",
+        ).unwrap();
+        assert_eq!(importer(&mut dst, &payload), 4);
+        let lignes = lignes_cq(&dst);
+        assert_eq!(lignes.len(), 5, "aucun interne généré en plus");
+        assert_eq!(&lignes[..4], &lignes_cq(&src)[..]);
+    }
+
+    #[test]
+    fn test_import_echoue_ne_laisse_pas_le_trigger_suspendu() {
+        let mut dst = db_avec_appareil();
+        let payload = vec![json!({
+            "id": 1, "appareil_id": 999, "type_": "externe",
+            "date_echeance": "2026-01-15", "statut": "realise",
+        })];
+        {
+            let tx = dst.transaction().unwrap();
+            assert!(importer_controles_qualite(&tx, &payload).is_err(), "appareil inexistant (FK)");
+            // tx abandonnée → rollback
+        }
+        let suspendu: i64 = dst
+            .query_row("SELECT COUNT(*) FROM cq_generation_suspendue", [], |r| r.get(0)).unwrap();
+        assert_eq!(suspendu, 0);
+    }
+
+    #[test]
+    fn test_import_ancien_export_avec_doublons_du_formulaire() {
+        let src = source_avec_un_externe(); // ids 1..4
+        // CQ externe saisi en mai 2026 : trigger (ids 6..8) + partiels +90/+180/+270 j
+        // créés par l'ancien formulaire (ids 9..11).
+        src.execute_batch(
+            "INSERT INTO controle_qualite (id, appareil_id, type, date_realisation, date_echeance, statut)
+                 VALUES (5, 1, 'externe', '2026-05-10', '2026-05-10', 'realise');
+             INSERT INTO controle_qualite (appareil_id, type, date_echeance, controle_externe_id, statut) VALUES
+                 (1, 'partiel_interne', date('2026-05-10', '+90 days'),  5, 'planifie'),
+                 (1, 'partiel_interne', date('2026-05-10', '+180 days'), 5, 'planifie'),
+                 (1, 'partiel_interne', date('2026-05-10', '+270 days'), 5, 'planifie');",
+        ).unwrap();
+        let payload = exporter_cq(&src);
+        assert_eq!(payload.len(), 11);
+
+        let mut dst = db_avec_appareil();
+        importer(&mut dst, &payload);
+        let lignes = lignes_cq(&dst);
+        assert_eq!(lignes.len(), 8, "2 externes + 3 internes du trigger chacun");
+        assert_eq!(&lignes[..], &lignes_cq(&src)[..8]);
     }
 }

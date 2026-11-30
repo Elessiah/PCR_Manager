@@ -662,9 +662,11 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
       // at +3 months (partiel), +6 months (complet), +9 months (partiel)
       if (c.type_ === 'externe') {
         const addMonths = (dateStr: string, months: number): string => {
-          // Use local-time arithmetic to avoid UTC/timezone offset issues
+          // Use local-time arithmetic to avoid UTC/timezone offset issues.
+          // Bornée au dernier jour du mois, comme le trigger (31/05 + 6 mois → 30/11).
           const [y, m, d] = dateStr.split('-').map(Number);
-          const dt = new Date(y, m - 1 + months, d);
+          const dernierJour = new Date(y, m + months, 0).getDate();
+          const dt = new Date(y, m - 1 + months, Math.min(d, dernierJour));
           const yy = dt.getFullYear();
           const mm = String(dt.getMonth() + 1).padStart(2, '0');
           const dd = String(dt.getDate()).padStart(2, '0');
@@ -704,8 +706,18 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
       return undefined as T;
     }
     case 'controle_qualite_delete': {
-      const idx = controles.findIndex(c => c.id === a?.id);
-      if (idx >= 0) controles.splice(idx, 1);
+      // Miroir de supprimer_controle_qualite (Rust) : les internes rattachés non
+      // réalisés sont supprimés, les internes réalisés sont détachés.
+      const id = a?.id as number;
+      const estRealise = (c: ControleQualite) => c.statut === 'realise' || !!c.date_realisation;
+      for (let i = controles.length - 1; i >= 0; i--) {
+        const c = controles[i];
+        if (c.id === id || (c.controle_externe_id === id && !estRealise(c))) {
+          controles.splice(i, 1);
+        } else if (c.controle_externe_id === id) {
+          controles[i] = { ...c, controle_externe_id: null };
+        }
+      }
       saveStore();
       return undefined as T;
     }
