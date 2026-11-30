@@ -9,6 +9,7 @@ import { PageHead } from '../../components/ui/PageHead';
 import { Field, Label, Input, Select, FormField, FormError } from '../../components/ui/FormField';
 import { api } from '../../lib/api';
 import { getErrorMessage } from '../../lib/errors';
+import { isValidIsoDate } from '../../lib/dates';
 import { formatSiret, normalizeEmail, normalizePhone, validatePhone, validateSiret } from '../../lib/formats';
 import type { Etablissement as EtablissementType } from '../../types/domain';
 import {
@@ -80,6 +81,20 @@ export default function Etablissement() {
   });
   const [echeances, setEcheances] = useState<EcheancesFormValues>(echeancesFromEtablissement(null));
   const [echeanceErrors, setEcheanceErrors] = useState<EcheancesErrors>({});
+  // Valeurs à jour sans attendre le rendu : DateInput appelle onChange (date normalisée) puis onBlur
+  // dans le même événement, la validation au blur doit voir la nouvelle valeur.
+  const echeancesRef = React.useRef(echeances);
+  // Dernière date d'envoi IRSN complète : sert à savoir si l'échéance vaut encore sa valeur par défaut
+  // (pendant la saisie, la valeur précédente est une date partielle).
+  const dernierEnvoiIrsnRef = React.useRef('');
+  // Étape de l'enregistrement en cours (deux commandes : informations puis échéances).
+  const etapeEnregistrementRef = React.useRef<'informations' | 'echeances'>('informations');
+  const resetEcheances = (e: EtablissementType | null | undefined) => {
+    const v = echeancesFromEtablissement(e);
+    echeancesRef.current = v;
+    dernierEnvoiIrsnRef.current = v.irsn_date_envoi;
+    setEcheances(v);
+  };
 
   const { data: etablissement, isLoading } = useQuery({
     queryKey: ['etablissement', 1],
@@ -95,15 +110,17 @@ export default function Etablissement() {
   });
   const docOf = (type: string) => (etabDocs ?? []).find(d => d.type_document === type) ?? null;
 
+  // Hors édition seulement : un rechargement des données ne doit pas effacer une saisie en cours.
   React.useEffect(() => {
-    if (etablissement) {
+    if (etablissement && !isEditing) {
       setFormData(fromEtablissement(etablissement));
-      setEcheances(echeancesFromEtablissement(etablissement));
+      resetEcheances(etablissement);
     }
-  }, [etablissement]);
+  }, [etablissement, isEditing]);
 
   const updateMutation = useMutation({
     mutationFn: async ({ values, ech }: { values: FormValues; ech: EcheancesFormValues }) => {
+      etapeEnregistrementRef.current = 'informations';
       await api.etablissement.update({
         id: 1,
         denomination: values.denomination,
@@ -117,16 +134,23 @@ export default function Etablissement() {
         siteInternet: values.site_internet,
       });
       // Numéro d'enregistrement et inventaire IRSN : commande dédiée (ne touche pas aux autres champs).
+      etapeEnregistrementRef.current = 'echeances';
       await api.etablissement.updateEcheances({ id: 1, ...normalizeEcheances(ech) });
     },
+    // Aussi en cas d'échec : les informations administratives ont pu être enregistrées.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ['etablissement'] }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['etablissement'] });
       setIsEditing(false);
       setFormError(null);
       toast.success('Établissement mis à jour avec succès');
     },
     onError: err => {
-      const msg = getErrorMessage(err, 'Impossible d\'enregistrer l\'établissement');
+      const msg = getErrorMessage(
+        err,
+        etapeEnregistrementRef.current === 'echeances'
+          ? "Informations administratives enregistrées, mais pas le numéro d'enregistrement ni l'inventaire IRSN"
+          : 'Impossible d\'enregistrer l\'établissement',
+      );
       setFormError(msg);
       toast.error(msg);
     },
@@ -158,11 +182,14 @@ export default function Etablissement() {
   };
 
   const handleEcheanceChange = (field: EcheanceField, value: string) => {
-    let next = { ...echeances, [field]: value };
+    const prev = echeancesRef.current;
+    let next = { ...prev, [field]: value };
     // Échéance IRSN pré-remplie à date d'envoi + 1 an (tant qu'elle n'a pas été modifiée à la main).
     if (field === 'irsn_date_envoi') {
-      next = { ...next, irsn_date_echeance: irsnEcheanceApresEnvoi(echeances.irsn_date_envoi, value, echeances.irsn_date_echeance) };
+      next = { ...next, irsn_date_echeance: irsnEcheanceApresEnvoi(dernierEnvoiIrsnRef.current, value, prev.irsn_date_echeance) };
+      if (isValidIsoDate(value)) dernierEnvoiIrsnRef.current = value;
     }
+    echeancesRef.current = next;
     setEcheances(next);
     // Erreurs déjà affichées : mises à jour dès la correction (l'échéance IRSN dépend de l'envoi).
     setEcheanceErrors(prev => {
@@ -175,14 +202,14 @@ export default function Etablissement() {
   };
 
   const handleEcheanceBlur = (field: EcheanceField) => {
-    const msg = validateEcheanceField(field, echeances);
+    const msg = validateEcheanceField(field, echeancesRef.current);
     setEcheanceErrors(prev => ({ ...prev, [field]: msg ?? undefined }));
   };
 
   const handleCancel = () => {
     if (etablissement) {
       setFormData(fromEtablissement(etablissement));
-      setEcheances(echeancesFromEtablissement(etablissement));
+      resetEcheances(etablissement);
     }
     setEcheanceErrors({});
     setErrors({});

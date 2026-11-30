@@ -539,34 +539,57 @@ fn importer_etablissements(tx: &rusqlite::Transaction, etablissements: &[serde_j
         ajoutes += rows;
 
         // Export d'une version antérieure (champs absents) : rien à reprendre.
+        // Chaque groupe est validé à part : un inventaire IRSN incohérent n'efface pas le numéro
+        // d'enregistrement (et inversement) ; le groupe invalide est ignoré, le reste de l'import continue.
         let texte = |cle: &str| e[cle].as_str().map(str::to_string);
-        let echeances = match crate::commands::etablissement::valider_echeances(
+        if let Some(v) = echeances_importables(
+            "numéro d'enregistrement",
             texte("numero_enregistrement"),
             texte("enregistrement_date_echeance"),
+            None,
+            None,
+        ) {
+            tx.execute(
+                "UPDATE etablissement SET numero_enregistrement = ?1, enregistrement_date_echeance = ?2 \
+                 WHERE id = ?3 AND numero_enregistrement IS NULL AND enregistrement_date_echeance IS NULL \
+                   AND (?1 IS NOT NULL OR ?2 IS NOT NULL)",
+                rusqlite::params![v.numero_enregistrement, v.enregistrement_date_echeance, e["id"].as_i64()],
+            ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
+        }
+        if let Some(v) = echeances_importables(
+            "inventaire IRSN",
+            None,
+            None,
             texte("irsn_date_envoi"),
             texte("irsn_date_echeance"),
         ) {
-            Ok(v) => v,
-            Err(err) => {
-                // Données incohérentes : on garde le reste de l'import, sans ces échéances.
-                eprintln!("[import] échéances de l'établissement ignorées : {err}");
-                continue;
-            }
-        };
-        tx.execute(
-            "UPDATE etablissement SET numero_enregistrement = ?1, enregistrement_date_echeance = ?2 \
-             WHERE id = ?3 AND numero_enregistrement IS NULL AND enregistrement_date_echeance IS NULL \
-               AND (?1 IS NOT NULL OR ?2 IS NOT NULL)",
-            rusqlite::params![echeances.numero_enregistrement, echeances.enregistrement_date_echeance, e["id"].as_i64()],
-        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
-        tx.execute(
-            "UPDATE etablissement SET irsn_date_envoi = ?1, irsn_date_echeance = ?2 \
-             WHERE id = ?3 AND irsn_date_envoi IS NULL AND irsn_date_echeance IS NULL \
-               AND (?1 IS NOT NULL OR ?2 IS NOT NULL)",
-            rusqlite::params![echeances.irsn_date_envoi, echeances.irsn_date_echeance, e["id"].as_i64()],
-        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
+            tx.execute(
+                "UPDATE etablissement SET irsn_date_envoi = ?1, irsn_date_echeance = ?2 \
+                 WHERE id = ?3 AND irsn_date_envoi IS NULL AND irsn_date_echeance IS NULL \
+                   AND (?1 IS NOT NULL OR ?2 IS NOT NULL)",
+                rusqlite::params![v.irsn_date_envoi, v.irsn_date_echeance, e["id"].as_i64()],
+            ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
+        }
     }
     Ok(ajoutes)
+}
+
+/// Valide un groupe d'échéances importé ; `None` (avec trace) s'il est incohérent.
+fn echeances_importables(
+    groupe: &str,
+    numero_enregistrement: Option<String>,
+    enregistrement_date_echeance: Option<String>,
+    irsn_date_envoi: Option<String>,
+    irsn_date_echeance: Option<String>,
+) -> Option<crate::commands::etablissement::EcheancesEtablissement> {
+    crate::commands::etablissement::valider_echeances(
+        numero_enregistrement,
+        enregistrement_date_echeance,
+        irsn_date_envoi,
+        irsn_date_echeance,
+    )
+    .map_err(|err| eprintln!("[import] {groupe} de l'établissement ignoré : {err}"))
+    .ok()
 }
 
 #[tauri::command]
@@ -1107,15 +1130,30 @@ mod tests {
     }
 
     #[test]
-    fn test_import_etablissement_echeances_incoherentes_ignorees() {
+    fn test_import_etablissement_irsn_incoherent_ignore_numero_conserve() {
         let mut dst = db_vide();
         let n = importer_etabs(&mut dst, &[json!({
             "id": 1, "denomination": "C",
-            "numero_enregistrement": "N-1",
+            "numero_enregistrement": "N-1", "enregistrement_date_echeance": "2029-03-31",
             "irsn_date_envoi": "2026-05-01", "irsn_date_echeance": "2026-04-01",
         })]);
         assert_eq!(n, 1, "l'établissement est importé");
-        assert_eq!(echeances_etab(&dst, 1), (None, None, None, None), "échéances incohérentes non reprises");
+        assert_eq!(
+            echeances_etab(&dst, 1),
+            (s("N-1"), s("2029-03-31"), None, None),
+            "seul l'inventaire IRSN incohérent est ignoré"
+        );
+    }
+
+    #[test]
+    fn test_import_etablissement_numero_invalide_ignore_irsn_conserve() {
+        let mut dst = db_vide();
+        importer_etabs(&mut dst, &[json!({
+            "id": 1, "denomination": "C",
+            "numero_enregistrement": "A".repeat(101), "enregistrement_date_echeance": "2029-03-31",
+            "irsn_date_envoi": "2026-01-15", "irsn_date_echeance": "2027-01-15",
+        })]);
+        assert_eq!(echeances_etab(&dst, 1), (None, None, s("2026-01-15"), s("2027-01-15")));
     }
 
     // ── Import des contrôles qualité ─────────────────────────────────────────

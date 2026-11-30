@@ -312,7 +312,6 @@ function checkRange(v: unknown, min: number, max: number, message: (n: number) =
   if (typeof v === 'number' && (v < min || v > max)) fail(message(v));
 }
 
-/** commands::appareil::check_appareil_fields + check_numero_serie_unique */
 /** commands::etablissement::valider_echeances (numéro d'enregistrement, inventaire IRSN) */
 export function checkEcheancesEtablissement(a: Record<string, unknown> | undefined) {
   const numero = nonVide(a?.numeroEnregistrement);
@@ -339,6 +338,7 @@ export function checkEcheancesEtablissement(a: Record<string, unknown> | undefin
 // le sélecteur de fichier natif n'existe pas dans le navigateur (nom de fichier simulé).
 const documents: Document[] = [];
 
+/** commands::appareil::check_appareil_fields + check_numero_serie_unique */
 function checkAppareil(a: Record<string, unknown> | undefined, excludeId: number | null): string | null {
   required(a?.designation, 'La désignation de l\'appareil est obligatoire. Ex. Salle 2 – Arceau Philips Allura.');
   const max = new Date().getFullYear() + 1;

@@ -93,6 +93,51 @@ describe('Etablissement — numéro d\'enregistrement et inventaire IRSN', () =>
     await waitFor(() => expect(field('irsn_date_echeance')).toHaveValue('15/01/2027'));
   });
 
+  it('Etablissement_retypeSavedIrsnEnvoi_defaultEcheanceFollows', async () => {
+    setup(etab({ irsn_date_envoi: '2026-01-15', irsn_date_echeance: '2027-01-15' }));
+    const user = await openEdit();
+
+    await user.clear(field('irsn_date_envoi'));
+    await user.type(field('irsn_date_envoi'), '01/02/2026');
+
+    await waitFor(() => expect(field('irsn_date_echeance')).toHaveValue('01/02/2027'));
+  });
+
+  it('Etablissement_retypeIrsnEnvoiWithManualEcheance_echeanceKept', async () => {
+    setup(etab({ irsn_date_envoi: '2026-01-15', irsn_date_echeance: '2026-12-31' }));
+    const user = await openEdit();
+
+    await user.clear(field('irsn_date_envoi'));
+    await user.type(field('irsn_date_envoi'), '01/02/2026');
+
+    expect(field('irsn_date_envoi')).toHaveValue('01/02/2026');
+    expect(field('irsn_date_echeance')).toHaveValue('31/12/2026');
+  });
+
+  it('Etablissement_flexibleDateThenBlur_noStaleError', async () => {
+    setup(etab());
+    const user = await openEdit();
+
+    await user.type(field('irsn_date_envoi'), '15.01.26');
+    await user.tab();
+
+    expect(field('irsn_date_envoi')).toHaveValue('15/01/2026');
+    expect(screen.queryByText(/La date d'envoi de l'inventaire IRSN/)).not.toBeInTheDocument();
+  });
+
+  it('Etablissement_echeancesRejectedAfterUpdate_explainsPartialSaveAndKeepsInput', async () => {
+    setup(etab(), () => { throw 'database is locked'; });
+    const user = await openEdit();
+
+    await user.type(field('numero_enregistrement'), 'N-2');
+    await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+
+    expect(await screen.findByText(/^Informations administratives enregistrées, mais pas le numéro d'enregistrement ni l'inventaire IRSN/)).toBeInTheDocument();
+    // Les données sont rechargées (informations enregistrées) sans effacer la saisie en cours.
+    await waitFor(() => expect(calls('etablissement_get').length).toBeGreaterThan(1));
+    expect(field('numero_enregistrement')).toHaveValue('N-2');
+  });
+
   it('Etablissement_save_sendsEcheancesAfterUpdate', async () => {
     setup(etab());
     const user = await openEdit();
