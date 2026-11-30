@@ -537,6 +537,9 @@ fn importer_etablissements(tx: &rusqlite::Transaction, etablissements: &[serde_j
             ],
         ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
         ajoutes += rows;
+        // Ligne créée sans id dans le fichier : les échéances visent l'id attribué par SQLite
+        // (et non `NULL`, qui ne correspondrait à aucune ligne).
+        let cible = if rows > 0 { Some(tx.last_insert_rowid()) } else { e["id"].as_i64() };
 
         // Export d'une version antérieure (champs absents) : rien à reprendre.
         // Chaque groupe est validé à part : un inventaire IRSN incohérent n'efface pas le numéro
@@ -553,7 +556,7 @@ fn importer_etablissements(tx: &rusqlite::Transaction, etablissements: &[serde_j
                 "UPDATE etablissement SET numero_enregistrement = ?1, enregistrement_date_echeance = ?2 \
                  WHERE id = ?3 AND numero_enregistrement IS NULL AND enregistrement_date_echeance IS NULL \
                    AND (?1 IS NOT NULL OR ?2 IS NOT NULL)",
-                rusqlite::params![v.numero_enregistrement, v.enregistrement_date_echeance, e["id"].as_i64()],
+                rusqlite::params![v.numero_enregistrement, v.enregistrement_date_echeance, cible],
             ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
         }
         if let Some(v) = echeances_importables(
@@ -567,7 +570,7 @@ fn importer_etablissements(tx: &rusqlite::Transaction, etablissements: &[serde_j
                 "UPDATE etablissement SET irsn_date_envoi = ?1, irsn_date_echeance = ?2 \
                  WHERE id = ?3 AND irsn_date_envoi IS NULL AND irsn_date_echeance IS NULL \
                    AND (?1 IS NOT NULL OR ?2 IS NOT NULL)",
-                rusqlite::params![v.irsn_date_envoi, v.irsn_date_echeance, e["id"].as_i64()],
+                rusqlite::params![v.irsn_date_envoi, v.irsn_date_echeance, cible],
             ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
         }
     }
@@ -588,7 +591,8 @@ fn echeances_importables(
         irsn_date_envoi,
         irsn_date_echeance,
     )
-    .map_err(|err| eprintln!("[import] {groupe} de l'établissement ignoré : {err}"))
+    // Pas de valeur importée dans la trace : le fichier peut contenir n'importe quel texte.
+    .map_err(|_| eprintln!("[import] {groupe} de l'établissement ignoré : valeur invalide"))
     .ok()
 }
 
@@ -1076,6 +1080,28 @@ mod tests {
             "irsn_date_envoi": "2026-01-15",
             "irsn_date_echeance": "2027-01-15",
         })
+    }
+
+    #[test]
+    fn test_import_etablissement_sans_id_garde_ses_echeances() {
+        let mut dst = db_vide();
+        let etab = json!({"denomination": "C", "numero_enregistrement": "N-1", "irsn_date_envoi": "2026-01-15"});
+        assert_eq!(importer_etabs(&mut dst, &[etab]), 1);
+        let id = dst.last_insert_rowid();
+        assert_eq!(echeances_etab(&dst, id), (s("N-1"), None, s("2026-01-15"), s("2027-01-15")));
+    }
+
+    #[test]
+    fn test_import_etablissement_ne_modifie_pas_un_autre_etablissement() {
+        // Une ligne importée (nouvelle ou existante) ne touche jamais aux échéances d'une autre ligne.
+        let mut dst = db_vide();
+        dst.execute("INSERT INTO etablissement (id, denomination) VALUES (1, 'Existant')", []).unwrap();
+        dst.execute("INSERT INTO etablissement (id, denomination) VALUES (2, 'Autre')", []).unwrap();
+        let etab = json!({"id": 1, "denomination": "C", "numero_enregistrement": "N-1"});
+        let sans_id = json!({"denomination": "D", "irsn_date_envoi": "2026-01-15"});
+        importer_etabs(&mut dst, &[etab, sans_id]);
+        assert_eq!(echeances_etab(&dst, 1).0, s("N-1"));
+        assert_eq!(echeances_etab(&dst, 2), (None, None, None, None));
     }
 
     #[test]

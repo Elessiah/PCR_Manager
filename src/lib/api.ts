@@ -50,6 +50,13 @@ export const api = {
       email?: string | null;
       siteInternet?: string | null;
       kbisChemin?: string | null;
+      /** Numéro d'enregistrement et inventaire IRSN, enregistrés dans la même transaction. */
+      echeances?: {
+        numeroEnregistrement: string | null;
+        enregistrementDateEcheance: string | null;
+        irsnDateEnvoi: string | null;
+        irsnDateEcheance: string | null;
+      } | null;
     }) => invoke<void>('etablissement_update', input),
     /** Numéro d'enregistrement et inventaire IRSN (sans toucher aux autres champs). */
     updateEcheances: (input: {

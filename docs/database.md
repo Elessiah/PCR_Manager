@@ -56,7 +56,7 @@ Stocke un credential Passkey unique pour l'authentification de l'utilisateur.
 | irsn_date_envoi | TEXT | | Date d'envoi de l'inventaire IRSN (ISO) — migration 5 |
 | irsn_date_echeance | TEXT | | Échéance de l'inventaire IRSN (ISO, par défaut envoi + 1 an, postérieure à l'envoi) — migration 5 |
 
-Les PDF joints (K-bis, numéro d'enregistrement, inventaire IRSN) sont dans la table `document` (`entity_type = 'etablissement'`, `type_document` = `kbis`, `enregistrement` ou `inventaire_irsn`). Les quatre colonnes ci-dessus sont modifiées par la commande dédiée `etablissement_update_echeances`, jamais par `etablissement_create` / `etablissement_update`.
+Les PDF joints (K-bis, numéro d'enregistrement, inventaire IRSN) sont dans la table `document` (`entity_type = 'etablissement'`, `type_document` = `kbis`, `enregistrement` ou `inventaire_irsn`). Les quatre colonnes ci-dessus ne sont jamais modifiées par `etablissement_create`. La fiche les envoie avec `etablissement_update` (paramètre `echeances`) : informations administratives et échéances sont validées avant toute écriture puis enregistrées dans une seule transaction. Sans ce paramètre, `etablissement_update` les laisse intactes ; `etablissement_update_echeances` ne modifie qu'elles. Un document joint n'est accepté que pour un `type_document` autorisé (`validators::valider_cible_document`) et une entité existante ; « Remplacer » ne retire que le document de la même entité et du même type.
 
 Représente un établissement géré par l'utilisateur, avec ses informations de contact et documents.
 

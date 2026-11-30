@@ -147,6 +147,66 @@ pub const ANNEE_MAX: i32 = 2200;
 
 /// Valide une date ISO `AAAA-MM-JJ` (format envoyé par le front) pour le champ `label`
 /// (ex. « Date de naissance »). Refuse les dates inexistantes et les années absurdes.
+/// Types de document de la fiche établissement (un autre type ne serait jamais affiché).
+pub const TYPES_DOCUMENT_ETABLISSEMENT: &[&str] = &["kbis", "enregistrement", "inventaire_irsn"];
+
+/// Vérifie la cible d'un document joint : entité connue et existante, type de document
+/// court en `[a-z0-9_]` (et, pour l'établissement, l'un de ses trois types).
+pub fn valider_cible_document(
+    conn: &rusqlite::Connection,
+    entity_type: &str,
+    entity_id: i64,
+    type_document: &str,
+) -> Result<(), String> {
+    const ERR_TYPE: &str = "Type de document non pris en charge.";
+    if type_document.is_empty()
+        || type_document.len() > 50
+        || !type_document.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+    {
+        return Err(ERR_TYPE.to_string());
+    }
+    let requete = match entity_type {
+        "etablissement" => {
+            if !TYPES_DOCUMENT_ETABLISSEMENT.contains(&type_document) {
+                return Err(ERR_TYPE.to_string());
+            }
+            "SELECT 1 FROM etablissement WHERE id = ?1"
+        }
+        "travailleur" => "SELECT 1 FROM travailleur WHERE id = ?1",
+        "appareil" => "SELECT 1 FROM appareil WHERE id = ?1",
+        _ => return Err(ERR_TYPE.to_string()),
+    };
+    let existe = conn
+        .query_row(requete, [entity_id], |_| Ok(()))
+        .map(|_| true)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(false),
+            e => Err(e),
+        })
+        .map_err(|e| {
+            eprintln!("[ERR] cible document: {}", e);
+            "Impossible d'enregistrer le document".to_string()
+        })?;
+    if !existe {
+        return Err("L'élément auquel rattacher le document n'existe plus. Rechargez la page.".to_string());
+    }
+    Ok(())
+}
+
+/// Longueur maximale (caractères) d'une saisie recopiée dans un message d'erreur.
+const APERCU_MAX: usize = 20;
+
+/// Saisie recopiée dans un message : caractères de contrôle retirés (pas de fausses lignes
+/// dans les traces) et longueur bornée (un fichier importé peut contenir un texte énorme).
+pub fn apercu_saisie(s: &str) -> String {
+    let propre: String = s.chars().filter(|c| !c.is_control()).collect();
+    if propre.chars().count() > APERCU_MAX {
+        format!("{}…", propre.chars().take(APERCU_MAX).collect::<String>())
+    } else {
+        propre
+    }
+}
+
 pub fn validate_date_field(label: &str, s: &str) -> Result<(), String> {
     use chrono::Datelike;
     let s = s.trim();
@@ -156,6 +216,7 @@ pub fn validate_date_field(label: &str, s: &str) -> Result<(), String> {
         && b[7] == b'-'
         && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit());
     if !shape_ok {
+        let s = apercu_saisie(s);
         return Err(format!(
             "{label} : « {s} » n'est pas une date valide. Saisissez-la au format JJ/MM/AAAA, ex. 15/03/1985."
         ));
@@ -264,6 +325,65 @@ mod tests {
     fn cle(body: &str) -> String {
         let b = body.replacen("2A", "19", 1).replacen("2B", "18", 1);
         format!("{:02}", 97 - b.parse::<u64>().unwrap() % 97)
+    }
+
+    // ── Cible d'un document joint ──
+    fn db_cible() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        conn.execute("INSERT INTO etablissement (id, denomination) VALUES (1, 'Clinique')", []).unwrap();
+        conn
+    }
+
+    #[test]
+    fn test_valider_cible_document_types_etablissement_acceptes() {
+        let conn = db_cible();
+        for t in TYPES_DOCUMENT_ETABLISSEMENT {
+            assert!(valider_cible_document(&conn, "etablissement", 1, t).is_ok(), "{t}");
+        }
+    }
+
+    #[test]
+    fn test_valider_cible_document_refuse_type_ou_entite_inconnus() {
+        let conn = db_cible();
+        assert!(valider_cible_document(&conn, "etablissement", 1, "autre").is_err());
+        assert!(valider_cible_document(&conn, "etablissement", 1, "").is_err());
+        assert!(valider_cible_document(&conn, "etablissement", 1, "../kbis").is_err());
+        assert!(valider_cible_document(&conn, "travailleur", 1, &"a".repeat(51)).is_err());
+        assert!(valider_cible_document(&conn, "document", 1, "kbis").is_err());
+    }
+
+    #[test]
+    fn test_valider_cible_document_refuse_entite_absente() {
+        let conn = db_cible();
+        let err = valider_cible_document(&conn, "etablissement", 999, "kbis").unwrap_err();
+        assert!(err.contains("n'existe plus"));
+        assert!(valider_cible_document(&conn, "travailleur", 1, "attestation").is_err());
+    }
+
+    // ── Aperçu de saisie dans les messages ──
+    #[test]
+    fn test_apercu_saisie_courte_inchangee() {
+        assert_eq!(apercu_saisie("31/02/2026"), "31/02/2026");
+    }
+
+    #[test]
+    fn test_apercu_saisie_longue_tronquee() {
+        let a = apercu_saisie(&"x".repeat(10_000));
+        assert_eq!(a.chars().count(), 21);
+        assert!(a.ends_with('…'));
+    }
+
+    #[test]
+    fn test_apercu_saisie_retire_les_caracteres_de_controle() {
+        assert_eq!(apercu_saisie("ab\n[AUDIT] faux\r\u{1b}"), "ab[AUDIT] faux");
+    }
+
+    #[test]
+    fn test_validate_date_field_message_borne_la_valeur() {
+        let err = validate_date_field("Date", &format!("{}\nfaux", "9".repeat(5000))).unwrap_err();
+        assert!(err.len() < 300, "message borné : {} octets", err.len());
+        assert!(!err.contains('\n'));
     }
 
     // ── SIRET ──

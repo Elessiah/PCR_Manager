@@ -87,8 +87,6 @@ export default function Etablissement() {
   // Dernière date d'envoi IRSN complète : sert à savoir si l'échéance vaut encore sa valeur par défaut
   // (pendant la saisie, la valeur précédente est une date partielle).
   const dernierEnvoiIrsnRef = React.useRef('');
-  // Étape de l'enregistrement en cours (deux commandes : informations puis échéances).
-  const etapeEnregistrementRef = React.useRef<'informations' | 'echeances'>('informations');
   const resetEcheances = (e: EtablissementType | null | undefined) => {
     const v = echeancesFromEtablissement(e);
     echeancesRef.current = v;
@@ -120,7 +118,7 @@ export default function Etablissement() {
 
   const updateMutation = useMutation({
     mutationFn: async ({ values, ech }: { values: FormValues; ech: EcheancesFormValues }) => {
-      etapeEnregistrementRef.current = 'informations';
+      // Une seule commande, une seule transaction : la fiche n'est jamais enregistrée à moitié.
       await api.etablissement.update({
         id: 1,
         denomination: values.denomination,
@@ -132,13 +130,9 @@ export default function Etablissement() {
         telephone: values.telephone,
         email: values.email,
         siteInternet: values.site_internet,
+        echeances: normalizeEcheances(ech),
       });
-      // Numéro d'enregistrement et inventaire IRSN : commande dédiée (ne touche pas aux autres champs).
-      etapeEnregistrementRef.current = 'echeances';
-      await api.etablissement.updateEcheances({ id: 1, ...normalizeEcheances(ech) });
     },
-    // Aussi en cas d'échec : les informations administratives ont pu être enregistrées.
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ['etablissement'] }),
     onSuccess: async () => {
       // Attendre le rechargement : sinon le formulaire repart des anciennes valeurs en cache.
       await queryClient.invalidateQueries({ queryKey: ['etablissement'] });
@@ -147,12 +141,7 @@ export default function Etablissement() {
       toast.success('Établissement mis à jour avec succès');
     },
     onError: err => {
-      const msg = getErrorMessage(
-        err,
-        etapeEnregistrementRef.current === 'echeances'
-          ? "Informations administratives enregistrées, mais pas le numéro d'enregistrement ni l'inventaire IRSN"
-          : 'Impossible d\'enregistrer l\'établissement',
-      );
+      const msg = getErrorMessage(err, 'Impossible d\'enregistrer l\'établissement');
       setFormError(msg);
       toast.error(msg);
     },

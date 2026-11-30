@@ -274,11 +274,17 @@ function optEmail(v: unknown): string | null {
   return s;
 }
 
+/** validators::apercu_saisie : sans caractères de contrôle, 20 caractères au plus. */
+export function apercuSaisie(s: string): string {
+  const propre = [...s].filter(c => { const n = c.charCodeAt(0); return n > 0x1f && (n < 0x7f || n > 0x9f); });
+  return propre.length > 20 ? `${propre.slice(0, 20).join('')}…` : propre.join('');
+}
+
 /** validators::validate_date_field */
 function validateDateField(label: string, raw: string): void {
   const s = raw.trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) {
-    fail(`${label} : « ${s} » n'est pas une date valide. Saisissez-la au format JJ/MM/AAAA, ex. 15/03/1985.`);
+    fail(`${label} : « ${apercuSaisie(s)} » n'est pas une date valide. Saisissez-la au format JJ/MM/AAAA, ex. 15/03/1985.`);
   }
   const [y, m, d] = s.split('-').map(Number);
   const dt = new Date(Date.UTC(2000, m - 1, d));
@@ -318,6 +324,9 @@ function checkRange(v: unknown, min: number, max: number, message: (n: number) =
 }
 
 /** commands::etablissement::valider_echeances (numéro d'enregistrement, inventaire IRSN) */
+/** validators::TYPES_DOCUMENT_ETABLISSEMENT */
+const TYPES_DOCUMENT_ETABLISSEMENT = ['kbis', 'enregistrement', 'inventaire_irsn'];
+
 export function checkEcheancesEtablissement(a: Record<string, unknown> | undefined) {
   const numero = nonVide(a?.numeroEnregistrement);
   if (numero && [...numero].length > 100) {
@@ -473,10 +482,13 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     }
     case 'etablissement_update': {
       const v = checkEtablissement(a);
+      // Comme le Rust : toute la saisie (échéances comprises) est validée avant d'écrire.
+      const ech = a?.echeances ? checkEcheancesEtablissement(a.echeances as Record<string, unknown>) : {};
       const idx = etablissements.findIndex(e => e.id === a?.id);
       if (idx >= 0) {
         etablissements[idx] = {
           ...etablissements[idx],
+          ...ech,
           denomination: a?.denomination as string,
           statut_juridique: (a?.statutJuridique as string | null) ?? null,
           siret: v.siret,
@@ -954,17 +966,34 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         .filter(d => d.entity_type === a?.entityType && d.entity_id === a?.entityId)
         .sort((x, y) => y.uploaded_at.localeCompare(x.uploaded_at) || y.id - x.id) as T;
     case 'document_pick_and_upload': {
-      const type = String(a?.typeDocument ?? 'document');
+      // Miroir de validators::valider_cible_document et du remplacement limité à la même section.
+      const type = String(a?.typeDocument ?? '');
+      const entityType = String(a?.entityType);
+      const entityId = Number(a?.entityId);
+      if (!/^[a-z0-9_]{1,50}$/.test(type)) fail('Type de document non pris en charge.');
+      const entites: Record<string, { id: number }[]> = { etablissement: etablissements, travailleur: travailleurs, appareil: appareils };
+      if (!entites[entityType]) fail('Type de document non pris en charge.');
+      if (entityType === 'etablissement' && !TYPES_DOCUMENT_ETABLISSEMENT.includes(type)) fail('Type de document non pris en charge.');
+      if (!entites[entityType].some(e => e.id === entityId)) {
+        fail("L'élément auquel rattacher le document n'existe plus. Rechargez la page.");
+      }
+      let replaced = -1;
+      if (a?.replaceDocumentId != null) {
+        replaced = documents.findIndex(d => d.id === a.replaceDocumentId
+          && d.entity_type === entityType && d.entity_id === entityId && d.type_document === type);
+        if (replaced < 0) {
+          fail('Le document à remplacer est introuvable : il a peut-être déjà été retiré. Rechargez la page puis réessayez.');
+        }
+      }
       const doc: Document = {
         id: newId(),
-        entity_type: String(a?.entityType),
-        entity_id: Number(a?.entityId),
+        entity_type: entityType,
+        entity_id: entityId,
         type_document: type,
         nom_fichier: `${type}-dev.pdf`,
         chemin_relatif: `documents/${type}-dev.pdf`,
         uploaded_at: new Date().toISOString().slice(0, 19).replace('T', ' '),
       };
-      const replaced = documents.findIndex(d => d.id === a?.replaceDocumentId);
       if (replaced >= 0) documents.splice(replaced, 1);
       documents.push(doc);
       saveStore();
@@ -972,7 +1001,9 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     }
     case 'document_delete': {
       const i = documents.findIndex(d => d.id === a?.id);
-      if (i >= 0) documents.splice(i, 1);
+      // Comme le Rust : un id inconnu est une erreur, pas un succès silencieux.
+      if (i < 0) fail('Une erreur est survenue');
+      documents.splice(i, 1);
       saveStore();
       return undefined as T;
     }

@@ -36,8 +36,7 @@ export function echeancesFromEtablissement(e: Etablissement | null | undefined):
 
 /**
  * validateDate + bornes d'année du backend (ANNEE_MIN–ANNEE_MAX) : une date acceptée ici
- * ne peut pas être refusée par `etablissement_update_echeances` après l'enregistrement
- * des informations administratives.
+ * n'est pas refusée ensuite par `etablissement_update`.
  */
 function validateDatePlausible(value: string, label: string): string | null {
   const err = validateDate(value, { label });

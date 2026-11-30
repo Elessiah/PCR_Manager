@@ -29,12 +29,12 @@ const etab = (overrides: Partial<EtablissementT> = {}): EtablissementT => ({
   ...overrides,
 });
 
-function setup(e: EtablissementT, updateEcheances: () => unknown = () => undefined) {
+function setup(e: EtablissementT, update: () => unknown = () => undefined) {
   vi.mocked(invoke).mockImplementation(async (cmd) => {
     switch (cmd) {
       case 'etablissement_get': return e;
       case 'document_list_for_entity': return [];
-      case 'etablissement_update_echeances': return updateEcheances();
+      case 'etablissement_update': return update();
       default: return undefined;
     }
   });
@@ -125,20 +125,20 @@ describe('Etablissement — numéro d\'enregistrement et inventaire IRSN', () =>
     expect(screen.queryByText(/La date d'envoi de l'inventaire IRSN/)).not.toBeInTheDocument();
   });
 
-  it('Etablissement_echeancesRejectedAfterUpdate_explainsPartialSaveAndKeepsInput', async () => {
+  it('Etablissement_updateRejected_showsSingleErrorAndKeepsInput', async () => {
     setup(etab(), () => { throw 'database is locked'; });
     const user = await openEdit();
 
     await user.type(field('numero_enregistrement'), 'N-2');
     await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
 
-    expect(await screen.findByText(/^Informations administratives enregistrées, mais pas le numéro d'enregistrement ni l'inventaire IRSN/)).toBeInTheDocument();
-    // Les données sont rechargées (informations enregistrées) sans effacer la saisie en cours.
-    await waitFor(() => expect(calls('etablissement_get').length).toBeGreaterThan(1));
+    // Enregistrement atomique : plus de message d'enregistrement partiel.
+    expect((await screen.findAllByText(/^Impossible d'enregistrer l'établissement/)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Informations administratives enregistrées/)).not.toBeInTheDocument();
     expect(field('numero_enregistrement')).toHaveValue('N-2');
   });
 
-  it('Etablissement_save_sendsEcheancesAfterUpdate', async () => {
+  it('Etablissement_save_sendsEcheancesInSingleUpdate', async () => {
     setup(etab());
     const user = await openEdit();
 
@@ -147,15 +147,14 @@ describe('Etablissement — numéro d\'enregistrement et inventaire IRSN', () =>
     await user.type(field('irsn_date_envoi'), '15/01/2026');
     await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
 
-    await waitFor(() => expect(calls('etablissement_update_echeances')).toHaveLength(1));
-    expect(calls('etablissement_update_echeances')[0][1]).toEqual({
-      id: 1,
+    await waitFor(() => expect(calls('etablissement_update')).toHaveLength(1));
+    expect((calls('etablissement_update')[0][1] as { echeances: unknown }).echeances).toEqual({
       numeroEnregistrement: 'CODEP-LYO-2024-012345',
       enregistrementDateEcheance: '2029-03-31',
       irsnDateEnvoi: '2026-01-15',
       irsnDateEcheance: '2027-01-15',
     });
-    expect(calls('etablissement_update')).toHaveLength(1);
+    expect(calls('etablissement_update_echeances')).toHaveLength(0);
   });
 
   it('Etablissement_irsnEcheanceBeforeEnvoi_blocksSaveAndFocusesField', async () => {

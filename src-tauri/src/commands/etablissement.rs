@@ -101,6 +101,73 @@ pub async fn etablissement_create(
     Ok(conn.last_insert_rowid())
 }
 
+/// Saisie brute du numéro d'enregistrement et de l'inventaire IRSN, transmise avec
+/// `etablissement_update` pour un enregistrement atomique de toute la fiche.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EcheancesSaisie {
+    pub numero_enregistrement: Option<String>,
+    pub enregistrement_date_echeance: Option<String>,
+    pub irsn_date_envoi: Option<String>,
+    pub irsn_date_echeance: Option<String>,
+}
+
+/// Champs administratifs de la fiche (déjà validés).
+pub struct IdentiteEtablissement {
+    pub denomination: String,
+    pub statut_juridique: Option<String>,
+    pub siret: Option<String>,
+    pub adresse: Option<String>,
+    pub code_postal: Option<String>,
+    pub ville: Option<String>,
+    pub telephone: Option<String>,
+    pub email: Option<String>,
+    pub site_internet: Option<String>,
+    pub kbis_chemin: Option<String>,
+}
+
+/// Écrit les champs administratifs puis, si fournies, les échéances, dans une seule
+/// transaction : un échec sur les échéances n'enregistre rien (pas de fiche à moitié écrite).
+pub fn enregistrer_etablissement(
+    conn: &mut rusqlite::Connection,
+    id: i64,
+    identite: &IdentiteEtablissement,
+    echeances: Option<&EcheancesEtablissement>,
+) -> Result<(), String> {
+    let tx = conn.transaction().map_err(|e| {
+        eprintln!("[ERR] etablissement_update transaction: {}", e);
+        "Impossible d'enregistrer l'établissement".to_string()
+    })?;
+    tx.execute(
+        "UPDATE etablissement SET denomination = ?1, statut_juridique = ?2, siret = ?3, adresse = ?4, code_postal = ?5, ville = ?6, telephone = ?7, email = ?8, site_internet = ?9, kbis_chemin = ?10 WHERE id = ?11",
+        rusqlite::params![
+            identite.denomination,
+            identite.statut_juridique,
+            identite.siret,
+            identite.adresse,
+            identite.code_postal,
+            identite.ville,
+            identite.telephone,
+            identite.email,
+            identite.site_internet,
+            identite.kbis_chemin,
+            id,
+        ],
+    )
+    .map_err(crate::validators::db_err(
+        "Impossible d'enregistrer l'établissement",
+        "un établissement identique existe déjà.",
+        "référence invalide.",
+    ))?;
+    if let Some(e) = echeances {
+        enregistrer_echeances(&tx, id, e)?;
+    }
+    tx.commit().map_err(|e| {
+        eprintln!("[ERR] etablissement_update commit: {}", e);
+        "Impossible d'enregistrer l'établissement".to_string()
+    })
+}
+
 #[tauri::command]
 pub async fn etablissement_update(
     id: i64,
@@ -114,6 +181,7 @@ pub async fn etablissement_update(
     email: Option<String>,
     site_internet: Option<String>,
     kbis_chemin: Option<String>,
+    echeances: Option<EcheancesSaisie>,
     session: tauri::State<'_, auth_totp::SessionState>,
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
@@ -123,30 +191,31 @@ pub async fn etablissement_update(
     }
     let siret = crate::validators::opt_siret(siret)?;
     let email = crate::validators::opt_email(email)?;
-    let conn = state.get()?;
-    conn.execute(
-        "UPDATE etablissement SET denomination = ?1, statut_juridique = ?2, siret = ?3, adresse = ?4, code_postal = ?5, ville = ?6, telephone = ?7, email = ?8, site_internet = ?9, kbis_chemin = ?10 WHERE id = ?11",
-        rusqlite::params![
-            denomination,
-            statut_juridique,
-            siret,
-            adresse,
-            code_postal,
-            ville,
-            telephone,
-            email,
-            site_internet,
-            kbis_chemin,
-            id,
-        ],
-    )
-    .map_err(crate::validators::db_err(
-        "Impossible d'enregistrer l'établissement",
-        "un établissement identique existe déjà.",
-        "référence invalide.",
-    ))?;
-
-    Ok(())
+    // Toute la saisie est validée avant la moindre écriture.
+    let echeances = echeances
+        .map(|e| {
+            valider_echeances(
+                e.numero_enregistrement,
+                e.enregistrement_date_echeance,
+                e.irsn_date_envoi,
+                e.irsn_date_echeance,
+            )
+        })
+        .transpose()?;
+    let identite = IdentiteEtablissement {
+        denomination,
+        statut_juridique,
+        siret,
+        adresse,
+        code_postal,
+        ville,
+        telephone,
+        email,
+        site_internet,
+        kbis_chemin,
+    };
+    let mut conn = state.get()?;
+    enregistrer_etablissement(&mut conn, id, &identite, echeances.as_ref())
 }
 
 /// Durée de validité par défaut d'un inventaire IRSN : échéance = date d'envoi + 12 mois.
@@ -404,6 +473,87 @@ mod tests {
         let conn = init_test_db();
         let e = valider_echeances(s("N-1"), None, None, None).unwrap();
         assert!(enregistrer_echeances(&conn, 42, &e).unwrap_err().contains("introuvable"));
+    }
+
+    // ── enregistrer_etablissement (fiche + échéances, atomique) ─────────────
+
+    fn identite(denomination: &str) -> IdentiteEtablissement {
+        IdentiteEtablissement {
+            denomination: denomination.to_string(),
+            statut_juridique: None,
+            siret: s("73282932000074"),
+            adresse: None,
+            code_postal: None,
+            ville: s("Lyon"),
+            telephone: None,
+            email: None,
+            site_internet: None,
+            kbis_chemin: None,
+        }
+    }
+
+    #[test]
+    fn test_enregistrer_etablissement_avec_echeances_ecrit_tout() {
+        let mut conn = init_test_db();
+        conn.execute("INSERT INTO etablissement (id, denomination) VALUES (1, 'Ancien')", []).unwrap();
+        let e = valider_echeances(s("N-1"), s("2029-03-31"), s("2026-01-15"), None).unwrap();
+        enregistrer_etablissement(&mut conn, 1, &identite("Clinique"), Some(&e)).unwrap();
+        let etab = conn
+            .query_row(&format!("SELECT {COLONNES} FROM etablissement WHERE id = 1"), [], ligne_etablissement)
+            .unwrap();
+        assert_eq!(etab.denomination, "Clinique");
+        assert_eq!(etab.ville, s("Lyon"));
+        assert_eq!(etab.numero_enregistrement, s("N-1"));
+        assert_eq!(etab.irsn_date_echeance, s("2027-01-15"));
+    }
+
+    #[test]
+    fn test_enregistrer_etablissement_sans_echeances_conserve_les_echeances() {
+        let mut conn = init_test_db();
+        conn.execute(
+            "INSERT INTO etablissement (id, denomination, numero_enregistrement, irsn_date_envoi) VALUES (1, 'Ancien', 'N-9', '2026-02-01')",
+            [],
+        )
+        .unwrap();
+        enregistrer_etablissement(&mut conn, 1, &identite("Clinique"), None).unwrap();
+        let etab = conn
+            .query_row(&format!("SELECT {COLONNES} FROM etablissement WHERE id = 1"), [], ligne_etablissement)
+            .unwrap();
+        assert_eq!(etab.denomination, "Clinique");
+        assert_eq!(etab.numero_enregistrement, s("N-9"));
+        assert_eq!(etab.irsn_date_envoi, s("2026-02-01"));
+    }
+
+    #[test]
+    fn test_enregistrer_etablissement_echec_echeances_annule_tout() {
+        let mut conn = init_test_db();
+        let e = valider_echeances(s("N-1"), None, None, None).unwrap();
+        // Établissement absent : l'écriture des échéances échoue.
+        let err = enregistrer_etablissement(&mut conn, 42, &identite("Clinique"), Some(&e)).unwrap_err();
+        assert!(err.contains("introuvable"));
+        // Échec des échéances sur une fiche existante : la dénomination n'est pas modifiée.
+        conn.execute("INSERT INTO etablissement (id, denomination) VALUES (1, 'Ancien')", []).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER bloque_echeances BEFORE UPDATE OF numero_enregistrement ON etablissement \
+             WHEN NEW.numero_enregistrement IS NOT NULL BEGIN SELECT RAISE(ABORT, 'refus'); END;",
+        )
+        .unwrap();
+        assert!(enregistrer_etablissement(&mut conn, 1, &identite("Nouveau"), Some(&e)).is_err());
+        let denomination: String = conn
+            .query_row("SELECT denomination FROM etablissement WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(denomination, "Ancien", "la fiche n'est pas enregistrée à moitié");
+    }
+
+    #[test]
+    fn test_echeances_saisie_deserialise_camel_case() {
+        let v: EcheancesSaisie = serde_json::from_str(
+            r#"{"numeroEnregistrement":"N-1","enregistrementDateEcheance":null,"irsnDateEnvoi":"2026-01-15","irsnDateEcheance":null}"#,
+        )
+        .unwrap();
+        assert_eq!(v.numero_enregistrement, s("N-1"));
+        assert_eq!(v.irsn_date_envoi, s("2026-01-15"));
+        assert_eq!(v.irsn_date_echeance, None);
     }
 
     fn init_test_db() -> Connection {
