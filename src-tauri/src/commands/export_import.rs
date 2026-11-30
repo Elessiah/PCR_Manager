@@ -812,36 +812,59 @@ pub async fn data_import_encrypted(
 /// externe importé recréerait 3 internes (doublons, et ids pris aux internes importés).
 /// Les doublons hérités de l'ancien formulaire sont ensuite nettoyés.
 ///
-/// L'import fusionne par id (`INSERT OR IGNORE`) : si l'id d'un CQ externe du fichier
-/// existe déjà dans la base, cet externe n'est pas importé. Ses internes ne sont pas
-/// rattachés à l'externe déjà présent (qui aurait alors plus de 3 internes) : les
-/// internes planifiés sont ignorés, les internes réalisés (traces réglementaires) sont
-/// importés sans rattachement (historique), y compris un « Réalisé » sans date (laissé
-/// tel quel par `normaliser_statuts_cq` : pas de perte de « réalisé par » / observations).
-/// Les externes sont importés en premier ; un interne d'un externe importé dont l'id est
-/// déjà pris par une autre ligne de la base est importé sous un nouvel id (le cycle importé
-/// garde ses 3 internes), une fois toutes les lignes du fichier insérées sous leur id : un
-/// nouvel id ne prend jamais celui d'une ligne du fichier pas encore importée.
+/// L'import fusionne par id : une ligne du fichier dont l'id est déjà pris par le même
+/// contrôle (même appareil, même type, même échéance) n'est pas réimportée. Si l'id d'un
+/// CQ externe du fichier est celui du même externe déjà en base, ses internes ne sont pas
+/// rattachés à l'externe déjà présent (qui aurait alors plus de 3 internes) : les internes
+/// planifiés sont ignorés, les internes réalisés (traces réglementaires) sont importés sans
+/// rattachement (historique), y compris un « Réalisé » sans date (laissé tel quel par
+/// `normaliser_statuts_cq` : pas de perte de « réalisé par » / observations).
+/// Une ligne dont l'id est pris par un autre contrôle (autre appareil, type ou échéance,
+/// ou un interne d'un autre cycle) est importée sous un nouvel id, supérieur à tous les ids
+/// de la base et du fichier (il ne prend jamais celui d'une ligne du fichier pas encore
+/// importée) ; les internes d'un externe réimporté sous un nouvel id lui restent rattachés.
+/// Un interne d'un externe importé dont l'id est celui du même interne resté détaché en
+/// base (son externe a été supprimé depuis l'export) y est rattaché à nouveau, sans copie.
 fn importer_controles_qualite(
     conn: &rusqlite::Connection,
     controles: &[serde_json::Value],
 ) -> Result<usize, String> {
     let fail = || crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL);
+    // Ligne déjà en base sous cet id : (appareil, type, échéance AAAA-MM-JJ, externe de rattachement).
+    #[allow(clippy::type_complexity)]
+    let en_base = |id: i64| -> Result<Option<(Option<i64>, String, String, Option<i64>)>, String> {
+        conn.query_row(
+            "SELECT appareil_id, type, substr(date_echeance, 1, 10), controle_externe_id FROM controle_qualite WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?.unwrap_or_default(), r.get(3)?)),
+        )
+        .map(Some)
+        .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
+        .map_err(fail())
+    };
+    let meme_controle = |cq: &serde_json::Value, ligne: &(Option<i64>, String, String, Option<i64>)| {
+        ligne.0 == cq["appareil_id"].as_i64()
+            && Some(ligne.1.as_str()) == cq["type_"].as_str()
+            && Some(ligne.2.as_str()) == cq["date_echeance"].as_str().map(|d| d.get(..10).unwrap_or(d))
+    };
     let mut externes_deja_presents = std::collections::HashSet::new();
     for cq in controles.iter().filter(|c| c["type_"].as_str() == Some("externe")) {
         let Some(id) = cq["id"].as_i64() else { continue };
-        let existe: bool = conn
-            .query_row("SELECT EXISTS(SELECT 1 FROM controle_qualite WHERE id = ?1)", [id], |r| r.get(0))
-            .map_err(fail())?;
-        if existe {
+        if en_base(id)?.is_some_and(|ligne| meme_controle(cq, &ligne)) {
             externes_deja_presents.insert(id);
         }
     }
+    // Nouveaux ids : au-delà de tous les ids de la base et du fichier.
+    let max_base: i64 = conn
+        .query_row("SELECT COALESCE(MAX(id), 0) FROM controle_qualite", [], |r| r.get(0))
+        .map_err(fail())?;
+    let mut prochain_id = controles.iter().filter_map(|c| c["id"].as_i64()).fold(max_base, i64::max) + 1;
     conn.execute("INSERT OR IGNORE INTO cq_generation_suspendue (id) VALUES (1)", [])
         .map_err(fail())?;
     let mut added = 0;
     let mut importes = std::collections::HashSet::new();
-    let mut nouvel_id = Vec::new();
+    // Externe du fichier → id sous lequel il a été importé.
+    let mut externes_importes = std::collections::HashMap::new();
     let inserer = |cq: &serde_json::Value, id: Option<i64>, controle_externe_id: Option<i64>| conn.execute(
         "INSERT OR IGNORE INTO controle_qualite \
          (id, appareil_id, type, date_realisation, date_echeance, \
@@ -864,31 +887,49 @@ fn importer_controles_qualite(
     let externes_d_abord = controles.iter().filter(est_externe)
         .chain(controles.iter().filter(|c| !est_externe(c)));
     for cq in externes_d_abord {
+        let id_fichier = cq["id"].as_i64();
         let mut controle_externe_id = cq["controle_externe_id"].as_i64();
         if controle_externe_id.is_some_and(|e| externes_deja_presents.contains(&e)) {
             let realise = cq["statut"].as_str() == Some("realise")
-                || cq["date_realisation"].as_str().is_some_and(|d| !d.is_empty());
+                || !crate::commands::controle_qualite::date_vide(cq["date_realisation"].as_str());
             if !realise {
                 continue;
             }
             controle_externe_id = None;
         }
-        let rows = inserer(cq, cq["id"].as_i64(), controle_externe_id)?;
-        // Id déjà pris par une autre ligne alors que son externe vient d'être importé :
-        // nouvel id (après la boucle), sinon le cycle importé perdrait cet interne.
-        if rows == 0 && controle_externe_id.is_some_and(|e| importes.contains(&e)) {
-            nouvel_id.push((cq, controle_externe_id));
-            continue;
+        // Interne d'un externe importé (éventuellement sous un nouvel id).
+        let cycle_importe = controle_externe_id.and_then(|e| externes_importes.get(&e).copied());
+        if cycle_importe.is_some() {
+            controle_externe_id = cycle_importe;
         }
-        if rows > 0 {
-            importes.insert(conn.last_insert_rowid());
+        let mut id = id_fichier;
+        if let Some(pris) = id_fichier.map(&en_base).transpose()?.flatten() {
+            match cycle_importe {
+                // Le même interne, détaché depuis l'export : rattaché à nouveau, sans copie.
+                Some(externe) if pris.3.is_none() && meme_controle(cq, &pris) => {
+                    conn.execute(
+                        "UPDATE controle_qualite SET controle_externe_id = ?1 WHERE id = ?2",
+                        rusqlite::params![externe, id_fichier],
+                    )
+                    .map_err(fail())?;
+                    continue;
+                }
+                // Le cycle importé garde ses 3 internes.
+                Some(_) => {}
+                // Même contrôle déjà en base (réimport) : rien à faire.
+                None if meme_controle(cq, &pris) => continue,
+                None => {}
+            }
+            id = Some(prochain_id);
+            prochain_id += 1;
         }
-        added += rows;
-    }
-    for (cq, controle_externe_id) in nouvel_id {
-        let rows = inserer(cq, None, controle_externe_id)?;
+        let rows = inserer(cq, id, controle_externe_id)?;
         if rows > 0 {
-            importes.insert(conn.last_insert_rowid());
+            let nouvel = conn.last_insert_rowid();
+            importes.insert(nouvel);
+            if let (true, Some(f)) = (est_externe(&cq), id_fichier) {
+                externes_importes.insert(f, nouvel);
+            }
         }
         added += rows;
     }
@@ -1162,10 +1203,10 @@ mod tests {
             cq["id"] = json!(cq["id"].as_i64().unwrap() + 100);
         }
         let mut dst = db_avec_appareil();
-        // La destination a déjà un externe (sans rapport) d'id 1 et ses 3 internes.
+        // La destination a déjà le même externe (id 1, même appareil et échéance) et ses 3 internes.
         dst.execute(
             "INSERT INTO controle_qualite (id, appareil_id, type, date_realisation, date_echeance, statut)
-             VALUES (1, 1, 'externe', '2025-06-01', '2025-06-01', 'realise')",
+             VALUES (1, 1, 'externe', '2026-01-15', '2026-01-15', 'realise')",
             [],
         ).unwrap();
         let avant = lignes_cq(&dst);
@@ -1193,7 +1234,7 @@ mod tests {
         let mut dst = db_avec_appareil();
         dst.execute(
             "INSERT INTO controle_qualite (id, appareil_id, type, date_realisation, date_echeance, statut)
-             VALUES (1, 1, 'externe', '2025-06-01', '2025-06-01', 'realise')",
+             VALUES (1, 1, 'externe', '2026-01-15', '2026-01-15', 'realise')",
             [],
         ).unwrap();
         // Le partiel déjà réalisé de la source + le complet réalisé ci-dessus.
@@ -1244,7 +1285,7 @@ mod tests {
         let mut dst = db_avec_appareil();
         dst.execute(
             "INSERT INTO controle_qualite (id, appareil_id, type, date_realisation, date_echeance, statut)
-             VALUES (1, 1, 'externe', '2025-06-01', '2025-06-01', 'realise')",
+             VALUES (1, 1, 'externe', '2026-01-15', '2026-01-15', 'realise')",
             [],
         ).unwrap();
 
@@ -1404,5 +1445,67 @@ mod tests {
             .unwrap();
         assert_eq!(detache, ("2025-04-01".to_string(), None), "le réalisé détaché garde son id");
         assert_eq!(nb_internes(&dst, 700), 3);
+    }
+
+    #[test]
+    fn import_externe_id_pris_par_un_autre_externe_reimporte_sous_nouvel_id() {
+        let src = source_avec_un_externe(); // externe id 1 (échéance 2026-01-15), internes 2..4
+        let payload = exporter_cq(&src);
+        let mut dst = db_avec_appareil();
+        dst.execute(
+            "INSERT INTO controle_qualite (id, appareil_id, type, date_realisation, date_echeance, statut)
+             VALUES (1, 1, 'externe', '2025-06-01', '2025-06-01', 'realise')",
+            [],
+        ).unwrap();
+
+        let n = importer(&mut dst, &payload);
+
+        assert_eq!(n, 4, "l'externe du fichier et ses 3 internes importés");
+        let nouvel: i64 = dst
+            .query_row("SELECT id FROM controle_qualite WHERE type = 'externe' AND date_echeance = '2026-01-15'", [], |r| r.get(0))
+            .unwrap();
+        assert_ne!(nouvel, 1);
+        assert_eq!(nb_internes(&dst, nouvel), 3, "le cycle importé garde ses 3 internes");
+        assert_eq!(nb_internes(&dst, 1), 3, "l'externe déjà en base garde ses 3 internes");
+    }
+
+    #[test]
+    fn import_apres_suppression_de_l_externe_interne_detache_rattache_sans_copie() {
+        let src = source_avec_un_externe(); // externe id 1, partiel réalisé id 2
+        let payload = exporter_cq(&src);
+        let mut dst = db_avec_appareil();
+        importer(&mut dst, &payload);
+        crate::commands::controle_qualite::supprimer_controle_qualite(&dst, 1).unwrap();
+
+        importer(&mut dst, &payload);
+
+        let total: i64 = dst.query_row("SELECT COUNT(*) FROM controle_qualite", [], |r| r.get(0)).unwrap();
+        assert_eq!(total, 4, "aucune copie du partiel réalisé");
+        assert_eq!(nb_internes(&dst, 1), 3);
+        let partiel: Option<i64> = dst
+            .query_row("SELECT controle_externe_id FROM controle_qualite WHERE id = 2", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(partiel, Some(1), "le partiel réalisé détaché est rattaché à nouveau");
+    }
+
+    #[test]
+    fn import_interne_planifie_date_blanche_d_un_externe_deja_present_ignore() {
+        let src = source_avec_un_externe(); // externe id 1, internes 2..4 (2 réalisé)
+        let mut payload = exporter_cq(&src);
+        for cq in payload.iter_mut().filter(|c| c["type_"] != "externe") {
+            cq["id"] = json!(cq["id"].as_i64().unwrap() + 100);
+        }
+        let complet = payload.iter_mut().find(|c| c["type_"] == "complet_interne").unwrap();
+        complet["date_realisation"] = json!(" ");
+        let mut dst = db_avec_appareil();
+        dst.execute(
+            "INSERT INTO controle_qualite (id, appareil_id, type, date_realisation, date_echeance, statut)
+             VALUES (1, 1, 'externe', '2026-01-15', '2026-01-15', 'realise')",
+            [],
+        ).unwrap();
+
+        let n = importer(&mut dst, &payload);
+
+        assert_eq!(n, 1, "seul le partiel réalisé est importé (détaché)");
     }
 }

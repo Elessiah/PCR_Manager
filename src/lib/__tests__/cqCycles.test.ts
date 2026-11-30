@@ -4,6 +4,7 @@ import {
   currentCycleControles,
   dateACompleter,
   dateAVerifier,
+  dateSaisie,
   externeDate,
   NOTE_ANCIEN_REALISE,
   observationsEnregistrees,
@@ -207,6 +208,21 @@ describe('dateACompleter / dateAVerifier (H3)', () => {
     expect(dateAVerifier({ date_realisation: '2026-11-30' }, '2026-11-30')).toBe(false);
     expect(dateAVerifier({ date_realisation: '2026-01-01T10:00:00' }, '2026-11-30')).toBe(false);
     expect(dateAVerifier({ date_realisation: null }, '2026-11-30')).toBe(false);
+  });
+});
+
+describe('dateSaisie (cycle 6)', () => {
+  it('date absente ou faite de blancs : null', () => {
+    expect(dateSaisie(null)).toBeNull();
+    expect(dateSaisie(' \t\n')).toBeNull();
+  });
+
+  it('date saisie : jour AAAA-MM-JJ', () => {
+    expect(dateSaisie('2026-03-05T10:00:00')).toBe('2026-03-05');
+  });
+
+  it("dateAVerifier : une date faite de blancs n'est pas à vérifier", () => {
+    expect(dateAVerifier({ date_realisation: '   ' }, '2026-11-30')).toBe(false);
   });
 });
 

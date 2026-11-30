@@ -17,7 +17,7 @@ import type {
 } from '../../types/domain';
 import { normalizeNss, validateNss, normalizeSiret, validateSiret, validateEmail } from '../formats';
 import { addMonthsIso, todayIso } from '../dates';
-import { aDesDonnees, dateVide, externeDate, isInterne, isRealise, latestExterne, NOTE_ANCIEN_REALISE, observationsEnregistrees } from '../cqCycles';
+import { aDesDonnees, dateSaisie, dateVide, externeDate, isInterne, isRealise, latestExterne, NOTE_ANCIEN_REALISE, observationsEnregistrees } from '../cqCycles';
 
 // ── Stores ────────────────────────────────────────────────────────────────────
 
@@ -1032,13 +1032,14 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
             }
             // Ni changer sa place parmi les externes réalisés de l'appareil (date effective
             // puis id, comme compareExterneDesc) : un autre cycle deviendrait le cycle courant.
+            // Place de référence : celle de l'échéance (une date future met l'externe en tête à tort).
             const avant = (o: ControleQualite, date: string) => externeDate(o) < date || (externeDate(o) === date && o.id < cur.id);
             const autres = controles.filter(o => o.appareil_id === cur.appareil_id && o.type_ === 'externe' && o.id !== cur.id && isRealise(o));
-            if (autres.some(o => avant(o, externeDate(cur)) !== avant(o, nouvelle))) {
+            if (autres.some(o => avant(o, cur.date_echeance.slice(0, 10)) !== avant(o, nouvelle))) {
               fail("Cette date changerait l'ordre des contrôles externes de l'appareil (un autre cycle deviendrait le cycle courant) : saisissez une date comprise entre celles du contrôle externe précédent et du suivant.");
             }
           }
-          if (!completion && (cur.date_echeance !== dateEcheance || (cur.date_realisation || null) !== dateRealisation)) {
+          if (!completion && (cur.date_echeance !== dateEcheance || dateSaisie(cur.date_realisation) !== dateRealisation)) {
             fail("Les dates d'un contrôle qualité externe ne se modifient pas : elles fixent les échéances des 3 contrôles internes du cycle.");
           }
         } else {
@@ -1048,7 +1049,11 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
           const externe = controles.find(c => c.id === cur.controle_externe_id);
           const reference = externe ? externeDate(externe) : null;
           // Contrôlé seulement si la date change (ligne héritée datée avant l'externe : modifiable).
-          const dateChange = (dateRealisation?.slice(0, 10) ?? null) !== (cur.date_realisation ? cur.date_realisation.slice(0, 10) : null);
+          // « Réalisé » sans date (décision H3) : reste réalisé, seule sa date se complète.
+          if (cur.statut === 'realise' && dateVide(cur.date_realisation) && a?.statut !== 'realise') {
+            fail("Ce contrôle qualité est « Réalisé » sans date de réalisation : complétez la date, sa réalisation ne s'annule pas.");
+          }
+          const dateChange = (dateRealisation?.slice(0, 10) ?? null) !== dateSaisie(cur.date_realisation);
           if (dateChange && dateRealisation && reference && dateRealisation < reference) {
             fail('Un contrôle qualité interne ne peut pas être réalisé avant le contrôle externe de son cycle.');
           }
@@ -1069,7 +1074,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       const estRealise = isRealise;
       // Miroir de verifier_suppression : un interne d'un cycle ou réalisé ne se supprime pas.
       const cible = controles.find(c => c.id === id);
-      if (cible && isInterne(cible) && (estRealise(cible) || controles.some(c => c.id === cible.controle_externe_id))) {
+      if (cible && isInterne(cible) && (estRealise(cible) || controles.some(c => c.id === cible.controle_externe_id && c.type_ === 'externe' && c.appareil_id === cible.appareil_id))) {
         fail('Ce contrôle qualité interne ne se supprime pas : seul un contrôle interne détaché et non réalisé se supprime (un contrôle réalisé est une trace réglementaire, un cycle garde ses 3 contrôles internes).');
       }
       for (let i = controles.length - 1; i >= 0; i--) {

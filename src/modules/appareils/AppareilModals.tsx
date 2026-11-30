@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { X, Users } from 'lucide-react';
 import { api } from '../../lib/api';
 import { addMonthsIso, formatDateFr, todayIso, validateDate } from '../../lib/dates';
-import { dateACompleter, isRealise, NOTE_ANCIEN_REALISE } from '../../lib/cqCycles';
+import { dateACompleter, dateSaisie, isRealise, NOTE_ANCIEN_REALISE } from '../../lib/cqCycles';
 import { getErrorMessage } from '../../lib/errors';
 import type { Appareil, ControleQualite } from '../../types/domain';
 import { Button } from '../../components/ui/Button';
@@ -525,7 +525,7 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
   const estExterne = snapshot.type_ === 'externe';
   const aCompleter = dateACompleter(snapshot);
   // « Réalisé » sans date : champ vide, pour que la PCR tape la vraie date (pas celle du jour).
-  const [dateRealisation, setDateRealisation] = useState(snapshot.date_realisation?.slice(0, 10) || (aCompleter ? '' : todayIso()));
+  const [dateRealisation, setDateRealisation] = useState(dateSaisie(snapshot.date_realisation) ?? (aCompleter ? '' : todayIso()));
   const [realisePar, setRealisePar] = useState(snapshot.realise_par ?? '');
   // La consigne posée par la migration 4 (NOTE_ANCIEN_REALISE) n'est pas un résultat : champ vide.
   const [observations, setObservations] = useState((snapshot.observations ?? '').trim() === NOTE_ANCIEN_REALISE ? '' : snapshot.observations ?? '');
@@ -535,7 +535,7 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
 
   // Contrôlé seulement si la date change (comme verifier_modification) : une ligne héritée
   // déjà datée avant son externe reste modifiable (réalisé par, observations).
-  const dateInchangee = dateRealisation === (snapshot.date_realisation?.slice(0, 10) || null);
+  const dateInchangee = dateRealisation === dateSaisie(snapshot.date_realisation);
   const dateErr = validateVerification({ dateRealisation }).dateRealisation
     ?? (minDate && dateRealisation && !dateInchangee && dateRealisation < minDate
       ? `Le contrôle ne peut pas précéder le contrôle externe du cycle (du ${formatDateFr(minDate)}).`

@@ -17,7 +17,7 @@ import { CqDateBadge, CqDateButton, cqDateEtat } from './CqDateAction';
 import { AppareilFormModal, ControleExterneModal, ControleInterneRealisationModal, VerificationFormModal } from './AppareilModals';
 import type { ControleQualite } from '../../types/domain';
 import { appareilTypeLabel, nextVerificationDue, useEscapeKey } from './labels';
-import { cycleMilestoneMonths, dateACompleter, externeDate, interneLabel, isRealise, splitCqCycles } from '../../lib/cqCycles';
+import { cycleMilestoneMonths, dateACompleter, dateSaisie, externeDate, interneLabel, isRealise, splitCqCycles } from '../../lib/cqCycles';
 import CqHistorique from './CqHistorique';
 import CqExterneSuppression from './CqExterneSuppression';
 
@@ -299,7 +299,7 @@ export default function AppareilFiche() {
                       <div className="min-w-32 text-right">
                         <div className="text-sm font-mono">{formatDateFr(controle.date_echeance)}</div>
                         <div className="text-xs text-textMuted mt-0.5">
-                          {realise ? (controle.date_realisation ? `Réalisé le ${formatDateFr(controle.date_realisation)}` : 'Date de réalisation non saisie') : (() => {
+                          {realise ? (dateSaisie(controle.date_realisation) ? `Réalisé le ${formatDateFr(dateSaisie(controle.date_realisation))}` : 'Date de réalisation non saisie') : (() => {
                             const diff = daysFromToday(controle.date_echeance);
                             if (diff < 0) return `${Math.abs(diff)} jour(s) passé(s)`;
                             if (diff === 0) return 'Aujourd\'hui';

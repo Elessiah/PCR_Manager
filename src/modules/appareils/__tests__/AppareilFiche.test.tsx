@@ -712,6 +712,20 @@ describe('AppareilFiche', () => {
           expect(screen.getByLabelText(/Résultat \/ observations/)).toHaveValue('');
         });
 
+        it('interne « Réalisé » dont la date est faite de blancs : champ de date vide', async () => {
+          const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+          mockFiche({
+            verifs: verifsOk,
+            controles: [cq(10, 'externe', '2025-09-01', 'realise'), cq(11, 'partiel_interne', '2025-12-01', 'realise', { date_realisation: ' \t' }), cq(12, 'complet_interne', '2026-09-01', 'planifie'), cq(13, 'partiel_interne', '2026-12-01', 'planifie')],
+          });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+          expect(await screen.findByText('Date de réalisation non saisie')).toBeInTheDocument();
+
+          await user.click(screen.getByRole('button', { name: /^Compléter la date : Contrôle qualité partiel interne/ }));
+
+          expect(screen.getByLabelText(/Date de réalisation/)).toHaveValue('');
+        });
+
         it("ne compte pas comme en retard : l'appareil reste « À jour » avec des dates à compléter", async () => {
           mockFiche({
             verifs: verifsOk,

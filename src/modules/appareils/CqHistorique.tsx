@@ -9,7 +9,7 @@ import { Button } from '../../components/ui/Button';
 import { FormError } from '../../components/ui/FormField';
 import { formatDateFr } from '../../lib/dates';
 import { getErrorMessage } from '../../lib/errors';
-import { externeDate, interneLabel, isRealise, type CqCycleHistorique, type CqInterneHistorique } from '../../lib/cqCycles';
+import { dateSaisie, externeDate, interneLabel, isRealise, type CqCycleHistorique, type CqInterneHistorique } from '../../lib/cqCycles';
 import type { ControleQualite } from '../../types/domain';
 import CqExterneSuppression from './CqExterneSuppression';
 import { CqDateBadge, CqDateButton, cqDateEtat } from './CqDateAction';
@@ -53,7 +53,7 @@ function InterneRow({ controle, cycle, closDate, action, onCompleterDate, childr
           <div className="text-[12.5px] font-mono">{formatDateFr(controle.date_echeance)}</div>
           {controle.etat === 'realise' && (
             <div className="text-[11.5px] mt-0.5">
-              {controle.date_realisation ? `Réalisé le ${formatDateFr(controle.date_realisation)}` : 'Date de réalisation non saisie'}
+              {dateSaisie(controle.date_realisation) ? `Réalisé le ${formatDateFr(dateSaisie(controle.date_realisation))}` : 'Date de réalisation non saisie'}
             </div>
           )}
         </div>

@@ -56,6 +56,11 @@ export function dateVide(d: string | null | undefined): boolean {
   return !(d ?? '').trim();
 }
 
+/** Date de réalisation saisie (AAAA-MM-JJ), ou null si absente / faite de blancs. */
+export function dateSaisie(d: string | null | undefined): string | null {
+  return dateVide(d) ? null : d!.trim().slice(0, 10);
+}
+
 /** Observation posée par la migration 4 sur un interne « Réalisé » sans date repassé
  *  planifié (miroir de NOTE_ANCIEN_REALISE, Rust) : une consigne, pas un résultat. */
 export const NOTE_ANCIEN_REALISE = 'Ancienne saisie « Réalisé » sans date de réalisation : saisir la date de réalisation.';
@@ -70,13 +75,14 @@ export function observationsEnregistrees(statut: string, observations: string | 
  *  migration 4) : la PCR doit saisir la date. N'est jamais « en retard » ni compté dans les
  *  compteurs d'actions. */
 export function dateACompleter(c: Pick<ControleQualite, 'statut'> & { date_realisation?: string | null }): boolean {
-  return c.statut === 'realise' && !(c.date_realisation ?? '').trim();
+  return c.statut === 'realise' && dateVide(c.date_realisation);
 }
 
 /** Date de réalisation dans le futur (faute de frappe ou contrôle à venir ?) : à vérifier.
  *  `today` = date du jour ISO (AAAA-MM-JJ). */
 export function dateAVerifier(c: { date_realisation?: string | null }, today: string): boolean {
-  return !!c.date_realisation && c.date_realisation.slice(0, 10) > today;
+  const d = dateSaisie(c.date_realisation);
+  return !!d && d > today;
 }
 
 /** Contrôle renseigné : « réalisé par », organisme ou observations saisis. Un interne non
