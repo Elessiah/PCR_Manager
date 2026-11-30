@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { jalonsTrigger, normaliserStatutsCqMock } from '../__mocks__/dev-data';
+import { jalonsTrigger, jalonsTriggerReels, normaliserStatutsCqMock, NOTE_ANCIEN_REALISE } from '../__mocks__/dev-data';
 import type { ControleQualite } from '../../types/domain';
 
 const AUJ = '2026-11-30';
@@ -133,6 +133,63 @@ describe('jalonsTrigger', () => {
 
   it('milieu de mois : la formule bornée retombe sur le même mois', () => {
     expect(jalonsTrigger('2026-01-15', 6)).toEqual(['2026-07-15', '2026-07-31']);
+  });
+});
+
+describe('jalonsTriggerReels', () => {
+  it('fin de mois : formule bornée puis ancienne', () => {
+    expect(jalonsTriggerReels('2026-01-31', 3)).toEqual(['2026-04-30', '2026-05-01']);
+  });
+
+  it('milieu de mois : le dernier jour du mois n\'est pas un jalon', () => {
+    expect(jalonsTriggerReels('2026-01-15', 3)).toEqual(['2026-04-15', '2026-04-15']);
+  });
+});
+
+describe('normaliserStatutsCqMock — cycle 4 (jalon occupé, note)', () => {
+  const externe31 = () => cq(1, { type_: 'externe', controle_externe_id: null, date_echeance: '2026-01-31', date_realisation: '2026-01-31', statut: 'realise' });
+
+  it('normaliser_dernierJourDuMoisHorsFormule_laisse', () => {
+    const liste = [...cycle(), cq(5, { date_echeance: '2026-04-30', statut: 'realise' })];
+    liste[1] = { ...liste[1], statut: 'realise', date_realisation: '2026-04-10' };
+
+    const bilan = normaliserStatutsCqMock(liste, AUJ);
+
+    expect(bilan).toEqual({ corriges: 0, laisses: [5] });
+  });
+
+  it('normaliser_jalonRealiseALAutreFormule_laisse', () => {
+    const liste = [externe31(), cq(2, { date_echeance: '2026-04-30', statut: 'realise', date_realisation: '2026-04-20' }), cq(5, { date_echeance: '2026-05-01', statut: 'realise' })];
+
+    const bilan = normaliserStatutsCqMock(liste, AUJ);
+
+    expect(bilan).toEqual({ corriges: 0, laisses: [5] });
+  });
+
+  it('normaliser_jalonOccupeParUnPlanifie_laisse', () => {
+    const liste = [externe31(), cq(2, { date_echeance: '2026-04-30' }), cq(5, { date_echeance: '2026-05-01', statut: 'realise' })];
+
+    const bilan = normaliserStatutsCqMock(liste, AUJ);
+
+    expect(bilan).toEqual({ corriges: 0, laisses: [5] });
+  });
+
+  it('normaliser_conversionObservationsVides_poseLaNote', () => {
+    const liste = cycle();
+    liste[1] = { ...liste[1], statut: 'realise', observations: ' ' };
+
+    normaliserStatutsCqMock(liste, AUJ);
+
+    expect(liste[1]).toMatchObject({ statut: 'planifie', observations: NOTE_ANCIEN_REALISE });
+  });
+
+  it('normaliser_conversionObservationsSaisies_conservees', () => {
+    const liste = cycle();
+    liste[1] = { ...liste[1], statut: 'realise', observations: 'Conforme' };
+
+    normaliserStatutsCqMock(liste, AUJ);
+
+    expect(liste[1]).toMatchObject({ statut: 'planifie', observations: 'Conforme' });
   });
 });
 

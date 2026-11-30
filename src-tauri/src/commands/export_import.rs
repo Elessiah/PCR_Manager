@@ -818,6 +818,9 @@ pub async fn data_import_encrypted(
 /// internes planifiés sont ignorés, les internes réalisés (traces réglementaires) sont
 /// importés sans rattachement (historique), y compris un « Réalisé » sans date (laissé
 /// tel quel par `normaliser_statuts_cq` : pas de perte de « réalisé par » / observations).
+/// Les externes sont importés en premier ; un interne d'un externe importé dont l'id est
+/// déjà pris par une autre ligne de la base est importé sous un nouvel id (le cycle importé
+/// garde ses 3 internes).
 fn importer_controles_qualite(
     conn: &rusqlite::Connection,
     controles: &[serde_json::Value],
@@ -837,7 +840,10 @@ fn importer_controles_qualite(
         .map_err(fail())?;
     let mut added = 0;
     let mut importes = std::collections::HashSet::new();
-    for cq in controles {
+    let est_externe = |c: &&serde_json::Value| c["type_"].as_str() == Some("externe");
+    let externes_d_abord = controles.iter().filter(est_externe)
+        .chain(controles.iter().filter(|c| !est_externe(c)));
+    for cq in externes_d_abord {
         let mut controle_externe_id = cq["controle_externe_id"].as_i64();
         if controle_externe_id.is_some_and(|e| externes_deja_presents.contains(&e)) {
             let realise = cq["statut"].as_str() == Some("realise")
@@ -847,13 +853,13 @@ fn importer_controles_qualite(
             }
             controle_externe_id = None;
         }
-        let rows = conn.execute(
+        let inserer = |id: Option<i64>| conn.execute(
             "INSERT OR IGNORE INTO controle_qualite \
              (id, appareil_id, type, date_realisation, date_echeance, \
               controle_externe_id, organisme, realise_par, statut, observations) \
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             rusqlite::params![
-                cq["id"].as_i64(),
+                id,
                 cq["appareil_id"].as_i64(),
                 cq["type_"].as_str(),
                 cq["date_realisation"].as_str(),
@@ -864,7 +870,13 @@ fn importer_controles_qualite(
                 cq["statut"].as_str(),
                 cq["observations"].as_str(),
             ],
-        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
+        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL));
+        let mut rows = inserer(cq["id"].as_i64())?;
+        // Id déjà pris par une autre ligne alors que son externe vient d'être importé :
+        // nouvel id, sinon le cycle importé perdrait cet interne.
+        if rows == 0 && controle_externe_id.is_some_and(|e| importes.contains(&e)) {
+            rows = inserer(None)?;
+        }
         if rows > 0 {
             importes.insert(conn.last_insert_rowid());
         }
@@ -1277,6 +1289,57 @@ mod tests {
         let lignes = lignes_cq(&dst);
         assert_eq!(lignes.len(), 8, "2 externes + 3 internes du trigger chacun");
         assert_eq!(&lignes[..], &lignes_cq(&src)[..8]);
+    }
+
+    fn cq_json(id: i64, type_: &str, echeance: &str, externe: Option<i64>, statut: &str) -> serde_json::Value {
+        json!({
+            "id": id, "appareil_id": 1, "type_": type_,
+            "date_realisation": if statut == "realise" { Some(echeance) } else { None },
+            "date_echeance": echeance, "controle_externe_id": externe, "organisme": null,
+            "realise_par": null, "statut": statut, "observations": null,
+        })
+    }
+
+    fn nb_internes(conn: &rusqlite::Connection, externe: i64) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM controle_qualite WHERE controle_externe_id = ?1", [externe], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn test_import_interne_id_deja_pris_reimporte_sous_nouvel_id() {
+        let mut dst = db_avec_appareil();
+        dst.execute(
+            "INSERT INTO controle_qualite (id, appareil_id, type, date_echeance, statut) VALUES (702, 1, 'externe', '2025-01-01', 'planifie')",
+            [],
+        ).unwrap();
+        let payload = [
+            cq_json(700, "externe", "2026-01-15", None, "realise"),
+            cq_json(701, "partiel_interne", "2026-04-15", Some(700), "planifie"),
+            cq_json(702, "complet_interne", "2026-07-15", Some(700), "planifie"),
+            cq_json(703, "partiel_interne", "2026-10-15", Some(700), "planifie"),
+        ];
+
+        let n = importer(&mut dst, &payload);
+
+        assert_eq!(n, 4);
+        assert_eq!(nb_internes(&dst, 700), 3, "le cycle importé garde ses 3 internes");
+        let type_702: String = dst.query_row("SELECT type FROM controle_qualite WHERE id = 702", [], |r| r.get(0)).unwrap();
+        assert_eq!(type_702, "externe", "ligne déjà en base intacte");
+    }
+
+    #[test]
+    fn test_import_internes_avant_leur_externe_dans_le_fichier_rattaches() {
+        let mut dst = db_avec_appareil();
+        let payload = [
+            cq_json(701, "partiel_interne", "2026-04-15", Some(700), "planifie"),
+            cq_json(702, "complet_interne", "2026-07-15", Some(700), "planifie"),
+            cq_json(703, "partiel_interne", "2026-10-15", Some(700), "planifie"),
+            cq_json(700, "externe", "2026-01-15", None, "realise"),
+        ];
+
+        importer(&mut dst, &payload);
+
+        assert_eq!(nb_internes(&dst, 700), 3);
     }
 
     #[test]

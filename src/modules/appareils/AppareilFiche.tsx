@@ -131,10 +131,13 @@ export default function AppareilFiche() {
   const externe = cqCycles.current?.externe;
   const internes = cqCycles.current?.internes ?? [];
 
-  const pendingInternes = internes.filter(c => !isRealise(c));
-  const statutGlobalStatus = [annuelleStatus, triennaleStatus, ...pendingInternes.map(c => statusFromDate(c.date_echeance, 3))].includes('en_retard')
+  // CQ non réalisés du cycle courant : ses internes, et son externe s'il n'est pas réalisé
+  // (ancienne saisie) — même règle que appareilGlobalStatus (tableau de bord) et les compteurs.
+  const pendingCq = (externe ? [externe, ...internes] : internes).filter(c => !isRealise(c));
+  const pendingStatuses = [annuelleStatus, triennaleStatus, ...pendingCq.map(c => statusFromDate(c.date_echeance, 3))];
+  const statutGlobalStatus = pendingStatuses.includes('en_retard')
     ? 'en_retard'
-    : [annuelleStatus, triennaleStatus, ...pendingInternes.map(c => statusFromDate(c.date_echeance, 3))].includes('a_prevoir')
+    : pendingStatuses.includes('a_prevoir')
     ? 'a_prevoir'
     : 'valide';
   // Tant qu'une vérification ou le CQ externe n'a jamais été saisi, l'appareil n'est pas « à jour ».

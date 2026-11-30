@@ -403,13 +403,25 @@ function verifierControleMock(type: string, statut: string, dateRealisation: str
   }
 }
 
-/** Échéances qu'a pu générer le trigger pour le jalon +`mois` d'un externe : formule
- * ancienne (`date(e, '+n months')`, sans bornage) et dernier jour du mois (bornage actuel). */
+/** Dates exclues de la règle A du nettoyage (miroir de REGLE_A, Rust) pour le jalon +`mois`
+ * d'un externe : `date(e, '+n months')` (sans bornage) et dernier jour du mois. */
 export function jalonsTrigger(externeEcheance: string, mois: number): string[] {
   const [y, m, d] = externeEcheance.slice(0, 10).split('-').map(Number);
   const iso = (dt: Date) => dt.toISOString().slice(0, 10);
   return [iso(new Date(Date.UTC(y, m - 1 + mois, d))), iso(new Date(Date.UTC(y, m - 1 + mois + 1, 0)))];
 }
+
+/** Échéances qu'a réellement pu produire le trigger pour le jalon +`mois` (miroir de
+ * jalons_trigger, Rust) : formule actuelle `min(+n mois, dernier jour du mois)` et ancienne
+ * `+n mois` non bornée. Le dernier jour du mois seul n'en fait pas partie. */
+export function jalonsTriggerReels(externeEcheance: string, mois: number): string[] {
+  const [ancienne, dernierJour] = jalonsTrigger(externeEcheance, mois);
+  return [ancienne < dernierJour ? ancienne : dernierJour, ancienne];
+}
+
+/** Observation posée sur un interne « Réalisé » sans date repassé planifié (miroir de
+ * NOTE_ANCIEN_REALISE, Rust). */
+export const NOTE_ANCIEN_REALISE = 'Ancienne saisie « Réalisé » sans date de réalisation : saisir la date de réalisation.';
 
 /** Miroir de serait_un_doublon (Rust) : l'interne, redevenu planifié, serait-il supprimé
  * par nettoyer_cq_internes_doublons (règle A : partiel du formulaire, règle B : doublon exact) ? */
@@ -430,10 +442,10 @@ export function seraitUnDoublonMock(cur: ControleQualite, controles: ControleQua
 /** Miroir de normaliser_statuts_cq (Rust, migration 4 et import) : aligne le statut des CQ
  * hérités sur leur date de réalisation. Date passée sans « Réalisé » → « Réalisé » ; « En retard »
  * avant l'échéance → « Planifié » ; « Réalisé » sans date d'un interne du cycle courant, sur un
- * jalon du trigger qu'aucun autre interne réalisé daté n'occupe → « Planifié ». Laissés tels
- * quels : « Réalisé » sans date d'un externe, d'un interne hors cycle courant, hors jalon, dont
- * le jalon est déjà réalisé ou dont le passage en planifié ferait supprimer un doublon ; date
- * de réalisation future.
+ * jalon du trigger qu'aucun autre interne du même type n'occupe → « Planifié » (observation
+ * NOTE_ANCIEN_REALISE si vide). Laissés tels quels : « Réalisé » sans date d'un externe, d'un
+ * interne hors cycle courant, hors jalon, dont le jalon est déjà occupé ou dont le passage en
+ * planifié ferait supprimer un doublon ; date de réalisation future.
  * Modifie `liste`. */
 export function normaliserStatutsCqMock(liste: ControleQualite[], today: string = todayIso()): { corriges: number; laisses: number[] } {
   let corriges = 0;
@@ -457,10 +469,15 @@ export function normaliserStatutsCqMock(liste: ControleQualite[], today: string 
     const reference = latestExterne(liste.filter(x => x.appareil_id === c.appareil_id));
     const duCycleCourant = interne && c.controle_externe_id != null && c.controle_externe_id === reference?.id;
     const echeance = c.date_echeance.slice(0, 10);
-    const surUnJalon = !!reference && (c.type_ === 'complet_interne' ? [6] : [3, 9])
-      .some(n => jalonsTrigger(reference.date_echeance, n).includes(echeance));
-    const jalonDejaRealise = liste.some(k => k.id !== c.id && k.controle_externe_id === c.controle_externe_id
-      && k.type_ === c.type_ && k.date_echeance.slice(0, 10) === echeance && !!k.date_realisation);
+    const jalons = reference ? (c.type_ === 'complet_interne' ? [6] : [3, 9])
+      .map(n => jalonsTriggerReels(reference.date_echeance, n))
+      .find(j => j.includes(echeance)) : undefined;
+    const surUnJalon = !!jalons;
+    // Jalon occupé par un autre interne du même type (réalisé daté ou non réalisé), à l'une
+    // ou l'autre date du jalon ; les autres « Réalisé » sans date sont candidats eux aussi.
+    const jalonDejaRealise = !!jalons && liste.some(k => k.id !== c.id && k.controle_externe_id === c.controle_externe_id
+      && k.type_ === c.type_ && jalons.includes(k.date_echeance.slice(0, 10))
+      && !(k.statut === 'realise' && !k.date_realisation));
     // Copie planifiée plus récente qui deviendrait un doublon exact (règle B) une fois `c` planifié.
     const feraitUnDoublon = liste.some(k => k.id > c.id && k.controle_externe_id === c.controle_externe_id
       && k.type_ === c.type_ && k.date_echeance === c.date_echeance && k.statut !== 'realise' && !k.date_realisation);
@@ -468,7 +485,12 @@ export function normaliserStatutsCqMock(liste: ControleQualite[], today: string 
       laisses.push(id);
       continue;
     }
-    liste[i] = { ...c, statut: 'planifie', date_realisation: null };
+    liste[i] = {
+      ...c,
+      statut: 'planifie',
+      date_realisation: null,
+      observations: (c.observations ?? '').trim() !== '' ? c.observations : NOTE_ANCIEN_REALISE,
+    };
     corriges++;
   }
   for (const c of liste) {

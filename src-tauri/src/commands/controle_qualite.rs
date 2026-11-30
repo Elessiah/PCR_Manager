@@ -327,6 +327,30 @@ macro_rules! non_realise {
     };
 }
 
+/// Champ texte renseigné : non vide après retrait des blancs (espaces, tabulations, retours
+/// à la ligne…), comme `.trim()` côté front.
+fn est_renseigne(v: Option<&str>) -> bool {
+    v.is_some_and(|s| !s.trim().is_empty())
+}
+
+/// Observation posée par [`normaliser_statuts_cq`] sur un interne « Réalisé » sans date
+/// repassé planifié, si ses observations sont vides : trace de l'ancien statut ; l'interne
+/// est alors « renseigné » et reste conservé, détaché, si son CQ externe est supprimé
+/// (comme avant la migration). Même texte que `NOTE_ANCIEN_REALISE` (dev-data.ts).
+pub const NOTE_ANCIEN_REALISE: &str =
+    "Ancienne saisie « Réalisé » sans date de réalisation : saisir la date de réalisation.";
+
+/// Échéances qu'a pu générer le trigger pour le jalon +`mois` d'un CQ externe d'échéance
+/// `echeance_externe` : formule actuelle (`min(+n mois, dernier jour du mois)`) et ancienne
+/// (`+n mois`, non bornée : déborde sur le mois suivant).
+fn jalons_trigger(conn: &rusqlite::Connection, echeance_externe: &str, mois: i64) -> rusqlite::Result<[String; 2]> {
+    conn.query_row(
+        "SELECT min(date(?1, ?2), date(?1, 'start of month', ?3, '-1 day')), date(?1, ?2)",
+        rusqlite::params![echeance_externe, format!("+{mois} months"), format!("+{} months", mois + 1)],
+        |r| Ok([r.get::<_, Option<String>>(0)?.unwrap_or_default(), r.get::<_, Option<String>>(1)?.unwrap_or_default()]),
+    )
+}
+
 /// Supprime un contrôle qualité. Pour un CQ externe, les internes rattachés non
 /// réalisés et vierges sont supprimés ; les internes réalisés, ou non réalisés mais
 /// renseignés (réalisé par, organisme ou observations : lignes héritées, p. ex. un
@@ -334,14 +358,24 @@ macro_rules! non_realise {
 /// (`controle_externe_id = NULL`) pour conserver l'historique.
 /// À appeler dans une transaction.
 pub fn supprimer_controle_qualite(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<()> {
-    conn.execute(
-        concat!(
-            "DELETE FROM controle_qualite WHERE controle_externe_id = ?1 AND ", non_realise!("controle_qualite"),
-            " AND trim(COALESCE(realise_par, '')) = '' AND trim(COALESCE(organisme, '')) = ''",
-            " AND trim(COALESCE(observations, '')) = ''"
-        ),
-        [id],
-    )?;
+    // « Vierge » décidé en Rust (`str::trim`, tous les blancs Unicode) et non en SQL
+    // (`trim()` ne retire que les espaces) : même règle que `aDesDonnees` côté front.
+    let vierges: Vec<i64> = conn
+        .prepare(concat!(
+            "SELECT id, realise_par, organisme, observations FROM controle_qualite \
+             WHERE controle_externe_id = ?1 AND ", non_realise!("controle_qualite")
+        ))?
+        .query_map([id], |r| {
+            Ok((r.get::<_, i64>(0)?, [r.get::<_, Option<String>>(1)?, r.get(2)?, r.get(3)?]))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|(_, champs)| !champs.iter().any(|c| est_renseigne(c.as_deref())))
+        .map(|(interne, _)| interne)
+        .collect();
+    for interne in vierges {
+        conn.execute("DELETE FROM controle_qualite WHERE id = ?1", [interne])?;
+    }
     conn.execute(
         "UPDATE controle_qualite SET controle_externe_id = NULL WHERE controle_externe_id = ?1",
         [id],
@@ -417,10 +451,12 @@ pub struct NormalisationCq {
 /// - « En retard » dont l'échéance n'est pas atteinte → « Planifié » ;
 /// - « Réalisé » sans date d'un interne du cycle courant (rattaché au CQ externe de référence
 ///   de l'appareil, même ordre que `compareExterneDesc` côté front) → « Planifié » : la
-///   réalisation se saisit à nouveau sur la fiche appareil. Seulement pour un jalon du
-///   trigger (partiel +3 / +9 mois, complet +6 mois, avec ou sans bornage au dernier jour
-///   du mois) qu'aucun autre interne du cycle, réalisé avec une date, n'occupe déjà : le
-///   cycle garde au plus ses 3 internes à saisir.
+///   réalisation se saisit à nouveau sur la fiche appareil ([`NOTE_ANCIEN_REALISE`] en
+///   observation si elles sont vides). Seulement pour une échéance qu'a pu produire le
+///   trigger (partiel +3 / +9 mois, complet +6 mois ; formule actuelle bornée au dernier
+///   jour du mois, ou ancienne non bornée) et dont le jalon n'est occupé par aucun autre
+///   interne du même type du cycle (réalisé daté ou non réalisé, à l'une ou l'autre date du
+///   jalon) : le cycle garde au plus ses 3 internes à saisir.
 ///
 /// Laissé tel quel (décision requise) :
 /// - « Réalisé » sans date d'un CQ externe : ses dates ne se modifient pas, il ne pourrait
@@ -428,7 +464,7 @@ pub struct NormalisationCq {
 /// - « Réalisé » sans date d'un interne détaché ou d'un ancien cycle : hors cycle courant, il
 ///   ne pourrait plus être saisi (l'historique le montrerait « manqué ») ;
 /// - « Réalisé » sans date d'un interne hors jalon (créé à la main) ou dont le jalon est déjà
-///   réalisé avec une date par un autre interne du cycle ;
+///   occupé par un autre interne du cycle ;
 /// - « Réalisé » sans date dont le passage en planifié ferait supprimer une ligne du même
 ///   cycle par le nettoyage des doublons (lui-même ou un interne identique) ;
 /// - date de réalisation dans le futur (faute de frappe ou contrôle à venir ?).
@@ -468,9 +504,17 @@ pub fn normaliser_statuts_cq_portee(
         bilan.corriges += conn.execute("UPDATE controle_qualite SET statut = 'planifie' WHERE id = ?1", [id])?;
     }
     // Interne rattaché au CQ externe de référence de son appareil (réalisé d'abord, puis
-    // date de réalisation à défaut échéance, puis id), sur un jalon du trigger (formules
-    // actuelle bornée et ancienne non bornée) qu'aucun autre interne réalisé daté n'occupe.
-    let sans_date: Vec<(i64, bool)> = conn
+    // date de réalisation à défaut échéance, puis id).
+    struct SansDate {
+        id: i64,
+        cycle_courant: bool,
+        type_: String,
+        echeance: String,
+        externe_id: Option<i64>,
+        externe_echeance: Option<String>,
+        observations: Option<String>,
+    }
+    let sans_date: Vec<SansDate> = conn
         .prepare(
             "SELECT i.id, i.type IN ('partiel_interne', 'complet_interne') AND i.controle_externe_id = (
                  SELECT e.id FROM controle_qualite e
@@ -478,37 +522,64 @@ pub fn normaliser_statuts_cq_portee(
                  ORDER BY (e.statut = 'realise' OR COALESCE(e.date_realisation, '') <> '') DESC,
                           substr(COALESCE(NULLIF(e.date_realisation, ''), e.date_echeance), 1, 10) DESC,
                           e.id DESC
-                 LIMIT 1)
-             AND EXISTS (SELECT 1 FROM controle_qualite e WHERE e.id = i.controle_externe_id AND (
-                 (i.type = 'partiel_interne' AND substr(i.date_echeance, 1, 10) IN (
-                     date(e.date_echeance, '+3 months'),
-                     date(e.date_echeance, 'start of month', '+4 months', '-1 day'),
-                     date(e.date_echeance, '+9 months'),
-                     date(e.date_echeance, 'start of month', '+10 months', '-1 day')))
-              OR (i.type = 'complet_interne' AND substr(i.date_echeance, 1, 10) IN (
-                     date(e.date_echeance, '+6 months'),
-                     date(e.date_echeance, 'start of month', '+7 months', '-1 day')))))
-             AND NOT EXISTS (SELECT 1 FROM controle_qualite k
-                 WHERE k.controle_externe_id = i.controle_externe_id AND k.id <> i.id
-                   AND k.type = i.type AND substr(k.date_echeance, 1, 10) = substr(i.date_echeance, 1, 10)
-                   AND COALESCE(k.date_realisation, '') <> '')
+                 LIMIT 1),
+                 i.type, substr(i.date_echeance, 1, 10), i.controle_externe_id, x.date_echeance, i.observations
              FROM controle_qualite i
+             LEFT JOIN controle_qualite x ON x.id = i.controle_externe_id
              WHERE i.statut = 'realise' AND (i.date_realisation IS NULL OR i.date_realisation = '')
              ORDER BY i.id",
         )?
-        .query_map([], |r| Ok((r.get(0)?, r.get::<_, Option<bool>>(1)?.unwrap_or(false))))?
+        .query_map([], |r| Ok(SansDate {
+            id: r.get(0)?,
+            cycle_courant: r.get::<_, Option<bool>>(1)?.unwrap_or(false),
+            type_: r.get(2)?,
+            echeance: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+            externe_id: r.get(4)?,
+            externe_echeance: r.get(5)?,
+            observations: r.get(6)?,
+        }))?
         .collect::<rusqlite::Result<_>>()?;
-    // Une ligne à la fois, dans l'ordre des ids : chaque simulation voit les lignes déjà
-    // repassées en planifié (deux doublons exacts ne repassent jamais tous les deux).
-    for (id, interne_du_cycle_courant) in sans_date.into_iter().filter(|(id, _)| dans_portee(id)) {
-        if !interne_du_cycle_courant || simuler_annulation(conn, id)?.1 > 0 {
-            bilan.laisses.push(id);
+    // Une ligne à la fois, dans l'ordre des ids : chaque ligne voit celles déjà repassées en
+    // planifié (deux doublons sans date d'un même jalon ne repassent jamais tous les deux).
+    for c in sans_date.into_iter().filter(|c| dans_portee(&c.id)) {
+        if !c.cycle_courant || !jalon_libre(conn, &c)? || simuler_annulation(conn, c.id)?.1 > 0 {
+            bilan.laisses.push(c.id);
             continue;
         }
+        let observations = if est_renseigne(c.observations.as_deref()) { c.observations } else { Some(NOTE_ANCIEN_REALISE.to_string()) };
         bilan.corriges += conn.execute(
-            "UPDATE controle_qualite SET statut = 'planifie', date_realisation = NULL WHERE id = ?1",
-            [id],
+            "UPDATE controle_qualite SET statut = 'planifie', date_realisation = NULL, observations = ?2 WHERE id = ?1",
+            rusqlite::params![c.id, observations],
         )?;
+    }
+    // Vrai si l'échéance est celle d'un jalon du trigger (formule actuelle ou ancienne) et
+    // qu'aucun autre interne du même type du cycle n'occupe ce jalon (à l'une ou l'autre
+    // date), hors autres « Réalisé » sans date (candidats eux aussi, traités par id).
+    fn jalon_libre(conn: &rusqlite::Connection, c: &SansDate) -> rusqlite::Result<bool> {
+        let (Some(externe_id), Some(externe_echeance)) = (c.externe_id, c.externe_echeance.as_deref()) else {
+            return Ok(false);
+        };
+        let mois: &[i64] = match c.type_.as_str() {
+            "partiel_interne" => &[3, 9],
+            "complet_interne" => &[6],
+            _ => return Ok(false),
+        };
+        for &n in mois {
+            let jalons = jalons_trigger(conn, externe_echeance, n)?;
+            if !jalons.contains(&c.echeance) {
+                continue;
+            }
+            let occupe: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM controle_qualite k
+                   WHERE k.controle_externe_id = ?1 AND k.id <> ?2 AND k.type = ?3
+                     AND substr(k.date_echeance, 1, 10) IN (?4, ?5)
+                     AND NOT (k.statut = 'realise' AND COALESCE(k.date_realisation, '') = ''))",
+                rusqlite::params![externe_id, c.id, c.type_, jalons[0], jalons[1]],
+                |r| r.get(0),
+            )?;
+            return Ok(!occupe);
+        }
+        Ok(false)
     }
     bilan.laisses.extend(ids(
         "SELECT id FROM controle_qualite
@@ -1255,6 +1326,125 @@ mod tests {
             assert_eq!(rattachement(&conn, i), Some(None), "{} renseigné : conservé, détaché", colonne);
             assert_eq!(rattachement(&conn, i + 1), None, "interne vierge supprimé");
         }
+    }
+
+    // ── Cycle 4 : jalons réellement produits par le trigger, note, blancs ───
+
+    fn inserer_interne(conn: &Connection, externe: i64, type_: &str, echeance: &str, statut: &str) -> i64 {
+        conn.execute(
+            "INSERT INTO controle_qualite (appareil_id, type, date_echeance, controle_externe_id, statut)
+             VALUES (1, ?1, ?2, ?3, ?4)",
+            rusqlite::params![type_, echeance, externe, statut],
+        ).unwrap();
+        conn.last_insert_rowid()
+    }
+
+    fn observations(conn: &Connection, id: i64) -> Option<String> {
+        conn.query_row("SELECT observations FROM controle_qualite WHERE id = ?1", [id], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn normaliser_dernier_jour_du_mois_hors_formule_du_trigger_laisse() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let trigger = premier_interne(&conn, e);
+        conn.execute("UPDATE controle_qualite SET statut = 'realise', date_realisation = '2026-04-10' WHERE id = ?1", [trigger]).unwrap();
+        let fait_main = inserer_interne(&conn, e, "partiel_interne", "2026-04-30", "realise");
+
+        let bilan = normaliser_statuts_cq(&conn, AUJ).unwrap();
+
+        assert_eq!(bilan, NormalisationCq { corriges: 0, laisses: vec![fait_main] });
+        assert_eq!(statut_et_date(&conn, fait_main).0, "realise");
+    }
+
+    #[test]
+    fn normaliser_jalon_realise_a_l_autre_formule_laisse() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-31");
+        let trigger = premier_interne(&conn, e);
+        conn.execute("UPDATE controle_qualite SET statut = 'realise', date_realisation = '2026-04-20' WHERE id = ?1", [trigger]).unwrap();
+        // Ancienne formule : date('2026-01-31', '+3 months') = 2026-05-01 (trigger actuel : 30/04).
+        let copie = inserer_interne(&conn, e, "partiel_interne", "2026-05-01", "realise");
+
+        let bilan = normaliser_statuts_cq(&conn, AUJ).unwrap();
+
+        assert_eq!(bilan, NormalisationCq { corriges: 0, laisses: vec![copie] });
+    }
+
+    #[test]
+    fn normaliser_jalon_occupe_par_un_interne_planifie_laisse() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-31");
+        let copie = inserer_interne(&conn, e, "partiel_interne", "2026-05-01", "realise");
+
+        let bilan = normaliser_statuts_cq(&conn, AUJ).unwrap();
+
+        assert_eq!(bilan, NormalisationCq { corriges: 0, laisses: vec![copie] });
+        let planifies: i64 = conn
+            .query_row("SELECT COUNT(*) FROM controle_qualite WHERE controle_externe_id = ?1 AND statut = 'planifie'", [e], |r| r.get(0))
+            .unwrap();
+        assert_eq!(planifies, 3, "toujours 3 internes à saisir");
+    }
+
+    #[test]
+    fn normaliser_conversion_observations_vides_pose_la_note() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let i = premier_interne(&conn, e);
+        conn.execute("UPDATE controle_qualite SET statut = 'realise', observations = ' \n' WHERE id = ?1", [i]).unwrap();
+
+        normaliser_statuts_cq(&conn, AUJ).unwrap();
+
+        assert_eq!(observations(&conn, i).as_deref(), Some(NOTE_ANCIEN_REALISE));
+    }
+
+    #[test]
+    fn normaliser_conversion_observations_saisies_conservees() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let i = premier_interne(&conn, e);
+        conn.execute("UPDATE controle_qualite SET statut = 'realise', observations = 'Conforme' WHERE id = ?1", [i]).unwrap();
+
+        normaliser_statuts_cq(&conn, AUJ).unwrap();
+
+        assert_eq!(observations(&conn, i).as_deref(), Some("Conforme"));
+    }
+
+    #[test]
+    fn supprimer_apres_normalisation_interne_converti_conserve_detache() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let i = premier_interne(&conn, e);
+        conn.execute("UPDATE controle_qualite SET statut = 'realise' WHERE id = ?1", [i]).unwrap();
+        normaliser_statuts_cq(&conn, AUJ).unwrap();
+
+        supprimer_controle_qualite(&conn, e).unwrap();
+
+        assert_eq!(rattachement(&conn, i), Some(None));
+    }
+
+    #[test]
+    fn supprimer_interne_texte_apres_retour_ligne_detache() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let i = premier_interne(&conn, e);
+        conn.execute("UPDATE controle_qualite SET observations = '\n x' WHERE id = ?1", [i]).unwrap();
+
+        supprimer_controle_qualite(&conn, e).unwrap();
+
+        assert_eq!(rattachement(&conn, i), Some(None));
+    }
+
+    #[test]
+    fn supprimer_interne_blancs_tabulation_retour_ligne_supprime() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let i = premier_interne(&conn, e);
+        conn.execute("UPDATE controle_qualite SET observations = '\n\t', realise_par = '\r\n' WHERE id = ?1", [i]).unwrap();
+
+        supprimer_controle_qualite(&conn, e).unwrap();
+
+        assert_eq!(rattachement(&conn, i), None);
     }
 
     #[test]

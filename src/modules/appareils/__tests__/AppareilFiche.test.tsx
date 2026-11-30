@@ -524,6 +524,67 @@ describe('AppareilFiche', () => {
         expect(within(group).getByText('Non réalisé (cycle clos)')).toBeInTheDocument();
       });
 
+      it('statut : seul CQ externe, non réalisé (ancienne saisie) et échu → « En retard »', async () => {
+        mockFiche({ verifs: verifsOk, controles: [cq(30, 'externe', '2025-06-01', 'planifie')] });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+
+        expect(await headerBadge('En retard')).toHaveClass('bg-dangerBg');
+      });
+
+      it('contrôle détaché non réalisé : « Supprimer » avec confirmation, focus rendu à l\'historique', async () => {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        const supprimer = vi.fn(() => undefined);
+        mockFiche({
+          verifs: verifsOk,
+          controles: [...cycleCourant, cq(5, 'partiel_interne', '2025-01-01', 'planifie', { controle_externe_id: null, observations: 'Note' })],
+          extra: { controle_qualite_delete: supprimer },
+        });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+        await user.click(await screen.findByRole('button', { name: /Historique \(1 contrôle détaché\)/ }));
+        const group = screen.getByRole('region', { name: 'Contrôles détachés' });
+
+        await user.click(within(group).getByRole('button', { name: /^Supprimer le contrôle détaché/ }));
+        const confirmation = within(group).getByRole('group', { name: /Confirmer la suppression du contrôle détaché/ });
+        expect(within(confirmation).getByText(/seront perdues/)).toBeInTheDocument();
+        expect(confirmation).toContainElement(document.activeElement as HTMLElement);
+        await user.click(within(confirmation).getByRole('button', { name: 'Confirmer la suppression' }));
+
+        await waitFor(() => expect(supprimer).toHaveBeenCalledWith({ id: 5 }));
+        await waitFor(() => expect(screen.getByRole('button', { name: /Historique/ })).toHaveFocus());
+      });
+
+      it('contrôle détaché non réalisé : « Annuler » ne supprime rien', async () => {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        const supprimer = vi.fn(() => undefined);
+        mockFiche({
+          verifs: verifsOk,
+          controles: [...cycleCourant, cq(5, 'partiel_interne', '2025-01-01', 'planifie', { controle_externe_id: null })],
+          extra: { controle_qualite_delete: supprimer },
+        });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+        await user.click(await screen.findByRole('button', { name: /Historique \(1 contrôle détaché\)/ }));
+        const group = screen.getByRole('region', { name: 'Contrôles détachés' });
+        await user.click(within(group).getByRole('button', { name: /^Supprimer le contrôle détaché/ }));
+
+        await user.click(within(group).getByRole('button', { name: 'Annuler' }));
+
+        expect(within(group).queryByRole('group', { name: /Confirmer la suppression/ })).not.toBeInTheDocument();
+        expect(supprimer).not.toHaveBeenCalled();
+      });
+
+      it('contrôle détaché réalisé : aucun bouton « Supprimer » (trace conservée)', async () => {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        mockFiche({
+          verifs: verifsOk,
+          controles: [...cycleCourant, cq(5, 'partiel_interne', '2025-01-01', 'realise', { controle_externe_id: null })],
+        });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+        await user.click(await screen.findByRole('button', { name: /Historique \(1 contrôle détaché\)/ }));
+        const group = screen.getByRole('region', { name: 'Contrôles détachés' });
+
+        expect(within(group).queryByRole('button', { name: /Supprimer/ })).not.toBeInTheDocument();
+      });
+
       it("sans ancien cycle ni orphelin : pas de section Historique", async () => {
         mockFiche({ verifs: verifsOk, controles: cycleCourant });
         renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
