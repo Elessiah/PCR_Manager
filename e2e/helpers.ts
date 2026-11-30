@@ -233,7 +233,11 @@ export async function clickNav(page: Page, label: string): Promise<void> {
     {},
     label,
   );
-  await (link.asElement() as ElementHandle<Element>).click();
+  const el = link.asElement() as ElementHandle<Element>;
+  await el.click();
+  // React Router 7 navigue dans une transition : l'ancienne page reste affichée jusqu'au rendu de la
+  // nouvelle. On attend que le lien devienne actif (aria-current posé par NavLink au commit).
+  await page.waitForFunction((a: Element) => a.getAttribute('aria-current') === 'page', {}, el);
 }
 
 // ── Attentes ─────────────────────────────────────────────────────────────────

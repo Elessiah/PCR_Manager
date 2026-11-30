@@ -8,8 +8,4 @@ ignore = [
   # passera à plist ≥ quick-xml 0.41.
   "RUSTSEC-2026-0194",
   "RUSTSEC-2026-0195",
-  # libsqlite3-sys 0.28 (RUSTSEC-2026-0459, CVE SQLite) : corrigé dans 0.39, qui
-  # impose une montée de version de rusqlite (0.31 → récente) et de SQLCipher.
-  # Migration suivie à part — exception TEMPORAIRE, à lever en priorité.
-  "RUSTSEC-2026-0459",
 ]
