@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
@@ -123,6 +123,75 @@ describe('AppareilsList', () => {
     expect(screen.getByText('Cabinet dentaire B')).toBeInTheDocument();
   });
 
+  it('appareil sans vérification ni CQ : « Non saisi » (et jamais « N/A »)', async () => {
+    renderWithProviders(<AppareilsList />, { route: '/appareils' });
+    const row = (await screen.findByText('Panoramique Digital')).closest('tr')!;
+    expect(within(row).getAllByText('Non saisi')).toHaveLength(2);
+    expect(screen.queryByText('N/A')).not.toBeInTheDocument();
+  });
+
+  it('vérification annuelle à jour mais triennale jamais saisie : « À compléter » (comme la fiche), pas « À jour »', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 2, 1, 10, 0, 0));
+    try {
+      const base = vi.mocked(invoke).getMockImplementation()!;
+      vi.mocked(invoke).mockImplementation((command: string, args?: unknown) =>
+        command === 'verification_list'
+          ? Promise.resolve([{ ...mockVerifications[0], appareil_id: 2, date_realisation: '2026-02-01' }])
+          : base(command, args as never));
+      renderWithProviders(<AppareilsList />, { route: '/appareils' });
+      const row = (await screen.findByText('Panoramique Digital')).closest('tr')!;
+      expect(within(row).getByText('À compléter')).toBeInTheDocument();
+      expect(within(row).queryByText('À jour')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('colonne CQ : seul le cycle courant compte (ancien interne en retard et orphelin ignorés)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 2, 1, 10, 0, 0));
+    try {
+      const cq = (id: number, type_: string, date: string, statut: string, controle_externe_id: number | null): ControleQualite => ({
+        id, appareil_id: 2, type_, date_realisation: statut === 'realise' ? date : null, date_echeance: date,
+        controle_externe_id, organisme: null, realise_par: null, statut, observations: null, created_at: '',
+      });
+      const controles = [
+        cq(10, 'externe', '2025-01-10', 'realise', null),
+        cq(11, 'partiel_interne', '2025-04-10', 'planifie', 10), // ancien cycle, jamais fait
+        cq(20, 'externe', '2026-01-15', 'realise', null),
+        cq(21, 'partiel_interne', '2026-04-15', 'realise', 20),
+        cq(22, 'complet_interne', '2026-02-15', 'realise', 20),
+        cq(23, 'partiel_interne', '2026-10-15', 'realise', 20), // cycle courant entièrement réalisé
+        cq(30, 'complet_interne', '2025-02-01', 'planifie', null), // orphelin
+      ];
+      const base = vi.mocked(invoke).getMockImplementation()!;
+      vi.mocked(invoke).mockImplementation((command: string, args?: unknown) =>
+        command === 'controle_qualite_list' ? Promise.resolve(controles) : base(command, args as never));
+      renderWithProviders(<AppareilsList />, { route: '/appareils' });
+      const row = (await screen.findByText('Panoramique Digital')).closest('tr')!;
+      // Avant : repli sur l'interne non réalisé de l'ancien cycle (ou l'orphelin) → « En retard ».
+      expect(within(row).queryByText('En retard')).not.toBeInTheDocument();
+      expect(within(row).queryByText(/Prochain (10\/04|01\/02)\/2025/)).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('marque et modèle vides : pas de « · » orphelin sous la désignation', async () => {
+    const base = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation((command: string, args?: unknown) =>
+      command === 'appareil_list'
+        ? Promise.resolve([{ ...mockAppareils[0], marque: null, modele: null }, { ...mockAppareils[1], modele: null }])
+        : base(command, args as never));
+    renderWithProviders(<AppareilsList />, { route: '/appareils' });
+    const row1 = (await screen.findByText('Appareil Radiographique X100')).closest('tr')!;
+    expect(row1.textContent).not.toContain('·');
+    const row2 = screen.getByText('Panoramique Digital').closest('tr')!;
+    expect(within(row2).getByText('Planmeca')).toBeInTheDocument();
+    expect(row2.textContent).not.toContain('·');
+  });
+
   it('should display count of appareils', async () => {
     renderWithProviders(<AppareilsList />, { route: '/appareils' });
 
@@ -146,57 +215,94 @@ describe('AppareilsList', () => {
     expect(screen.getByText('Panoramique Digital')).toBeInTheDocument();
   });
 
-  it('should open add modal when button is clicked', async () => {
+  const openModal = async () => {
     const user = userEvent.setup();
     renderWithProviders(<AppareilsList />, { route: '/appareils' });
+    await screen.findByText('Appareil Radiographique X100');
+    await user.click(screen.getByRole('button', { name: /Ajouter un appareil/ }));
+    return user;
+  };
 
-    const addButton = await screen.findByText('Ajouter un appareil');
-    await user.click(addButton);
-
-    await waitFor(() => {
-      expect(screen.getByText('Désignation *')).toBeInTheDocument();
-    });
-  });
-
-  it('should submit form with designation and call api.appareil.create', async () => {
-    const user = userEvent.setup();
-    const invoiceMock = vi.mocked(invoke);
-
-    invoiceMock.mockImplementation((command: string) => {
+  const mockCreate = (impl: () => Promise<unknown>) => {
+    vi.mocked(invoke).mockImplementation((command: string) => {
       if (command === 'appareil_list') return Promise.resolve(mockAppareils);
       if (command === 'verification_list') return Promise.resolve(mockVerifications);
       if (command === 'controle_qualite_list') return Promise.resolve(mockControles);
-      if (command === 'appareil_create') return Promise.resolve(3);
+      if (command === 'appareil_create') return impl();
       return Promise.resolve(null);
     });
+  };
 
-    renderWithProviders(<AppareilsList />, { route: '/appareils' });
+  it('should open add modal when button is clicked', async () => {
+    await openModal();
+    expect(await screen.findByLabelText(/Désignation/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Numéro de série/)).toBeInTheDocument();
+  });
 
-    const addButton = await screen.findByText('Ajouter un appareil');
-    await user.click(addButton);
+  it('should submit form with normalized values and call api.appareil.create', async () => {
+    mockCreate(() => Promise.resolve(3));
+    const user = await openModal();
 
-    const designationInput = await screen.findByPlaceholderText('Ex : Tube radiogène');
-    await user.type(designationInput, 'Nouveau tube X');
-
-    const submitButton = screen.getByRole('button', { name: /^Ajouter$/ });
-    await user.click(submitButton);
+    await user.type(screen.getByLabelText(/Désignation/), '  Nouveau tube X  ');
+    await user.type(screen.getByLabelText(/Numéro de série/), ' SN-NEW-1 ');
+    await user.selectOptions(screen.getByLabelText(/Type d'installation/), 'Deplacable');
+    await user.type(screen.getByLabelText(/Année de mise en service/), '2019');
+    await user.type(screen.getByLabelText(/Tension nominale/), '70,5');
+    await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
 
     await waitFor(() => {
-      expect(invoiceMock).toHaveBeenCalledWith('appareil_create', expect.objectContaining({
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith('appareil_create', expect.objectContaining({
         etablissementId: 1,
         designation: 'Nouveau tube X',
+        numeroSerie: 'SN-NEW-1',
+        type: 'Deplacable',
+        anneeMiseEnService: 2019,
+        tensionNominaleKv: 70.5,
       }));
     });
   });
 
-  it('should disable submit button when designation is empty', async () => {
-    const user = userEvent.setup();
-    renderWithProviders(<AppareilsList />, { route: '/appareils' });
+  it('shows an explicit error under the field when designation is empty', async () => {
+    const user = await openModal();
+    await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
 
-    const addButton = await screen.findByText('Ajouter un appareil');
-    await user.click(addButton);
+    expect(await screen.findByText(/La désignation est obligatoire/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Désignation/)).toHaveAttribute('aria-invalid', 'true');
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('appareil_create', expect.anything());
+  });
 
-    const submitButton = await screen.findByRole('button', { name: /^Ajouter$/ });
-    expect(submitButton).toBeDisabled();
+  it('refuses a serial number already used by another appareil', async () => {
+    const user = await openModal();
+    await user.type(screen.getByLabelText(/Désignation/), 'Doublon');
+    await user.type(screen.getByLabelText(/Numéro de série/), 'sn-2023-001');
+    await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
+
+    expect(await screen.findByText(/déjà utilisé par l'appareil « Appareil Radiographique X100 »/)).toBeInTheDocument();
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('appareil_create', expect.anything());
+  });
+
+  it('rejects an invalid commissioning year', async () => {
+    const user = await openModal();
+    await user.type(screen.getByLabelText(/Désignation/), 'Tube');
+    await user.type(screen.getByLabelText(/Année de mise en service/), '1800');
+    await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
+
+    expect(await screen.findByText(/année sur 4 chiffres, entre 1950/)).toBeInTheDocument();
+  });
+
+  it('translates a backend error (string rejection) into a readable message', async () => {
+    mockCreate(() => Promise.reject('UNIQUE constraint failed: appareil.numero_serie'));
+    const user = await openModal();
+    await user.type(screen.getByLabelText(/Désignation/), 'Tube');
+    await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
+
+    expect(await screen.findByText(/Impossible d'ajouter l'appareil : cette valeur existe déjà : le numéro de série doit être unique/)).toBeInTheDocument();
+  });
+
+  it('closes the modal with Escape', async () => {
+    const user = await openModal();
+    expect(screen.getByLabelText(/Désignation/)).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByLabelText(/Désignation/)).not.toBeInTheDocument());
   });
 });

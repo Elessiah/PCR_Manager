@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
@@ -8,20 +8,30 @@ import { Badge } from '../../components/ui/Badge';
 import { Card, CardBody, CardHead, CardTitle } from '../../components/ui/Card';
 import { PageHead } from '../../components/ui/PageHead';
 import { ReadField } from '../../components/ui/ReadField';
-import { Field, Label, Input, Select } from '../../components/ui/FormField';
-import { ChevronLeft, Pencil, Plus, Calendar, X, Check, Trash2, Users } from 'lucide-react';
+import { FormError } from '../../components/ui/FormField';
+import { ChevronLeft, Pencil, Plus, Calendar, Check, Trash2 } from 'lucide-react';
 import type { StatusColor } from '../../lib/status';
+import { formatDateFr, todayIso } from '../../lib/dates';
+import { getErrorMessage } from '../../lib/errors';
+import { AppareilFormModal, ControleExterneModal, VerificationFormModal } from './AppareilModals';
+import { appareilTypeLabel, nextVerificationDue, useEscapeKey } from './labels';
+import { cycleMilestoneMonths, interneLabel, isRealise, splitCqCycles } from '../../lib/cqCycles';
+import CqHistorique from './CqHistorique';
+
+/** Nombre de jours entre aujourd'hui et une date ISO (négatif si passée), sans effet de fuseau horaire. */
+function daysFromToday(iso: string): number {
+  const toUtc = (d: string) => {
+    const [y, m, j] = d.slice(0, 10).split('-').map(Number);
+    return Date.UTC(y, m - 1, j);
+  };
+  return Math.round((toUtc(iso) - toUtc(todayIso())) / 86_400_000);
+}
 
 function VerifRow({ label, sub, last, dateLast, dateDeadline, status }: {
   label: string; sub: string; last: boolean;
   dateLast: string | null | undefined; dateDeadline: string | null | undefined;
   status: StatusColor;
 }) {
-  const formatDate = (dateStr: string | null | undefined) => {
-    if (!dateStr) return '–';
-    return new Date(dateStr).toLocaleDateString('fr-FR');
-  };
-
   return (
     <div className="grid items-center gap-6 py-3.5" style={{ gridTemplateColumns: '1fr auto auto auto', borderBottom: last ? '0' : '1px solid var(--border)' }}>
       <div>
@@ -30,17 +40,17 @@ function VerifRow({ label, sub, last, dateLast, dateDeadline, status }: {
       </div>
       <div>
         <div className="text-[11px] font-semibold text-textSoft uppercase tracking-[0.05em]">Dernier</div>
-        <div className="font-mono text-[13px]">{formatDate(dateLast)}</div>
+        <div className="font-mono text-[13px]">{formatDateFr(dateLast)}</div>
       </div>
       <div>
         <div className="text-[11px] font-semibold text-textSoft uppercase tracking-[0.05em]">Échéance</div>
-        <div className="font-mono text-[13px]">{formatDate(dateDeadline)}</div>
+        <div className="font-mono text-[13px]">{formatDateFr(dateDeadline)}</div>
       </div>
       <Badge variant={statusToBadgeVariant[status]}>
         {status === 'valide' && 'Valide'}
         {status === 'a_prevoir' && 'À prévoir'}
         {status === 'en_retard' && 'En retard'}
-        {status === 'non_applicable' && 'N/A'}
+        {status === 'non_applicable' && 'Non saisie'}
       </Badge>
     </div>
   );
@@ -55,31 +65,7 @@ export default function AppareilFiche() {
   const [showCQModal, setShowCQModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
-  const [editAttempted, setEditAttempted] = useState(false);
-  const [editFormData, setEditFormData] = useState({
-    designation: '',
-    marque: '',
-    modele: '',
-    numeroSerie: '',
-    type: '',
-    anneeMiseEnService: '',
-    lieuUtilisation: '',
-    utilisationPartagee: false,
-    tensionNominaleKv: '',
-    intensiteMaximaleMa: '',
-  });
-  const [verifFormData, setVerifFormData] = useState({
-    type: 'annuelle_interne',
-    dateRealisation: new Date().toISOString().split('T')[0],
-    realisePar: '',
-    organisme: '',
-    observations: '',
-  });
-  const [cqFormData, setCQFormData] = useState({
-    dateRealisation: new Date().toISOString().split('T')[0],
-    organisme: '',
-    observations: '',
-  });
+  const [cqActionError, setCqActionError] = useState<string | null>(null);
 
   const { data: appareil } = useQuery({
     queryKey: ['appareil', id],
@@ -97,65 +83,6 @@ export default function AppareilFiche() {
     queryFn: () => api.controleQualite.list(),
   });
 
-  const createVerifMutation = useMutation({
-    mutationFn: () =>
-      api.verification.create({
-        appareilId: Number(id!),
-        type: verifFormData.type,
-        dateRealisation: verifFormData.dateRealisation,
-        realisePar: verifFormData.realisePar || null,
-        organisme: verifFormData.organisme || null,
-        observations: verifFormData.observations || null,
-      }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['verifications'] });
-      setShowVerifModal(false);
-      setVerifFormData({
-        type: 'annuelle_interne',
-        dateRealisation: new Date().toISOString().split('T')[0],
-        realisePar: '',
-        organisme: '',
-        observations: '',
-      });
-    },
-  });
-
-  const createCQMutation = useMutation({
-    mutationFn: async () => {
-      const appareilId = Number(id!);
-      const externeId = await api.controleQualite.create({
-        appareilId,
-        type: 'externe',
-        dateRealisation: cqFormData.dateRealisation,
-        dateEcheance: cqFormData.dateRealisation,
-        statut: 'realise',
-        organisme: cqFormData.organisme || null,
-        observations: cqFormData.observations || null,
-      });
-      const base = new Date(cqFormData.dateRealisation);
-      for (const days of [90, 180, 270]) {
-        const d = new Date(base);
-        d.setDate(d.getDate() + days);
-        await api.controleQualite.create({
-          appareilId,
-          type: 'partiel_interne',
-          dateEcheance: d.toISOString().split('T')[0],
-          statut: 'planifie',
-          controleExterneId: externeId as number,
-        });
-      }
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['controles'] });
-      setShowCQModal(false);
-      setCQFormData({
-        dateRealisation: new Date().toISOString().split('T')[0],
-        organisme: '',
-        observations: '',
-      });
-    },
-  });
-
   const updateCQMutation = useMutation({
     mutationFn: (controleId: number) => {
       const c = controles.find(ctrl => ctrl.id === controleId);
@@ -164,58 +91,22 @@ export default function AppareilFiche() {
         appareilId: Number(id!),
         type: c?.type_ || 'partiel_interne',
         statut: 'realise',
-        dateRealisation: new Date().toISOString().split('T')[0],
+        dateRealisation: todayIso(),
         dateEcheance: c?.date_echeance || '',
+        controleExterneId: c?.controle_externe_id ?? null,
+        organisme: c?.organisme ?? null,
+        realisePar: c?.realise_par ?? null,
+        observations: c?.observations ?? null,
       });
     },
+    onMutate: () => setCqActionError(null),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['controles'] });
     },
-  });
-
-  const updateAppareilMutation = useMutation({
-    mutationFn: () =>
-      api.appareil.update({
-        id: Number(id!),
-        etablissementId: appareil!.etablissement_id,
-        designation: editFormData.designation,
-        marque: editFormData.marque || null,
-        modele: editFormData.modele || null,
-        numeroSerie: editFormData.numeroSerie || null,
-        type: editFormData.type || null,
-        anneeMiseEnService: editFormData.anneeMiseEnService ? parseInt(editFormData.anneeMiseEnService) : null,
-        lieuUtilisation: editFormData.lieuUtilisation || null,
-        utilisationPartagee: editFormData.utilisationPartagee ? 1 : 0,
-        tensionNominaleKv: editFormData.tensionNominaleKv ? parseFloat(editFormData.tensionNominaleKv) : null,
-        intensiteMaximaleMa: editFormData.intensiteMaximaleMa ? parseFloat(editFormData.intensiteMaximaleMa) : null,
-      }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['appareil', id] });
-      queryClient.invalidateQueries({ queryKey: ['appareils'] });
-      setShowEditModal(false);
-    },
-    onError: () => {
-      // erreur affichée via updateAppareilMutation.isError dans la modale
+    onError: (err: unknown) => {
+      setCqActionError(getErrorMessage(err, 'Impossible de marquer le contrôle comme effectué'));
     },
   });
-
-  const openEditModal = () => {
-    if (!appareil) return;
-    setEditFormData({
-      designation: appareil.designation,
-      marque: appareil.marque ?? '',
-      modele: appareil.modele ?? '',
-      numeroSerie: appareil.numero_serie ?? '',
-      type: appareil.type_ ?? '',
-      anneeMiseEnService: appareil.annee_mise_en_service?.toString() ?? '',
-      lieuUtilisation: appareil.lieu_utilisation ?? '',
-      utilisationPartagee: Boolean(appareil.utilisation_partagee),
-      tensionNominaleKv: appareil.tension_nominale_kv?.toString() ?? '',
-      intensiteMaximaleMa: appareil.intensite_maximale_ma?.toString() ?? '',
-    });
-    setEditAttempted(false);
-    setShowEditModal(true);
-  };
 
   const deleteAppareilMutation = useMutation({
     mutationFn: () => api.appareil.delete(Number(id!)),
@@ -225,6 +116,9 @@ export default function AppareilFiche() {
     },
   });
 
+  const closeDelete = useCallback(() => setShowDeleteModal(false), []);
+  useEscapeKey(closeDelete, showDeleteModal);
+
   if (!appareil) return null;
 
   const appareilVerifications = verifications.filter(v => v.appareil_id === Number(id!));
@@ -233,19 +127,13 @@ export default function AppareilFiche() {
   const getLatestVerif = (type: string) => {
     return appareilVerifications
       .filter(v => v.type_ === type)
-      .sort((a, b) => new Date(b.date_realisation).getTime() - new Date(a.date_realisation).getTime())[0];
+      .sort((a, b) => b.date_realisation.localeCompare(a.date_realisation))[0];
   };
 
   const getNextDue = (type: string) => {
     const latest = getLatestVerif(type);
     if (!latest) return null;
-    const next = new Date(latest.date_realisation);
-    if (type === 'annuelle_interne') {
-      next.setFullYear(next.getFullYear() + 1);
-    } else {
-      next.setFullYear(next.getFullYear() + 3);
-    }
-    return next.toISOString().split('T')[0];
+    return nextVerificationDue(type, latest.date_realisation);
   };
 
   const annuelleLatest = getLatestVerif('annuelle_interne');
@@ -256,17 +144,25 @@ export default function AppareilFiche() {
   const triennaleNext = getNextDue('triennale_externe');
   const triennaleStatus = statusFromDate(triennaleNext, 3);
 
-  const externe = appareilControles.find(c => c.type_ === 'externe');
-  const internes = appareilControles
-    .filter(c => c.type_ === 'partiel_interne' || c.type_ === 'complet_interne')
-    .sort((a, b) => new Date(a.date_echeance).getTime() - new Date(b.date_echeance).getTime());
+  // Cycle courant = CQ externe le plus récent + ses internes : seul ce cycle compte dans le statut.
+  // Les anciens cycles et les internes détachés vont dans l'historique (replié).
+  const cqCycles = splitCqCycles(appareilControles);
+  const externe = cqCycles.current?.externe;
+  const internes = cqCycles.current?.internes ?? [];
 
-  const pendingInternes = internes.filter(c => c.statut !== 'realise');
+  const pendingInternes = internes.filter(c => !isRealise(c));
   const statutGlobalStatus = [annuelleStatus, triennaleStatus, ...pendingInternes.map(c => statusFromDate(c.date_echeance, 3))].includes('en_retard')
     ? 'en_retard'
     : [annuelleStatus, triennaleStatus, ...pendingInternes.map(c => statusFromDate(c.date_echeance, 3))].includes('a_prevoir')
     ? 'a_prevoir'
     : 'valide';
+  // Tant qu'une vérification ou le CQ externe n'a jamais été saisi, l'appareil n'est pas « à jour ».
+  const donneesManquantes = [
+    annuelleStatus === 'non_applicable' && 'vérification annuelle',
+    triennaleStatus === 'non_applicable' && 'vérification triennale',
+    !externe && 'contrôle qualité externe',
+  ].filter(Boolean) as string[];
+  const incomplet = statutGlobalStatus === 'valide' && donneesManquantes.length > 0;
 
   return (
     <div className="space-y-4">
@@ -276,15 +172,19 @@ export default function AppareilFiche() {
 
       <PageHead
         title={appareil.designation}
-        sub={<span className="font-mono text-[13px]">{appareil.marque} · {appareil.modele} · {appareil.numero_serie}</span>}
+        sub={<span className="font-mono text-[13px]">{[appareil.marque, appareil.modele, appareil.numero_serie].filter(Boolean).join(' · ') || 'Marque, modèle et n° de série non renseignés'}</span>}
         actions={
           <>
-            <Badge variant={statusToBadgeVariant[statutGlobalStatus]}>
-              {statutGlobalStatus === 'valide' && 'Valide'}
+            <Badge
+              variant={incomplet ? 'neutral' : statusToBadgeVariant[statutGlobalStatus]}
+              title={incomplet ? `Jamais saisi : ${donneesManquantes.join(', ')}` : undefined}
+            >
+              {incomplet && 'À compléter'}
+              {!incomplet && statutGlobalStatus === 'valide' && 'À jour'}
               {statutGlobalStatus === 'a_prevoir' && 'À prévoir'}
               {statutGlobalStatus === 'en_retard' && 'En retard'}
             </Badge>
-            <Button className="inline-flex items-center gap-1.5" onClick={openEditModal}>
+            <Button className="inline-flex items-center gap-1.5" onClick={() => setShowEditModal(true)}>
               <Pencil size={14} /> Modifier
             </Button>
             <Button variant="dangerGhost" className="inline-flex items-center gap-1.5" onClick={() => setShowDeleteModal(true)}>
@@ -305,7 +205,7 @@ export default function AppareilFiche() {
             <div className="col-span-2">
               <ReadField label="Numéro de série" value={appareil.numero_serie} mono />
             </div>
-            <ReadField label="Type" value={appareil.type_} />
+            <ReadField label="Type" value={appareilTypeLabel(appareil.type_)} />
             <ReadField label="Année de mise en service" value={appareil.annee_mise_en_service?.toString()} />
             <div className="col-span-2">
               <ReadField label="Lieu d'utilisation" value={appareil.lieu_utilisation} />
@@ -345,6 +245,14 @@ export default function AppareilFiche() {
             </Button>
           </CardHead>
           <CardBody className="space-y-3.5">
+            <FormError>{cqActionError}</FormError>
+            {!externe && cqCycles.orphans.length === 0 && (
+              <p className="text-[13px] text-textSoft leading-relaxed">
+                Aucun contrôle qualité enregistré. Cliquez sur « Saisir CQ externe » et indiquez la date du dernier
+                contrôle réalisé par l'organisme agréé : les contrôles internes (partiel à 3 mois, complet à 6 mois,
+                partiel à 9 mois) seront planifiés automatiquement.
+              </p>
+            )}
             {externe && (
               <div className="flex items-center gap-3.5 px-3.5 py-3 bg-accentSoft border border-accentSoftBorder rounded-lg">
                 <div className="w-9 h-9 rounded bg-white border border-accentSoftBorder grid place-items-center text-accent">
@@ -353,7 +261,7 @@ export default function AppareilFiche() {
                 <div className="flex-1">
                   <div className="font-semibold text-[14px]">Contrôle qualité externe — point de départ du cycle</div>
                   <div className="text-textSoft text-[12.5px] mt-px">
-                    Dernier contrôle externe : {externe.date_realisation ? new Date(externe.date_realisation).toLocaleDateString('fr-FR') : '–'} · les contrôles internes sont calculés automatiquement
+                    Dernier contrôle externe : {formatDateFr(externe.date_realisation)} · les contrôles internes sont calculés automatiquement
                   </div>
                 </div>
                 <Badge variant="accent" icon={null}>
@@ -365,25 +273,12 @@ export default function AppareilFiche() {
             {internes.length > 0 && (
               <div className="space-y-2">
                 {internes.map((controle, idx) => {
+                  const realise = controle.statut === 'realise';
                   const status = statusFromDate(controle.date_echeance, 3);
                   const isLast = idx === internes.length - 1;
-                  let typeLabel = '';
-                  let alertLabel = '';
-                  if (controle.type_ === 'partiel_interne') {
-                    if (idx === 0) {
-                      typeLabel = 'Contrôle qualité partiel interne (3 mois)';
-                      alertLabel = 'À effectuer 3 mois après l\'externe';
-                    } else if (idx === 1) {
-                      typeLabel = 'Contrôle qualité partiel interne (6 mois)';
-                      alertLabel = 'À effectuer 6 mois après l\'externe';
-                    } else {
-                      typeLabel = 'Contrôle qualité partiel interne (9 mois)';
-                      alertLabel = 'À effectuer 9 mois après l\'externe';
-                    }
-                  } else {
-                    typeLabel = 'Contrôle qualité complet interne (6 mois)';
-                    alertLabel = 'À effectuer 6 mois après l\'externe';
-                  }
+                  const typeLabel = interneLabel(controle, cqCycles.current);
+                  const months = cycleMilestoneMonths(controle, cqCycles.current);
+                  const alertLabel = months ? `À effectuer ${months} mois après l'externe` : 'Contrôle interne du cycle';
 
                   return (
                     <div key={controle.id} className={`py-3 px-4 flex items-center gap-6 ${isLast ? '' : 'border-b border-border'}`}>
@@ -392,12 +287,10 @@ export default function AppareilFiche() {
                         <div className="text-xs text-textMuted mt-0.5">{alertLabel}</div>
                       </div>
                       <div className="min-w-32 text-right">
-                        <div className="text-sm font-mono">{new Date(controle.date_echeance).toLocaleDateString('fr-FR')}</div>
+                        <div className="text-sm font-mono">{formatDateFr(controle.date_echeance)}</div>
                         <div className="text-xs text-textMuted mt-0.5">
-                          {(() => {
-                            const today = new Date();
-                            const date = new Date(controle.date_echeance);
-                            const diff = Math.ceil((date.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+                          {realise ? `Réalisé le ${formatDateFr(controle.date_realisation)}` : (() => {
+                            const diff = daysFromToday(controle.date_echeance);
                             if (diff < 0) return `${Math.abs(diff)} jour(s) passé(s)`;
                             if (diff === 0) return 'Aujourd\'hui';
                             if (diff === 1) return 'Demain';
@@ -405,12 +298,16 @@ export default function AppareilFiche() {
                           })()}
                         </div>
                       </div>
-                      <Badge variant={statusToBadgeVariant[status]}>
-                        {status === 'valide' && 'Valide'}
-                        {status === 'a_prevoir' && 'À prévoir'}
-                        {status === 'en_retard' && 'En retard'}
-                        {status === 'non_applicable' && 'N/A'}
-                      </Badge>
+                      {realise ? (
+                        <Badge variant="ok">Réalisé</Badge>
+                      ) : (
+                        <Badge variant={statusToBadgeVariant[status]}>
+                          {status === 'valide' && 'Valide'}
+                          {status === 'a_prevoir' && 'À prévoir'}
+                          {status === 'en_retard' && 'En retard'}
+                          {status === 'non_applicable' && 'Non saisi'}
+                        </Badge>
+                      )}
                       {controle.statut === 'planifie' && (
                         <Button
                           variant="ghost"
@@ -426,6 +323,7 @@ export default function AppareilFiche() {
                 })}
               </div>
             )}
+            <CqHistorique history={cqCycles.history} orphans={cqCycles.orphans} />
           </CardBody>
         </Card>
 
@@ -434,280 +332,11 @@ export default function AppareilFiche() {
         </div>
       </div>
 
-      {showVerifModal && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-surface rounded-lg shadow-lg p-6 max-w-md w-full">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-semibold">Nouvelle vérification technique</h2>
-              <button
-                onClick={() => setShowVerifModal(false)}
-                className="text-textMuted hover:text-text"
-              >
-                <X size={20} />
-              </button>
-            </div>
+      {showVerifModal && <VerificationFormModal appareilId={appareil.id} onClose={() => setShowVerifModal(false)} />}
 
-            <div className="space-y-4">
-              <Field>
-                <Label>Type</Label>
-                <select
-                  value={verifFormData.type}
-                  onChange={e => setVerifFormData({ ...verifFormData, type: e.target.value })}
-                  className="w-full h-9 px-3 rounded border border-border bg-surface text-text focus:outline-none focus:border-accent"
-                >
-                  <option value="annuelle_interne">Annuelle interne</option>
-                  <option value="triennale_externe">Triennale externe</option>
-                </select>
-              </Field>
+      {showCQModal && <ControleExterneModal appareilId={appareil.id} onClose={() => setShowCQModal(false)} />}
 
-              <Field>
-                <Label>Date de réalisation</Label>
-                <Input
-                  type="date"
-                  value={verifFormData.dateRealisation}
-                  onChange={e => setVerifFormData({ ...verifFormData, dateRealisation: e.target.value })}
-                />
-              </Field>
-
-              <Field>
-                <Label>Réalisé par (optionnel)</Label>
-                <Input
-                  value={verifFormData.realisePar}
-                  onChange={e => setVerifFormData({ ...verifFormData, realisePar: e.target.value })}
-                  placeholder="Nom ou organisme"
-                />
-              </Field>
-
-              <Field>
-                <Label>Organisme (optionnel)</Label>
-                <Input
-                  value={verifFormData.organisme}
-                  onChange={e => setVerifFormData({ ...verifFormData, organisme: e.target.value })}
-                  placeholder="Organisme"
-                />
-              </Field>
-
-              <Field>
-                <Label>Observations (optionnel)</Label>
-                <textarea
-                  value={verifFormData.observations}
-                  onChange={e => setVerifFormData({ ...verifFormData, observations: e.target.value })}
-                  className="w-full px-3 py-2 rounded border border-border bg-surface text-text focus:outline-none focus:border-accent resize-none h-20"
-                  placeholder="Notes"
-                />
-              </Field>
-
-              <div className="flex gap-2 justify-end mt-6">
-                <Button
-                  variant="ghost"
-                  onClick={() => setShowVerifModal(false)}
-                >
-                  Annuler
-                </Button>
-                <Button
-                  variant="primary"
-                  onClick={() => createVerifMutation.mutate()}
-                  disabled={createVerifMutation.isPending}
-                >
-                  Ajouter
-                </Button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {showCQModal && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-surface rounded-lg shadow-lg p-6 max-w-md w-full">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-semibold">Nouveau contrôle qualité externe</h2>
-              <button
-                onClick={() => setShowCQModal(false)}
-                className="text-textMuted hover:text-text"
-              >
-                <X size={20} />
-              </button>
-            </div>
-
-            <div className="space-y-4">
-              <Field>
-                <Label>Date de réalisation</Label>
-                <Input
-                  type="date"
-                  value={cqFormData.dateRealisation}
-                  onChange={e => setCQFormData({ ...cqFormData, dateRealisation: e.target.value })}
-                />
-              </Field>
-
-              <Field>
-                <Label>Organisme (optionnel)</Label>
-                <Input
-                  value={cqFormData.organisme}
-                  onChange={e => setCQFormData({ ...cqFormData, organisme: e.target.value })}
-                  placeholder="Nom de l'organisme"
-                />
-              </Field>
-
-              <Field>
-                <Label>Observations (optionnel)</Label>
-                <textarea
-                  value={cqFormData.observations}
-                  onChange={e => setCQFormData({ ...cqFormData, observations: e.target.value })}
-                  className="w-full px-3 py-2 rounded border border-border bg-surface text-text focus:outline-none focus:border-accent resize-none h-20"
-                  placeholder="Notes"
-                />
-              </Field>
-
-              <div className="flex gap-2 justify-end mt-6">
-                <Button
-                  variant="ghost"
-                  onClick={() => setShowCQModal(false)}
-                >
-                  Annuler
-                </Button>
-                <Button
-                  variant="primary"
-                  onClick={() => createCQMutation.mutate()}
-                  disabled={createCQMutation.isPending}
-                >
-                  Ajouter
-                </Button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {showEditModal && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={() => setShowEditModal(false)}>
-          <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4 max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
-            <h2 className="text-lg font-semibold">Modifier l'appareil</h2>
-            <div className="space-y-4">
-              <Field>
-                <Label>Désignation *</Label>
-                <Input
-                  value={editFormData.designation}
-                  onChange={e => setEditFormData({ ...editFormData, designation: e.target.value })}
-                  placeholder="Ex : Tube radiogène"
-                  autoFocus
-                />
-                {editAttempted && !editFormData.designation.trim() && (
-                  <p className="text-xs text-danger">La désignation est obligatoire.</p>
-                )}
-              </Field>
-              <Field>
-                <Label>Marque</Label>
-                <Input
-                  value={editFormData.marque}
-                  onChange={e => setEditFormData({ ...editFormData, marque: e.target.value })}
-                />
-              </Field>
-              <Field>
-                <Label>Modèle</Label>
-                <Input
-                  value={editFormData.modele}
-                  onChange={e => setEditFormData({ ...editFormData, modele: e.target.value })}
-                />
-              </Field>
-              <Field>
-                <Label>Numéro de série</Label>
-                <Input
-                  value={editFormData.numeroSerie}
-                  onChange={e => setEditFormData({ ...editFormData, numeroSerie: e.target.value })}
-                />
-              </Field>
-              <Field>
-                <Label>Type</Label>
-                <Select value={editFormData.type} onChange={e => setEditFormData({ ...editFormData, type: e.target.value })}>
-                  <option value="">— Sélectionner —</option>
-                  <option value="Fixe">Fixe</option>
-                  <option value="Deplacable">Déplaçable</option>
-                </Select>
-              </Field>
-              <Field>
-                <Label>Année de mise en service</Label>
-                <Input
-                  type="number"
-                  value={editFormData.anneeMiseEnService}
-                  onChange={e => setEditFormData({ ...editFormData, anneeMiseEnService: e.target.value })}
-                  placeholder="Ex : 2020"
-                />
-              </Field>
-              <Field>
-                <Label>Lieu d'utilisation</Label>
-                <Input
-                  value={editFormData.lieuUtilisation}
-                  onChange={e => setEditFormData({ ...editFormData, lieuUtilisation: e.target.value })}
-                />
-              </Field>
-              <button
-                type="button"
-                onClick={() => setEditFormData(d => ({ ...d, utilisationPartagee: !d.utilisationPartagee }))}
-                className={[
-                  'flex items-center gap-3 w-full px-3 py-2.5 rounded border text-sm font-medium transition-colors duration-150',
-                  editFormData.utilisationPartagee
-                    ? 'border-accent bg-accentSoft text-accent'
-                    : 'border-border bg-surface text-textMuted hover:bg-surfaceHover',
-                ].join(' ')}
-              >
-                <span className={[
-                  'relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors duration-200',
-                  editFormData.utilisationPartagee ? 'bg-accent' : 'bg-border',
-                ].join(' ')}>
-                  <span className={[
-                    'absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform duration-200',
-                    editFormData.utilisationPartagee ? 'translate-x-4' : 'translate-x-0',
-                  ].join(' ')} />
-                </span>
-                <Users size={14} className="shrink-0" />
-                Utilisation partagée
-              </button>
-              <Field>
-                <Label>Tension nominale (kV)</Label>
-                <Input
-                  type="number"
-                  step="0.1"
-                  value={editFormData.tensionNominaleKv}
-                  onChange={e => setEditFormData({ ...editFormData, tensionNominaleKv: e.target.value })}
-                  placeholder="Ex : 150"
-                />
-              </Field>
-              <Field>
-                <Label>Intensité maximale (mA)</Label>
-                <Input
-                  type="number"
-                  step="0.1"
-                  value={editFormData.intensiteMaximaleMa}
-                  onChange={e => setEditFormData({ ...editFormData, intensiteMaximaleMa: e.target.value })}
-                  placeholder="Ex : 500"
-                />
-              </Field>
-              {updateAppareilMutation.isError && (
-                <div className="p-3 bg-red-50 border border-red-200 rounded text-xs text-red-700">
-                  {updateAppareilMutation.error instanceof Error
-                    ? updateAppareilMutation.error.message
-                    : 'Erreur lors de la modification.'}
-                </div>
-              )}
-              <div className="flex gap-2 justify-end pt-2">
-                <Button variant="ghost" onClick={() => setShowEditModal(false)}>Annuler</Button>
-                <Button
-                  variant="primary"
-                  onClick={() => {
-                    setEditAttempted(true);
-                    if (!editFormData.designation.trim()) return;
-                    updateAppareilMutation.mutate();
-                  }}
-                  disabled={updateAppareilMutation.isPending}
-                >
-                  {updateAppareilMutation.isPending ? 'Enregistrement…' : 'Enregistrer'}
-                </Button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {showEditModal && <AppareilFormModal appareil={appareil} onClose={() => setShowEditModal(false)} />}
 
       {showDeleteModal && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={() => setShowDeleteModal(false)}>
@@ -716,6 +345,11 @@ export default function AppareilFiche() {
             <p className="text-sm text-textMuted mb-6">
               Êtes-vous sûr de vouloir supprimer <strong>{appareil.designation}</strong> ? Cette action est irréversible.
             </p>
+            {deleteAppareilMutation.isError && (
+              <FormError className="mb-4">
+                {getErrorMessage(deleteAppareilMutation.error, "Impossible de supprimer l'appareil")}
+              </FormError>
+            )}
             <div className="flex gap-3 justify-end">
               <Button variant="ghost" onClick={() => setShowDeleteModal(false)}>Annuler</Button>
               <Button
@@ -793,6 +427,10 @@ function CompetencesRequises({ appareilId }: { appareilId: number }) {
         )}
       </CardHead>
       <CardBody className="p-3">
+        <p className="text-[12.5px] text-textSoft px-1 pb-2.5 leading-relaxed">
+          Cochez les compétences qu'un travailleur doit avoir validées pour utiliser cet appareil. Elles
+          apparaîtront dans l'onglet « Habilitation » de chaque travailleur assigné à l'appareil.
+        </p>
         <div className="grid gap-2">
           {allCompetences.map(c => {
             const linked = linkedSet.has(c.id);

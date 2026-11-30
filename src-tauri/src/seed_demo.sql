@@ -7,7 +7,7 @@ INSERT OR IGNORE INTO etablissement
     (id, denomination, statut_juridique, siret, adresse, code_postal, ville,
      telephone, email, site_internet)
 VALUES
-    (1, 'Cabinet Cardio Démo', 'SARL', '12345678901234',
+    (1, 'Cabinet Cardio Démo', 'SARL', '12345678900015',
      '12 rue de la Cardiologie', '75008', 'Paris',
      '01 23 45 67 89', 'contact@cardio-demo.fr', 'https://cardio-demo.fr');
 

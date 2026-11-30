@@ -77,8 +77,8 @@ pub async fn controle_qualite_create(
     state: tauri::State<'_, DbState>,
 ) -> Result<i64, String> {
     auth_totp::ensure_authenticated(&session)?;
-    crate::validators::validate_date(&date_echeance)?;
-    if let Some(ref d) = date_realisation { crate::validators::validate_date(d)?; }
+    let date_echeance = crate::validators::required_date_field("La date d'échéance", &date_echeance)?;
+    let date_realisation = crate::validators::opt_date_field("Date de réalisation", date_realisation)?;
     let conn = state.get()?;
     conn.execute(
         "INSERT INTO controle_qualite (appareil_id, type, date_realisation, date_echeance, controle_externe_id, organisme, realise_par, statut, observations)
@@ -95,7 +95,11 @@ pub async fn controle_qualite_create(
             observations,
         ],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible d'enregistrer le contrôle qualité",
+        "ce contrôle existe déjà.",
+        "l'appareil ou le contrôle externe de rattachement n'existe plus. Rechargez la page.",
+    ))?;
 
     Ok(conn.last_insert_rowid())
 }
@@ -116,8 +120,8 @@ pub async fn controle_qualite_update(
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
-    crate::validators::validate_date(&date_echeance)?;
-    if let Some(ref d) = date_realisation { crate::validators::validate_date(d)?; }
+    let date_echeance = crate::validators::required_date_field("La date d'échéance", &date_echeance)?;
+    let date_realisation = crate::validators::opt_date_field("Date de réalisation", date_realisation)?;
     let conn = state.get()?;
     conn.execute(
         "UPDATE controle_qualite SET appareil_id = ?1, type = ?2, date_realisation = ?3, date_echeance = ?4, controle_externe_id = ?5, organisme = ?6, realise_par = ?7, statut = ?8, observations = ?9 WHERE id = ?10",
@@ -134,7 +138,11 @@ pub async fn controle_qualite_update(
             id,
         ],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible d'enregistrer le contrôle qualité",
+        "ce contrôle existe déjà.",
+        "l'appareil ou le contrôle externe de rattachement n'existe plus. Rechargez la page.",
+    ))?;
 
     Ok(())
 }
@@ -144,13 +152,17 @@ pub async fn controle_qualite_delete(id: i64, session: tauri::State<'_, auth_tot
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
     conn.execute("DELETE FROM controle_qualite WHERE id = ?1", [id])
-        .map_err(|e| e.to_string())?;
+        .map_err(crate::validators::db_err(
+            "Impossible de supprimer le contrôle qualité",
+            "conflit de données.",
+            "des contrôles internes (partiels/complets) y sont encore rattachés. Supprimez-les d'abord.",
+        ))?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    
     use rusqlite::Connection;
 
     fn init_test_db() -> Connection {

@@ -1,0 +1,153 @@
+import { describe, it, expect } from 'vitest';
+import {
+  currentCycleControles,
+  cycleMilestoneMonths,
+  cycleOffsetMonths,
+  filterCurrentCycles,
+  interneLabel,
+  latestExterne,
+  splitCqCycles,
+} from '../cqCycles';
+import { latestExterne as latestExterneLabels } from '../../modules/appareils/labels';
+import type { ControleQualite } from '../../types/domain';
+
+const base = { appareil_id: 1, organisme: null, realise_par: null, observations: null, created_at: '' };
+const ext = (id: number, date: string, appareil_id = 1): ControleQualite =>
+  ({ ...base, appareil_id, id, type_: 'externe', date_realisation: date, date_echeance: date, controle_externe_id: null, statut: 'realise' });
+const int = (id: number, type_: string, date: string, externeId: number | null, statut = 'planifie', appareil_id = 1): ControleQualite =>
+  ({ ...base, appareil_id, id, type_, date_realisation: statut === 'realise' ? date : null, date_echeance: date, controle_externe_id: externeId, statut });
+
+/** Cycle complet généré par le trigger : +3 / +6 / +9 mois. */
+const cycle = (externeId: number, d3: string, d6: string, d9: string, statuts: [string, string, string] = ['planifie', 'planifie', 'planifie']) => [
+  int(externeId + 1, 'partiel_interne', d3, externeId, statuts[0]),
+  int(externeId + 2, 'complet_interne', d6, externeId, statuts[1]),
+  int(externeId + 3, 'partiel_interne', d9, externeId, statuts[2]),
+];
+
+describe('splitCqCycles', () => {
+  it('aucun CQ : pas de cycle courant, historique vide', () => {
+    expect(splitCqCycles([])).toEqual({ current: null, history: [], orphans: [] });
+  });
+
+  it('un seul cycle : externe + ses 3 internes, triés par échéance', () => {
+    const internes = cycle(10, '2026-04-01', '2026-07-01', '2026-10-01');
+    const { current, history, orphans } = splitCqCycles([internes[2], ext(10, '2026-01-01'), internes[0], internes[1]]);
+    expect(current?.externe.id).toBe(10);
+    expect(current?.internes.map(c => c.id)).toEqual([11, 12, 13]);
+    expect(history).toEqual([]);
+    expect(orphans).toEqual([]);
+  });
+
+  it('plusieurs cycles : le plus récent est courant, les autres en historique du plus récent au plus ancien', () => {
+    const controles = [
+      ext(10, '2023-01-01'), ...cycle(10, '2023-04-01', '2023-07-01', '2023-10-01'),
+      ext(30, '2025-01-01'), ...cycle(30, '2025-04-01', '2025-07-01', '2025-10-01'),
+      ext(20, '2024-01-01'), ...cycle(20, '2024-04-01', '2024-07-01', '2024-10-01'),
+    ];
+    const { current, history } = splitCqCycles(controles);
+    expect(current?.externe.id).toBe(30);
+    expect(current?.internes.map(c => c.controle_externe_id)).toEqual([30, 30, 30]);
+    expect(history.map(h => h.externe.id)).toEqual([20, 10]);
+    expect(history.map(h => h.closDate)).toEqual(['2025-01-01', '2024-01-01']);
+  });
+
+  it('ordre : date d\'échéance d\'abord, id ensuite (à date égale, id max)', () => {
+    expect(splitCqCycles([ext(9, '2025-01-01'), ext(3, '2026-01-01')]).current?.externe.id).toBe(3);
+    expect(splitCqCycles([ext(4, '2026-01-01'), ext(7, '2026-01-01'), ext(5, '2026-01-01')]).current?.externe.id).toBe(7);
+    expect(latestExterne([ext(4, '2026-01-01'), ext(7, '2026-01-01')])?.id).toBe(7);
+    expect(latestExterneLabels([ext(9, '2025-01-01'), ext(3, '2026-01-01')])?.id).toBe(3);
+  });
+
+  it('historique : réalisé / manqué (échéance passée avant l\'externe suivant) / clos', () => {
+    const controles = [
+      ext(10, '2025-01-01'),
+      ...cycle(10, '2025-04-01', '2025-07-01', '2025-10-01', ['realise', 'planifie', 'planifie']),
+      ext(20, '2025-08-15'), // nouveau cycle avant l'échéance du partiel 9 mois
+    ];
+    const [h] = splitCqCycles(controles).history;
+    expect(h.internes.map(c => [c.id, c.etat])).toEqual([[11, 'realise'], [12, 'manque'], [13, 'clos']]);
+  });
+
+  it('échéance le jour même de l\'externe suivant : clos (pas manqué)', () => {
+    const controles = [ext(10, '2025-01-01'), int(11, 'partiel_interne', '2025-04-01', 10), ext(20, '2025-04-01')];
+    expect(splitCqCycles(controles).history[0].internes[0].etat).toBe('clos');
+  });
+
+  it('statut « en_retard » non réalisé compte comme non réalisé (manqué)', () => {
+    const controles = [ext(10, '2025-01-01'), int(11, 'partiel_interne', '2025-04-01', 10, 'en_retard'), ext(20, '2025-06-01')];
+    expect(splitCqCycles(controles).history[0].internes[0].etat).toBe('manque');
+  });
+
+  it('orphelins (externe NULL ou disparu) : jamais dans le cycle courant', () => {
+    const controles = [
+      ext(20, '2026-01-01'), ...cycle(20, '2026-04-01', '2026-07-01', '2026-10-01'),
+      int(5, 'partiel_interne', '2025-04-01', null, 'realise'),
+      int(6, 'complet_interne', '2025-07-01', 999),
+    ];
+    const { current, orphans } = splitCqCycles(controles);
+    expect(current?.internes.map(c => c.id)).toEqual([21, 22, 23]);
+    expect(orphans.map(c => [c.id, c.etat])).toEqual([[5, 'realise'], [6, 'clos']]);
+  });
+
+  it('sans aucun externe : pas de cycle courant, internes orphelins', () => {
+    const { current, history, orphans } = splitCqCycles([int(5, 'partiel_interne', '2025-04-01', null)]);
+    expect(current).toBeNull();
+    expect(history).toEqual([]);
+    expect(orphans).toHaveLength(1);
+  });
+
+  it('suppression de l\'externe le plus récent : l\'ancien cycle redevient courant', () => {
+    const ancien = [ext(10, '2025-01-01'), ...cycle(10, '2025-04-01', '2025-07-01', '2025-10-01')];
+    const recent = [ext(20, '2025-08-15'), ...cycle(20, '2025-11-15', '2026-02-15', '2026-05-15')];
+    expect(splitCqCycles([...ancien, ...recent]).current?.externe.id).toBe(20);
+    const apres = splitCqCycles(ancien);
+    expect(apres.current?.externe.id).toBe(10);
+    expect(apres.current?.internes.map(c => c.id)).toEqual([11, 12, 13]);
+    expect(apres.history).toEqual([]);
+  });
+});
+
+describe('currentCycleControles / filterCurrentCycles', () => {
+  it('ne garde que l\'externe et les internes du cycle courant', () => {
+    const controles = [
+      ext(10, '2025-01-01'), ...cycle(10, '2025-04-01', '2025-07-01', '2025-10-01'),
+      ext(20, '2026-01-01'), ...cycle(20, '2026-04-01', '2026-07-01', '2026-10-01'),
+      int(5, 'partiel_interne', '2024-01-01', null),
+    ];
+    expect(currentCycleControles(controles).map(c => c.id)).toEqual([20, 21, 22, 23]);
+    expect(currentCycleControles([int(5, 'partiel_interne', '2024-01-01', null)])).toEqual([]);
+  });
+
+  it('multi-appareils : filtre par appareil et conserve l\'ordre d\'origine', () => {
+    const controles = [
+      ext(10, '2025-01-01', 1), int(11, 'partiel_interne', '2025-04-01', 10, 'planifie', 1),
+      ext(50, '2025-02-01', 2), int(51, 'partiel_interne', '2025-05-01', 50, 'planifie', 2),
+      ext(20, '2026-01-01', 1), int(21, 'partiel_interne', '2026-04-01', 20, 'planifie', 1),
+    ];
+    expect(filterCurrentCycles(controles).map(c => c.id)).toEqual([50, 51, 20, 21]);
+  });
+});
+
+describe('libellés de cycle', () => {
+  it("décalage brut en mois depuis la date de l'externe (fin de mois bornée)", () => {
+    expect(cycleOffsetMonths(ext(1, '2025-11-30'), { date_echeance: '2026-02-28' })).toBe(3);
+  });
+
+  it('jalons 3 / 6 / 9 mois calculés dans le cycle (deux partiels distincts)', () => {
+    const { current } = splitCqCycles([ext(10, '2025-11-30'), ...cycle(10, '2026-02-28', '2026-05-30', '2026-08-30')]);
+    expect(current!.internes.map(c => interneLabel(c, current))).toEqual([
+      'Contrôle qualité partiel interne (3 mois)',
+      'Contrôle qualité complet interne (6 mois)',
+      'Contrôle qualité partiel interne (9 mois)',
+    ]);
+    expect(current!.internes.map(c => cycleMilestoneMonths(c, current))).toEqual([3, 6, 9]);
+  });
+
+  it("sans complet dans le cycle : repère sur l'écart avec l'externe ; orphelin : pas de jalon", () => {
+    const e = ext(1, '2025-01-01');
+    const p9 = int(4, 'partiel_interne', '2025-10-01', 1);
+    expect(cycleMilestoneMonths(p9, { externe: e, internes: [p9] })).toBe(9);
+    expect(interneLabel(p9)).toBe('Contrôle qualité partiel interne');
+    expect(cycleMilestoneMonths(p9, null)).toBeNull();
+  });
+});

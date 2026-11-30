@@ -82,9 +82,11 @@ pub async fn etablissement_create(
     state: tauri::State<'_, DbState>,
 ) -> Result<i64, String> {
     auth_totp::ensure_authenticated(&session)?;
-    if let Some(ref s) = siret {
-        crate::validators::validate_siret(s)?;
+    if denomination.trim().is_empty() {
+        return Err("La dénomination de l'établissement est obligatoire. Ex. Clinique du Parc.".to_string());
     }
+    let siret = crate::validators::opt_siret(siret)?;
+    let email = crate::validators::opt_email(email)?;
     let conn = state.get()?;
     conn.execute(
         "INSERT INTO etablissement (denomination, statut_juridique, siret, adresse, code_postal, ville, telephone, email, site_internet, kbis_chemin)
@@ -102,7 +104,11 @@ pub async fn etablissement_create(
             kbis_chemin,
         ],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible de créer l'établissement",
+        "un établissement identique existe déjà.",
+        "référence invalide.",
+    ))?;
 
     Ok(conn.last_insert_rowid())
 }
@@ -124,9 +130,11 @@ pub async fn etablissement_update(
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
-    if let Some(ref s) = siret {
-        crate::validators::validate_siret(s)?;
+    if denomination.trim().is_empty() {
+        return Err("La dénomination de l'établissement est obligatoire. Ex. Clinique du Parc.".to_string());
     }
+    let siret = crate::validators::opt_siret(siret)?;
+    let email = crate::validators::opt_email(email)?;
     let conn = state.get()?;
     conn.execute(
         "UPDATE etablissement SET denomination = ?1, statut_juridique = ?2, siret = ?3, adresse = ?4, code_postal = ?5, ville = ?6, telephone = ?7, email = ?8, site_internet = ?9, kbis_chemin = ?10 WHERE id = ?11",
@@ -144,7 +152,11 @@ pub async fn etablissement_update(
             id,
         ],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible d'enregistrer l'établissement",
+        "un établissement identique existe déjà.",
+        "référence invalide.",
+    ))?;
 
     Ok(())
 }
@@ -155,13 +167,17 @@ pub async fn etablissement_delete(id: i64, session: tauri::State<'_, auth_totp::
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
     conn.execute("DELETE FROM etablissement WHERE id = ?1", [id])
-        .map_err(|e| e.to_string())?;
+        .map_err(crate::validators::db_err(
+            "Impossible de supprimer l'établissement",
+            "conflit de données.",
+            "des travailleurs ou appareils y sont encore rattachés. Supprimez-les ou déplacez-les d'abord.",
+        ))?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    
     use rusqlite::Connection;
 
     fn init_test_db() -> Connection {

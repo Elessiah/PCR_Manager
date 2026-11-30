@@ -5,8 +5,24 @@ import { statusFromDate, statusToBadgeVariant } from '../../lib/status';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Card, CardBody, CardHead, CardTitle } from '../../components/ui/Card';
-import { Field, Label, Input } from '../../components/ui/FormField';
-import { Plus, X, Check } from 'lucide-react';
+import { FormError } from '../../components/ui/FormField';
+import { Plus, Check } from 'lucide-react';
+import { formatDateFr, todayIso } from '../../lib/dates';
+import { getErrorMessage } from '../../lib/errors';
+import { ControleQualiteFormModal } from './AppareilModals';
+import { interneLabel, splitCqCycles } from '../../lib/cqCycles';
+
+function relativeDayLabel(iso: string): string {
+  const toUtc = (d: string) => {
+    const [y, m, j] = d.slice(0, 10).split('-').map(Number);
+    return Date.UTC(y, m - 1, j);
+  };
+  const diff = Math.round((toUtc(iso) - toUtc(todayIso())) / 86_400_000);
+  if (diff < 0) return `${Math.abs(diff)} jour(s) passé(s)`;
+  if (diff === 0) return "Aujourd'hui";
+  if (diff === 1) return 'Demain';
+  return `${diff} jour(s)`;
+}
 
 interface ControlesQualiteSectionProps {
   appareilId: number;
@@ -15,36 +31,11 @@ interface ControlesQualiteSectionProps {
 export default function ControlesQualiteSection({ appareilId }: ControlesQualiteSectionProps) {
   const queryClient = useQueryClient();
   const [showModal, setShowModal] = useState(false);
-  const [formData, setFormData] = useState({
-    dateEcheance: new Date(new Date().getTime() + 90 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-    organisme: '',
-    observations: '',
-  });
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const { data: controles = [] } = useQuery({
     queryKey: ['controles'],
     queryFn: () => api.controleQualite.list(),
-  });
-
-  const createMutation = useMutation({
-    mutationFn: () =>
-      api.controleQualite.create({
-        appareilId,
-        type: 'externe',
-        dateEcheance: formData.dateEcheance,
-        statut: 'planifie',
-        organisme: formData.organisme || null,
-        observations: formData.observations || null,
-      }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['controles'] });
-      setShowModal(false);
-      setFormData({
-        dateEcheance: new Date(new Date().getTime() + 90 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-        organisme: '',
-        observations: '',
-      });
-    },
   });
 
   const updateMutation = useMutation({
@@ -55,13 +46,19 @@ export default function ControlesQualiteSection({ appareilId }: ControlesQualite
         appareilId,
         type: c?.type_ || 'partiel_interne',
         statut: 'realise',
-        dateRealisation: new Date().toISOString().split('T')[0],
+        dateRealisation: todayIso(),
         dateEcheance: c?.date_echeance || '',
+        controleExterneId: c?.controle_externe_id ?? null,
+        organisme: c?.organisme ?? null,
+        realisePar: c?.realise_par ?? null,
+        observations: c?.observations ?? null,
       });
     },
+    onMutate: () => setActionError(null),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['controles'] });
     },
+    onError: (err: unknown) => setActionError(getErrorMessage(err, 'Impossible de marquer le contrôle comme effectué')),
   });
 
   const unmarkMutation = useMutation({
@@ -74,34 +71,25 @@ export default function ControlesQualiteSection({ appareilId }: ControlesQualite
         statut: 'planifie',
         dateRealisation: null,
         dateEcheance: c?.date_echeance || '',
+        controleExterneId: c?.controle_externe_id ?? null,
+        organisme: c?.organisme ?? null,
+        realisePar: c?.realise_par ?? null,
+        observations: c?.observations ?? null,
       });
     },
+    onMutate: () => setActionError(null),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['controles'] });
     },
+    onError: (err: unknown) => setActionError(getErrorMessage(err, "Impossible d'annuler la réalisation du contrôle")),
   });
 
   const appareilControles = controles.filter(c => c.appareil_id === appareilId);
 
-  const externe = appareilControles.find(c => c.type_ === 'externe');
-  const internes = appareilControles
-    .filter(c => c.type_ === 'partiel_interne' || c.type_ === 'complet_interne')
-    .sort((a, b) => new Date(a.date_echeance).getTime() - new Date(b.date_echeance).getTime());
-
-  const formatDate = (dateStr: string | null | undefined) => {
-    if (!dateStr) return '-';
-    return new Date(dateStr).toLocaleDateString('fr-FR');
-  };
-
-  const formatRelativeDay = (dateStr: string) => {
-    const today = new Date();
-    const date = new Date(dateStr);
-    const diff = Math.ceil((date.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-    if (diff < 0) return `${Math.abs(diff)} jour(s) passé(s)`;
-    if (diff === 0) return 'Aujourd\'hui';
-    if (diff === 1) return 'Demain';
-    return `${diff} jour(s)`;
-  };
+  // Cycle courant : CQ externe le plus récent + ses internes (anciens cycles ignorés).
+  const cycle = splitCqCycles(appareilControles).current;
+  const externe = cycle?.externe;
+  const internes = cycle?.internes ?? [];
 
   return (
     <Card>
@@ -114,10 +102,11 @@ export default function ControlesQualiteSection({ appareilId }: ControlesQualite
           onClick={() => setShowModal(true)}
         >
           <Plus size={14} />
-          Saisir CQ externe
+          Saisir un contrôle
         </Button>
       </CardHead>
       <CardBody className="space-y-4">
+        <FormError>{actionError}</FormError>
         {externe && (
           <div className="p-4 rounded-lg bg-accentSoft border border-accentSoftBorder">
             <div className="flex items-center gap-4">
@@ -127,7 +116,7 @@ export default function ControlesQualiteSection({ appareilId }: ControlesQualite
               <div className="flex-1">
                 <div className="font-medium text-sm">Contrôle qualité externe — point de départ du cycle</div>
                 <div className="text-xs text-textMuted mt-1">
-                  Dernier contrôle externe : <span className="font-mono">{formatDate(externe.date_realisation)}</span> · les contrôles internes sont calculés automatiquement
+                  Dernier contrôle externe : <span className="font-mono">{formatDateFr(externe.date_realisation)}</span> · les contrôles internes sont calculés automatiquement
                 </div>
               </div>
               <Badge variant="accent">Référence cycle</Badge>
@@ -140,20 +129,8 @@ export default function ControlesQualiteSection({ appareilId }: ControlesQualite
             {internes.map((controle, idx) => {
               const status = statusFromDate(controle.date_echeance, 3);
               const isLast = idx === internes.length - 1;
-              let typeLabel = '';
-              let alertLabel = '';
-              if (controle.type_ === 'partiel_interne') {
-                if (idx === 0) {
-                  typeLabel = 'Contrôle qualité partiel interne (3 mois)';
-                  alertLabel = 'Alerte 1 mois avant échéance';
-                } else {
-                  typeLabel = 'Contrôle qualité partiel interne (9 mois)';
-                  alertLabel = 'Alerte 1 mois avant échéance';
-                }
-              } else {
-                typeLabel = 'Contrôle qualité complet interne (6 mois)';
-                alertLabel = 'Alerte 3 mois avant échéance';
-              }
+              const typeLabel = interneLabel(controle, cycle);
+              const alertLabel = controle.type_ === 'complet_interne' ? 'Alerte 3 mois avant échéance' : 'Alerte 1 mois avant échéance';
 
               return (
                 <div
@@ -169,15 +146,15 @@ export default function ControlesQualiteSection({ appareilId }: ControlesQualite
                     <div className="text-xs text-textMuted mt-0.5">{alertLabel}</div>
                   </div>
                   <div className="min-w-32 text-right">
-                    <div className="text-sm font-mono">{formatDate(controle.date_echeance)}</div>
-                    <div className="text-xs text-textMuted mt-0.5">{formatRelativeDay(controle.date_echeance)}</div>
+                    <div className="text-sm font-mono">{formatDateFr(controle.date_echeance)}</div>
+                    <div className="text-xs text-textMuted mt-0.5">{relativeDayLabel(controle.date_echeance)}</div>
                   </div>
                   {controle.statut !== 'realise' && (
                     <Badge variant={statusToBadgeVariant[status]}>
                       {status === 'valide' && 'Valide'}
                       {status === 'a_prevoir' && 'À prévoir'}
                       {status === 'en_retard' && 'En retard'}
-                      {status === 'non_applicable' && 'N/A'}
+                      {status === 'non_applicable' && 'Non saisi'}
                     </Badge>
                   )}
                   <button
@@ -212,67 +189,7 @@ export default function ControlesQualiteSection({ appareilId }: ControlesQualite
         )}
       </CardBody>
 
-      {showModal && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-surface rounded-lg shadow-lg p-6 max-w-md w-full">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-semibold">Nouveau contrôle qualité externe</h2>
-              <button
-                onClick={() => setShowModal(false)}
-                className="text-textMuted hover:text-text"
-              >
-                <X size={20} />
-              </button>
-            </div>
-
-            <div className="space-y-4">
-              <Field>
-                <Label>Date d'échéance</Label>
-                <Input
-                  type="date"
-                  value={formData.dateEcheance}
-                  onChange={e => setFormData({ ...formData, dateEcheance: e.target.value })}
-                />
-              </Field>
-
-              <Field>
-                <Label>Organisme (optionnel)</Label>
-                <Input
-                  value={formData.organisme}
-                  onChange={e => setFormData({ ...formData, organisme: e.target.value })}
-                  placeholder="Nom de l'organisme"
-                />
-              </Field>
-
-              <Field>
-                <Label>Observations (optionnel)</Label>
-                <textarea
-                  value={formData.observations}
-                  onChange={e => setFormData({ ...formData, observations: e.target.value })}
-                  className="w-full px-3 py-2 rounded border border-border bg-surface text-text focus:outline-none focus:border-accent resize-none h-20"
-                  placeholder="Notes"
-                />
-              </Field>
-
-              <div className="flex gap-2 justify-end mt-6">
-                <Button
-                  variant="ghost"
-                  onClick={() => setShowModal(false)}
-                >
-                  Annuler
-                </Button>
-                <Button
-                  variant="primary"
-                  onClick={() => createMutation.mutate()}
-                  disabled={createMutation.isPending}
-                >
-                  Ajouter
-                </Button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {showModal && <ControleQualiteFormModal appareilId={appareilId} onClose={() => setShowModal(false)} />}
     </Card>
   );
 }

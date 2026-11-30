@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import type { CompetenceRef } from '../../types/domain';
@@ -6,22 +6,66 @@ import { PageHead } from '../../components/ui/PageHead';
 import { Table, THead, TBody, TR, TH, TD } from '../../components/ui/Table';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
-import { Field, Label, Input } from '../../components/ui/FormField';
+import { Field, Input, Textarea, FormField, FormError } from '../../components/ui/FormField';
+import { getErrorMessage } from '../../lib/errors';
 import { Plus, Search, Pencil, Trash2 } from 'lucide-react';
 
 type ModalMode = { type: 'create' } | { type: 'edit'; competence: CompetenceRef };
+
+const normalizeLibelle = (s: string) =>
+  s.normalize('NFD').replace(/\p{Diacritic}/gu, '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+type CompetenceField = 'libelle' | 'dureeMois' | 'alerteMois';
+
+export interface CompetenceFormValues {
+  libelle: string;
+  permanente: boolean;
+  dureeMois: string;
+  alerteMois: string;
+}
+
+/** Validation côté client d'une compétence de référence. `others` = autres compétences (détection de doublon). */
+export function validateCompetence(v: CompetenceFormValues, others: CompetenceRef[] = []): Partial<Record<CompetenceField, string>> {
+  const errors: Partial<Record<CompetenceField, string>> = {};
+  const lib = normalizeLibelle(v.libelle);
+  if (!lib) {
+    errors.libelle = 'Le libellé est obligatoire. Ex. Mise sous tension de l\'appareil.';
+  } else if (others.some(c => normalizeLibelle(c.libelle) === lib)) {
+    errors.libelle = 'Une compétence porte déjà ce libellé. Choisissez un autre libellé ou modifiez la compétence existante.';
+  }
+  if (!v.permanente) {
+    const d = v.dureeMois.trim();
+    const a = v.alerteMois.trim();
+    if (!d) {
+      errors.dureeMois = 'Indiquez la durée de validité en mois (ex. 12 pour un an), ou cochez « Durée de validité permanente ».';
+    } else if (!/^\d+$/.test(d) || Number(d) < 1 || Number(d) > 600) {
+      errors.dureeMois = 'La durée doit être un nombre entier de mois, entre 1 et 600. Ex. 12 ou 36.';
+    }
+    if (!a) {
+      errors.alerteMois = 'Indiquez combien de mois avant la péremption l\'alerte doit apparaître. Ex. 3.';
+    } else if (!/^\d+$/.test(a) || Number(a) < 1) {
+      errors.alerteMois = 'L\'alerte doit être un nombre entier de mois, au moins 1. Ex. 3.';
+    } else if (!errors.dureeMois && Number(a) > Number(d)) {
+      errors.alerteMois = `L'alerte (${a} mois) ne peut pas dépasser la durée de validité (${d} mois).`;
+    }
+  }
+  return errors;
+}
 
 function CompetenceModal({
   mode,
   onClose,
   nextOrdre,
+  existing,
 }: {
   mode: ModalMode;
   onClose: () => void;
   nextOrdre: number;
+  existing: CompetenceRef[];
 }) {
   const qc = useQueryClient();
   const [attempted, setAttempted] = useState(false);
+  const [touched, setTouched] = useState<Partial<Record<CompetenceField, boolean>>>({});
   const [mutError, setMutError] = useState<string | null>(null);
   const [libelle, setLibelle] = useState(mode.type === 'edit' ? mode.competence.libelle : '');
   const [description, setDescription] = useState(mode.type === 'edit' ? mode.competence.description ?? '' : '');
@@ -31,65 +75,46 @@ function CompetenceModal({
   const [permanente, setPermanente] = useState(
     mode.type === 'edit' ? mode.competence.duree_validite_mois === null : false
   );
-
-  const formRef = useRef<HTMLFormElement>(null);
-  const descriptionRef = useRef<HTMLTextAreaElement>(null);
-  const dureeMoisRef = useRef<HTMLInputElement>(null);
-  const alerteMoisRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [onClose]);
   const [dureeMois, setDureeMois] = useState(
     mode.type === 'edit' && mode.competence.duree_validite_mois !== null
       ? String(mode.competence.duree_validite_mois)
       : ''
   );
   const [alerteMois, setAlerteMois] = useState(
-    mode.type === 'edit' ? String(mode.competence.duree_alerte_mois) : '3'
+    mode.type === 'edit' && mode.competence.duree_alerte_mois > 0 ? String(mode.competence.duree_alerte_mois) : '3'
   );
 
-  const isValid = (): boolean => {
-    if (!libelle.trim()) return false;
-    if (!permanente) {
-      const d = Number(dureeMois);
-      const a = Number(alerteMois);
-      if (isNaN(d) || d < 1) return false;
-      if (isNaN(a) || a < 1) return false;
-      if (a > d) return false;
-    }
-    return true;
-  };
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [onClose]);
+
+  const others = existing.filter(c => mode.type === 'create' || c.id !== mode.competence.id);
+  const errors = validateCompetence({ libelle, permanente, dureeMois, alerteMois }, others);
+  const shown = (k: CompetenceField) => (attempted || touched[k] ? errors[k] : undefined);
+  const blur = (k: CompetenceField) => () => setTouched(t => ({ ...t, [k]: true }));
+
+  const payload = () => ({
+    libelle: libelle.trim(),
+    description: description.trim() || null,
+    propreAppareil: propreAppareil ? 1 : 0,
+    dureeValiditeMois: permanente ? null : Number(dureeMois.trim()),
+    dureeAlerteMois: permanente ? 0 : Number(alerteMois.trim()),
+  });
 
   const createMut = useMutation({
-    mutationFn: () => api.competence.refCreate({
-      libelle,
-      ordre: nextOrdre,
-      description: description || null,
-      propreAppareil: propreAppareil ? 1 : 0,
-      dureeValiditeMois: permanente ? null : Number(dureeMois),
-      dureeAlerteMois: permanente ? 0 : Number(alerteMois),
-    }),
+    mutationFn: () => api.competence.refCreate({ ...payload(), ordre: nextOrdre }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['competences'] }); onClose(); },
-    onError: (err: unknown) => setMutError(err instanceof Error ? err.message : 'Erreur lors de la création.'),
+    onError: (err: unknown) => setMutError(getErrorMessage(err, 'Impossible d\'ajouter la compétence')),
   });
   const updateMut = useMutation({
     mutationFn: () => {
       if (mode.type !== 'edit') return Promise.resolve();
-      return api.competence.refUpdate({
-        id: mode.competence.id,
-        libelle,
-        ordre: mode.competence.ordre,
-        description: description || null,
-        propreAppareil: propreAppareil ? 1 : 0,
-        dureeValiditeMois: permanente ? null : Number(dureeMois),
-        dureeAlerteMois: permanente ? 0 : Number(alerteMois),
-      });
+      return api.competence.refUpdate({ id: mode.competence.id, ordre: mode.competence.ordre, ...payload() });
     },
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['competences'] }); onClose(); },
-    onError: (err: unknown) => setMutError(err instanceof Error ? err.message : 'Erreur lors de la modification.'),
+    onError: (err: unknown) => setMutError(getErrorMessage(err, 'Impossible d\'enregistrer la compétence')),
   });
 
   const isPending = createMut.isPending || updateMut.isPending;
@@ -97,7 +122,11 @@ function CompetenceModal({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setAttempted(true);
-    if (!isValid()) return;
+    const first = (['libelle', 'dureeMois', 'alerteMois'] as const).find(k => errors[k]);
+    if (first) {
+      document.getElementById(`competence-${first}`)?.focus();
+      return;
+    }
     setMutError(null);
     if (mode.type === 'create') createMut.mutate();
     else updateMut.mutate();
@@ -112,38 +141,27 @@ function CompetenceModal({
         <h2 className="text-lg font-semibold">
           {mode.type === 'create' ? 'Ajouter une compétence' : 'Modifier la compétence'}
         </h2>
-        <form ref={formRef} onSubmit={handleSubmit} className="space-y-4" noValidate>
-          <Field>
-            <Label htmlFor="libelle">Libellé</Label>
+        <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+          <FormField label="Libellé" required hint="Intitulé court de la compétence. Ex. Mise sous tension de l'appareil." error={shown('libelle')}>
             <Input
-              id="libelle"
+              id="competence-libelle"
               value={libelle}
               onChange={e => setLibelle(e.target.value)}
-              placeholder="Ex : Mise sous tension de l'appareil"
+              onBlur={blur('libelle')}
+              placeholder="Ex. Mise sous tension de l'appareil"
               autoFocus
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  descriptionRef.current?.focus();
-                }
-              }}
             />
-            {attempted && !libelle.trim() && (
-              <p className="text-xs text-danger">Le libellé est obligatoire.</p>
-            )}
-          </Field>
-          <Field>
-            <Label htmlFor="description">Description (facultative)</Label>
-            <textarea
-              ref={descriptionRef}
-              id="description"
+          </FormField>
+          <FormField label="Description (facultative)" hint="Ce que le travailleur doit savoir faire.">
+            <Textarea
+              id="competence-description"
               value={description}
               onChange={e => setDescription(e.target.value)}
-              placeholder="Détails ou notes additionnelles…"
-              className="border border-border rounded px-3 py-2 w-full text-sm resize-none"
+              placeholder="Ex. Vérifier les sécurités, allumer le générateur puis la console"
+              className="text-sm resize-none"
               rows={3}
             />
-          </Field>
+          </FormField>
           <Field>
             <label className="flex items-center gap-3">
               <input
@@ -154,6 +172,9 @@ function CompetenceModal({
               />
               <span className="text-sm">Propre à l'appareil</span>
             </label>
+            <p className="text-[11px] leading-snug text-textSoft">
+              Cochée : la compétence est validée appareil par appareil. Décochée : elle est générale.
+            </p>
           </Field>
           <Field>
             <label className="flex items-center gap-3">
@@ -165,54 +186,35 @@ function CompetenceModal({
               />
               <span className="text-sm">Durée de validité permanente</span>
             </label>
+            <p className="text-[11px] leading-snug text-textSoft">
+              Cochée : la compétence n'expire jamais (pas de date de péremption).
+            </p>
           </Field>
           {!permanente && (
-            <Field>
-              <Label htmlFor="dureeMois">Durée de validité (mois)</Label>
-              <Input
-                ref={dureeMoisRef}
-                id="dureeMois"
-                type="number"
-                value={dureeMois}
-                onChange={e => setDureeMois(e.target.value)}
-                min={1}
-                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); alerteMoisRef.current?.focus(); } }}
-              />
-              {attempted && (isNaN(Number(dureeMois)) || Number(dureeMois) < 1) && (
-                <p className="text-xs text-danger">La durée doit être d'au moins 1 mois.</p>
-              )}
-            </Field>
-          )}
-          {!permanente && (
-            <Field>
-              <Label htmlFor="alerteMois">Alerte avant péremption (mois)</Label>
-              <Input
-                ref={alerteMoisRef}
-                id="alerteMois"
-                type="number"
-                value={alerteMois}
-                onChange={e => setAlerteMois(e.target.value)}
-                min={1}
-                max={Number(dureeMois)}
-                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); formRef.current?.requestSubmit(); } }}
-              />
-              {attempted && (
-                <>
-                  {(isNaN(Number(alerteMois)) || Number(alerteMois) < 1) && (
-                    <p className="text-xs text-danger">L'alerte doit être d'au moins 1 mois.</p>
-                  )}
-                  {Number(alerteMois) >= 1 && Number(alerteMois) > Number(dureeMois) && (
-                    <p className="text-xs text-danger">L'alerte ne peut pas dépasser la durée de validité ({dureeMois} mois).</p>
-                  )}
-                </>
-              )}
-            </Field>
-          )}
-          {mutError && (
-            <div className="p-3 bg-red-50 border border-red-200 rounded text-xs text-red-700">
-              {mutError}
+            <div className="grid grid-cols-2 gap-3">
+              <FormField label="Durée de validité (mois)" required hint="Ex. 12 (1 an) ou 36 (3 ans)" error={shown('dureeMois')}>
+                <Input
+                  id="competence-dureeMois"
+                  inputMode="numeric"
+                  value={dureeMois}
+                  onChange={e => setDureeMois(e.target.value.replace(/\D/g, ''))}
+                  onBlur={blur('dureeMois')}
+                  placeholder="Ex. 12"
+                />
+              </FormField>
+              <FormField label="Alerte avant péremption (mois)" required hint="Ex. 3 : alerte 3 mois avant" error={shown('alerteMois')}>
+                <Input
+                  id="competence-alerteMois"
+                  inputMode="numeric"
+                  value={alerteMois}
+                  onChange={e => setAlerteMois(e.target.value.replace(/\D/g, ''))}
+                  onBlur={blur('alerteMois')}
+                  placeholder="Ex. 3"
+                />
+              </FormField>
             </div>
           )}
+          <FormError>{mutError}</FormError>
           <div className="flex gap-2 justify-end pt-2">
             <Button type="button" variant="ghost" onClick={onClose}>Annuler</Button>
             <Button type="submit" variant="primary" disabled={isPending}>
@@ -232,6 +234,12 @@ function DeleteConfirmModal({ competence, onClose }: { competence: CompetenceRef
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['competences'] }); onClose(); },
   });
 
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [onClose]);
+
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
       <div
@@ -244,9 +252,7 @@ function DeleteConfirmModal({ competence, onClose }: { competence: CompetenceRef
           Les validations des travailleurs associées à cette compétence seront également supprimées.
         </p>
         {deleteMut.isError && (
-          <p className="text-danger text-[13px] bg-dangerBg border border-dangerBorder rounded px-3 py-2">
-            Erreur : impossible de supprimer cette compétence.
-          </p>
+          <FormError>{getErrorMessage(deleteMut.error, 'Impossible de supprimer cette compétence')}</FormError>
         )}
         <div className="flex gap-2 justify-end">
           <Button variant="ghost" onClick={onClose}>Annuler</Button>
@@ -329,7 +335,7 @@ export default function CompetencesList() {
             <div className="p-8 text-center text-textSoft text-[14px]">Chargement…</div>
           )}
           {error && (
-            <div className="p-8 text-center text-danger text-[14px]">Erreur de chargement</div>
+            <div className="p-8 text-center text-danger text-[14px]">{getErrorMessage(error, 'Impossible de charger les compétences')}</div>
           )}
           {!isLoading && !error && (
             <>
@@ -372,12 +378,17 @@ export default function CompetencesList() {
                         <div>
                           <div className="flex items-center gap-2">
                             <span className="font-semibold text-[14px]">{c.libelle}</span>
-                            <span className={`inline-block px-2 py-1 text-xs font-medium rounded border ${
-                              c.propre_appareil === 1
-                                ? 'border-primary text-primary'
-                                : 'border-border text-textSoft'
-                            }`}>
-                              {c.propre_appareil === 1 ? 'Propre' : 'Générale'}
+                            <span
+                              className={`inline-block px-2 py-1 text-xs font-medium rounded border ${
+                                c.propre_appareil === 1
+                                  ? 'border-accentSoftBorder bg-accentSoft text-accent'
+                                  : 'border-border text-textSoft'
+                              }`}
+                              title={c.propre_appareil === 1
+                                ? 'Validée appareil par appareil pour chaque travailleur'
+                                : 'Validée une seule fois par travailleur, quel que soit l’appareil'}
+                            >
+                              {c.propre_appareil === 1 ? 'Par appareil' : 'Générale'}
                             </span>
                           </div>
                           {c.description && (
@@ -433,7 +444,7 @@ export default function CompetencesList() {
         </Card>
       </div>
 
-      {modal && <CompetenceModal mode={modal} onClose={() => setModal(null)} nextOrdre={nextOrdre} />}
+      {modal && <CompetenceModal mode={modal} onClose={() => setModal(null)} nextOrdre={nextOrdre} existing={competences} />}
       {deleteTarget && (
         <DeleteConfirmModal competence={deleteTarget} onClose={() => setDeleteTarget(null)} />
       )}

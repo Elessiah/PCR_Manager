@@ -1,3 +1,5 @@
+import { addMonthsIso, todayIso } from './dates';
+
 export type StatusColor = 'valide' | 'a_prevoir' | 'en_retard' | 'non_applicable';
 
 export function statusFromDate(
@@ -9,15 +11,12 @@ export function statusFromDate(
   const deadlineDateStr = deadlineIso.split('T')[0];
   if (!/^\d{4}-\d{2}-\d{2}$/.test(deadlineDateStr)) return 'non_applicable';
 
-  const now = new Date();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const todayStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const todayStr = todayIso();
 
   if (deadlineDateStr <= todayStr) return 'en_retard';
 
-  const alert = new Date(now);
-  alert.setMonth(alert.getMonth() + alertMonths);
-  const alertStr = `${alert.getFullYear()}-${pad(alert.getMonth() + 1)}-${pad(alert.getDate())}`;
+  // addMonthsIso borne au dernier jour du mois (30/11 + 3 mois = 28/02, pas 02/03).
+  const alertStr = addMonthsIso(todayStr, alertMonths);
 
   if (deadlineDateStr <= alertStr) return 'a_prevoir';
 

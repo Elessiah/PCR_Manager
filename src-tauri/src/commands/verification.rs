@@ -68,14 +68,18 @@ pub async fn verification_create(
     state: tauri::State<'_, DbState>,
 ) -> Result<i64, String> {
     auth_totp::ensure_authenticated(&session)?;
-    crate::validators::validate_date(&date_realisation)?;
+    let date_realisation = crate::validators::required_date_field("La date de réalisation", &date_realisation)?;
     let conn = state.get()?;
     conn.execute(
         "INSERT INTO verification_technique (appareil_id, type, date_realisation, realise_par, organisme, observations)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         rusqlite::params![appareil_id, type_, date_realisation, realise_par, organisme, observations],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible d'enregistrer la vérification",
+        "cette vérification existe déjà.",
+        "l'appareil sélectionné n'existe plus. Rechargez la page.",
+    ))?;
 
     Ok(conn.last_insert_rowid())
 }
@@ -93,13 +97,17 @@ pub async fn verification_update(
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
-    crate::validators::validate_date(&date_realisation)?;
+    let date_realisation = crate::validators::required_date_field("La date de réalisation", &date_realisation)?;
     let conn = state.get()?;
     conn.execute(
         "UPDATE verification_technique SET appareil_id = ?1, type = ?2, date_realisation = ?3, realise_par = ?4, organisme = ?5, observations = ?6 WHERE id = ?7",
         rusqlite::params![appareil_id, type_, date_realisation, realise_par, organisme, observations, id],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible d'enregistrer la vérification",
+        "cette vérification existe déjà.",
+        "l'appareil sélectionné n'existe plus. Rechargez la page.",
+    ))?;
 
     Ok(())
 }
@@ -109,7 +117,11 @@ pub async fn verification_delete(id: i64, session: tauri::State<'_, auth_totp::S
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
     conn.execute("DELETE FROM verification_technique WHERE id = ?1", [id])
-        .map_err(|e| e.to_string())?;
+        .map_err(crate::validators::db_err(
+            "Impossible de supprimer la vérification",
+            "conflit de données.",
+            "elle est encore liée à d'autres données.",
+        ))?;
     Ok(())
 }
 

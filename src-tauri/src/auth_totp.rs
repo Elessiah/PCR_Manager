@@ -110,7 +110,7 @@ pub async fn totp_login(
 
         if *failed >= 5 {
             // Exponential backoff: min(30s * 2^(failed-5), 300s)
-            let attempts_over_5 = (*failed - 5).min(4) as u32;
+            let attempts_over_5 = (*failed - 5).min(4);
             let backoff_secs = 30u64 * (1u64 << attempts_over_5);
             let backoff_secs = backoff_secs.min(300);
 
@@ -258,7 +258,7 @@ mod tests {
         assert_eq!(failed_count, 5);
 
         // Set lockout as totp_login would
-        let attempts_over_5 = (failed_count - 5).min(4) as u32;
+        let attempts_over_5 = (failed_count - 5).min(4);
         let backoff_secs = 30u64 * (1u64 << attempts_over_5);
         let backoff_secs = backoff_secs.min(300);
 

@@ -4,6 +4,11 @@ import { useQuery, useQueries } from '@tanstack/react-query';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../lib/api';
 import { statusFromDate } from '../../lib/status';
+import { formatSiret } from '../../lib/formats';
+import { verificationDeadline } from '../../lib/deadlines';
+import { ALERT_MONTHS } from '../../lib/appareilStatus';
+import { HAB_ITEM_TYPES, habilitationItemStatuses, useAlertDelayConfig } from '../../lib/alertDelays';
+import type { StatusColor } from '../../lib/status';
 import type { Etablissement, Travailleur, Appareil, VerificationTechnique, ControleQualite, Habilitation, HabilitationStatus } from '../../types/domain';
 
 interface NavItem {
@@ -77,17 +82,20 @@ export default function Sidebar() {
     })),
   });
 
+  const alertConfig = useAlertDelayConfig();
+
   const computeActionsCounter = (): { count: number; variant: 'danger' | 'warn' | 'neutral' } => {
     let retard = 0;
     let aPrevoir = 0;
     let nonRenseigne = 0;
 
-    const track = (deadline: string | null) => {
-      const s = statusFromDate(deadline, 3);
+    const tallyStatus = (s: StatusColor) => {
       if (s === 'en_retard') retard++;
       else if (s === 'a_prevoir') aPrevoir++;
       else if (s === 'non_applicable') nonRenseigne++;
     };
+    // Appareils : seuil fixe de 3 mois (comme la page Actions).
+    const track = (deadline: string | null) => tallyStatus(statusFromDate(deadline, ALERT_MONTHS));
 
     // Vérifications techniques : seulement la plus récente par (appareil, type)
     const latestVerifs = new Map<string, VerificationTechnique>();
@@ -99,13 +107,8 @@ export default function Sidebar() {
       }
     });
     latestVerifs.forEach((v) => {
-      let years: number;
-      if (v.type_ === 'annuelle_interne') years = 1;
-      else if (v.type_ === 'triennale_externe') years = 3;
-      else return;
-      const deadline = new Date(v.date_realisation);
-      deadline.setFullYear(deadline.getFullYear() + years);
-      track(deadline.toISOString().split('T')[0]);
+      const deadline = verificationDeadline(v);
+      if (deadline) track(deadline);
     });
 
     // Appareils sans vérification → non renseigné
@@ -135,38 +138,10 @@ export default function Sidebar() {
       const hab = habMap.get(t.id);
       if (!hab) return;
 
-      if (hab.formation_rp_travailleurs_date) {
-        const d = new Date(hab.formation_rp_travailleurs_date);
-        d.setFullYear(d.getFullYear() + 3);
-        track(d.toISOString().split('T')[0]);
-      } else { nonRenseigne++; }
-
-      if (hab.formation_rp_patients_date) {
-        const d = new Date(hab.formation_rp_patients_date);
-        d.setFullYear(d.getFullYear() + 7);
-        track(d.toISOString().split('T')[0]);
-      } else { nonRenseigne++; }
-
-      if (hab.dosimetrie_passive_date) {
-        const d = new Date(hab.dosimetrie_passive_date);
-        d.setFullYear(d.getFullYear() + 2);
-        track(d.toISOString().split('T')[0]);
-      } else { nonRenseigne++; }
-
-      if (hab.dosimetrie_operationnelle_date) {
-        const d = new Date(hab.dosimetrie_operationnelle_date);
-        d.setFullYear(d.getFullYear() + 2);
-        track(d.toISOString().split('T')[0]);
-      } else { nonRenseigne++; }
-
-      if (hab.visite_medicale_date_peremption) {
-        track(hab.visite_medicale_date_peremption);
-      } else if (hab.visite_medicale_date) {
-        const d = new Date(hab.visite_medicale_date);
-        if (hab.visite_medicale_duree_mois) d.setMonth(d.getMonth() + hab.visite_medicale_duree_mois);
-        else d.setFullYear(d.getFullYear() + 1);
-        track(d.toISOString().split('T')[0]);
-      } else { nonRenseigne++; }
+      // Délai d'alerte par item (travailleur > établissement > défaut), comme la page Actions.
+      // Échéance absente → « non renseigné ».
+      const it = habilitationItemStatuses(hab, alertConfig);
+      HAB_ITEM_TYPES.forEach(k => tallyStatus(it[k].status));
 
       const status = habStatusMap.get(t.id);
       if (status?.details?.competences_ok === false) nonRenseigne++;
@@ -259,7 +234,7 @@ export default function Sidebar() {
               {etablissement?.ville ?? '—'}
             </div>
             <div className="text-[10.5px] font-mono text-textSoft mt-1">
-              {etablissement?.siret ? `SIRET ${etablissement.siret}` : '—'}
+              {etablissement?.siret ? `SIRET ${formatSiret(etablissement.siret)}` : '—'}
             </div>
           </div>
         </div>

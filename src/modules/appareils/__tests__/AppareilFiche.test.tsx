@@ -1,11 +1,11 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import AppareilFiche from '../AppareilFiche';
 import { renderWithProviders } from '../../../test/test-utils';
-import type { Appareil, VerificationTechnique, ControleQualite } from '../../../types/domain';
+import type { Appareil, VerificationTechnique, ControleQualite, CompetenceRef } from '../../../types/domain';
 
 vi.mock('@tauri-apps/api/core');
 
@@ -238,6 +238,475 @@ describe('AppareilFiche', () => {
     await waitFor(() => {
       expect(screen.getByText('15/01/2024')).toBeInTheDocument();
       expect(screen.getByText('20/06/2023')).toBeInTheDocument();
+    });
+  });
+
+  describe('formulaires', () => {
+    it('vérification : refuse une date de réalisation future, avec un message explicite', async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /^Saisir$/ }));
+
+      const date = screen.getByLabelText(/Date de réalisation/);
+      await user.clear(date);
+      await user.type(date, '15/03/2099');
+      await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
+
+      expect(await screen.findByText(/La date de réalisation ne peut pas être dans le futur/)).toBeInTheDocument();
+      expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('verification_create', expect.anything());
+    });
+
+    it('vérification : propose l\'échéance (réalisation + 12 / 36 mois) et envoie la date ISO', async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /^Saisir$/ }));
+
+      const date = screen.getByLabelText(/Date de réalisation/);
+      await user.clear(date);
+      await user.type(date, '15/03/2025');
+      expect(screen.getByText(/Prochaine échéance proposée : 15\/03\/2026 \(réalisation \+ 12 mois\)/)).toBeInTheDocument();
+
+      await user.selectOptions(screen.getByLabelText(/Type de vérification/), 'triennale_externe');
+      expect(screen.getByText(/Prochaine échéance proposée : 15\/03\/2028 \(réalisation \+ 36 mois\)/)).toBeInTheDocument();
+
+      await user.type(screen.getByLabelText(/Organisme/), '  Bureau Veritas ');
+      await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
+
+      await waitFor(() => {
+        expect(vi.mocked(invoke)).toHaveBeenCalledWith('verification_create', expect.objectContaining({
+          appareilId: 1,
+          type: 'triennale_externe',
+          dateRealisation: '2025-03-15',
+          organisme: 'Bureau Veritas',
+        }));
+      });
+    });
+
+    it('CQ externe : crée uniquement le contrôle externe (les internes viennent du trigger SQL)', async () => {
+      const user = userEvent.setup();
+      const base = vi.mocked(invoke).getMockImplementation()!;
+      vi.mocked(invoke).mockImplementation((command: string, args?: unknown) =>
+        command === 'controle_qualite_create' ? Promise.resolve(42) : base(command, args as never));
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByText('Saisir CQ externe'));
+
+      const date = screen.getByLabelText(/Date de réalisation/);
+      await user.clear(date);
+      await user.type(date, '31/05/2025');
+      expect(screen.getByText(/partiel vers le 31\/08\/2025, complet vers le 30\/11\/2025, partiel vers le 28\/02\/2026/)).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
+
+      await waitFor(() => {
+        expect(vi.mocked(invoke)).toHaveBeenCalledWith('controle_qualite_create', expect.objectContaining({
+          type: 'externe', statut: 'realise', dateRealisation: '2025-05-31',
+        }));
+      });
+      const creations = vi.mocked(invoke).mock.calls.filter(([c]) => c === 'controle_qualite_create');
+      expect(creations).toHaveLength(1);
+    });
+
+    it('modification : affiche le message backend traduit (rejet en chaîne)', async () => {
+      const user = userEvent.setup();
+      const base = vi.mocked(invoke).getMockImplementation()!;
+      vi.mocked(invoke).mockImplementation((command: string, args?: unknown) =>
+        command === 'appareil_update'
+          ? Promise.reject('CHECK constraint failed: type IN (\'Fixe\', \'Deplacable\')')
+          : base(command, args as never));
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /Modifier/ }));
+
+      // Valeur héritée hors liste → le select repart sur « Non précisé » au lieu d'envoyer une valeur refusée.
+      expect(screen.getByLabelText(/Type d'installation/)).toHaveValue('');
+      await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }));
+
+      expect(await screen.findByText(/Impossible d'enregistrer les modifications : valeur non autorisée pour le type/)).toBeInTheDocument();
+    });
+  });
+  // ── Statut global, libellés et textes d'aide (« aujourd'hui » figé au 01/03/2026) ──
+  describe('statut global et libellés', () => {
+    const verif = (id: number, type_: string, date_realisation: string): VerificationTechnique => ({
+      id, appareil_id: 1, type_, date_realisation, realise_par: null, organisme: null, observations: null, created_at: '',
+    });
+    const cq = (id: number, type_: string, date_echeance: string, statut: string, extra: Partial<ControleQualite> = {}): ControleQualite => ({
+      id, appareil_id: 1, type_, date_realisation: statut === 'realise' ? date_echeance : null, date_echeance,
+      controle_externe_id: type_ === 'externe' ? null : 10, organisme: null, realise_par: null, statut, observations: null, created_at: '',
+      ...extra,
+    });
+    const externeOk = cq(10, 'externe', '2026-01-10', 'realise');
+    const internesOk = [
+      cq(11, 'partiel_interne', '2026-04-10', 'realise', { date_realisation: '2026-02-20' }),
+      cq(12, 'complet_interne', '2026-07-10', 'planifie'),
+      cq(13, 'partiel_interne', '2026-10-10', 'planifie'),
+    ];
+
+    interface FicheMock {
+      appareil?: Appareil;
+      verifs?: VerificationTechnique[];
+      controles?: ControleQualite[];
+      competences?: CompetenceRef[];
+      extra?: Record<string, (args: unknown) => unknown>;
+    }
+
+    function mockFiche({ appareil = mockAppareil, verifs = [], controles = [], competences = [], extra = {} }: FicheMock = {}) {
+      vi.mocked(invoke).mockImplementation((command: string, args?: unknown) => {
+        if (extra[command]) return Promise.resolve().then(() => extra[command](args));
+        switch (command) {
+          case 'appareil_get': return Promise.resolve(appareil);
+          case 'verification_list': return Promise.resolve(verifs);
+          case 'controle_qualite_list': return Promise.resolve(controles);
+          case 'competence_list': return Promise.resolve(competences);
+          case 'appareil_competence_list': return Promise.resolve([]);
+          case 'appareil_list': return Promise.resolve([appareil]);
+          default: return Promise.resolve(null);
+        }
+      });
+    }
+
+    async function headerBadge(text: string) {
+      const title = await screen.findByRole('heading', { name: mockAppareil.designation });
+      const header = title.closest('div')!.parentElement!;
+      return within(header).getByText(text);
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-03-01T10:00:00'));
+    });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it("rien de saisi : badge neutre « À compléter » listant ce qui n'a jamais été saisi", async () => {
+      mockFiche();
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      const badge = await screen.findByText('À compléter');
+      expect(badge).toHaveClass('bg-neutralBg');
+      expect(badge).toHaveAttribute('title', 'Jamais saisi : vérification annuelle, vérification triennale, contrôle qualité externe');
+      expect(screen.queryByText('À jour')).not.toBeInTheDocument();
+      // Libellés des lignes non saisies : « Non saisie » (et plus « N/A »).
+      expect(screen.getAllByText('Non saisie')).toHaveLength(2);
+      expect(screen.queryByText('N/A')).not.toBeInTheDocument();
+      // Bloc CQ vide : texte d'aide.
+      expect(screen.getByText(/Aucun contrôle qualité enregistré\. Cliquez sur « Saisir CQ externe »/)).toBeInTheDocument();
+    });
+
+    it('seul le CQ externe manque : « À compléter » avec title « Jamais saisi : contrôle qualité externe »', async () => {
+      mockFiche({ verifs: [verif(1, 'annuelle_interne', '2025-12-01'), verif(2, 'triennale_externe', '2025-12-01')] });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      expect(await screen.findByText('À compléter')).toHaveAttribute('title', 'Jamais saisi : contrôle qualité externe');
+    });
+
+    it("tout saisi et valide : « À jour », sans title, et sans texte d'aide CQ", async () => {
+      mockFiche({
+        verifs: [verif(1, 'annuelle_interne', '2025-12-01'), verif(2, 'triennale_externe', '2024-06-01')],
+        controles: [externeOk, ...internesOk],
+      });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      const badge = await headerBadge('À jour');
+      expect(badge).not.toHaveAttribute('title');
+      expect(badge).toHaveClass('bg-okBg');
+      expect(screen.queryByText('À compléter')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Aucun contrôle qualité enregistré/)).not.toBeInTheDocument();
+    });
+
+    it('« En retard » est prioritaire sur « À compléter »', async () => {
+      // Annuelle du 01/02/2025 → échue le 01/02/2026 ; triennale et CQ externe jamais saisis.
+      mockFiche({ verifs: [verif(1, 'annuelle_interne', '2025-02-01')] });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      expect(await headerBadge('En retard')).toHaveClass('bg-dangerBg');
+      expect(screen.queryByText('À compléter')).not.toBeInTheDocument();
+    });
+
+    it('« À prévoir » quand une échéance tombe dans les 3 mois', async () => {
+      mockFiche({
+        verifs: [verif(1, 'annuelle_interne', '2025-04-15'), verif(2, 'triennale_externe', '2024-06-01')],
+        controles: [externeOk, ...internesOk],
+      });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      expect(await headerBadge('À prévoir')).toHaveClass('bg-warnBg');
+    });
+
+    it("un CQ interne réalisé dont l'échéance est passée n'est pas affiché « En retard »", async () => {
+      mockFiche({
+        verifs: [verif(1, 'annuelle_interne', '2025-12-01'), verif(2, 'triennale_externe', '2024-06-01')],
+        controles: [
+          cq(10, 'externe', '2025-09-10', 'realise'),
+          cq(11, 'partiel_interne', '2025-12-10', 'realise', { date_realisation: '2025-12-05' }),
+          cq(12, 'complet_interne', '2026-03-10', 'planifie'),
+          cq(13, 'partiel_interne', '2026-06-10', 'planifie'),
+        ],
+      });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      const row = (await screen.findByText('Contrôle qualité partiel interne (3 mois)')).parentElement!.parentElement!;
+      expect(within(row).getByText('Réalisé')).toBeInTheDocument();
+      expect(within(row).getByText('Réalisé le 05/12/2025')).toBeInTheDocument();
+      expect(within(row).queryByText('En retard')).not.toBeInTheDocument();
+      expect(within(row).queryByText(/jour\(s\) passé\(s\)/)).not.toBeInTheDocument();
+      expect(within(row).queryByRole('button', { name: 'Marquer effectué' })).not.toBeInTheDocument();
+    });
+
+    it('plusieurs CQ externes : « Dernier contrôle externe » affiche le plus récent', async () => {
+      mockFiche({
+        controles: [
+          cq(10, 'externe', '2024-01-10', 'realise'),
+          cq(20, 'externe', '2025-01-10', 'realise'),
+        ],
+      });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      expect(await screen.findByText(/Dernier contrôle externe : 10\/01\/2025/)).toBeInTheDocument();
+    });
+
+    describe('cycles de CQ et historique', () => {
+      // Ancien cycle (externe 1 du 10/01/2025) : 3 mois réalisé, 6 mois jamais fait (échu le 10/07/2025,
+      // avant l'externe suivant du 01/09/2025 → manqué), 9 mois du 10/10/2025 (après → clos).
+      const ancienCycle = [
+        cq(1, 'externe', '2025-01-10', 'realise'),
+        cq(2, 'partiel_interne', '2025-04-10', 'realise', { controle_externe_id: 1, date_realisation: '2025-04-08' }),
+        cq(3, 'complet_interne', '2025-07-10', 'planifie', { controle_externe_id: 1 }),
+        cq(4, 'partiel_interne', '2025-10-10', 'planifie', { controle_externe_id: 1 }),
+      ];
+      const cycleCourant = [
+        cq(10, 'externe', '2025-09-01', 'realise'),
+        cq(11, 'partiel_interne', '2025-12-01', 'realise', { date_realisation: '2025-11-28' }),
+        cq(12, 'complet_interne', '2026-09-01', 'planifie'),
+        cq(13, 'partiel_interne', '2026-12-01', 'planifie'),
+      ];
+      const verifsOk = [verif(1, 'annuelle_interne', '2025-12-01'), verif(2, 'triennale_externe', '2024-06-01')];
+
+      it("le statut ignore un interne en retard d'un ancien cycle ; le bloc CQ n'affiche que le cycle courant", async () => {
+        mockFiche({ verifs: verifsOk, controles: [...ancienCycle, ...cycleCourant] });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+        expect(await headerBadge('À jour')).toHaveClass('bg-okBg');
+        expect(screen.getByText(/Dernier contrôle externe : 01\/09\/2025/)).toBeInTheDocument();
+        expect(screen.queryByText('En retard')).not.toBeInTheDocument();
+        expect(screen.getByText('Contrôle qualité partiel interne (3 mois)')).toBeInTheDocument();
+        expect(screen.getByText('Contrôle qualité complet interne (6 mois)')).toBeInTheDocument();
+        expect(screen.getByText('Contrôle qualité partiel interne (9 mois)')).toBeInTheDocument();
+        expect(screen.queryByText('10/07/2025')).not.toBeInTheDocument();
+      });
+
+      it('Historique replié par défaut, s\'ouvre au clic avec Réalisé / Manqué / Non réalisé (cycle clos)', async () => {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        mockFiche({ verifs: verifsOk, controles: [...ancienCycle, ...cycleCourant] });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+        const toggle = await screen.findByRole('button', { name: /Historique \(1 cycle précédent\)/ });
+        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.queryByText('Manqué')).not.toBeInTheDocument();
+
+        await user.click(toggle);
+        expect(toggle).toHaveAttribute('aria-expanded', 'true');
+        const section = screen.getByRole('region', { name: 'Cycle du 10/01/2025' });
+        expect(within(section).getByText(/clos par le contrôle externe du 01\/09\/2025/)).toBeInTheDocument();
+        expect(within(section).getByText('Réalisé')).toBeInTheDocument();
+        expect(within(section).getByText('Réalisé le 08/04/2025')).toBeInTheDocument();
+        const manque = within(section).getByText('Manqué');
+        expect(manque).toHaveClass('bg-dangerBg', 'opacity-70');
+        expect(manque).toHaveAttribute('title', 'Échéance du 10/07/2025 dépassée avant le contrôle externe suivant du 01/09/2025');
+        expect(within(section).getByText('Non réalisé (cycle clos)')).toBeInTheDocument();
+        expect(within(section).queryByRole('button', { name: 'Marquer effectué' })).not.toBeInTheDocument();
+        // Toujours aucune alerte globale.
+        expect(await headerBadge('À jour')).toBeInTheDocument();
+
+        await user.click(toggle);
+        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.queryByText('Manqué')).not.toBeInTheDocument();
+      });
+
+      it('internes détachés (externe supprimé) : groupe « Contrôles détachés », hors statut', async () => {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        mockFiche({
+          verifs: verifsOk,
+          controles: [...cycleCourant, cq(5, 'partiel_interne', '2025-01-01', 'planifie', { controle_externe_id: null })],
+        });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+        expect(await headerBadge('À jour')).toBeInTheDocument();
+        await user.click(screen.getByRole('button', { name: /Historique \(1 contrôle détaché\)/ }));
+        const group = screen.getByRole('region', { name: 'Contrôles détachés' });
+        expect(within(group).getByText('Non réalisé (cycle clos)')).toBeInTheDocument();
+      });
+
+      it("sans ancien cycle ni orphelin : pas de section Historique", async () => {
+        mockFiche({ verifs: verifsOk, controles: cycleCourant });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+        await headerBadge('À jour');
+        expect(screen.queryByRole('button', { name: /Historique/ })).not.toBeInTheDocument();
+      });
+
+      it("l'externe le plus récent supprimé : l'ancien cycle redevient courant (et son retard compte)", async () => {
+        mockFiche({ verifs: verifsOk, controles: ancienCycle });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+        expect(await headerBadge('En retard')).toHaveClass('bg-dangerBg');
+        expect(screen.getByText(/Dernier contrôle externe : 10\/01\/2025/)).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Historique/ })).not.toBeInTheDocument();
+      });
+    });
+
+    it('sous-titre : pas de « · · » quand marque et modèle sont vides', async () => {
+      mockFiche({ appareil: { ...mockAppareil, marque: null, modele: null, numero_serie: 'SN-9' } });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await screen.findByRole('heading', { name: mockAppareil.designation });
+      const sub = screen.getAllByText('SN-9').find(el => el.tagName === 'SPAN' && el.classList.contains('text-[13px]'))!;
+      expect(sub.textContent).toBe('SN-9');
+      expect(document.body.textContent).not.toMatch(/·\s*·/);
+    });
+
+    it('sous-titre : texte de repli quand marque, modèle et n° de série sont vides', async () => {
+      mockFiche({ appareil: { ...mockAppareil, marque: null, modele: '', numero_serie: null } });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      expect(await screen.findByText('Marque, modèle et n° de série non renseignés')).toBeInTheDocument();
+    });
+
+    it("compétences requises : texte d'aide et coche → appareil_competence_add", async () => {
+      const user = userEvent.setup();
+      mockFiche({ competences: [{ id: 7, libelle: 'Réglage du collimateur', ordre: 1, description: null, propre_appareil: 1, duree_validite_mois: null, duree_alerte_mois: 3 }] });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      expect(await screen.findByText(/Cochez les compétences qu'un travailleur doit avoir validées pour utiliser cet appareil/)).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: /Réglage du collimateur/ }));
+      await waitFor(() => {
+        expect(vi.mocked(invoke)).toHaveBeenCalledWith('appareil_competence_add', { appareilId: 1, competenceRefId: 7 });
+      });
+    });
+
+    it('« Marquer effectué » : envoie la date du jour et conserve les champs ; erreur backend traduite', async () => {
+      const user = userEvent.setup();
+      mockFiche({
+        controles: [externeOk, cq(12, 'complet_interne', '2026-07-10', 'planifie', { organisme: 'PCR' })],
+        extra: { controle_qualite_update: () => Promise.reject('database is locked') },
+      });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: 'Marquer effectué' }));
+      await waitFor(() => {
+        expect(vi.mocked(invoke)).toHaveBeenCalledWith('controle_qualite_update', expect.objectContaining({
+          id: 12, type: 'complet_interne', statut: 'realise', dateRealisation: '2026-03-01', dateEcheance: '2026-07-10', controleExterneId: 10, organisme: 'PCR',
+        }));
+      });
+      expect(await screen.findByText(/Impossible de marquer le contrôle comme effectué : la base de données est occupée/)).toBeInTheDocument();
+    });
+
+    it('suppression : erreur backend traduite dans la confirmation', async () => {
+      const user = userEvent.setup();
+      mockFiche({ extra: { appareil_delete: () => Promise.reject('FOREIGN KEY constraint failed') } });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /Supprimer/ }));
+      const dialog = screen.getByText(/Cette action est irréversible/).parentElement!;
+      await user.click(within(dialog).getByRole('button', { name: 'Supprimer' }));
+      expect(await screen.findByText(/Impossible de supprimer l'appareil : opération impossible/)).toBeInTheDocument();
+    });
+  });
+
+  describe('formulaire CQ externe', () => {
+    async function openCq() {
+      const user = userEvent.setup();
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByText('Saisir CQ externe'));
+      return user;
+    }
+
+    it('date obligatoire et non future, sans appel backend', async () => {
+      const user = await openCq();
+      const date = screen.getByLabelText(/Date de réalisation/);
+      await user.clear(date);
+      await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
+      expect(await screen.findByText(/La date de réalisation est obligatoire/)).toBeInTheDocument();
+      expect(date).toHaveFocus();
+      await user.type(date, '01/01/2099');
+      expect(screen.getByText(/ne peut pas être dans le futur/)).toBeInTheDocument();
+      // L'aide du cycle disparaît tant que la date est invalide.
+      expect(screen.queryByText(/Contrôles internes planifiés automatiquement/)).not.toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
+      expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('controle_qualite_create', expect.anything());
+    });
+
+    it('nettoie organisme / observations et envoie échéance = réalisation', async () => {
+      const user = await openCq();
+      const date = screen.getByLabelText(/Date de réalisation/);
+      await user.clear(date);
+      await user.type(date, '15/01/2025');
+      expect(screen.getByText(/partiel vers le 15\/04\/2025, complet vers le 15\/07\/2025, partiel vers le 15\/10\/2025/)).toBeInTheDocument();
+      await user.type(screen.getByLabelText(/Organisme/), '  Apave  ');
+      await user.type(screen.getByLabelText(/Observations/), '   ');
+      await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
+      await waitFor(() => {
+        expect(vi.mocked(invoke)).toHaveBeenCalledWith('controle_qualite_create', expect.objectContaining({
+          appareilId: 1, type: 'externe', statut: 'realise', dateRealisation: '2025-01-15', dateEcheance: '2025-01-15', organisme: 'Apave', observations: null,
+        }));
+      });
+    });
+
+    it('erreur backend traduite dans la modale', async () => {
+      const base = vi.mocked(invoke).getMockImplementation()!;
+      vi.mocked(invoke).mockImplementation((command: string, args?: unknown) =>
+        command === 'controle_qualite_create' ? Promise.reject('FOREIGN KEY constraint failed') : base(command, args as never));
+      const user = await openCq();
+      await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
+      expect(await screen.findByText(/Impossible d'enregistrer le contrôle qualité : opération impossible/)).toBeInTheDocument();
+      expect(screen.getByRole('dialog', { name: 'Nouveau contrôle qualité externe' })).toBeInTheDocument();
+    });
+  });
+
+  describe('formulaire vérification', () => {
+    it('jour/mois inversés : message explicite', async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /^Saisir$/ }));
+      const date = screen.getByLabelText(/Date de réalisation/);
+      await user.clear(date);
+      await user.type(date, '03252025');
+      await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
+      expect(await screen.findByText(/Jour et mois semblent inversés — saisissez 25\/03\/2025/)).toBeInTheDocument();
+      expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('verification_create', expect.anything());
+    });
+
+    it('erreur backend traduite', async () => {
+      const user = userEvent.setup();
+      const base = vi.mocked(invoke).getMockImplementation()!;
+      vi.mocked(invoke).mockImplementation((command: string, args?: unknown) =>
+        command === 'verification_create' ? Promise.reject("CHECK constraint failed: type IN ('annuelle_interne','triennale_externe')") : base(command, args as never));
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /^Saisir$/ }));
+      await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
+      expect(await screen.findByText(/Impossible d'enregistrer la vérification : valeur non autorisée pour le type/)).toBeInTheDocument();
+    });
+  });
+
+  describe('formulaire modification appareil', () => {
+    it('préremplit (décimales à la française) et envoie les valeurs normalisées', async () => {
+      const user = userEvent.setup();
+      const base = vi.mocked(invoke).getMockImplementation()!;
+      vi.mocked(invoke).mockImplementation((command: string, args?: unknown) =>
+        command === 'appareil_get'
+          ? Promise.resolve({ ...mockAppareil, type_: 'Fixe', tension_nominale_kv: 70.5 })
+          : base(command, args as never));
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /Modifier/ }));
+      expect(screen.getByLabelText(/Tension nominale/)).toHaveValue('70,5');
+      expect(screen.getByLabelText(/Type d'installation/)).toHaveValue('Fixe');
+
+      const modele = screen.getByLabelText(/^Modèle/);
+      await user.clear(modele);
+      await user.type(modele, '   ');
+      const kv = screen.getByLabelText(/Tension nominale/);
+      await user.clear(kv);
+      await user.type(kv, '80,5');
+      await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }));
+      await waitFor(() => {
+        expect(vi.mocked(invoke)).toHaveBeenCalledWith('appareil_update', expect.objectContaining({
+          id: 1, etablissementId: 1, modele: null, type: 'Fixe', tensionNominaleKv: 80.5, intensiteMaximaleMa: 10, anneeMiseEnService: 2023,
+        }));
+      });
+    });
+
+    it('désignation vidée et tension invalide : messages sous les champs, focus sur la désignation', async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /Modifier/ }));
+      await user.clear(screen.getByLabelText(/Désignation/));
+      const kv = screen.getByLabelText(/Tension nominale/);
+      await user.clear(kv);
+      await user.type(kv, '70kV');
+      await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }));
+      expect(await screen.findByText(/La désignation est obligatoire/)).toBeInTheDocument();
+      expect(screen.getByText(/Saisissez la tension en kV/)).toBeInTheDocument();
+      expect(screen.getByLabelText(/Désignation/)).toHaveFocus();
+      expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('appareil_update', expect.anything());
     });
   });
 });
