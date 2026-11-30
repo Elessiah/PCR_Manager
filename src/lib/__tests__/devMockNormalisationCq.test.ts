@@ -54,16 +54,45 @@ describe('normaliserStatutsCqMock (miroir de normaliser_statuts_cq)', () => {
     expect(liste[3].statut).toBe('planifie');
   });
 
-  it('« Réalisé » sans date (externe ou interne rattaché) → « Planifié », date vidée', () => {
+  it("« Réalisé » sans date d'un interne du cycle courant → « Planifié », date vidée", () => {
     const liste = cycle();
-    liste[0] = { ...liste[0], date_realisation: null };
     liste[2] = { ...liste[2], statut: 'realise', date_realisation: '' };
 
     const bilan = normaliserStatutsCqMock(liste, AUJ);
 
-    expect(bilan).toEqual({ corriges: 2, laisses: [] });
-    expect(liste[0]).toMatchObject({ statut: 'planifie', date_realisation: null });
+    expect(bilan).toEqual({ corriges: 1, laisses: [] });
     expect(liste[2]).toMatchObject({ statut: 'planifie', date_realisation: null });
+  });
+
+  it("« Réalisé » sans date d'un externe : laissé tel quel", () => {
+    const liste = cycle();
+    liste[0] = { ...liste[0], date_realisation: null };
+
+    const bilan = normaliserStatutsCqMock(liste, AUJ);
+
+    expect(bilan).toEqual({ corriges: 0, laisses: [1] });
+    expect(liste[0].statut).toBe('realise');
+  });
+
+  it("« Réalisé » sans date d'un interne d'un ancien cycle : laissé tel quel", () => {
+    const liste = [
+      ...cycle(),
+      cq(10, { type_: 'externe', controle_externe_id: null, date_echeance: '2025-01-15', date_realisation: '2025-01-15', statut: 'realise' }),
+      cq(11, { controle_externe_id: 10, date_echeance: '2025-04-15', statut: 'realise' }),
+    ];
+
+    const bilan = normaliserStatutsCqMock(liste, AUJ);
+
+    expect(bilan).toEqual({ corriges: 0, laisses: [11] });
+  });
+
+  it('« Réalisé » sans date dont une copie planifiée deviendrait un doublon : laissé tel quel', () => {
+    const liste = [...cycle(), cq(5, { date_echeance: '2026-04-15' })];
+    liste[1] = { ...liste[1], statut: 'realise' };
+
+    const bilan = normaliserStatutsCqMock(liste, AUJ);
+
+    expect(bilan).toEqual({ corriges: 0, laisses: [2] });
   });
 
   it('« Réalisé » sans date d\'un interne détaché : laissé tel quel', () => {

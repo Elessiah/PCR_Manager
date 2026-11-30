@@ -182,15 +182,21 @@ pub fn verifier_modification(
 /// Simule l'annulation de la réalisation de `id` puis le nettoyage des doublons,
 /// et annule le tout : vrai si le contrôle aurait été supprimé.
 fn serait_un_doublon(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<bool> {
+    Ok(simuler_annulation(conn, id)?.0)
+}
+
+/// Simulation (annulée) : `id` repassé planifié, puis nettoyage des doublons.
+/// Retourne (`id` supprimé, nombre total de lignes supprimées).
+fn simuler_annulation(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<(bool, usize)> {
     conn.execute_batch("SAVEPOINT simulation_doublon")?;
     let resultat = (|| {
         conn.execute(
             "UPDATE controle_qualite SET statut = 'planifie', date_realisation = NULL WHERE id = ?1",
             [id],
         )?;
-        nettoyer_cq_internes_doublons(conn)?;
+        let supprimes = nettoyer_cq_internes_doublons(conn)?;
         let reste: i64 = conn.query_row("SELECT COUNT(*) FROM controle_qualite WHERE id = ?1", [id], |r| r.get(0))?;
-        Ok(reste == 0)
+        Ok((reste == 0, supprimes))
     })();
     conn.execute_batch("ROLLBACK TO simulation_doublon; RELEASE simulation_doublon")?;
     resultat
@@ -393,13 +399,17 @@ pub struct NormalisationCq {
 /// - date de réalisation passée sans le statut « Réalisé » → « Réalisé » (déjà compté
 ///   réalisé partout : `isRealise` côté front, `non_realise!` côté backend) ;
 /// - « En retard » dont l'échéance n'est pas atteinte → « Planifié » ;
-/// - « Réalisé » sans date de réalisation → « Planifié » (la réalisation se saisit à nouveau).
+/// - « Réalisé » sans date d'un interne du cycle courant (rattaché au CQ externe de référence
+///   de l'appareil, même ordre que `compareExterneDesc` côté front) → « Planifié » : la
+///   réalisation se saisit à nouveau sur la fiche appareil.
 ///
 /// Laissé tel quel (décision requise) :
-/// - « Réalisé » sans date d'un interne détaché (son CQ externe a été supprimé) : redevenu
-///   planifié, il ne pourrait plus être saisi (hors cycle) ;
-/// - « Réalisé » sans date d'un interne en double hérité : redevenu planifié, le nettoyage
-///   des doublons le supprimerait (perte de « réalisé par » / observations) ;
+/// - « Réalisé » sans date d'un CQ externe : ses dates ne se modifient pas, il ne pourrait
+///   plus être réalisé (et la référence du cycle changerait) ;
+/// - « Réalisé » sans date d'un interne détaché ou d'un ancien cycle : hors cycle courant, il
+///   ne pourrait plus être saisi (l'historique le montrerait « manqué ») ;
+/// - « Réalisé » sans date dont le passage en planifié ferait supprimer une ligne par le
+///   nettoyage des doublons (lui-même ou un interne identique) ;
 /// - date de réalisation dans le futur (faute de frappe ou contrôle à venir ?).
 pub fn normaliser_statuts_cq(conn: &rusqlite::Connection, aujourd_hui: &str) -> rusqlite::Result<NormalisationCq> {
     let mut bilan = NormalisationCq::default();
@@ -415,18 +425,27 @@ pub fn normaliser_statuts_cq(conn: &rusqlite::Connection, aujourd_hui: &str) -> 
            AND substr(date_echeance, 1, 10) > ?1",
         [aujourd_hui],
     )?;
-    let sans_date: Vec<(i64, String, Option<i64>)> = conn
+    // Interne rattaché au CQ externe de référence de son appareil (réalisé d'abord, puis
+    // date de réalisation à défaut échéance, puis id).
+    let sans_date: Vec<(i64, bool)> = conn
         .prepare(
-            "SELECT id, type, controle_externe_id FROM controle_qualite
-             WHERE statut = 'realise' AND (date_realisation IS NULL OR date_realisation = '')
-             ORDER BY id",
+            "SELECT i.id, i.type IN ('partiel_interne', 'complet_interne') AND i.controle_externe_id = (
+                 SELECT e.id FROM controle_qualite e
+                 WHERE e.appareil_id = i.appareil_id AND e.type = 'externe'
+                 ORDER BY (e.statut = 'realise' OR COALESCE(e.date_realisation, '') <> '') DESC,
+                          substr(COALESCE(NULLIF(e.date_realisation, ''), e.date_echeance), 1, 10) DESC,
+                          e.id DESC
+                 LIMIT 1)
+             FROM controle_qualite i
+             WHERE i.statut = 'realise' AND (i.date_realisation IS NULL OR i.date_realisation = '')
+             ORDER BY i.id",
         )?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .query_map([], |r| Ok((r.get(0)?, r.get::<_, Option<bool>>(1)?.unwrap_or(false))))?
         .collect::<rusqlite::Result<_>>()?;
     // Une ligne à la fois, dans l'ordre des ids : chaque simulation voit les lignes déjà
     // repassées en planifié (deux doublons exacts ne repassent jamais tous les deux).
-    for (id, type_, externe) in sans_date {
-        if est_interne(&type_) && (externe.is_none() || serait_un_doublon(conn, id)?) {
+    for (id, interne_du_cycle_courant) in sans_date {
+        if !interne_du_cycle_courant || simuler_annulation(conn, id)?.1 > 0 {
             bilan.laisses.push(id);
             continue;
         }
@@ -930,19 +949,62 @@ mod tests {
     }
 
     #[test]
-    fn normaliser_realise_sans_date_rattache_ou_externe_devient_planifie() {
+    fn normaliser_realise_sans_date_interne_du_cycle_courant_devient_planifie() {
         let conn = db_avec_appareil();
         let e = inserer_externe(&conn, "2026-01-15");
         let i = premier_interne(&conn, e);
         conn.execute("UPDATE controle_qualite SET statut = 'realise', date_realisation = '' WHERE id = ?1", [i]).unwrap();
+
+        let bilan = normaliser_statuts_cq(&conn, AUJ).unwrap();
+
+        assert_eq!(bilan, NormalisationCq { corriges: 1, laisses: vec![] });
+        assert_eq!(statut_et_date(&conn, i), ("planifie".to_string(), None));
+        assert_eq!(internes(&conn, e).len(), 3, "le cycle garde ses 3 internes");
+    }
+
+    #[test]
+    fn normaliser_realise_sans_date_externe_laisse() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
         conn.execute("UPDATE controle_qualite SET date_realisation = NULL WHERE id = ?1", [e]).unwrap();
 
         let bilan = normaliser_statuts_cq(&conn, AUJ).unwrap();
 
-        assert_eq!(bilan, NormalisationCq { corriges: 2, laisses: vec![] });
-        assert_eq!(statut_et_date(&conn, i), ("planifie".to_string(), None));
-        assert_eq!(statut_et_date(&conn, e), ("planifie".to_string(), None));
-        assert_eq!(internes(&conn, e).len(), 3, "le cycle garde ses 3 internes");
+        assert_eq!(bilan, NormalisationCq { corriges: 0, laisses: vec![e] });
+        assert_eq!(statut_et_date(&conn, e), ("realise".to_string(), None));
+    }
+
+    #[test]
+    fn normaliser_realise_sans_date_interne_d_un_ancien_cycle_laisse() {
+        let conn = db_avec_appareil();
+        let ancien = inserer_externe(&conn, "2025-01-15");
+        let i = premier_interne(&conn, ancien);
+        conn.execute("UPDATE controle_qualite SET statut = 'realise' WHERE id = ?1", [i]).unwrap();
+        inserer_externe(&conn, "2026-01-15");
+
+        let bilan = normaliser_statuts_cq(&conn, AUJ).unwrap();
+
+        assert_eq!(bilan, NormalisationCq { corriges: 0, laisses: vec![i] });
+        assert_eq!(statut_et_date(&conn, i).0, "realise");
+    }
+
+    #[test]
+    fn normaliser_realise_sans_date_qui_ferait_supprimer_une_copie_planifiee_laisse() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let i = premier_interne(&conn, e);
+        conn.execute("UPDATE controle_qualite SET statut = 'realise' WHERE id = ?1", [i]).unwrap();
+        // Copie planifiée (id plus grand) : doublon exact dès que `i` repasse planifié.
+        conn.execute(
+            "INSERT INTO controle_qualite (appareil_id, type, date_echeance, controle_externe_id, statut)
+             SELECT appareil_id, type, date_echeance, controle_externe_id, 'planifie' FROM controle_qualite WHERE id = ?1",
+            [i],
+        ).unwrap();
+
+        let bilan = normaliser_statuts_cq(&conn, AUJ).unwrap();
+
+        assert_eq!(bilan, NormalisationCq { corriges: 0, laisses: vec![i] });
+        assert_eq!(internes(&conn, e).len(), 4, "simulation annulée : rien de supprimé");
     }
 
     #[test]

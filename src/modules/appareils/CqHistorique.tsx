@@ -1,6 +1,6 @@
 // Historique des cycles de contrôle qualité clos (et des internes détachés), replié par défaut.
 // N'entre jamais dans le statut de l'appareil : purement informatif / traçabilité.
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Badge } from '../../components/ui/Badge';
 import { formatDateFr } from '../../lib/dates';
@@ -50,6 +50,13 @@ export default function CqHistorique({ history, orphans, onExterneDeleted }: {
 }) {
   const [open, setOpen] = useState(false);
   const panelId = useId();
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  // Après la suppression d'un ancien cycle, le focus reste dans l'historique (bouton
+  // « Historique ») ; s'il n'y a plus d'historique, le parent le place ailleurs.
+  const focusApresSuppression = () => setTimeout(() => {
+    if (toggleRef.current) toggleRef.current.focus();
+    else onExterneDeleted?.();
+  }, 0);
   if (history.length === 0 && orphans.length === 0) return null;
   const plural = (n: number, word: string) => `${n} ${word}${n > 1 ? 's' : ''}`;
   const summary = [
@@ -60,6 +67,7 @@ export default function CqHistorique({ history, orphans, onExterneDeleted }: {
   return (
     <div className="border-t border-border pt-3">
       <button
+        ref={toggleRef}
         type="button"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
@@ -73,7 +81,7 @@ export default function CqHistorique({ history, orphans, onExterneDeleted }: {
         <div id={panelId} className="mt-3 space-y-3">
           {history.map(cycle => (
             <section key={cycle.externe.id} className="rounded-lg border border-border" aria-label={`Cycle du ${formatDateFr(externeDate(cycle.externe))}`}>
-              <CqExterneSuppression externe={cycle.externe} internes={cycle.internes} onDeleted={onExterneDeleted}>
+              <CqExterneSuppression externe={cycle.externe} internes={cycle.internes} onDeleted={focusApresSuppression}>
                 {boutonSupprimer => (
                   <div className="px-3 py-2 text-[13px] font-semibold border-b border-border flex items-center gap-3">
                     <div className="flex-1">

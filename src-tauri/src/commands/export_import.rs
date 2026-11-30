@@ -871,8 +871,13 @@ fn importer_controles_qualite(
     crate::commands::controle_qualite::nettoyer_cq_internes_doublons(conn)
         .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     // Même normalisation statut ⇔ date que la migration 4 (fichier d'une ancienne version).
-    crate::commands::controle_qualite::normaliser_statuts_cq(conn, &crate::commands::controle_qualite::aujourd_hui())
+    // Porte sur toute la table : les lignes déjà présentes ont été normalisées par la
+    // migration 4, seules les lignes importées peuvent encore changer.
+    let bilan = crate::commands::controle_qualite::normaliser_statuts_cq(conn, &crate::commands::controle_qualite::aujourd_hui())
         .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
+    if !bilan.laisses.is_empty() {
+        eprintln!("[import] contrôles qualité incohérents laissés tels quels : {:?}", bilan.laisses);
+    }
     Ok(added)
 }
 

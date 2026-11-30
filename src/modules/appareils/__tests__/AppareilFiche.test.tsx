@@ -613,6 +613,8 @@ describe('AppareilFiche', () => {
           expect(within(section).queryByText(/redevient la référence/)).not.toBeInTheDocument();
           await user.click(within(section).getByRole('button', { name: 'Confirmer la suppression' }));
           await waitFor(() => expect(supprimer).toHaveBeenCalledWith({ id: 1 }));
+          // Le focus reste dans l'historique.
+          await waitFor(() => expect(screen.getByRole('button', { name: /Historique/ })).toHaveFocus());
         });
 
         it('ancien CQ externe non réalisé (seul) : bannière explicite et supprimable', async () => {

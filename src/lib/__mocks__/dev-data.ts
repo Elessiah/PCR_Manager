@@ -17,6 +17,7 @@ import type {
 } from '../../types/domain';
 import { normalizeNss, validateNss, normalizeSiret, validateSiret, validateEmail } from '../formats';
 import { addMonthsIso, todayIso } from '../dates';
+import { latestExterne } from '../cqCycles';
 
 // ── Stores ────────────────────────────────────────────────────────────────────
 
@@ -423,8 +424,10 @@ export function seraitUnDoublonMock(cur: ControleQualite, controles: ControleQua
 
 /** Miroir de normaliser_statuts_cq (Rust, migration 4 et import) : aligne le statut des CQ
  * hérités sur leur date de réalisation. Date passée sans « Réalisé » → « Réalisé » ; « En retard »
- * avant l'échéance → « Planifié » ; « Réalisé » sans date → « Planifié », sauf interne détaché ou
- * doublon hérité (laissé tel quel, comme une date de réalisation future). Modifie `liste`. */
+ * avant l'échéance → « Planifié » ; « Réalisé » sans date d'un interne du cycle courant →
+ * « Planifié ». Laissés tels quels : « Réalisé » sans date d'un externe, d'un interne hors cycle
+ * courant ou dont le passage en planifié ferait supprimer un doublon ; date de réalisation future.
+ * Modifie `liste`. */
 export function normaliserStatutsCqMock(liste: ControleQualite[], today: string = todayIso()): { corriges: number; laisses: number[] } {
   let corriges = 0;
   const laisses: number[] = [];
@@ -434,7 +437,7 @@ export function normaliserStatutsCqMock(liste: ControleQualite[], today: string 
     if (c.statut !== 'realise' && d && d <= today) {
       liste[i] = { ...c, statut: 'realise' };
       corriges++;
-    } else if (c.statut === 'en_retard' && !d && c.date_echeance.slice(0, 10) > today) {
+    } else if (c.statut === 'en_retard' && !d && (jour(c.date_echeance) ?? '') > today) {
       liste[i] = { ...c, statut: 'planifie' };
       corriges++;
     }
@@ -444,7 +447,12 @@ export function normaliserStatutsCqMock(liste: ControleQualite[], today: string 
     const i = liste.findIndex(c => c.id === id);
     const c = liste[i];
     const interne = c.type_ === 'partiel_interne' || c.type_ === 'complet_interne';
-    if (interne && (c.controle_externe_id == null || seraitUnDoublonMock(c, liste))) {
+    const reference = latestExterne(liste.filter(x => x.appareil_id === c.appareil_id));
+    const duCycleCourant = interne && c.controle_externe_id != null && c.controle_externe_id === reference?.id;
+    // Copie planifiée plus récente qui deviendrait un doublon exact (règle B) une fois `c` planifié.
+    const feraitUnDoublon = liste.some(k => k.id > c.id && k.controle_externe_id === c.controle_externe_id
+      && k.type_ === c.type_ && k.date_echeance === c.date_echeance && k.statut !== 'realise' && !k.date_realisation);
+    if (!duCycleCourant || feraitUnDoublon || seraitUnDoublonMock(c, liste)) {
       laisses.push(id);
       continue;
     }

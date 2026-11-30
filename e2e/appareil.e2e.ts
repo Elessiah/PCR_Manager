@@ -59,7 +59,6 @@ async function echeancesInternes(page: Page): Promise<string[]> {
   );
 }
 
-/** Première échéance interne en ISO. */
 /** Compteur de la page Actions dans la barre latérale. */
 async function compteurActions(page: Page): Promise<number> {
   return page.evaluate(() => {
@@ -68,6 +67,7 @@ async function compteurActions(page: Page): Promise<number> {
   });
 }
 
+/** Première échéance interne en ISO. */
 async function premiereEcheanceInterne(page: Page): Promise<string | null> {
   const [first] = await echeancesInternes(page);
   if (!first) return null;
@@ -258,12 +258,11 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
     await page.waitForFunction(
       (n: number) => {
         const lien = Array.from(document.querySelectorAll('nav a')).find(a => a.textContent?.includes('Actions'));
-        return Number(lien?.querySelector('span.tabular-nums')?.textContent ?? 0) !== n;
+        return Number(lien?.querySelector('span.tabular-nums')?.textContent ?? 0) === n;
       },
       { timeout: 10_000 },
-      avant,
-    ).catch(() => undefined);
-    expect(await compteurActions(page), `compteur Actions avant suppression : ${avant}`).toBe(avant + 2);
+      avant + 2,
+    );
     await goto(page, '/actions');
     await waitForText(page, 'Contrôle qualité partiel interne (3 mois)');
   });
