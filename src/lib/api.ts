@@ -51,6 +51,14 @@ export const api = {
       siteInternet?: string | null;
       kbisChemin?: string | null;
     }) => invoke<void>('etablissement_update', input),
+    /** Numéro d'enregistrement et inventaire IRSN (sans toucher aux autres champs). */
+    updateEcheances: (input: {
+      id: number;
+      numeroEnregistrement: string | null;
+      enregistrementDateEcheance: string | null;
+      irsnDateEnvoi: string | null;
+      irsnDateEcheance: string | null;
+    }) => invoke<void>('etablissement_update_echeances', input),
     delete: (id: number) => invoke<void>('etablissement_delete', { id }),
   },
 

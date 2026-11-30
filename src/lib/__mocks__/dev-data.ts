@@ -14,9 +14,11 @@ import type {
   CompetenceRef,
   CompetenceTravailleur,
   CompetenceTravailleurGeneral,
+  Document,
 } from '../../types/domain';
 import { normalizeNss, validateNss, normalizeSiret, validateSiret, validateEmail } from '../formats';
 import { addMonthsIso } from '../dates';
+import { irsnEcheanceParDefaut } from '../etablissementEcheances';
 
 // ── Stores ────────────────────────────────────────────────────────────────────
 
@@ -37,6 +39,10 @@ const etablissements: Etablissement[] = [
     kbis_chemin: null,
     created_at: '2024-01-01T00:00:00Z',
     updated_at: '2024-01-01T00:00:00Z',
+    numero_enregistrement: null,
+    enregistrement_date_echeance: null,
+    irsn_date_envoi: null,
+    irsn_date_echeance: null,
   },
 ];
 
@@ -307,6 +313,32 @@ function checkRange(v: unknown, min: number, max: number, message: (n: number) =
 }
 
 /** commands::appareil::check_appareil_fields + check_numero_serie_unique */
+/** commands::etablissement::valider_echeances (numéro d'enregistrement, inventaire IRSN) */
+export function checkEcheancesEtablissement(a: Record<string, unknown> | undefined) {
+  const numero = nonVide(a?.numeroEnregistrement);
+  if (numero && [...numero].length > 100) {
+    fail("Le numéro d'enregistrement est trop long (100 caractères maximum). Ex. CODEP-LYO-2024-012345.");
+  }
+  const enregistrementEcheance = optDate("Date d'échéance du numéro d'enregistrement", a?.enregistrementDateEcheance);
+  const irsnEnvoi = optDate("Date d'envoi de l'inventaire IRSN", a?.irsnDateEnvoi);
+  let irsnEcheance = optDate("Date d'échéance de l'inventaire IRSN", a?.irsnDateEcheance);
+  if (irsnEnvoi && !irsnEcheance) irsnEcheance = irsnEcheanceParDefaut(irsnEnvoi);
+  if (irsnEnvoi && irsnEcheance && irsnEcheance <= irsnEnvoi) {
+    const fr = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
+    fail(`La date d'échéance de l'inventaire IRSN (${fr(irsnEcheance)}) doit être postérieure à sa date d'envoi (${fr(irsnEnvoi)}). Par défaut : date d'envoi + 1 an.`);
+  }
+  return {
+    numero_enregistrement: numero,
+    enregistrement_date_echeance: enregistrementEcheance,
+    irsn_date_envoi: irsnEnvoi,
+    irsn_date_echeance: irsnEcheance,
+  };
+}
+
+// Documents joints (K-bis, numéro d'enregistrement, inventaire IRSN…) : en mémoire seulement,
+// le sélecteur de fichier natif n'existe pas dans le navigateur (nom de fichier simulé).
+const documents: Document[] = [];
+
 function checkAppareil(a: Record<string, unknown> | undefined, excludeId: number | null): string | null {
   required(a?.designation, 'La désignation de l\'appareil est obligatoire. Ex. Salle 2 – Arceau Philips Allura.');
   const max = new Date().getFullYear() + 1;
@@ -458,6 +490,15 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         };
         saveStore();
       }
+      return undefined as T;
+    }
+
+    case 'etablissement_update_echeances': {
+      const v = checkEcheancesEtablissement(a);
+      const idx = etablissements.findIndex(e => e.id === a?.id);
+      if (idx < 0) fail('Établissement introuvable : rechargez la page puis réessayez.');
+      etablissements[idx] = { ...etablissements[idx], ...v, updated_at: new Date().toISOString() };
+      saveStore();
       return undefined as T;
     }
 
@@ -906,9 +947,29 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
 
     // ── Documents ───────────────────────────────────────────────────────────
     case 'document_list':
+      return [...documents] as T;
     case 'document_list_for_entity':
-    case 'document_pick_and_upload':
-      return [] as T;
+      return documents
+        .filter(d => d.entity_type === a?.entityType && d.entity_id === a?.entityId)
+        .sort((x, y) => y.uploaded_at.localeCompare(x.uploaded_at) || y.id - x.id) as T;
+    case 'document_pick_and_upload': {
+      const type = String(a?.typeDocument ?? 'document');
+      const doc: Document = {
+        id: newId(),
+        entity_type: String(a?.entityType),
+        entity_id: Number(a?.entityId),
+        type_document: type,
+        nom_fichier: `${type}-dev.pdf`,
+        chemin_relatif: `documents/${type}-dev.pdf`,
+        uploaded_at: new Date().toISOString().slice(0, 19).replace('T', ' '),
+      };
+      const replaced = documents.findIndex(d => d.id === a?.replaceDocumentId);
+      if (replaced >= 0) documents.splice(replaced, 1);
+      documents.push(doc);
+      return doc as T;
+    }
+    case 'document_open':
+      return undefined as T;
 
     // ── Export / Import ─────────────────────────────────────────────────────
     case 'data_export_encrypted':

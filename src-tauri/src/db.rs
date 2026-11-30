@@ -182,6 +182,26 @@ const SCHEMA: &str = include_str!("schema.sql");
 #[cfg(debug_assertions)]
 const SEED_DEMO: &str = include_str!("seed_demo.sql");
 
+/// Colonnes ajoutées à `etablissement` par la migration 5 (aussi déclarées dans schema.sql).
+const ETABLISSEMENT_COLONNES_V5: &[&str] = &[
+    "numero_enregistrement",
+    "enregistrement_date_echeance",
+    "irsn_date_envoi",
+    "irsn_date_echeance",
+];
+
+/// `ALTER TABLE … ADD COLUMN` seulement si la colonne manque (une base neuve l'a déjà via
+/// schema.sql) : les autres erreurs SQL remontent au lieu d'être ignorées.
+fn ajouter_colonne_si_absente(conn: &Connection, table: &str, colonne: &str, type_sql: &str) -> Result<()> {
+    let existe: bool = conn
+        .prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"))?
+        .exists([colonne])?;
+    if !existe {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {colonne} {type_sql}"))?;
+    }
+    Ok(())
+}
+
 pub fn run_migrations(conn: &mut Connection) -> Result<()> {
     // Les triggers sont déclarés en `CREATE TRIGGER IF NOT EXISTS` : on les supprime
     // d'abord pour que schema.sql reste la seule source de vérité de leur définition
@@ -272,6 +292,19 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
         tx.pragma_update(None, "user_version", 3i64)
             .context("Migration 3 : user_version")?;
         tx.commit().context("Migration 3 : commit")?;
+    }
+
+    if user_version < 5 {
+        // Migration 5 (lot D) : numéro d'enregistrement et inventaire IRSN de l'établissement.
+        // (La migration 4 appartient au lot A ; elle doit rester avant celle-ci.)
+        let tx = conn.transaction().context("Migration 5 : begin")?;
+        for col in ETABLISSEMENT_COLONNES_V5 {
+            ajouter_colonne_si_absente(&tx, "etablissement", col, "TEXT")
+                .with_context(|| format!("Migration 5 : colonne etablissement.{col}"))?;
+        }
+        tx.pragma_update(None, "user_version", 5i64)
+            .context("Migration 5 : user_version")?;
+        tx.commit().context("Migration 5 : commit")?;
     }
 
     // Production : garantit qu'une ligne établissement id=1 existe (requise par FirstSetupModal).
@@ -445,7 +478,7 @@ mod tests {
 
         assert_eq!(count(&conn), 3, "doublons du formulaire supprimés");
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 5);
         let sql: String = conn.query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'trg_generer_cq_internes'",
             [], |r| r.get(0),
@@ -455,6 +488,82 @@ mod tests {
         // Ré-exécution : rien ne bouge.
         run_migrations(&mut conn).expect("Failed to re-run migrations");
         assert_eq!(count(&conn), 3);
+    }
+
+    /// Base antérieure au lot D : table `etablissement` sans les colonnes de la migration 5.
+    fn base_v3_sans_colonnes_lot_d(conn: &mut Connection) {
+        run_migrations(conn).expect("Failed to run migrations");
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             CREATE TABLE etablissement_v3 (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT, denomination TEXT NOT NULL,
+                 statut_juridique TEXT, siret TEXT CHECK(siret IS NULL OR length(siret) = 14),
+                 adresse TEXT, code_postal TEXT, ville TEXT, telephone TEXT, email TEXT,
+                 site_internet TEXT, kbis_chemin TEXT,
+                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                 updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+             INSERT INTO etablissement_v3 (id, denomination, siret, kbis_chemin)
+                 SELECT id, denomination, siret, kbis_chemin FROM etablissement;
+             DROP TABLE etablissement;
+             ALTER TABLE etablissement_v3 RENAME TO etablissement;
+             UPDATE etablissement SET denomination = 'Clinique v3' WHERE id = 1;
+             PRAGMA foreign_keys = ON;
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+    }
+
+    fn colonnes(conn: &Connection, table: &str) -> Vec<String> {
+        conn.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn test_migration_5_ajoute_les_colonnes_sans_perte() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        base_v3_sans_colonnes_lot_d(&mut conn);
+        assert!(!colonnes(&conn, "etablissement").contains(&"irsn_date_envoi".to_string()));
+
+        run_migrations(&mut conn).expect("migration 5");
+
+        let cols = colonnes(&conn, "etablissement");
+        for col in ETABLISSEMENT_COLONNES_V5 {
+            assert!(cols.contains(&col.to_string()), "colonne {col} ajoutée");
+        }
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 5);
+        let (denom, num): (String, Option<String>) = conn
+            .query_row("SELECT denomination, numero_enregistrement FROM etablissement WHERE id = 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(denom, "Clinique v3", "données existantes conservées");
+        assert_eq!(num, None, "nouvelles colonnes vides");
+    }
+
+    #[test]
+    fn test_migration_5_idempotente_sur_base_neuve() {
+        // Base neuve : schema.sql crée déjà les colonnes, la migration ne doit pas échouer.
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("première exécution");
+        conn.execute_batch("PRAGMA user_version = 3;").unwrap();
+        run_migrations(&mut conn).expect("migration 5 sur colonnes déjà présentes");
+        run_migrations(&mut conn).expect("ré-exécution");
+        let n = colonnes(&conn, "etablissement")
+            .iter()
+            .filter(|c| c.as_str() == "irsn_date_echeance")
+            .count();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn test_ajouter_colonne_si_absente_remonte_les_erreurs() {
+        let (conn, _dir) = create_test_db().expect("Failed to create test DB");
+        assert!(ajouter_colonne_si_absente(&conn, "table_inexistante", "x", "TEXT").is_err());
     }
 
     #[test]

@@ -1,0 +1,161 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import userEvent from '@testing-library/user-event';
+import { renderWithProviders, screen, waitFor } from '../../../test/test-utils';
+import { invoke } from '@tauri-apps/api/core';
+import Etablissement from '../Etablissement';
+import type { Etablissement as EtablissementT } from '../../../types/domain';
+
+// Fiche établissement : numéro d'enregistrement et inventaire IRSN (aujourd'hui = 27/05/2026).
+const FIXED_DATE = new Date('2026-05-27T00:00:00');
+
+const etab = (overrides: Partial<EtablissementT> = {}): EtablissementT => ({
+  id: 1,
+  denomination: 'Clinique Saint-Louis',
+  statut_juridique: null,
+  siret: null,
+  adresse: null,
+  code_postal: null,
+  ville: null,
+  telephone: null,
+  email: null,
+  site_internet: null,
+  kbis_chemin: null,
+  created_at: '2020-01-01',
+  updated_at: '2024-01-01',
+  numero_enregistrement: null,
+  enregistrement_date_echeance: null,
+  irsn_date_envoi: null,
+  irsn_date_echeance: null,
+  ...overrides,
+});
+
+function setup(e: EtablissementT, updateEcheances: () => unknown = () => undefined) {
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    switch (cmd) {
+      case 'etablissement_get': return e;
+      case 'document_list_for_entity': return [];
+      case 'etablissement_update_echeances': return updateEcheances();
+      default: return undefined;
+    }
+  });
+}
+
+const field = (name: string) => document.getElementById(`etab-${name}`) as HTMLInputElement;
+const calls = (cmd: string) => vi.mocked(invoke).mock.calls.filter(([c]) => c === cmd);
+
+async function openEdit() {
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  renderWithProviders(<Etablissement />, { route: '/etablissement' });
+  await user.click(await screen.findByText('Modifier'));
+  return user;
+}
+
+describe('Etablissement — numéro d\'enregistrement et inventaire IRSN', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(FIXED_DATE);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('Etablissement_savedEcheances_readModeShowsValuesAndStatus', async () => {
+    setup(etab({
+      numero_enregistrement: 'CODEP-LYO-2024-012345',
+      enregistrement_date_echeance: '2026-10-27',
+      irsn_date_envoi: '2025-05-01',
+      irsn_date_echeance: '2026-05-01',
+    }));
+    renderWithProviders(<Etablissement />, { route: '/etablissement' });
+
+    expect(await screen.findByText('CODEP-LYO-2024-012345')).toBeInTheDocument();
+    expect(screen.getByText('27/10/2026', { selector: 'div' })).toBeInTheDocument();
+    expect(screen.getByTestId('statut-enregistrement')).toHaveTextContent('À prévoir');
+    expect(screen.getByTestId('statut-enregistrement')).toHaveTextContent('rappel 6 mois avant');
+    expect(screen.getByTestId('statut-inventaire_irsn')).toHaveTextContent('Échu');
+    expect(screen.getByTestId('statut-inventaire_irsn')).toHaveTextContent('rappel 1 mois avant');
+  });
+
+  it('Etablissement_noEcheances_statusNonRenseigne', async () => {
+    setup(etab());
+    renderWithProviders(<Etablissement />, { route: '/etablissement' });
+
+    expect(await screen.findByTestId('statut-inventaire_irsn')).toHaveTextContent("Non renseignéDate d'échéance non renseignée");
+  });
+
+  it('Etablissement_typeIrsnEnvoi_echeancePrefilledOneYearLater', async () => {
+    setup(etab());
+    const user = await openEdit();
+
+    await user.type(field('irsn_date_envoi'), '15/01/2026');
+
+    await waitFor(() => expect(field('irsn_date_echeance')).toHaveValue('15/01/2027'));
+  });
+
+  it('Etablissement_save_sendsEcheancesAfterUpdate', async () => {
+    setup(etab());
+    const user = await openEdit();
+
+    await user.type(field('numero_enregistrement'), ' CODEP-LYO-2024-012345 ');
+    await user.type(field('enregistrement_date_echeance'), '31/03/2029');
+    await user.type(field('irsn_date_envoi'), '15/01/2026');
+    await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+
+    await waitFor(() => expect(calls('etablissement_update_echeances')).toHaveLength(1));
+    expect(calls('etablissement_update_echeances')[0][1]).toEqual({
+      id: 1,
+      numeroEnregistrement: 'CODEP-LYO-2024-012345',
+      enregistrementDateEcheance: '2029-03-31',
+      irsnDateEnvoi: '2026-01-15',
+      irsnDateEcheance: '2027-01-15',
+    });
+    expect(calls('etablissement_update')).toHaveLength(1);
+  });
+
+  it('Etablissement_irsnEcheanceBeforeEnvoi_blocksSaveAndFocusesField', async () => {
+    setup(etab());
+    const user = await openEdit();
+
+    await user.type(field('irsn_date_envoi'), '15/01/2026');
+    await user.clear(field('irsn_date_echeance'));
+    await user.type(field('irsn_date_echeance'), '01/01/2026');
+    await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+
+    expect(await screen.findByText(/doit être postérieure à sa date d'envoi \(15\/01\/2026\)/)).toBeInTheDocument();
+    expect(screen.getByText('Certains champs sont à corriger : voir les messages en rouge sous les champs.')).toBeInTheDocument();
+    expect(document.activeElement).toBe(field('irsn_date_echeance'));
+    expect(calls('etablissement_update')).toHaveLength(0);
+    expect(calls('etablissement_update_echeances')).toHaveLength(0);
+  });
+
+  it('Etablissement_cancel_restoresSavedEcheances', async () => {
+    setup(etab({ numero_enregistrement: 'N-1' }));
+    const user = await openEdit();
+
+    await user.clear(field('numero_enregistrement'));
+    await user.type(field('numero_enregistrement'), 'N-2');
+    await user.click(screen.getByRole('button', { name: 'Annuler' }));
+
+    expect(await screen.findByText('N-1')).toBeInTheDocument();
+    await user.click(screen.getByText('Modifier'));
+    expect(field('numero_enregistrement')).toHaveValue('N-1');
+  });
+
+  it('Etablissement_updateEcheancesRejected_showsBackendMessage', async () => {
+    setup(etab(), () => { throw 'Établissement introuvable : rechargez la page puis réessayez.'; });
+    const user = await openEdit();
+
+    await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+
+    expect(await screen.findByText(/établissement introuvable : rechargez la page puis réessayez/)).toBeInTheDocument();
+  });
+
+  it('Etablissement_sections_eachHasItsPdfRow', async () => {
+    setup(etab());
+    renderWithProviders(<Etablissement />, { route: '/etablissement' });
+
+    expect(await screen.findByRole('button', { name: "Charger le PDF — numéro d'enregistrement" })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Charger le PDF — inventaire IRSN' })).toBeInTheDocument();
+  });
+});

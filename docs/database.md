@@ -12,6 +12,12 @@ Les PRAGMA essentiels sont activés au schéma :
 
 Les migrations sont gérées via `run_migrations()` (db.rs ligne 29), qui exécute le fichier `src-tauri/migrations/V1__initial.sql` lors du premier démarrage. Un suivi est maintenu dans la table `__migrations`, empêchant les ré-exécutions.
 
+Les évolutions de schéma suivantes sont appliquées par `run_migrations()` (db.rs) selon `PRAGMA user_version` :
+
+| Version | Contenu |
+|---------|---------|
+| 5 | `etablissement` : colonnes `numero_enregistrement`, `enregistrement_date_echeance`, `irsn_date_envoi`, `irsn_date_echeance` (ajoutées seulement si absentes : sans effet sur une base neuve créée par `schema.sql`, aucune perte de données). |
+
 ## Tables
 
 ### passkey
@@ -45,6 +51,12 @@ Stocke un credential Passkey unique pour l'authentification de l'utilisateur.
 | kbis_chemin | TEXT | | Chemin relatif du K-bis |
 | created_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp de création |
 | updated_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp de mise à jour |
+| numero_enregistrement | TEXT | | Numéro d'enregistrement (100 caractères max.) — migration 5 |
+| enregistrement_date_echeance | TEXT | | Échéance du numéro d'enregistrement (ISO AAAA-MM-JJ) — migration 5 |
+| irsn_date_envoi | TEXT | | Date d'envoi de l'inventaire IRSN (ISO) — migration 5 |
+| irsn_date_echeance | TEXT | | Échéance de l'inventaire IRSN (ISO, par défaut envoi + 1 an, postérieure à l'envoi) — migration 5 |
+
+Les PDF joints (K-bis, numéro d'enregistrement, inventaire IRSN) sont dans la table `document` (`entity_type = 'etablissement'`, `type_document` = `kbis`, `enregistrement` ou `inventaire_irsn`). Les quatre colonnes ci-dessus sont modifiées par la commande dédiée `etablissement_update_echeances`, jamais par `etablissement_create` / `etablissement_update`.
 
 Représente un établissement géré par l'utilisateur, avec ses informations de contact et documents.
 

@@ -52,6 +52,7 @@ pub fn run() {
             commands::etablissement::etablissement_get,
             commands::etablissement::etablissement_create,
             commands::etablissement::etablissement_update,
+            commands::etablissement::etablissement_update_echeances,
             commands::etablissement::etablissement_delete,
             commands::travailleur::travailleur_list,
             commands::travailleur::travailleur_get,

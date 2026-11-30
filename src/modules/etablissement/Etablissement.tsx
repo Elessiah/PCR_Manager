@@ -9,7 +9,6 @@ import { PageHead } from '../../components/ui/PageHead';
 import { Field, Label, Input, Select, FormField, FormError } from '../../components/ui/FormField';
 import { api } from '../../lib/api';
 import { getErrorMessage } from '../../lib/errors';
-import { formatDateFr } from '../../lib/dates';
 import { formatSiret, normalizeEmail, normalizePhone, validatePhone, validateSiret } from '../../lib/formats';
 import type { Etablissement as EtablissementType } from '../../types/domain';
 import {
@@ -23,6 +22,19 @@ import {
   type EtablissementField,
   type EtablissementFormValues,
 } from './validation';
+import DocumentPdfRow, { ETAB_DOCUMENTS_KEY } from './DocumentPdfRow';
+import { EnregistrementSection, InventaireIrsnSection } from './EcheancesSections';
+import {
+  ECHEANCE_FIELD_ORDER,
+  echeancesFromEtablissement,
+  irsnEcheanceApresEnvoi,
+  normalizeEcheances,
+  validateEcheanceField,
+  validateEcheances,
+  type EcheanceField,
+  type EcheancesErrors,
+  type EcheancesFormValues,
+} from './echeancesValidation';
 
 const ID_PREFIX = 'etab-';
 
@@ -66,6 +78,8 @@ export default function Etablissement() {
     email: null,
     site_internet: null,
   });
+  const [echeances, setEcheances] = useState<EcheancesFormValues>(echeancesFromEtablissement(null));
+  const [echeanceErrors, setEcheanceErrors] = useState<EcheancesErrors>({});
 
   const { data: etablissement, isLoading } = useQuery({
     queryKey: ['etablissement', 1],
@@ -73,37 +87,24 @@ export default function Etablissement() {
     staleTime: 5 * 60 * 1000,
   });
 
-  const { data: kbisDocs = [] } = useQuery({
-    queryKey: ['kbis', 1],
+  // Documents joints : K-Bis, numéro d'enregistrement, inventaire IRSN (le plus récent de chaque type).
+  const { data: etabDocs = [] } = useQuery({
+    queryKey: ETAB_DOCUMENTS_KEY,
     queryFn: () => api.document.listForEntity('etablissement', 1),
     enabled: !!etablissement,
   });
-  const kbisDoc = (kbisDocs ?? []).find(d => d.type_document === 'kbis') ?? null;
-
-  const pickUploadMutation = useMutation({
-    mutationFn: (replaceDocumentId: number | null) =>
-      api.document.pickAndUpload({
-        entityType: 'etablissement',
-        entityId: 1,
-        typeDocument: 'kbis',
-        replaceDocumentId,
-      }),
-    onSuccess: doc => {
-      queryClient.invalidateQueries({ queryKey: ['kbis', 1] });
-      if (doc) toast.success('K-Bis enregistré');
-    },
-    onError: err => {
-      toast.error(getErrorMessage(err, 'Impossible de charger le K-Bis (un fichier PDF est attendu)'));
-    },
-  });
+  const docOf = (type: string) => (etabDocs ?? []).find(d => d.type_document === type) ?? null;
 
   React.useEffect(() => {
-    if (etablissement) setFormData(fromEtablissement(etablissement));
+    if (etablissement) {
+      setFormData(fromEtablissement(etablissement));
+      setEcheances(echeancesFromEtablissement(etablissement));
+    }
   }, [etablissement]);
 
   const updateMutation = useMutation({
-    mutationFn: (values: FormValues) =>
-      api.etablissement.update({
+    mutationFn: async ({ values, ech }: { values: FormValues; ech: EcheancesFormValues }) => {
+      await api.etablissement.update({
         id: 1,
         denomination: values.denomination,
         statutJuridique: values.statut_juridique,
@@ -114,7 +115,10 @@ export default function Etablissement() {
         telephone: values.telephone,
         email: values.email,
         siteInternet: values.site_internet,
-      }),
+      });
+      // Numéro d'enregistrement et inventaire IRSN : commande dédiée (ne touche pas aux autres champs).
+      await api.etablissement.updateEcheances({ id: 1, ...normalizeEcheances(ech) });
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['etablissement'] });
       setIsEditing(false);
@@ -153,8 +157,34 @@ export default function Etablissement() {
     setErrors(prev => ({ ...prev, [field]: msg ?? undefined }));
   };
 
+  const handleEcheanceChange = (field: EcheanceField, value: string) => {
+    let next = { ...echeances, [field]: value };
+    // Échéance IRSN pré-remplie à date d'envoi + 1 an (tant qu'elle n'a pas été modifiée à la main).
+    if (field === 'irsn_date_envoi') {
+      next = { ...next, irsn_date_echeance: irsnEcheanceApresEnvoi(echeances.irsn_date_envoi, value, echeances.irsn_date_echeance) };
+    }
+    setEcheances(next);
+    // Erreurs déjà affichées : mises à jour dès la correction (l'échéance IRSN dépend de l'envoi).
+    setEcheanceErrors(prev => {
+      const upd: EcheancesErrors = { ...prev };
+      for (const f of ECHEANCE_FIELD_ORDER) {
+        if (prev[f]) upd[f] = validateEcheanceField(f, next) ?? undefined;
+      }
+      return upd;
+    });
+  };
+
+  const handleEcheanceBlur = (field: EcheanceField) => {
+    const msg = validateEcheanceField(field, echeances);
+    setEcheanceErrors(prev => ({ ...prev, [field]: msg ?? undefined }));
+  };
+
   const handleCancel = () => {
-    if (etablissement) setFormData(fromEtablissement(etablissement));
+    if (etablissement) {
+      setFormData(fromEtablissement(etablissement));
+      setEcheances(echeancesFromEtablissement(etablissement));
+    }
+    setEcheanceErrors({});
     setErrors({});
     setFormError(null);
     setIsEditing(false);
@@ -163,14 +193,17 @@ export default function Etablissement() {
   const handleSave = (e?: React.FormEvent) => {
     e?.preventDefault();
     const errs = validateEtablissement(formData);
+    const echErrs = validateEcheances(echeances);
     setErrors(errs);
-    if (Object.keys(errs).length > 0) {
+    setEcheanceErrors(echErrs);
+    if (Object.keys(errs).length > 0 || Object.keys(echErrs).length > 0) {
       setFormError('Certains champs sont à corriger : voir les messages en rouge sous les champs.');
-      focusFirstError(errs, ID_PREFIX);
+      if (Object.keys(errs).length > 0) focusFirstError(errs, ID_PREFIX);
+      else document.getElementById(`${ID_PREFIX}${ECHEANCE_FIELD_ORDER.find(f => echErrs[f])}`)?.focus();
       return;
     }
     setFormError(null);
-    updateMutation.mutate(normalizeEtablissement(formData));
+    updateMutation.mutate({ values: normalizeEtablissement(formData), ech: echeances });
   };
 
   const siretValid = !!formData.siret && validateSiret(formData.siret) === null;
@@ -471,60 +504,37 @@ export default function Etablissement() {
               {siretValid && <Badge variant="ok">SIRET valide</Badge>}
             </div>
 
-            {/* K-Bis file row */}
-            <div className="flex items-center gap-3 px-3.5 py-3 bg-surface2 border border-border rounded-lg">
-              <div className="w-9 h-11 rounded bg-white border border-borderStrong grid place-items-center text-danger text-[10px] font-bold tracking-wider">
-                PDF
-              </div>
-              <div className="flex-1">
-                <div className="font-semibold text-[13.5px]">
-                  {kbisDoc ? kbisDoc.nom_fichier : 'Aucun document'}
-                </div>
-                <div className="text-textSoft text-[12px] mt-px">
-                  {kbisDoc
-                    ? `Mis à jour le ${formatDateFr(kbisDoc.uploaded_at)}`
-                    : 'Extrait Kbis au format PDF (ex. kbis-2025.pdf).'}
-                </div>
-              </div>
-              {!kbisDoc && (
-                <Button
-                  size="sm"
-                  variant="primary"
-                  type="button"
-                  onClick={() => pickUploadMutation.mutate(null)}
-                  disabled={pickUploadMutation.isPending}
-                >
-                  {pickUploadMutation.isPending ? 'Chargement…' : 'Charger le PDF'}
-                </Button>
-              )}
-              {kbisDoc && (
-                <Button
-                  size="sm"
-                  variant="default"
-                  type="button"
-                  onClick={() => pickUploadMutation.mutate(kbisDoc.id)}
-                  disabled={pickUploadMutation.isPending}
-                >
-                  {pickUploadMutation.isPending ? 'Chargement…' : 'Remplacer'}
-                </Button>
-              )}
-              {kbisDoc && (
-                <Button
-                  size="sm"
-                  variant="primary"
-                  type="button"
-                  onClick={() => {
-                    api.document.open(kbisDoc.id).catch(err => {
-                      toast.error(getErrorMessage(err, 'Impossible d\'ouvrir le K-Bis'));
-                    });
-                  }}
-                >
-                  Ouvrir
-                </Button>
-              )}
-            </div>
+            <DocumentPdfRow
+              doc={docOf('kbis')}
+              typeDocument="kbis"
+              emptyHint="Extrait Kbis au format PDF (ex. kbis-2025.pdf)."
+              successMessage="K-Bis enregistré"
+              uploadErrorMessage="Impossible de charger le K-Bis (un fichier PDF est attendu)"
+              openErrorMessage="Impossible d'ouvrir le K-Bis"
+              ariaLabel="K-Bis"
+            />
           </CardBody>
         </Card>
+
+        {/* Numéro d'enregistrement et inventaire IRSN (rappels : 6 mois / 1 mois avant l'échéance) */}
+        <EnregistrementSection
+          etablissement={etablissement}
+          isEditing={isEditing}
+          values={echeances}
+          errors={echeanceErrors}
+          onChange={handleEcheanceChange}
+          onBlur={handleEcheanceBlur}
+          doc={docOf('enregistrement')}
+        />
+        <InventaireIrsnSection
+          etablissement={etablissement}
+          isEditing={isEditing}
+          values={echeances}
+          errors={echeanceErrors}
+          onChange={handleEcheanceChange}
+          onBlur={handleEcheanceBlur}
+          doc={docOf('inventaire_irsn')}
+        />
       </form>
     </div>
   );

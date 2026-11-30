@@ -12,6 +12,12 @@ export interface Etablissement {
   kbis_chemin: string | null;
   created_at: string;
   updated_at: string;
+  /** Numéro d'enregistrement et sa date d'échéance (ISO AAAA-MM-JJ). */
+  numero_enregistrement?: string | null;
+  enregistrement_date_echeance?: string | null;
+  /** Inventaire IRSN : date d'envoi et date d'échéance (ISO AAAA-MM-JJ). */
+  irsn_date_envoi?: string | null;
+  irsn_date_echeance?: string | null;
 }
 
 export interface Travailleur {
