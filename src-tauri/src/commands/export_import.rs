@@ -711,43 +711,6 @@ pub async fn data_import_encrypted(
     // Contrôles qualité
     controles_added += importer_controles_qualite(&tx, &payload.controles_qualite)?;
 
-    // Compétences travailleur
-    for ct in &payload.competences_travailleur {
-        tx.execute(
-            "INSERT OR IGNORE INTO competence_travailleur \
-             (id, travailleur_id, appareil_id, competence_ref_id, \
-              date_validation, validated, date_peremption) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7)",
-            rusqlite::params![
-                ct["id"].as_i64(),
-                ct["travailleur_id"].as_i64(),
-                ct["appareil_id"].as_i64(),
-                competences.id_en_base(ct["competence_ref_id"].as_i64()),
-                ct["date_validation"].as_str(),
-                ct["validated"].as_i64(),
-                ct["date_peremption"].as_str(),
-            ],
-        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
-    }
-
-    // Compétences travailleur général
-    for ctg in &payload.competences_travailleur_general {
-        tx.execute(
-            "INSERT OR IGNORE INTO competence_travailleur_general \
-             (id, travailleur_id, competence_ref_id, date_validation, \
-              date_peremption, validated) \
-             VALUES (?1,?2,?3,?4,?5,?6)",
-            rusqlite::params![
-                ctg["id"].as_i64(),
-                ctg["travailleur_id"].as_i64(),
-                competences.id_en_base(ctg["competence_ref_id"].as_i64()),
-                ctg["date_validation"].as_str(),
-                ctg["date_peremption"].as_str(),
-                ctg["validated"].as_i64(),
-            ],
-        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
-    }
-
     // Travailleurs appareils
     for ta in &payload.travailleurs_appareils {
         tx.execute(
@@ -762,19 +725,14 @@ pub async fn data_import_encrypted(
         ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     }
 
-    // Appareils compétences ref
-    for acr in &payload.appareils_competences_ref {
-        tx.execute(
-            "INSERT OR IGNORE INTO appareil_competence_ref \
-             (id, appareil_id, competence_ref_id) \
-             VALUES (?1,?2,?3)",
-            rusqlite::params![
-                acr["id"].as_i64(),
-                acr["appareil_id"].as_i64(),
-                competences.id_en_base(acr["competence_ref_id"].as_i64()),
-            ],
-        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
-    }
+    // Compétences travailleur, compétences travailleur général, appareils compétences ref
+    importer_validations_competences(
+        &tx,
+        &competences,
+        &payload.competences_travailleur,
+        &payload.competences_travailleur_general,
+        &payload.appareils_competences_ref,
+    )?;
 
     tx.commit().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
 
@@ -864,24 +822,36 @@ const COMPETENCES_INITIALES: [&str; 9] = [
     "Compétence 9",
 ];
 
-/// Décalage temporaire de `ordre` (colonne UNIQUE) qui libère la place des compétences initiales
-/// intactes pendant l'import.
-const ORDRE_DECALAGE: i64 = 1_000_000;
+/// libellé, description, propre_appareil, duree_validite_mois, duree_alerte_mois.
+type DefinitionCompetence = (String, Option<String>, i64, Option<i64>, i64);
 
 /// Résultat de l'import des compétences de référence.
 #[derive(Debug, Default)]
 struct CompetencesImportees {
-    /// Compétences créées, ou compétences initiales qui ont pris la définition du fichier.
+    /// Compétences créées, ou compétences initiales dont la définition a changé avec le fichier.
     ajoutees: usize,
-    /// Compétences d'un ancien export dont le type n'a pu être déduit (propre à l'appareil par défaut).
+    /// Compétences d'un ancien export dont le type n'a pu être déduit (propre à l'appareil par
+    /// défaut), ou dont les validations du fichier indiquent un autre type que celui de la base.
     type_a_verifier: usize,
-    /// id du fichier → nouvel id en base, quand l'id du fichier désigne une autre compétence en base.
+    /// id du fichier → id en base, quand la compétence du fichier est une autre ligne de la base
+    /// (nouvel id, ou compétence de même libellé sous un autre id).
     renumerotees: std::collections::HashMap<i64, i64>,
+    /// ids du fichier des compétences non importées (fichier incomplet) : leurs validations et
+    /// liens sont ignorés.
+    ignorees: std::collections::HashSet<i64>,
 }
 
 impl CompetencesImportees {
     fn id_en_base(&self, id_fichier: Option<i64>) -> Option<i64> {
         id_fichier.map(|id| *self.renumerotees.get(&id).unwrap_or(&id))
+    }
+
+    fn est_renumerotee(&self, id_fichier: Option<i64>) -> bool {
+        id_fichier.is_some_and(|id| self.renumerotees.contains_key(&id))
+    }
+
+    fn est_ignoree(&self, id_fichier: Option<i64>) -> bool {
+        id_fichier.is_some_and(|id| self.ignorees.contains(&id))
     }
 }
 
@@ -921,15 +891,18 @@ fn deduire_type(
 }
 
 /// Importe les compétences de référence (dans la transaction d'import).
+/// - Une compétence de la base qui a le même libellé (et le même type quand le fichier le donne)
+///   est réutilisée, quel que soit son id : un nouvel import du même fichier ne crée pas de doublon.
 /// - Compétence initiale (ids 1 à 9) intacte et inutilisée dans la base : elle prend la définition
 ///   du fichier, champ par champ (un champ absent du fichier garde la valeur de la base).
-/// - Même id déjà présent sinon : même libellé (et même type quand le fichier le donne) → la base
-///   est conservée et les validations et liens du fichier s'y rattachent ; compétence différente →
-///   celle du fichier est créée sous un nouvel id et ses validations et liens la suivent.
+/// - Sinon, id déjà pris par une autre compétence → celle du fichier est créée sous un nouvel id et
+///   ses validations et liens la suivent (voir [`importer_validations_competences`]).
 /// - Ancien export sans type : voir [`deduire_type`] ; sans indice, propre à l'appareil (défaut du
-///   schéma) et comptée dans `type_a_verifier`. Sans durées : sans péremption, alerte 3 mois.
+///   schéma) et comptée dans `type_a_verifier`, comme une compétence réutilisée dont les
+///   validations du fichier indiquent l'autre type. Sans durées : sans péremption, alerte 3 mois.
 /// - `ordre` déjà pris : la compétence importée passe en fin de liste. Les compétences initiales
 ///   intactes laissent leur place à l'ordre du fichier et passent après.
+/// - Compétence sans libellé (fichier incomplet) : ignorée, avec ses validations et liens.
 fn importer_competences(
     tx: &rusqlite::Transaction,
     competences: &[serde_json::Value],
@@ -937,6 +910,7 @@ fn importer_competences(
     validations_generales: &[serde_json::Value],
     liens_appareils: &[serde_json::Value],
 ) -> Result<CompetencesImportees, String> {
+    use rusqlite::OptionalExtension;
     let err = || crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL);
     let mut res = CompetencesImportees::default();
 
@@ -957,8 +931,34 @@ fn importer_competences(
             .map_err(err())?;
         lignes.into_iter().filter(|(id, libelle)| est_libelle_initial(*id, libelle)).map(|(id, _)| id).collect()
     };
+
+    // Compétences de la base avant l'import (hors initiales intactes) : candidates au rattachement
+    // par libellé.
+    let base: Vec<(i64, String, i64)> = {
+        let mut stmt = tx
+            .prepare("SELECT id, libelle, propre_appareil FROM competence_ref ORDER BY id")
+            .map_err(err())?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(err())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(err())?
+            .into_iter()
+            .filter(|(id, _, _)| !intactes.contains(id))
+            .collect()
+    };
+
+    // Décalage temporaire de `ordre` (colonne UNIQUE) qui libère la place des compétences initiales
+    // intactes : au-delà de tout ordre de la base et du fichier, et de toutes les places de fin de
+    // liste que l'import peut attribuer.
+    let decalage: i64 = {
+        let max_base: i64 = tx
+            .query_row("SELECT COALESCE(MAX(ordre), 0) FROM competence_ref", [], |r| r.get(0))
+            .map_err(err())?;
+        let max_fichier = competences.iter().filter_map(|c| c["ordre"].as_i64()).max().unwrap_or(0);
+        max_base.max(max_fichier).max(0).saturating_add(competences.len() as i64 + 10)
+    };
     for id in &intactes {
-        tx.execute("UPDATE competence_ref SET ordre = ordre + ?2 WHERE id = ?1", rusqlite::params![id, ORDRE_DECALAGE])
+        tx.execute("UPDATE competence_ref SET ordre = ordre + ?2 WHERE id = ?1", rusqlite::params![id, decalage])
             .map_err(err())?;
     }
 
@@ -971,12 +971,24 @@ fn importer_competences(
 
     for c in competences {
         let id = c["id"].as_i64();
-        let libelle = c["libelle"].as_str();
+        let Some(libelle) = c["libelle"].as_str() else {
+            eprintln!("[import] compétence sans libellé ignorée (id {id:?})");
+            if let Some(i) = id {
+                res.ignorees.insert(i);
+            }
+            continue;
+        };
         let type_fichier = c["propre_appareil"].as_i64();
         let type_deduit = type_fichier
             .or_else(|| deduire_type(id, validations_appareil, validations_generales, liens_appareils));
-        // Une compétence initiale jamais renommée n'a pas de type à vérifier (propre par défaut).
-        let type_inconnu = type_deduit.is_none() && !id.zip(libelle).is_some_and(|(i, l)| est_libelle_initial(i, l));
+        // Type indiqué par les seules validations (un ancien lien d'appareil d'une compétence
+        // devenue générale ne compte pas).
+        let type_des_validations = if type_fichier.is_none() {
+            deduire_type(id, validations_appareil, validations_generales, &[])
+        } else {
+            None
+        };
+        let type_inconnu = type_deduit.is_none();
         let ordre = c["ordre"].as_i64();
 
         let en_base: Option<(String, i64)> = match id {
@@ -986,19 +998,52 @@ fn importer_competences(
                     [i],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
-                .ok(),
+                .optional()
+                .map_err(err())?,
             None => None,
         };
 
+        // Rattachement à la compétence de même id, sinon à une compétence de même libellé.
+        let meme = |libelle_base: &str, type_base: i64| {
+            libelle_normalise(libelle) == libelle_normalise(libelle_base)
+                && type_fichier.is_none_or(|t| t == type_base)
+        };
+        let rattachement: Option<(i64, i64)> = match (id, &en_base) {
+            (Some(i), Some((l, t))) if !intactes.contains(&i) && meme(l, *t) => Some((i, *t)),
+            _ => base
+                .iter()
+                .filter(|(j, l, t)| Some(*j) != id && meme(l, *t))
+                .min_by_key(|(j, _, t)| (type_deduit.is_some_and(|td| td != *t), *j))
+                .map(|(j, _, t)| (*j, *t)),
+        };
+        if let Some((j, type_base)) = rattachement {
+            if let Some(i) = id.filter(|i| *i != j) {
+                res.renumerotees.insert(i, j);
+            }
+            if type_des_validations.is_some_and(|t| t != type_base) {
+                res.type_a_verifier += 1;
+            }
+            continue;
+        }
+
         let id_insertion = match (id, en_base) {
             (Some(i), Some(_)) if intactes.contains(&i) => {
+                let lire = |i: i64| -> Result<DefinitionCompetence, String> {
+                    tx.query_row(
+                        "SELECT libelle, description, propre_appareil, duree_validite_mois, duree_alerte_mois
+                         FROM competence_ref WHERE id = ?1",
+                        [i],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    ).map_err(err())
+                };
+                let avant = lire(i)?;
                 let ordre_pris: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM competence_ref WHERE ordre = ?1 AND id <> ?2)",
                     rusqlite::params![ordre, i],
                     |r| r.get(0),
                 ).map_err(err())?;
                 tx.execute(
-                    "UPDATE competence_ref SET libelle = COALESCE(?2, libelle),
+                    "UPDATE competence_ref SET libelle = ?2,
                        description = CASE WHEN ?3 THEN ?4 ELSE description END,
                        propre_appareil = COALESCE(?5, propre_appareil),
                        duree_validite_mois = CASE WHEN ?6 THEN ?7 ELSE duree_validite_mois END,
@@ -1018,18 +1063,15 @@ fn importer_competences(
                         ordre,
                     ],
                 ).map_err(err())?;
-                res.ajoutees += 1;
+                if lire(i)? != avant {
+                    res.ajoutees += 1;
+                }
                 if type_inconnu {
                     res.type_a_verifier += 1;
                 }
                 continue;
             }
-            (Some(i), Some((libelle_base, type_base))) => {
-                let meme_competence = libelle.map(libelle_normalise) == Some(libelle_normalise(&libelle_base))
-                    && type_fichier.is_none_or(|t| t == type_base);
-                if meme_competence {
-                    continue;
-                }
+            (Some(i), Some(_)) => {
                 let nouvel_id = prochain_id;
                 prochain_id += 1;
                 res.renumerotees.insert(i, nouvel_id);
@@ -1061,11 +1103,21 @@ fn importer_competences(
                 type_deduit,
                 c["duree_validite_mois"].as_i64(),
                 c["duree_alerte_mois"].as_i64(),
-                ORDRE_DECALAGE,
+                decalage,
             ],
         ).map_err(err())?;
+        if n == 0 {
+            // Ligne refusée (fichier incomplet) : ses validations et liens ne doivent pas être
+            // rattachés à une autre compétence.
+            eprintln!("[import] compétence non importée (id {id:?})");
+            if let Some(i) = id {
+                res.renumerotees.remove(&i);
+                res.ignorees.insert(i);
+            }
+            continue;
+        }
         res.ajoutees += n;
-        if n > 0 && type_inconnu {
+        if type_inconnu {
             res.type_a_verifier += 1;
         }
     }
@@ -1076,7 +1128,7 @@ fn importer_competences(
         let mut stmt = tx
             .prepare("SELECT id FROM competence_ref WHERE ordre >= ?1 ORDER BY ordre")
             .map_err(err())?;
-        stmt.query_map([ORDRE_DECALAGE], |r| r.get(0))
+        stmt.query_map([decalage], |r| r.get(0))
             .map_err(err())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(err())?
@@ -1088,10 +1140,73 @@ fn importer_competences(
                  THEN (SELECT MAX(CASE WHEN o.ordre >= ?2 THEN o.ordre - ?2 ELSE o.ordre END) + 1 FROM competence_ref o)
                  ELSE c.ordre - ?2 END
              WHERE c.id = ?1",
-            rusqlite::params![id, ORDRE_DECALAGE],
+            rusqlite::params![id, decalage],
         ).map_err(err())?;
     }
     Ok(res)
+}
+
+/// Importe les validations et les liens appareil des compétences (dans la transaction d'import,
+/// après [`importer_competences`]). Une ligne dont la compétence est rattachée à une autre ligne
+/// de la base est insérée sans son id de fichier, qui désignerait une ligne sans rapport : les
+/// contraintes UNIQUE évitent les doublons. Les lignes d'une compétence ignorée sont ignorées.
+fn importer_validations_competences(
+    conn: &rusqlite::Connection,
+    competences: &CompetencesImportees,
+    validations_appareil: &[serde_json::Value],
+    validations_generales: &[serde_json::Value],
+    liens_appareils: &[serde_json::Value],
+) -> Result<(), String> {
+    let err = || crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL);
+    let id_ligne = |ligne: &serde_json::Value| {
+        if competences.est_renumerotee(ligne["competence_ref_id"].as_i64()) { None } else { ligne["id"].as_i64() }
+    };
+    for ct in validations_appareil.iter().filter(|l| !competences.est_ignoree(l["competence_ref_id"].as_i64())) {
+        conn.execute(
+            "INSERT OR IGNORE INTO competence_travailleur \
+             (id, travailleur_id, appareil_id, competence_ref_id, \
+              date_validation, validated, date_peremption) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            rusqlite::params![
+                id_ligne(ct),
+                ct["travailleur_id"].as_i64(),
+                ct["appareil_id"].as_i64(),
+                competences.id_en_base(ct["competence_ref_id"].as_i64()),
+                ct["date_validation"].as_str(),
+                ct["validated"].as_i64(),
+                ct["date_peremption"].as_str(),
+            ],
+        ).map_err(err())?;
+    }
+    for ctg in validations_generales.iter().filter(|l| !competences.est_ignoree(l["competence_ref_id"].as_i64())) {
+        conn.execute(
+            "INSERT OR IGNORE INTO competence_travailleur_general \
+             (id, travailleur_id, competence_ref_id, date_validation, \
+              date_peremption, validated) \
+             VALUES (?1,?2,?3,?4,?5,?6)",
+            rusqlite::params![
+                id_ligne(ctg),
+                ctg["travailleur_id"].as_i64(),
+                competences.id_en_base(ctg["competence_ref_id"].as_i64()),
+                ctg["date_validation"].as_str(),
+                ctg["date_peremption"].as_str(),
+                ctg["validated"].as_i64(),
+            ],
+        ).map_err(err())?;
+    }
+    for acr in liens_appareils.iter().filter(|l| !competences.est_ignoree(l["competence_ref_id"].as_i64())) {
+        conn.execute(
+            "INSERT OR IGNORE INTO appareil_competence_ref \
+             (id, appareil_id, competence_ref_id) \
+             VALUES (?1,?2,?3)",
+            rusqlite::params![
+                id_ligne(acr),
+                acr["appareil_id"].as_i64(),
+                competences.id_en_base(acr["competence_ref_id"].as_i64()),
+            ],
+        ).map_err(err())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1478,6 +1593,166 @@ mod tests {
         assert_eq!(res.id_en_base(Some(10)), Some(10));
         assert_eq!(definition(&cible, 11).0, "Autre");
         assert_eq!(definition(&cible, 10).0, "Dix");
+    }
+
+    #[test]
+    fn importer_competences_reimport_du_meme_fichier_ne_duplique_pas() {
+        let mut cible = db_neuve();
+        lier_competence(&cible, 1);
+        let fichier = vec![json!({"id": 1, "libelle": "Autre", "ordre": 1, "propre_appareil": 0, "duree_validite_mois": 24, "duree_alerte_mois": 2})];
+        importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+
+        assert_eq!(res.ajoutees, 0);
+        assert_eq!(res.id_en_base(Some(1)), Some(10));
+        assert_eq!(nb_competences(&cible), 10);
+    }
+
+    #[test]
+    fn importer_competences_id_absent_meme_libelle_qu_une_competence_de_la_base_s_y_rattache() {
+        let mut cible = db_vide();
+        cible.execute("INSERT INTO competence_ref (id, libelle, ordre, propre_appareil) VALUES (12, 'Radioprotection', 12, 0)", []).unwrap();
+        let fichier = vec![json!({"id": 15, "libelle": "radioprotection ", "ordre": 15, "propre_appareil": 0})];
+
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+
+        assert_eq!(res.ajoutees, 0);
+        assert_eq!(res.id_en_base(Some(15)), Some(12));
+        assert_eq!(nb_competences(&cible), 1);
+    }
+
+    /// Base avec un travailleur 1, un appareil 1 et des lignes d'id 1 sur les compétences 1 et 2.
+    fn db_avec_validations() -> rusqlite::Connection {
+        let conn = db_neuve();
+        conn.execute_batch(
+            "INSERT INTO etablissement (id, denomination) VALUES (1, 'E');
+             INSERT INTO appareil (id, etablissement_id, designation) VALUES (1, 1, 'App');
+             INSERT INTO travailleur (id, etablissement_id, nom, prenom) VALUES (1, 1, 'A', 'B');
+             UPDATE competence_ref SET propre_appareil = 0 WHERE id = 2;
+             INSERT INTO competence_travailleur (id, travailleur_id, appareil_id, competence_ref_id, validated) VALUES (1, 1, 1, 1, 1);
+             INSERT INTO competence_travailleur_general (id, travailleur_id, competence_ref_id, validated) VALUES (1, 1, 2, 1);
+             INSERT INTO appareil_competence_ref (id, appareil_id, competence_ref_id) VALUES (1, 1, 1);",
+        ).unwrap();
+        conn
+    }
+
+    fn compter(conn: &rusqlite::Connection, table: &str, competence_id: i64) -> i64 {
+        conn.query_row(
+            &format!("SELECT COUNT(*) FROM {table} WHERE competence_ref_id = ?1"),
+            [competence_id],
+            |r| r.get(0),
+        ).unwrap()
+    }
+
+    fn importer_tout(
+        cible: &mut rusqlite::Connection,
+        competences: &[serde_json::Value],
+        par_appareil: &[serde_json::Value],
+        generales: &[serde_json::Value],
+        liens: &[serde_json::Value],
+    ) -> CompetencesImportees {
+        let tx = cible.transaction().unwrap();
+        let res = importer_competences(&tx, competences, par_appareil, generales, liens).unwrap();
+        importer_validations_competences(&tx, &res, par_appareil, generales, liens).unwrap();
+        tx.commit().unwrap();
+        res
+    }
+
+    #[test]
+    fn importer_validations_competences_renumerotee_inseree_malgre_ids_de_ligne_pris() {
+        let mut cible = db_avec_validations();
+        let fichier = vec![
+            json!({"id": 1, "libelle": "Autre", "ordre": 1, "propre_appareil": 1}),
+            json!({"id": 2, "libelle": "Générale", "ordre": 2, "propre_appareil": 0}),
+        ];
+        let par_appareil = vec![json!({"id": 1, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 1, "date_validation": "2025-01-01", "validated": 1})];
+        let generales = vec![json!({"id": 1, "travailleur_id": 1, "competence_ref_id": 2, "date_validation": "2025-01-01", "validated": 1})];
+        let liens = vec![json!({"id": 1, "appareil_id": 1, "competence_ref_id": 1})];
+
+        importer_tout(&mut cible, &fichier, &par_appareil, &generales, &liens);
+        importer_tout(&mut cible, &fichier, &par_appareil, &generales, &liens);
+
+        assert_eq!(compter(&cible, "competence_travailleur", 10), 1);
+        assert_eq!(compter(&cible, "appareil_competence_ref", 10), 1);
+        assert_eq!(compter(&cible, "competence_travailleur_general", 11), 1);
+        assert_eq!(compter(&cible, "competence_travailleur", 1), 1, "les lignes de la base restent en place");
+        assert_eq!(compter(&cible, "competence_travailleur_general", 2), 1);
+        assert_eq!(compter(&cible, "appareil_competence_ref", 1), 1);
+    }
+
+    #[test]
+    fn importer_competences_ancien_export_type_des_validations_different_de_la_base_signale() {
+        let mut cible = db_neuve();
+        lier_competence(&cible, 2);
+        let ancien = vec![json!({"id": 2, "libelle": "Mise en marche de l'appareil", "ordre": 2, "description": null})];
+        let generales = vec![json!({"id": 1, "travailleur_id": 1, "competence_ref_id": 2, "date_validation": "2025-01-01"})];
+
+        let res = importer_comp_complet(&mut cible, &ancien, &[], &generales, &[]);
+
+        assert_eq!(res.id_en_base(Some(2)), Some(2));
+        assert_eq!(definition(&cible, 2).2, 1, "le type de la base est conservé");
+        assert_eq!(res.type_a_verifier, 1);
+    }
+
+    #[test]
+    fn importer_competences_generale_avec_ancien_lien_appareil_non_signalee() {
+        let mut cible = db_neuve();
+        cible.execute("UPDATE competence_ref SET propre_appareil = 0 WHERE id = 2", []).unwrap();
+        let ancien = vec![json!({"id": 2, "libelle": "Mise en marche de l'appareil", "ordre": 2, "description": null})];
+        let liens = vec![json!({"id": 1, "appareil_id": 1, "competence_ref_id": 2})];
+
+        let res = importer_comp_complet(&mut cible, &ancien, &[], &[], &liens);
+
+        assert_eq!(res.type_a_verifier, 0);
+    }
+
+    #[test]
+    fn importer_competences_ancien_export_libelle_initial_type_inconnu_signale() {
+        let mut cible = db_neuve();
+        let ancien = vec![json!({"id": 5, "libelle": "Compétence 5", "ordre": 5, "description": null})];
+
+        let res = importer_comp_complet(&mut cible, &ancien, &[], &[], &[]);
+
+        assert_eq!(res.type_a_verifier, 1);
+    }
+
+    #[test]
+    fn importer_competences_seed_intact_identique_au_fichier_non_compte() {
+        let mut cible = db_neuve();
+        let fichier = vec![json!({"id": 5, "libelle": "Compétence 5", "ordre": 5, "description": null,
+            "propre_appareil": 1, "duree_validite_mois": null, "duree_alerte_mois": 3})];
+
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+
+        assert_eq!(res.ajoutees, 0);
+        assert_eq!(definition(&cible, 5), ("Compétence 5".to_string(), 5, 1, None, 3));
+    }
+
+    #[test]
+    fn importer_competences_ordre_superieur_au_million_n_echoue_pas() {
+        let mut cible = db_neuve();
+        cible.execute("INSERT INTO competence_ref (id, libelle, ordre) VALUES (10, 'Grande', 1000005)", []).unwrap();
+        let fichier = vec![json!({"id": 11, "libelle": "Nouvelle", "ordre": 11, "propre_appareil": 1})];
+
+        importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+
+        assert_eq!(definition(&cible, 10).1, 1000005);
+        assert_eq!(definition(&cible, 5).1, 5);
+        assert_eq!(definition(&cible, 11).1, 11);
+    }
+
+    #[test]
+    fn importer_competences_sans_libelle_ignoree_avec_ses_validations() {
+        let mut cible = db_avec_validations();
+        let fichier = vec![json!({"id": 3, "libelle": null, "ordre": 3, "propre_appareil": 1})];
+        let par_appareil = vec![json!({"id": 7, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 3, "validated": 1})];
+
+        let res = importer_tout(&mut cible, &fichier, &par_appareil, &[], &[]);
+
+        assert_eq!(res.ajoutees, 0);
+        assert_eq!(nb_competences(&cible), 9);
+        assert_eq!(compter(&cible, "competence_travailleur", 3), 0);
     }
 
     #[test]

@@ -977,6 +977,9 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return [] as T;
 
     // ── Export / Import ─────────────────────────────────────────────────────
+    // Non simulés : le fichier est chiffré et fusionné côté Rust. Les règles d'import des
+    // compétences (export_import.rs : rattachement par libellé, nouvel id, type déduit, ordre)
+    // sont couvertes par les tests Rust ; en mode navigateur, l'import n'ajoute rien.
     case 'data_export_encrypted':
       return { code: 'DEV-0000', file_b64: btoa('{}') } as T;
     case 'data_import_encrypted':

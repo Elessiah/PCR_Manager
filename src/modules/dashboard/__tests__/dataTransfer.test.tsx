@@ -93,7 +93,7 @@ describe('Dashboard — modale d\'import', () => {
     expect((call?.[1] as { code: string }).code).toBe('AB3KD7XQ2M');
   });
 
-  it("signale les compétences d'un ancien export importées sans type connu", async () => {
+  it("signale les compétences d'un ancien export dont le type n'a pas pu être confirmé", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {
         return { travailleurs_added: 0, appareils_added: 0, competences_added: 2, habilitations_added: 0,
@@ -107,6 +107,6 @@ describe('Dashboard — modale d\'import', () => {
     await user.click(screen.getByRole('button', { name: 'Importer' }));
 
     expect(await screen.findByText(/2 compétence\(s\) importée\(s\)/)).toBeInTheDocument();
-    expect(screen.getByText(/1 compétence\(s\) d'un ancien export .*vérifiez leur type dans la page Compétences/)).toBeInTheDocument();
+    expect(screen.getByText(/1 compétence\(s\) d'un ancien export dont le type .*n'a pas pu être confirmé : vérifiez leur type dans la page Compétences/)).toBeInTheDocument();
   });
 });
