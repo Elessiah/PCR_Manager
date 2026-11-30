@@ -16,7 +16,7 @@ import { addMonthsIso, formatDateFr, todayIso } from '../../lib/dates';
 import { verificationDeadline } from '../../lib/deadlines';
 import { habilitationItemStatuses, useAlertDelayConfig, type HabItemType } from '../../lib/alertDelays';
 import { relativeDayLabel } from '../../lib/relativeDays';
-import { filterCurrentCycles } from '../../lib/cqCycles';
+import { currentCycleLabels, filterCurrentCycles } from '../../lib/cqCycles';
 import { ALERT_MONTHS, appareilGlobalStatus } from '../../lib/appareilStatus';
 import { FieldError, FieldHint, FormError } from '../../components/ui/FormField';
 import {
@@ -258,19 +258,13 @@ export default function Dashboard() {
 
     // Seul le cycle courant (dernier CQ externe + ses internes) génère des actions :
     // les internes des cycles précédents sont dans l'historique de la fiche appareil.
+    const cqLabels = currentCycleLabels(controles);
     filterCurrentCycles(controles).forEach((cq) => {
       if (cq.statut === 'realise') return;
       const appareil = appareilMap.get(cq.appareil_id);
       if (!appareil) return;
 
-      let libelle = 'Contrôle qualité';
-      if (cq.type_ === 'externe') {
-        libelle = 'Contrôle qualité externe';
-      } else if (cq.type_ === 'partiel_interne') {
-        libelle = 'Contrôle qualité partiel interne';
-      } else if (cq.type_ === 'complet_interne') {
-        libelle = 'Contrôle qualité complet interne';
-      }
+      const libelle = cqLabels.get(cq.id) ?? 'Contrôle qualité';
 
       actionsList.push({
         id: `cq-${cq.id}`,

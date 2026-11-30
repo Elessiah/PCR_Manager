@@ -16,7 +16,7 @@ import type {
   CompetenceTravailleurGeneral,
 } from '../../types/domain';
 import { normalizeNss, validateNss, normalizeSiret, validateSiret, validateEmail } from '../formats';
-import { addMonthsIso } from '../dates';
+import { addMonthsIso, todayIso } from '../dates';
 
 // ── Stores ────────────────────────────────────────────────────────────────────
 
@@ -382,6 +382,16 @@ function checkEtablissement(a: Record<string, unknown> | undefined) {
 }
 
 // ── Handler principal ─────────────────────────────────────────────────────────
+
+/** Miroir de verifier_controle (Rust) : « Réalisé » ⇔ date de réalisation, jamais dans le futur. */
+function verifierControleMock(statut: string, dateRealisation: string | null): void {
+  if (!['planifie', 'realise', 'en_retard'].includes(statut)) {
+    fail('Statut de contrôle qualité inconnu : choisissez « Planifié », « Réalisé » ou « En retard ».');
+  }
+  if (statut === 'realise' && !dateRealisation) fail('Un contrôle « Réalisé » doit avoir une date de réalisation (ex. 15/03/2025).');
+  if (statut !== 'realise' && dateRealisation) fail('Une date de réalisation est saisie : le contrôle doit avoir le statut « Réalisé », ou effacez la date.');
+  if (dateRealisation && dateRealisation > todayIso()) fail('La date de réalisation ne peut pas être dans le futur.');
+}
 
 export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> {
   try {
@@ -831,12 +841,18 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'controle_qualite_get':
       return (controles.find(c => c.id === a?.id) ?? null) as T;
     case 'controle_qualite_create': {
+      // Miroir de verifier_creation (Rust) : seuls les CQ externes se créent à la main.
+      if (a?.type !== 'externe' || a?.controleExterneId != null) {
+        fail("Les contrôles qualité internes sont planifiés automatiquement après le contrôle externe (partiel à 3 mois, complet à 6 mois, partiel à 9 mois) : saisissez leur réalisation depuis la fiche de l'appareil.");
+      }
+      const dateEcheanceCreation = requiredDate("La date d'échéance", a?.dateEcheance);
+      verifierControleMock(a?.statut as string, optDate('Date de réalisation', a?.dateRealisation));
       const c: ControleQualite = {
         id: newId(),
         appareil_id: a?.appareilId as number,
         type_: a?.type as string,
         date_realisation: optDate('Date de réalisation', a?.dateRealisation),
-        date_echeance: requiredDate('La date d\'échéance', a?.dateEcheance),
+        date_echeance: dateEcheanceCreation,
         controle_externe_id: (a?.controleExterneId as number | null) ?? null,
         organisme: (a?.organisme as string | null) ?? null,
         realise_par: (a?.realisePar as string | null) ?? null,
@@ -880,8 +896,15 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'controle_qualite_update': {
       const dateEcheance = requiredDate('La date d\'échéance', a?.dateEcheance);
       const dateRealisation = optDate('Date de réalisation', a?.dateRealisation);
+      verifierControleMock(a?.statut as string, dateRealisation);
       const idx = controles.findIndex(c => c.id === a?.id);
-      if (idx >= 0) {
+      if (idx < 0) fail("Ce contrôle qualité n'existe plus. Rechargez la page.");
+      {
+        const cur = controles[idx];
+        // Miroir de verifier_modification (Rust) : type, appareil et rattachement figés.
+        if (cur.type_ !== a?.type || cur.appareil_id !== a?.appareilId || (cur.controle_externe_id ?? null) !== ((a?.controleExterneId as number | null | undefined) ?? null)) {
+          fail("Le type, l'appareil et le rattachement d'un contrôle qualité ne se modifient pas : supprimez le contrôle externe et saisissez-le à nouveau si besoin.");
+        }
         controles[idx] = { ...controles[idx], type_: a?.type as string, date_realisation: dateRealisation, date_echeance: dateEcheance, organisme: (a?.organisme as string | null) ?? null, realise_par: (a?.realisePar as string | null) ?? null, statut: (a?.statut as string) ?? 'effectue', observations: (a?.observations as string | null) ?? null };
         saveStore();
       }

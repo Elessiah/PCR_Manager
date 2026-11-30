@@ -62,6 +62,77 @@ pub async fn controle_qualite_get(id: i64, session: tauri::State<'_, auth_totp::
     Ok(controle)
 }
 
+const TYPES: [&str; 3] = ["externe", "partiel_interne", "complet_interne"];
+const STATUTS: [&str; 3] = ["planifie", "realise", "en_retard"];
+
+fn est_interne(type_: &str) -> bool {
+    type_ == "partiel_interne" || type_ == "complet_interne"
+}
+
+/// Règles communes à la création et à la modification d'un contrôle qualité :
+/// type et statut connus, « Réalisé » ⇔ date de réalisation, réalisation jamais dans le futur.
+/// `date_realisation` doit déjà être validée (format ISO).
+pub fn verifier_controle(type_: &str, statut: &str, date_realisation: Option<&str>, aujourd_hui: &str) -> Result<(), String> {
+    if !TYPES.contains(&type_) {
+        return Err("Type de contrôle qualité inconnu : choisissez externe, partiel interne ou complet interne.".into());
+    }
+    if !STATUTS.contains(&statut) {
+        return Err("Statut de contrôle qualité inconnu : choisissez « Planifié », « Réalisé » ou « En retard ».".into());
+    }
+    match (statut, date_realisation) {
+        ("realise", None) => Err("Un contrôle « Réalisé » doit avoir une date de réalisation (ex. 15/03/2025).".into()),
+        (s, Some(_)) if s != "realise" => Err(
+            "Une date de réalisation est saisie : le contrôle doit avoir le statut « Réalisé », ou effacez la date.".into(),
+        ),
+        (_, Some(d)) if d > aujourd_hui => Err("La date de réalisation ne peut pas être dans le futur.".into()),
+        _ => Ok(()),
+    }
+}
+
+/// Seul un CQ externe se crée à la main : ses 3 contrôles internes (partiel +3 mois,
+/// complet +6 mois, partiel +9 mois) sont générés par le trigger `trg_generer_cq_internes`.
+pub fn verifier_creation(type_: &str, controle_externe_id: Option<i64>) -> Result<(), String> {
+    if est_interne(type_) || controle_externe_id.is_some() {
+        return Err("Les contrôles qualité internes sont planifiés automatiquement après le contrôle externe             (partiel à 3 mois, complet à 6 mois, partiel à 9 mois) : saisissez leur réalisation depuis la fiche de l'appareil.".into());
+    }
+    Ok(())
+}
+
+/// Une modification ne change ni le type, ni l'appareil, ni le rattachement d'un contrôle
+/// (sinon un cycle n'aurait plus exactement ses 3 contrôles internes).
+pub fn verifier_modification(
+    conn: &rusqlite::Connection,
+    id: i64,
+    appareil_id: i64,
+    type_: &str,
+    controle_externe_id: Option<i64>,
+) -> Result<(), String> {
+    let actuel: Option<(i64, String, Option<i64>)> = conn
+        .query_row(
+            "SELECT appareil_id, type, controle_externe_id FROM controle_qualite WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map(Some)
+        .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
+        .map_err(crate::validators::db_err(
+            "Impossible d'enregistrer le contrôle qualité",
+            "conflit de données.",
+            "données liées introuvables. Rechargez la page.",
+        ))?;
+    let Some((app_actuel, type_actuel, externe_actuel)) = actuel else {
+        return Err("Ce contrôle qualité n'existe plus. Rechargez la page.".into());
+    };
+    if app_actuel != appareil_id || type_actuel != type_ || externe_actuel != controle_externe_id {
+        return Err("Le type, l'appareil et le rattachement d'un contrôle qualité ne se modifient pas :             supprimez le contrôle externe et saisissez-le à nouveau si besoin.".into());
+    }
+    Ok(())
+}
+
+fn aujourd_hui() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
 #[tauri::command]
 pub async fn controle_qualite_create(
     appareil_id: i64,
@@ -79,6 +150,8 @@ pub async fn controle_qualite_create(
     auth_totp::ensure_authenticated(&session)?;
     let date_echeance = crate::validators::required_date_field("La date d'échéance", &date_echeance)?;
     let date_realisation = crate::validators::opt_date_field("Date de réalisation", date_realisation)?;
+    verifier_creation(&type_, controle_externe_id)?;
+    verifier_controle(&type_, &statut, date_realisation.as_deref(), &aujourd_hui())?;
     let conn = state.get()?;
     conn.execute(
         "INSERT INTO controle_qualite (appareil_id, type, date_realisation, date_echeance, controle_externe_id, organisme, realise_par, statut, observations)
@@ -122,7 +195,9 @@ pub async fn controle_qualite_update(
     auth_totp::ensure_authenticated(&session)?;
     let date_echeance = crate::validators::required_date_field("La date d'échéance", &date_echeance)?;
     let date_realisation = crate::validators::opt_date_field("Date de réalisation", date_realisation)?;
+    verifier_controle(&type_, &statut, date_realisation.as_deref(), &aujourd_hui())?;
     let conn = state.get()?;
+    verifier_modification(&conn, id, appareil_id, &type_, controle_externe_id)?;
     conn.execute(
         "UPDATE controle_qualite SET appareil_id = ?1, type = ?2, date_realisation = ?3, date_echeance = ?4, controle_externe_id = ?5, organisme = ?6, realise_par = ?7, statut = ?8, observations = ?9 WHERE id = ?10",
         rusqlite::params![
@@ -539,5 +614,45 @@ mod tests {
         ).unwrap();
         supprimer_controle_qualite(&conn, interne).unwrap();
         assert_eq!(internes(&conn, e).len(), 2);
+    }
+    // ── Règles de saisie (création / modification) ───────────────────────────
+
+    #[test]
+    fn test_verifier_controle() {
+        let j = "2026-11-30";
+        assert!(verifier_controle("partiel_interne", "realise", Some("2026-11-30"), j).is_ok());
+        assert!(verifier_controle("complet_interne", "planifie", None, j).is_ok());
+        assert!(verifier_controle("externe", "en_retard", None, j).is_ok());
+        assert!(verifier_controle("partiel_interne", "realise", None, j).unwrap_err().contains("date de réalisation"));
+        assert!(verifier_controle("partiel_interne", "planifie", Some("2026-11-01"), j).unwrap_err().contains("« Réalisé »"));
+        assert!(verifier_controle("partiel_interne", "realise", Some("2026-12-01"), j).unwrap_err().contains("futur"));
+        assert!(verifier_controle("autre", "realise", Some("2026-11-01"), j).is_err());
+        assert!(verifier_controle("externe", "effectue", None, j).is_err());
+    }
+
+    #[test]
+    fn test_creation_manuelle_d_un_interne_refusee() {
+        assert!(verifier_creation("externe", None).is_ok());
+        for t in ["partiel_interne", "complet_interne"] {
+            assert!(verifier_creation(t, None).unwrap_err().contains("planifiés automatiquement"));
+        }
+        assert!(verifier_creation("externe", Some(1)).is_err());
+    }
+
+    #[test]
+    fn test_modification_garde_type_appareil_et_rattachement() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let interne: i64 = conn.query_row(
+            "SELECT MIN(id) FROM controle_qualite WHERE controle_externe_id = ?1", [e], |r| r.get(0),
+        ).unwrap();
+        assert!(verifier_modification(&conn, interne, 1, "partiel_interne", Some(e)).is_ok());
+        assert!(verifier_modification(&conn, e, 1, "externe", None).is_ok());
+        assert!(verifier_modification(&conn, interne, 1, "complet_interne", Some(e)).is_err());
+        assert!(verifier_modification(&conn, interne, 1, "partiel_interne", None).is_err());
+        assert!(verifier_modification(&conn, interne, 2, "partiel_interne", Some(e)).is_err());
+        assert!(verifier_modification(&conn, 9999, 1, "externe", None).unwrap_err().contains("n'existe plus"));
+        // Toujours exactement 3 internes rattachés.
+        assert_eq!(internes(&conn, e).len(), 3);
     }
 }

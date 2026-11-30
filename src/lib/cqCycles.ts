@@ -165,3 +165,20 @@ export function interneLabel(
   const months = cycleMilestoneMonths(interne, cycle);
   return months ? `${base} (${months} mois)` : base;
 }
+
+/**
+ * Libellés des CQ des cycles courants (multi-appareils), pour le tableau de bord et la
+ * page Actions : « Contrôle qualité externe » ou « … interne (3 | 6 | 9 mois) ».
+ */
+export function currentCycleLabels<T extends CqLike & Pick<ControleQualite, 'appareil_id'>>(controles: T[]): Map<number, string> {
+  const byAppareil = new Map<number, T[]>();
+  for (const c of controles) byAppareil.set(c.appareil_id, [...(byAppareil.get(c.appareil_id) ?? []), c]);
+  const labels = new Map<number, string>();
+  for (const list of byAppareil.values()) {
+    const { current } = splitCqCycles(list);
+    if (!current) continue;
+    labels.set(current.externe.id, 'Contrôle qualité externe');
+    for (const i of current.internes) labels.set(i.id, interneLabel(i, current));
+  }
+  return labels;
+}

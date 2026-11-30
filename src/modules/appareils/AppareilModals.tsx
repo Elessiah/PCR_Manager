@@ -6,7 +6,7 @@ import { X, Users } from 'lucide-react';
 import { api } from '../../lib/api';
 import { addMonthsIso, formatDateFr, todayIso, validateDate } from '../../lib/dates';
 import { getErrorMessage } from '../../lib/errors';
-import type { Appareil } from '../../types/domain';
+import type { Appareil, ControleQualite } from '../../types/domain';
 import { Button } from '../../components/ui/Button';
 import { DateInput } from '../../components/ui/DateInput';
 import { FormError, FormField, Input, Select, Textarea } from '../../components/ui/FormField';
@@ -490,6 +490,111 @@ export function ControleExterneModal({ appareilId, onClose }: { appareilId: numb
         </FormField>
         <FormError>{submitError}</FormError>
         <FormActions onCancel={onClose} pending={mutation.isPending} submitLabel="Ajouter" />
+      </form>
+    </ModalShell>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Réalisation d'un contrôle qualité interne planifié (partiel 3 mois, complet 6 mois, partiel 9 mois)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Saisie (ou correction) de la réalisation d'un CQ interne du cycle : date, réalisé par,
+ * résultat. Le contrôle garde son type, son échéance et son rattachement au CQ externe
+ * (le cycle reste à exactement 3 contrôles internes).
+ */
+export function ControleInterneRealisationModal({ controle, libelle, onClose }: {
+  controle: ControleQualite;
+  /** Ex. « Contrôle qualité partiel interne (3 mois) ». */
+  libelle: string;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const dejaRealise = controle.statut === 'realise';
+  const [dateRealisation, setDateRealisation] = useState(controle.date_realisation?.slice(0, 10) || todayIso());
+  const [realisePar, setRealisePar] = useState(controle.realise_par ?? '');
+  const [observations, setObservations] = useState(controle.observations ?? '');
+  const [attempted, setAttempted] = useState(false);
+  const [touched, setTouched] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  const dateErr = validateVerification({ dateRealisation }).dateRealisation;
+  const shownErr = attempted || touched ? dateErr : undefined;
+
+  const mutation = useMutation({
+    mutationFn: (realise: boolean) => api.controleQualite.update({
+      id: controle.id,
+      appareilId: controle.appareil_id,
+      type: controle.type_,
+      statut: realise ? 'realise' : 'planifie',
+      dateRealisation: realise ? dateRealisation : null,
+      dateEcheance: controle.date_echeance,
+      controleExterneId: controle.controle_externe_id ?? null,
+      organisme: controle.organisme ?? null,
+      realisePar: realise ? realisePar.trim() || null : controle.realise_par ?? null,
+      observations: realise ? observations.trim() || null : controle.observations ?? null,
+    }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['controles'] });
+      onClose();
+    },
+    onError: (err: unknown) => setSubmitError(getErrorMessage(err, "Impossible d'enregistrer la réalisation du contrôle")),
+  });
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setAttempted(true);
+    if (dateErr) {
+      document.getElementById('cqint-dateRealisation')?.focus();
+      return;
+    }
+    setSubmitError(null);
+    mutation.mutate(true);
+  };
+
+  return (
+    <ModalShell title={dejaRealise ? 'Modifier la réalisation' : 'Saisir la réalisation'} onClose={onClose}>
+      <p className="text-[13px] text-textSoft">
+        {libelle} · échéance le <span className="font-mono">{formatDateFr(controle.date_echeance)}</span>
+      </p>
+      <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+        <FormField label="Date de réalisation" required hint="Date à laquelle le contrôle a été fait. Ex. 15/03/2025." error={shownErr}>
+          <DateInput
+            id="cqint-dateRealisation"
+            value={dateRealisation}
+            onChange={setDateRealisation}
+            onBlur={() => setTouched(true)}
+            max={todayIso()}
+            autoFocus
+          />
+        </FormField>
+        <FormField label="Réalisé par" hint="Ex. Jean Martin (PCR)">
+          <Input id="cqint-realisePar" value={realisePar} onChange={e => setRealisePar(e.target.value)} placeholder="Ex. Jean Martin" />
+        </FormField>
+        <FormField label="Résultat / observations" hint="Ex. Conforme, ou détail des non-conformités relevées.">
+          <Textarea
+            id="cqint-observations"
+            value={observations}
+            onChange={e => setObservations(e.target.value)}
+            className="resize-none h-20"
+            placeholder="Ex. Conforme"
+          />
+        </FormField>
+        <FormError>{submitError}</FormError>
+        <div className="flex gap-2 justify-between pt-2">
+          {dejaRealise ? (
+            <Button type="button" variant="dangerGhost" onClick={() => { setSubmitError(null); mutation.mutate(false); }} disabled={mutation.isPending}>
+              Annuler la réalisation
+            </Button>
+          ) : <span />}
+          <div className="flex gap-2">
+            <Button type="button" variant="ghost" onClick={onClose}>Annuler</Button>
+            <Button type="submit" variant="primary" disabled={mutation.isPending}>
+              {mutation.isPending ? 'Enregistrement…' : 'Enregistrer'}
+            </Button>
+          </div>
+        </div>
       </form>
     </ModalShell>
   );

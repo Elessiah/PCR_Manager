@@ -168,7 +168,7 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
     await pressEnterIn(page, 'Date de réalisation');
     await waitForModalClosed(page);
     await waitForText(page, 'Contrôle qualité externe — point de départ du cycle');
-    await page.waitForFunction(() => document.body.innerText.includes('Marquer effectué'));
+    await page.waitForFunction(() => document.body.innerText.includes('Saisir la réalisation'));
     // Laisse le temps à un éventuel doublon (trigger + front) d'apparaître.
     await settle(page);
 
@@ -199,5 +199,25 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
     await waitForText(page, 'Contrôle qualité externe — point de départ du cycle');
     await settle(page);
     expect(await internesAffiches(page)).toHaveLength(3);
+  });
+
+  it('saisie de la réalisation d’un contrôle interne (date, réalisé par, résultat), toujours 3 internes', async () => {
+    // Premier interne du cycle (partiel 3 mois) ; clic DOM : la ligne peut être sous le pli.
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('button')).some(b => b.textContent?.trim() === 'Saisir la réalisation'));
+    await page.evaluate(() => {
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Saisir la réalisation')!.click();
+    });
+    await waitForModalOpen(page);
+    await waitForText(page, 'Contrôle qualité partiel interne (3 mois)');
+    await fill(page, 'Réalisé par', 'J. Martin');
+    await fill(page, 'Résultat / observations', 'Conforme');
+    await pressEnterIn(page, 'Réalisé par');
+    await waitForModalClosed(page);
+    await waitForText(page, `Réalisé le ${isoToFr(TODAY)}`);
+    await settle(page);
+    expect(await internesAffiches(page)).toHaveLength(3);
+    // Les deux autres restent à saisir.
+    const restants = await page.evaluate(() => Array.from(document.querySelectorAll('button')).filter(b => b.textContent?.trim() === 'Saisir la réalisation').length);
+    expect(restants).toBe(2);
   });
 });

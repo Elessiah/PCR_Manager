@@ -10,8 +10,9 @@ Décisions (2026-11-30) :
 ## Lot A — Correctifs bloquants (fix)
 
 - [ ] **A1 · Habilitation › Visite médicale : plantage à la saisie de la date.** L'app plante dès qu'on tape plus de 4 caractères dans la date de la visite. Reproduire (saisie caractère par caractère), corriger la cause (date partielle/invalide parsée ou passée au calcul d'échéance), test de non-régression. Vérifier les autres champs date de l'onglet Habilitation (`src/modules/travailleurs/HabilitationTab.tsx`).
-- [ ] **A2 · Contrôles qualité : impossible de saisir les CQ internes.** Seul le CQ externe se saisit ; ensuite l'app affiche les contrôles à prévoir mais on ne peut pas les saisir/réaliser. Permettre la saisie (date de réalisation, résultat) de chaque CQ interne prévu (`src/modules/appareils/ControlesQualiteSection.tsx`, `src-tauri/src/commands/controle_qualite.rs`).
-- [ ] **A3 · Contrôles qualité : exactement 3 CQ internes par cycle.** Après un CQ externe : CQI partiel à 3 mois, CQI complet à 6 mois, CQI partiel à 9 mois — rien d'autre. Vérifier que l'affichage, la génération et les alertes (`src/lib/cqCycles.ts`, Rust, tableau de bord, Actions) respectent cette règle et corriger tout écart.
+  - décision requise : plantage non reproduit dans le navigateur de développement (Chromium, saisie caractère par caractère dans les deux modes, visite vide ou déjà saisie) ; tests de non-régression ajoutés (`HabilitationForms.test.tsx`). Il faut reproduire sur le Mac du client (WebKit) : version de macOS, mode choisi (durée / péremption directe), caractères tapés exactement (chiffres, « / »), message ou écran affiché au plantage.
+- [x] **A2 · Contrôles qualité : impossible de saisir les CQ internes.** Seul le CQ externe se saisit ; ensuite l'app affiche les contrôles à prévoir mais on ne peut pas les saisir/réaliser. Permettre la saisie (date de réalisation, résultat) de chaque CQ interne prévu (`src/modules/appareils/ControlesQualiteSection.tsx`, `src-tauri/src/commands/controle_qualite.rs`).
+- [x] **A3 · Contrôles qualité : exactement 3 CQ internes par cycle.** Après un CQ externe : CQI partiel à 3 mois, CQI complet à 6 mois, CQI partiel à 9 mois — rien d'autre. Vérifier que l'affichage, la génération et les alertes (`src/lib/cqCycles.ts`, Rust, tableau de bord, Actions) respectent cette règle et corriger tout écart.
 
 ## Lot B — Formats de date (fix)
 
@@ -32,3 +33,5 @@ Décisions (2026-11-30) :
 ## Hors lot
 
 <!-- Problèmes trouvés en dehors du périmètre d'un lot. -->
+
+- [ ] **H1 · Code mort `ControlesQualiteSection.tsx` / `ControleQualiteFormModal`** : non utilisés par l'application (seulement par `ControlesQualiteSection.test.tsx`) ; le formulaire libre proposait de créer des CQ internes (désormais refusés par le backend). À supprimer en déplaçant les tests utiles (`validateControle`, `VerificationsSection`).

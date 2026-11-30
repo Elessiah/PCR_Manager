@@ -39,6 +39,7 @@ describe('dev mock — contrôles qualité', () => {
       id: realise.id,
       appareilId: 1,
       type: realise.type_,
+      controleExterneId: id,
       dateRealisation: '2026-04-30',
       dateEcheance: realise.date_echeance,
       statut: 'realise',
@@ -53,5 +54,18 @@ describe('dev mock — contrôles qualité', () => {
     expect(garde).toMatchObject({ statut: 'realise', controle_externe_id: null });
     expect(apres.find(c => c.id === internes[1].id)).toBeUndefined();
     expect(apres.find(c => c.id === internes[2].id)).toBeUndefined();
+  });
+
+  it("réalisation d'un interne : date, réalisé par, résultat ; type et rattachement figés ; pas de date future", async () => {
+    const id = await creerExterne('2026-02-01');
+    const [p3] = (await list()).filter(c => c.controle_externe_id === id);
+    const base = { id: p3.id, appareilId: 1, type: p3.type_, controleExterneId: id, dateEcheance: p3.date_echeance };
+    await devMockInvoke('controle_qualite_update', { ...base, statut: 'realise', dateRealisation: '2026-05-02', realisePar: 'J. Martin', observations: 'Conforme' });
+    expect((await list()).find(c => c.id === p3.id)).toMatchObject({ statut: 'realise', date_realisation: '2026-05-02', realise_par: 'J. Martin', observations: 'Conforme', controle_externe_id: id });
+    await expect(devMockInvoke('controle_qualite_update', { ...base, statut: 'realise', dateRealisation: '2199-01-01' })).rejects.toMatch(/futur/);
+    await expect(devMockInvoke('controle_qualite_update', { ...base, statut: 'realise' })).rejects.toMatch(/date de réalisation/);
+    await expect(devMockInvoke('controle_qualite_update', { ...base, type: 'complet_interne', statut: 'planifie' })).rejects.toMatch(/ne se modifient pas/);
+    await expect(devMockInvoke('controle_qualite_update', { ...base, controleExterneId: null, statut: 'planifie' })).rejects.toMatch(/ne se modifient pas/);
+    expect((await list()).filter(c => c.controle_externe_id === id)).toHaveLength(3);
   });
 });

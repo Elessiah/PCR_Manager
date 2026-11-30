@@ -198,6 +198,13 @@ CREATE TRIGGER IF NOT EXISTS trg_generer_cq_internes
 
 Les trois contrôles internes sont créés automatiquement dans l'état `planifie` et chaînés au contrôle externe parent via `controle_externe_id`.
 
+Règles de saisie (`verifier_creation`, `verifier_controle`, `verifier_modification` dans `commands/controle_qualite.rs`, miroir dans le mock `dev-data.ts`) :
+
+- **exactement 3 internes par cycle** : seul un CQ externe se crée à la main (« Saisir CQ externe ») ; `controle_qualite_create` refuse un type interne ou un `controle_externe_id` ;
+- **saisie d'un interne** : sur la fiche appareil, chaque interne du cycle courant a un bouton « Saisir la réalisation » (date de réalisation obligatoire, jamais future ; réalisé par ; résultat / observations). Un interne réalisé se corrige avec « Modifier » ou repasse en planifié avec « Annuler la réalisation » ;
+- `controle_qualite_update` garde le type, l'appareil et le rattachement du contrôle ; « Réalisé » ⇔ date de réalisation renseignée ;
+- tableau de bord et page Actions : libellé avec le jalon du cycle (« Contrôle qualité partiel interne (3 mois) », « … complet interne (6 mois) », « … partiel interne (9 mois) »), seuil « À prévoir » de 3 mois.
+
 ## Compétences appareils
 
 Le système valide les compétences des travailleurs sur chaque appareil. Neuf compétences fixes, seedées au déploiement :

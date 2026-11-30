@@ -13,7 +13,8 @@ import { ChevronLeft, Pencil, Plus, Calendar, Check, Trash2 } from 'lucide-react
 import type { StatusColor } from '../../lib/status';
 import { formatDateFr, todayIso } from '../../lib/dates';
 import { getErrorMessage } from '../../lib/errors';
-import { AppareilFormModal, ControleExterneModal, VerificationFormModal } from './AppareilModals';
+import { AppareilFormModal, ControleExterneModal, ControleInterneRealisationModal, VerificationFormModal } from './AppareilModals';
+import type { ControleQualite } from '../../types/domain';
 import { appareilTypeLabel, nextVerificationDue, useEscapeKey } from './labels';
 import { cycleMilestoneMonths, interneLabel, isRealise, splitCqCycles } from '../../lib/cqCycles';
 import CqHistorique from './CqHistorique';
@@ -65,7 +66,7 @@ export default function AppareilFiche() {
   const [showCQModal, setShowCQModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
-  const [cqActionError, setCqActionError] = useState<string | null>(null);
+  const [cqEnSaisie, setCqEnSaisie] = useState<ControleQualite | null>(null);
 
   const { data: appareil } = useQuery({
     queryKey: ['appareil', id],
@@ -81,31 +82,6 @@ export default function AppareilFiche() {
   const { data: controles = [] } = useQuery({
     queryKey: ['controles'],
     queryFn: () => api.controleQualite.list(),
-  });
-
-  const updateCQMutation = useMutation({
-    mutationFn: (controleId: number) => {
-      const c = controles.find(ctrl => ctrl.id === controleId);
-      return api.controleQualite.update({
-        id: controleId,
-        appareilId: Number(id!),
-        type: c?.type_ || 'partiel_interne',
-        statut: 'realise',
-        dateRealisation: todayIso(),
-        dateEcheance: c?.date_echeance || '',
-        controleExterneId: c?.controle_externe_id ?? null,
-        organisme: c?.organisme ?? null,
-        realisePar: c?.realise_par ?? null,
-        observations: c?.observations ?? null,
-      });
-    },
-    onMutate: () => setCqActionError(null),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['controles'] });
-    },
-    onError: (err: unknown) => {
-      setCqActionError(getErrorMessage(err, 'Impossible de marquer le contrôle comme effectué'));
-    },
   });
 
   const deleteAppareilMutation = useMutation({
@@ -245,7 +221,6 @@ export default function AppareilFiche() {
             </Button>
           </CardHead>
           <CardBody className="space-y-3.5">
-            <FormError>{cqActionError}</FormError>
             {!externe && cqCycles.orphans.length === 0 && (
               <p className="text-[13px] text-textSoft leading-relaxed">
                 Aucun contrôle qualité enregistré. Cliquez sur « Saisir CQ externe » et indiquez la date du dernier
@@ -308,16 +283,14 @@ export default function AppareilFiche() {
                           {status === 'non_applicable' && 'Non saisi'}
                         </Badge>
                       )}
-                      {controle.statut === 'planifie' && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => updateCQMutation.mutate(controle.id)}
-                          disabled={updateCQMutation.isPending}
-                        >
-                          Marquer effectué
-                        </Button>
-                      )}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setCqEnSaisie(controle)}
+                        aria-label={`${realise ? 'Modifier la réalisation' : 'Saisir la réalisation'} : ${typeLabel}`}
+                      >
+                        {realise ? 'Modifier' : 'Saisir la réalisation'}
+                      </Button>
                     </div>
                   );
                 })}
@@ -335,6 +308,14 @@ export default function AppareilFiche() {
       {showVerifModal && <VerificationFormModal appareilId={appareil.id} onClose={() => setShowVerifModal(false)} />}
 
       {showCQModal && <ControleExterneModal appareilId={appareil.id} onClose={() => setShowCQModal(false)} />}
+
+      {cqEnSaisie && (
+        <ControleInterneRealisationModal
+          controle={cqEnSaisie}
+          libelle={interneLabel(cqEnSaisie, cqCycles.current)}
+          onClose={() => setCqEnSaisie(null)}
+        />
+      )}
 
       {showEditModal && <AppareilFormModal appareil={appareil} onClose={() => setShowEditModal(false)} />}
 
