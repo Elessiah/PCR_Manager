@@ -1,6 +1,6 @@
 {
   "productName": "PCR Manager",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "identifier": "PCRManager",
   "build": {
     "frontendDist": "../dist",
