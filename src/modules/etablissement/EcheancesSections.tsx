@@ -44,12 +44,13 @@ function ReadValue({ children, mono }: { children: React.ReactNode; mono?: boole
 }
 
 /** Statut de l'échéance (« À jour », « À prévoir », « Échu », « Non renseigné ») et rappel. */
-function EcheanceStatut({ etablissement, type, rappel }: { etablissement: Etablissement; type: EtabEcheanceType; rappel: string }) {
+function EcheanceStatut({ etablissement, type, rappel, isEditing }: { etablissement: Etablissement; type: EtabEcheanceType; rappel: string; isEditing: boolean }) {
   const e = etablissementEcheances(etablissement).find(x => x.type === type);
   if (!e) return null;
   const rel = relativeDayLabel(e.deadline);
   return (
-    <div className="flex items-center gap-2.5 px-3.5 py-2.5 bg-surface2 border border-border rounded-lg" data-testid={`statut-${type}`}>
+    <div className="flex items-center gap-2.5 px-3.5 py-2.5 bg-surface2 border border-border rounded-lg" data-testid={`statut-${type}`} role="status">
+      {isEditing && <span className="sr-only">Échéance enregistrée : </span>}
       <Badge variant={statusToBadgeVariant[e.status]}>{ETAB_STATUS_LABELS[e.status]}</Badge>
       <div className="text-[12.5px] text-textMuted">
         {e.deadline ? (
@@ -84,7 +85,7 @@ export function EnregistrementSection({ etablissement, isEditing, values, errors
                 value={values.numero_enregistrement}
                 onChange={e => onChange('numero_enregistrement', e.target.value)}
                 onBlur={() => onBlur('numero_enregistrement')}
-                maxLength={NUMERO_ENREGISTREMENT_MAX + 20}
+                maxLength={NUMERO_ENREGISTREMENT_MAX}
                 placeholder="CODEP-LYO-2024-012345"
                 className="font-mono"
               />
@@ -116,6 +117,7 @@ export function EnregistrementSection({ etablissement, isEditing, values, errors
           )}
         </div>
         <EcheanceStatut
+          isEditing={isEditing}
           etablissement={etablissement}
           type="enregistrement"
           rappel={`rappel ${ALERTE_MOIS_ENREGISTREMENT} mois avant`}
@@ -178,6 +180,7 @@ export function InventaireIrsnSection({ etablissement, isEditing, values, errors
           )}
         </div>
         <EcheanceStatut
+          isEditing={isEditing}
           etablissement={etablissement}
           type="inventaire_irsn"
           rappel={`rappel ${ALERTE_MOIS_IRSN} mois avant`}

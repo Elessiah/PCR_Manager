@@ -203,4 +203,55 @@ describe('Etablissement — numéro d\'enregistrement et inventaire IRSN', () =>
     expect(await screen.findByRole('button', { name: "Charger le PDF — numéro d'enregistrement" })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Charger le PDF — inventaire IRSN' })).toBeInTheDocument();
   });
+
+  it('Etablissement_retirerPdf_confirmationThenDelete', async () => {
+    const doc = { id: 7, entity_type: 'etablissement', entity_id: 1, type_document: 'inventaire_irsn', nom_fichier: 'irsn.pdf', chemin_relatif: 'documents/irsn.pdf', uploaded_at: '2026-05-01 10:00:00' };
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      switch (cmd) {
+        case 'etablissement_get': return etab();
+        case 'document_list_for_entity': return [doc];
+        default: return undefined;
+      }
+    });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    renderWithProviders(<Etablissement />, { route: '/etablissement' });
+
+    await user.click(await screen.findByRole('button', { name: 'Retirer — inventaire IRSN' }));
+    expect(calls('document_delete')).toHaveLength(0);
+    await user.click(screen.getByRole('button', { name: 'Confirmer le retrait — inventaire IRSN' }));
+
+    await waitFor(() => expect(calls('document_delete')).toHaveLength(1));
+    expect(calls('document_delete')[0][1]).toEqual({ id: 7 });
+  });
+
+  it('Etablissement_retirerPdf_annuler_noDelete', async () => {
+    const doc = { id: 8, entity_type: 'etablissement', entity_id: 1, type_document: 'enregistrement', nom_fichier: 'e.pdf', chemin_relatif: 'documents/e.pdf', uploaded_at: '2026-05-01 10:00:00' };
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      switch (cmd) {
+        case 'etablissement_get': return etab();
+        case 'document_list_for_entity': return [doc];
+        default: return undefined;
+      }
+    });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    renderWithProviders(<Etablissement />, { route: '/etablissement' });
+
+    await user.click(await screen.findByRole('button', { name: "Retirer — numéro d'enregistrement" }));
+    await user.click(screen.getByRole('button', { name: "Annuler le retrait — numéro d'enregistrement" }));
+
+    expect(calls('document_delete')).toHaveLength(0);
+    expect(screen.getByRole('button', { name: "Retirer — numéro d'enregistrement" })).toBeInTheDocument();
+  });
+
+  it('Etablissement_numeroInput_maxLengthMatchesValidator', async () => {
+    setup(etab());
+    await openEdit();
+    expect(field('numero_enregistrement').maxLength).toBe(100);
+  });
+
+  it('Etablissement_statutBlock_isLiveRegion', async () => {
+    setup(etab());
+    renderWithProviders(<Etablissement />, { route: '/etablissement' });
+    expect(await screen.findByTestId('statut-enregistrement')).toHaveAttribute('role', 'status');
+  });
 });

@@ -51,6 +51,9 @@ const habilitationsMap = new Map<number, Habilitation>();
 const appareils: Appareil[] = [];
 const verifications: VerificationTechnique[] = [];
 const controles: ControleQualite[] = [];
+// Documents joints (K-bis, numéro d'enregistrement, inventaire IRSN…) : persistés avec le reste du store ;
+// le sélecteur de fichier natif n'existe pas dans le navigateur (nom de fichier simulé).
+const documents: Document[] = [];
 const travailleurAppareils = new Map<number, Set<number>>();
 const competencesTravailleur = new Map<string, CompetenceTravailleur>();
 const competencesTravailleurGeneral = new Map<string, CompetenceTravailleurGeneral>();
@@ -90,6 +93,7 @@ function saveStore(): void {
       appareils,
       verifications,
       controles,
+      documents,
       travailleurAppareils: Array.from(travailleurAppareils.entries()).map(([k, v]) => [k, Array.from(v)]),
       competencesTravailleur: Array.from(competencesTravailleur.entries()),
       competencesTravailleurGeneral: Array.from(competencesTravailleurGeneral.entries()),
@@ -114,6 +118,7 @@ function loadStore(): void {
     replace(appareils, data.appareils as Appareil[]);
     replace(verifications, data.verifications as VerificationTechnique[]);
     replace(controles, data.controles as ControleQualite[]);
+    if (Array.isArray(data.documents)) replace(documents, data.documents as Document[]);
     replace(competenceRefs, data.competenceRefs as CompetenceRef[]);
 
     habilitationsMap.clear();
@@ -333,10 +338,6 @@ export function checkEcheancesEtablissement(a: Record<string, unknown> | undefin
     irsn_date_echeance: irsnEcheance,
   };
 }
-
-// Documents joints (K-bis, numéro d'enregistrement, inventaire IRSN…) : en mémoire seulement,
-// le sélecteur de fichier natif n'existe pas dans le navigateur (nom de fichier simulé).
-const documents: Document[] = [];
 
 /** commands::appareil::check_appareil_fields + check_numero_serie_unique */
 function checkAppareil(a: Record<string, unknown> | undefined, excludeId: number | null): string | null {
@@ -966,7 +967,14 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       const replaced = documents.findIndex(d => d.id === a?.replaceDocumentId);
       if (replaced >= 0) documents.splice(replaced, 1);
       documents.push(doc);
+      saveStore();
       return doc as T;
+    }
+    case 'document_delete': {
+      const i = documents.findIndex(d => d.id === a?.id);
+      if (i >= 0) documents.splice(i, 1);
+      saveStore();
+      return undefined as T;
     }
     case 'document_open':
       return undefined as T;

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Button } from '../../components/ui/Button';
@@ -20,13 +21,15 @@ interface DocumentPdfRowProps {
   successMessage: string;
   uploadErrorMessage: string;
   openErrorMessage: string;
+  /** Message affiché après le retrait du PDF (défaut : « Document retiré »). */
+  removedMessage?: string;
   /** Libellé accessible des boutons (ex. « K-Bis »). */
   ariaLabel: string;
 }
 
 /**
  * Ligne « document PDF » d'une section de la fiche établissement (modèle : section K-Bis) :
- * charger un PDF, le remplacer (l'ancien fichier est supprimé) ou l'ouvrir.
+ * charger un PDF, le remplacer (l'ancien fichier est supprimé), l'ouvrir ou le retirer.
  */
 export default function DocumentPdfRow({
   doc,
@@ -35,9 +38,22 @@ export default function DocumentPdfRow({
   successMessage,
   uploadErrorMessage,
   openErrorMessage,
+  removedMessage = 'Document retiré',
   ariaLabel,
 }: DocumentPdfRowProps) {
   const queryClient = useQueryClient();
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const removeMutation = useMutation({
+    mutationFn: (id: number) => api.document.delete(id),
+    onSuccess: () => {
+      setConfirmRemove(false);
+      queryClient.invalidateQueries({ queryKey: ETAB_DOCUMENTS_KEY });
+      toast.success(removedMessage);
+    },
+    onError: err => {
+      toast.error(getErrorMessage(err, 'Impossible de retirer le document'));
+    },
+  });
   const pickUploadMutation = useMutation({
     mutationFn: (replaceDocumentId: number | null) =>
       api.document.pickAndUpload({
@@ -89,6 +105,42 @@ export default function DocumentPdfRow({
         >
           {pickUploadMutation.isPending ? 'Chargement…' : 'Remplacer'}
         </Button>
+      )}
+      {doc && !confirmRemove && (
+        <Button
+          size="sm"
+          variant="default"
+          type="button"
+          aria-label={`Retirer — ${ariaLabel}`}
+          onClick={() => setConfirmRemove(true)}
+        >
+          Retirer
+        </Button>
+      )}
+      {doc && confirmRemove && (
+        <>
+          <Button
+            size="sm"
+            variant="dangerGhost"
+            type="button"
+            aria-label={`Confirmer le retrait — ${ariaLabel}`}
+            onClick={() => removeMutation.mutate(doc.id)}
+            disabled={removeMutation.isPending}
+            autoFocus
+          >
+            {removeMutation.isPending ? 'Retrait…' : 'Confirmer le retrait'}
+          </Button>
+          <Button
+            size="sm"
+            variant="default"
+            type="button"
+            aria-label={`Annuler le retrait — ${ariaLabel}`}
+            onClick={() => setConfirmRemove(false)}
+            disabled={removeMutation.isPending}
+          >
+            Annuler
+          </Button>
+        </>
       )}
       {doc && (
         <Button

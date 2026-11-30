@@ -139,7 +139,9 @@ export default function Etablissement() {
     },
     // Aussi en cas d'échec : les informations administratives ont pu être enregistrées.
     onSettled: () => queryClient.invalidateQueries({ queryKey: ['etablissement'] }),
-    onSuccess: () => {
+    onSuccess: async () => {
+      // Attendre le rechargement : sinon le formulaire repart des anciennes valeurs en cache.
+      await queryClient.invalidateQueries({ queryKey: ['etablissement'] });
       setIsEditing(false);
       setFormError(null);
       toast.success('Établissement mis à jour avec succès');

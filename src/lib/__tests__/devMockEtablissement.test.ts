@@ -73,6 +73,23 @@ describe('devMockInvoke — documents', () => {
     expect(second.nom_fichier).toBe('inventaire_irsn-dev.pdf');
   });
 
+  it('documentDelete_existingDocument_removedFromList', async () => {
+    const doc = await devMockInvoke<Document>('document_pick_and_upload', {
+      entityType: 'etablissement', entityId: 1, typeDocument: 'inventaire_irsn',
+    });
+    await devMockInvoke('document_delete', { id: doc.id });
+    const list = await devMockInvoke<Document[]>('document_list_for_entity', { entityType: 'etablissement', entityId: 1 });
+    expect(list.find(d => d.id === doc.id)).toBeUndefined();
+  });
+
+  it('documentPickAndUpload_afterUpload_documentsPersistedInSessionStore', async () => {
+    const doc = await devMockInvoke<Document>('document_pick_and_upload', {
+      entityType: 'etablissement', entityId: 1, typeDocument: 'enregistrement',
+    });
+    const raw = JSON.parse(sessionStorage.getItem('pcr-dev-mock-store') ?? '{}') as { documents?: Document[] };
+    expect(raw.documents?.some(d => d.id === doc.id)).toBe(true);
+  });
+
   it('documentListForEntity_otherEntity_excluded', async () => {
     await devMockInvoke('document_pick_and_upload', { entityType: 'appareil', entityId: 1, typeDocument: 'rapport' });
     const docs = await devMockInvoke<Document[]>('document_list_for_entity', { entityType: 'etablissement', entityId: 1 });
