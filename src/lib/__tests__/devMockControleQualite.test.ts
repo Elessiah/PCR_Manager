@@ -243,4 +243,23 @@ describe('dev mock — contrôles qualité', () => {
 
     expect((await list()).some(c => c.id === second.id)).toBe(false);
   });
+
+  it("externe daté avec une heure : même jour accepté, autre jour refusé (comme Rust)", async () => {
+    const id = await creerExterne('2026-03-05', 931);
+    (await list()).find(c => c.id === id)!.date_realisation = '2026-03-05T10:00:00';
+    const base = { id, appareilId: 931, type: 'externe', controleExterneId: null, dateEcheance: '2026-03-05', statut: 'realise' };
+
+    await expect(devMockInvoke('controle_qualite_update', { ...base, dateRealisation: '2026-03-04' })).rejects.toMatch(/ne se modifient pas/);
+    await devMockInvoke('controle_qualite_update', { ...base, dateRealisation: '2026-03-05' });
+  });
+
+  it('externe dont la date future a des blancs autour : se corrige', async () => {
+    const id = await creerExterne('2026-03-10', 932);
+    (await list()).find(c => c.id === id)!.date_realisation = ' 2042-01-01';
+    const base = { id, appareilId: 932, type: 'externe', controleExterneId: null, dateEcheance: '2026-03-10', statut: 'realise' };
+
+    await devMockInvoke('controle_qualite_update', { ...base, dateRealisation: '2026-03-10' });
+
+    expect((await list()).find(c => c.id === id)!.date_realisation).toBe('2026-03-10');
+  });
 });

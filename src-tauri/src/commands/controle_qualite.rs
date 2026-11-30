@@ -63,11 +63,20 @@ pub async fn controle_qualite_get(id: i64, session: tauri::State<'_, auth_totp::
 }
 
 /// Expression SQL « date de réalisation vide » de la colonne donnée : NULL ou uniquement des
-/// blancs (espaces, tabulations, retours à la ligne), comme `.trim()` côté front
-/// (`isRealise`, `dateACompleter`) et `str::trim` côté Rust.
+/// blancs, y compris Unicode (U+00A0, U+2000–U+200A, U+3000, U+FEFF…), comme `.trim()` côté
+/// front (`dateVide`) et [`date_vide`] côté Rust. Même liste de blancs dans toutes les
+/// requêtes de ce module : une base déjà migrée qui garderait une telle date (non remise à
+/// NULL) la voit absente partout.
 macro_rules! date_vide {
     ($c:literal) => {
-        concat!("(trim(COALESCE(", $c, ", ''), ' ' || char(9, 10, 13)) = '')")
+        concat!("(trim(COALESCE(", $c, ", ''), char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)) = '')")
+    };
+}
+
+/// Date de réalisation de la colonne donnée, blancs autour retirés (comme `dateSaisie` côté front).
+macro_rules! date_trim {
+    ($c:literal) => {
+        concat!("trim(", $c, ", char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279))")
     };
 }
 
@@ -76,7 +85,7 @@ macro_rules! date_vide {
 macro_rules! date_effective {
     ($t:literal) => {
         concat!(
-            "substr(CASE WHEN trim(COALESCE(", $t, "date_realisation, ''), ' ' || char(9, 10, 13)) = '' THEN ",
+            "substr(CASE WHEN trim(COALESCE(", $t, "date_realisation, ''), char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)) = '' THEN ",
             $t, "date_echeance ELSE ", $t, "date_realisation END, 1, 10)"
         )
     };
@@ -144,6 +153,12 @@ pub fn date_vide(d: Option<&str>) -> bool {
     d.is_none_or(|d| d.chars().all(blanc))
 }
 
+/// Jour (AAAA-MM-JJ) d'une date de réalisation saisie, blancs autour retirés ; `None` si
+/// absente ou faite de blancs (même règle que `dateSaisie` côté front).
+pub fn jour_saisi(d: Option<&str>) -> Option<String> {
+    d.filter(|d| !date_vide(Some(d))).map(|d| jour_de(d.trim_matches(blanc)).to_string())
+}
+
 fn jour_de(d: &str) -> &str {
     d.get(..10).unwrap_or(d)
 }
@@ -185,7 +200,10 @@ pub fn verifier_modification(
     if app_actuel != appareil_id || type_actuel != type_ || externe_actuel != controle_externe_id {
         return Err("Le type, l'appareil et le rattachement d'un contrôle qualité ne se modifient pas.".into());
     }
-    let realisation_actuelle = realisation_actuelle.filter(|d| !date_vide(Some(d)));
+    // Blancs autour de la date retirés (comme `dateSaisie` côté front).
+    let realisation_actuelle = realisation_actuelle
+        .filter(|d| !date_vide(Some(d)))
+        .map(|d| d.trim_matches(blanc).to_string());
     if !est_interne(type_) {
         // Les jalons des internes (+3 / +6 / +9 mois) dépendent des dates de l'externe.
         // Seule exception : une date de réalisation absente (« Réalisé » hérité sans date) ou
@@ -204,7 +222,7 @@ pub fn verifier_modification(
             let premier: Option<String> = conn
                 .query_row(
                     concat!(
-                        "SELECT MIN(substr(date_realisation, 1, 10)) FROM controle_qualite WHERE controle_externe_id = ?1 AND NOT ",
+                        "SELECT MIN(substr(", date_trim!("date_realisation"), ", 1, 10)) FROM controle_qualite WHERE controle_externe_id = ?1 AND NOT ",
                         date_vide!("date_realisation")
                     ),
                     [id],
@@ -231,14 +249,16 @@ pub fn verifier_modification(
                 .map_err(lecture_err())?;
             // Place de référence : celle de l'échéance (comme pour une date absente). Une date
             // future (faute de frappe) met l'externe en tête à tort : sa correction lui rend la
-            // place de son échéance, sans jamais faire d'un ancien cycle le cycle courant.
+            // place de son échéance, sans jamais faire d'un ancien cycle le cycle courant (même
+            // si la vraie date suit celle d'un externe plus récent : le message invite à
+            // vérifier les dates des autres externes).
             let cle_actuelle = (jour_de(&echeance_actuelle).to_string(), id);
             let cle_nouvelle = (jour_de(d).to_string(), id);
             if autres.iter().any(|autre| (*autre < cle_actuelle) != (*autre < cle_nouvelle)) {
-                return Err("Cette date changerait l'ordre des contrôles externes de l'appareil (un autre cycle deviendrait le cycle courant) : saisissez une date comprise entre celles du contrôle externe précédent et du suivant.".into());
+                return Err("Cette date changerait l'ordre des contrôles externes de l'appareil (un autre cycle deviendrait le cycle courant) : saisissez une date comprise entre celles du contrôle externe précédent et du suivant. Si le contrôle a vraiment été réalisé à cette date, vérifiez d'abord les dates des autres contrôles externes de l'appareil.".into());
             }
         }
-        if !completion && (echeance_actuelle != date_echeance || realisation_actuelle.as_deref() != date_realisation) {
+        if !completion && (echeance_actuelle != date_echeance || realisation_actuelle.as_deref().map(jour_de) != date_realisation.map(jour_de)) {
             return Err("Les dates d'un contrôle qualité externe ne se modifient pas : elles fixent les échéances des 3 contrôles internes du cycle.".into());
         }
         return Ok(());
@@ -427,7 +447,7 @@ macro_rules! non_realise {
     ($t:literal) => {
         concat!(
             "(", $t, ".statut <> 'realise' AND trim(COALESCE(", $t,
-            ".date_realisation, ''), ' ' || char(9, 10, 13)) = '')"
+            ".date_realisation, ''), char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)) = '')"
         )
     };
 }
@@ -633,14 +653,14 @@ pub fn normaliser_statuts_cq_portee(
     }
     for id in ids(
         "SELECT id FROM controle_qualite
-         WHERE statut <> 'realise' AND trim(COALESCE(date_realisation, ''), ' ' || char(9, 10, 13)) <> ''
+         WHERE statut <> 'realise' AND trim(COALESCE(date_realisation, ''), char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)) <> ''
            AND substr(date_realisation, 1, 10) <= ?1",
     )? {
         bilan.corriges += conn.execute("UPDATE controle_qualite SET statut = 'realise' WHERE id = ?1", [id])?;
     }
     for id in ids(
         "SELECT id FROM controle_qualite
-         WHERE statut = 'en_retard' AND trim(COALESCE(date_realisation, ''), ' ' || char(9, 10, 13)) = ''
+         WHERE statut = 'en_retard' AND trim(COALESCE(date_realisation, ''), char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)) = ''
            AND substr(date_echeance, 1, 10) > ?1",
     )? {
         bilan.corriges += conn.execute("UPDATE controle_qualite SET statut = 'planifie' WHERE id = ?1", [id])?;
@@ -661,14 +681,14 @@ pub fn normaliser_statuts_cq_portee(
             "SELECT i.id, i.type IN ('partiel_interne', 'complet_interne') AND i.controle_externe_id = (
                  SELECT e.id FROM controle_qualite e
                  WHERE e.appareil_id = i.appareil_id AND e.type = 'externe'
-                 ORDER BY (e.statut = 'realise' OR trim(COALESCE(e.date_realisation, ''), ' ' || char(9, 10, 13)) <> '') DESC,
-                          substr(CASE WHEN trim(COALESCE(e.date_realisation, ''), ' ' || char(9, 10, 13)) = '' THEN e.date_echeance ELSE e.date_realisation END, 1, 10) DESC,
+                 ORDER BY (e.statut = 'realise' OR trim(COALESCE(e.date_realisation, ''), char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)) <> '') DESC,
+                          substr(CASE WHEN trim(COALESCE(e.date_realisation, ''), char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)) = '' THEN e.date_echeance ELSE e.date_realisation END, 1, 10) DESC,
                           e.id DESC
                  LIMIT 1),
                  i.type, substr(i.date_echeance, 1, 10), i.controle_externe_id, x.date_echeance, i.observations
              FROM controle_qualite i
              LEFT JOIN controle_qualite x ON x.id = i.controle_externe_id
-             WHERE i.statut = 'realise' AND trim(COALESCE(i.date_realisation, ''), ' ' || char(9, 10, 13)) = ''
+             WHERE i.statut = 'realise' AND trim(COALESCE(i.date_realisation, ''), char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)) = ''
              ORDER BY i.id",
         )?
         .query_map([], |r| Ok(SansDate {
@@ -715,7 +735,7 @@ pub fn normaliser_statuts_cq_portee(
                 "SELECT EXISTS(SELECT 1 FROM controle_qualite k
                    WHERE k.controle_externe_id = ?1 AND k.id <> ?2 AND k.type = ?3
                      AND substr(k.date_echeance, 1, 10) IN (?4, ?5)
-                     AND NOT (k.statut = 'realise' AND trim(COALESCE(k.date_realisation, ''), ' ' || char(9, 10, 13)) = ''))",
+                     AND NOT (k.statut = 'realise' AND trim(COALESCE(k.date_realisation, ''), char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)) = ''))",
                 rusqlite::params![externe_id, c.id, c.type_, jalons[0], jalons[1]],
                 |r| r.get(0),
             )?;
@@ -1920,5 +1940,56 @@ mod tests {
         assert!(date_vide(Some(" \t\n")));
         assert!(date_vide(Some("\u{a0}\u{feff}")));
         assert!(!date_vide(Some("2026-01-01")));
+    }
+
+    #[test]
+    fn verifier_suppression_interne_detache_date_insecable_acceptee() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let i = inserer_interne(&conn, e, "partiel_interne", "2026-04-15", "planifie");
+        conn.execute(
+            "UPDATE controle_qualite SET controle_externe_id = NULL, date_realisation = ?2 WHERE id = ?1",
+            rusqlite::params![i, "\u{a0}"],
+        ).unwrap();
+
+        assert!(verifier_suppression(&conn, i).is_ok());
+    }
+
+    #[test]
+    fn jour_saisi_blancs_et_heure() {
+        assert_eq!(jour_saisi(None), None);
+        assert_eq!(jour_saisi(Some("\u{a0} ")), None);
+        assert_eq!(jour_saisi(Some(" 2027-01-01 ")).as_deref(), Some("2027-01-01"));
+        assert_eq!(jour_saisi(Some("2026-03-05T10:00:00")).as_deref(), Some("2026-03-05"));
+    }
+
+    #[test]
+    fn verifier_modification_externe_date_future_avec_espace_se_corrige() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe_date_future(&conn, "2026-01-15", " 2042-01-01");
+
+        let res = verifier_modification(&conn, e, 1, "externe", None, "2026-01-15", Some("2026-01-15"), "realise");
+
+        assert!(res.is_ok());
+    }
+
+    #[test]
+    fn verifier_modification_externe_date_avec_heure_meme_jour_acceptee() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe_date_future(&conn, "2026-03-05", "2026-03-05T10:00:00");
+
+        let res = verifier_modification(&conn, e, 1, "externe", None, "2026-03-05", Some("2026-03-05"), "realise");
+
+        assert!(res.is_ok());
+    }
+
+    #[test]
+    fn verifier_modification_externe_date_avec_heure_autre_jour_refusee() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe_date_future(&conn, "2026-03-05", "2026-03-05T10:00:00");
+
+        let err = verifier_modification(&conn, e, 1, "externe", None, "2026-03-05", Some("2026-03-04"), "realise").unwrap_err();
+
+        assert!(err.contains("ne se modifient pas"));
     }
 }

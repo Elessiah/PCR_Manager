@@ -224,4 +224,13 @@ describe('normaliserStatutsCqMock — jalons du trigger', () => {
     expect(bilan).toEqual({ corriges: 1, laisses: [] });
     expect(liste[1].statut).toBe('planifie');
   });
+
+  it('date faite de blancs (Unicode compris) → enregistrée null, statut inchangé', () => {
+    const liste = cycle();
+    liste[2] = { ...liste[2], date_realisation: '  ' };
+
+    normaliserStatutsCqMock(liste, AUJ);
+
+    expect([liste[2].date_realisation, liste[2].statut]).toEqual([null, 'planifie']);
+  });
 });

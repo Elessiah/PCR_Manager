@@ -451,7 +451,10 @@ export function normaliserStatutsCqMock(liste: ControleQualite[], today: string 
   let corriges = 0;
   const laisses: number[] = [];
   const jour = (d: string | null | undefined) => (dateVide(d) ? null : d!.slice(0, 10));
-  liste.forEach((c, i) => {
+  liste.forEach((ligne, i) => {
+    // Date faite de blancs = absente : enregistrée null (miroir de normaliser_statuts_cq).
+    const c = ligne.date_realisation != null && dateVide(ligne.date_realisation) ? { ...ligne, date_realisation: null } : ligne;
+    liste[i] = c;
     const d = jour(c.date_realisation);
     if (c.statut !== 'realise' && d && d <= today) {
       liste[i] = { ...c, statut: 'realise' };
@@ -1021,12 +1024,12 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
           if (cur.statut === 'realise' && a?.statut !== 'realise') {
             fail('Un contrôle qualité externe réalisé ne repasse pas « Planifié » ou « En retard » : il fixe le cycle de ses 3 contrôles internes.');
           }
-          const actuelle = dateVide(cur.date_realisation) ? null : cur.date_realisation!.slice(0, 10);
+          const actuelle = dateSaisie(cur.date_realisation);
           const future = !!actuelle && actuelle > todayIso();
           const completion = (future || (!actuelle && cur.statut === 'realise')) && !!dateRealisation && cur.date_echeance === dateEcheance;
           if (completion) {
             const nouvelle = dateRealisation!.slice(0, 10);
-            const premier = controles.filter(c => c.controle_externe_id === cur.id && !dateVide(c.date_realisation)).map(c => c.date_realisation!.slice(0, 10)).sort()[0];
+            const premier = controles.filter(c => c.controle_externe_id === cur.id && !dateVide(c.date_realisation)).map(c => dateSaisie(c.date_realisation)!).sort()[0];
             if (premier && nouvelle > premier) {
               fail('Le contrôle externe ne peut pas être postérieur à un contrôle interne déjà réalisé de son cycle.');
             }
@@ -1036,7 +1039,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
             const avant = (o: ControleQualite, date: string) => externeDate(o) < date || (externeDate(o) === date && o.id < cur.id);
             const autres = controles.filter(o => o.appareil_id === cur.appareil_id && o.type_ === 'externe' && o.id !== cur.id && isRealise(o));
             if (autres.some(o => avant(o, cur.date_echeance.slice(0, 10)) !== avant(o, nouvelle))) {
-              fail("Cette date changerait l'ordre des contrôles externes de l'appareil (un autre cycle deviendrait le cycle courant) : saisissez une date comprise entre celles du contrôle externe précédent et du suivant.");
+              fail("Cette date changerait l'ordre des contrôles externes de l'appareil (un autre cycle deviendrait le cycle courant) : saisissez une date comprise entre celles du contrôle externe précédent et du suivant. Si le contrôle a vraiment été réalisé à cette date, vérifiez d'abord les dates des autres contrôles externes de l'appareil.");
             }
           }
           if (!completion && (cur.date_echeance !== dateEcheance || dateSaisie(cur.date_realisation) !== dateRealisation)) {
