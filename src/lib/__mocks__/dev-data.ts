@@ -859,7 +859,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         controle_externe_id: (a?.controleExterneId as number | null) ?? null,
         organisme: (a?.organisme as string | null) ?? null,
         realise_par: (a?.realisePar as string | null) ?? null,
-        statut: (a?.statut as string) ?? 'effectue',
+        statut: (a?.statut as string),
         observations: (a?.observations as string | null) ?? null,
         created_at: new Date().toISOString(),
       };
@@ -911,7 +911,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         if (cur.type_ !== 'externe' && cur.date_echeance !== dateEcheance) {
           fail("L'échéance d'un contrôle qualité interne est fixée par le cycle (3, 6 ou 9 mois après le contrôle externe) et ne se modifie pas.");
         }
-        controles[idx] = { ...controles[idx], type_: a?.type as string, date_realisation: dateRealisation, date_echeance: dateEcheance, organisme: (a?.organisme as string | null) ?? null, realise_par: (a?.realisePar as string | null) ?? null, statut: (a?.statut as string) ?? 'effectue', observations: (a?.observations as string | null) ?? null };
+        controles[idx] = { ...controles[idx], type_: a?.type as string, date_realisation: dateRealisation, date_echeance: dateEcheance, organisme: (a?.organisme as string | null) ?? null, realise_par: (a?.realisePar as string | null) ?? null, statut: (a?.statut as string), observations: (a?.observations as string | null) ?? null };
         saveStore();
       }
       return undefined as T;

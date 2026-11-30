@@ -34,4 +34,4 @@ Décisions (2026-11-30) :
 
 <!-- Problèmes trouvés en dehors du périmètre d'un lot. -->
 
-- [ ] **H1 · Code mort `ControlesQualiteSection.tsx` / `ControleQualiteFormModal`** : non utilisés par l'application (seulement par `ControlesQualiteSection.test.tsx`) ; le formulaire libre proposait de créer des CQ internes (désormais refusés par le backend). À supprimer en déplaçant les tests utiles (`validateControle`, `VerificationsSection`).
+- [x] **H1 · Code mort `ControlesQualiteSection.tsx` / `ControleQualiteFormModal`** : non utilisés par l'application (seulement par `ControlesQualiteSection.test.tsx`) ; le formulaire libre proposait de créer des CQ internes (désormais refusés par le backend). À supprimer en déplaçant les tests utiles (`validateControle`, `VerificationsSection`).

@@ -286,8 +286,9 @@ export default function AppareilFiche() {
                       <Button
                         variant="ghost"
                         size="sm"
+                        id={`cq-interne-btn-${controle.id}`}
                         onClick={() => setCqEnSaisie(controle)}
-                        aria-label={`${realise ? 'Modifier la réalisation' : 'Saisir la réalisation'} : ${typeLabel}`}
+                        aria-label={`${realise ? 'Modifier la réalisation' : 'Saisir la réalisation'} : ${typeLabel}, échéance le ${formatDateFr(controle.date_echeance)}`}
                       >
                         {realise ? 'Modifier' : 'Saisir la réalisation'}
                       </Button>
@@ -313,7 +314,13 @@ export default function AppareilFiche() {
         <ControleInterneRealisationModal
           controle={cqEnSaisie}
           libelle={interneLabel(cqEnSaisie, cqCycles.current)}
-          onClose={() => setCqEnSaisie(null)}
+          externeDate={cqCycles.current?.externe.date_realisation}
+          onClose={() => {
+            const id = cqEnSaisie.id;
+            setCqEnSaisie(null);
+            // Rend le focus au bouton de la ligne (la modale démonte son propre focus).
+            setTimeout(() => document.getElementById(`cq-interne-btn-${id}`)?.focus(), 0);
+          }}
         />
       )}
 

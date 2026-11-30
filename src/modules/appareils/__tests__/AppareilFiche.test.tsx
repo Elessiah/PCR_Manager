@@ -616,11 +616,34 @@ describe('AppareilFiche', () => {
       expect(screen.getByLabelText(/Date de réalisation/)).toHaveValue('15/02/2026');
       expect(screen.getByLabelText(/Réalisé par/)).toHaveValue('A. B.');
       await user.click(screen.getByRole('button', { name: 'Annuler la réalisation' }));
+      // Confirmation avant d'effacer : aucun appel tant qu'on n'a pas confirmé.
+      expect(screen.getByRole('alert')).toHaveTextContent(/seront effacés/);
+      expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('controle_qualite_update', expect.anything());
+      await user.click(screen.getByRole('button', { name: 'Non, conserver' }));
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Annuler la réalisation' }));
+      await user.click(screen.getByRole('button', { name: 'Oui, annuler la réalisation' }));
       await waitFor(() => {
         expect(vi.mocked(invoke)).toHaveBeenCalledWith('controle_qualite_update', expect.objectContaining({
           id: 12, statut: 'planifie', dateRealisation: null, controleExterneId: 10, realisePar: null, observations: null,
         }));
       });
+    });
+
+    it('« Saisir la réalisation » : date antérieure au CQ externe refusée ; nom accessible avec échéance ; focus rendu', async () => {
+      const user = userEvent.setup();
+      mockFiche({ controles: [externeOk, cq(12, 'complet_interne', '2026-07-10', 'planifie')] });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      const btn = await screen.findByRole('button', { name: /^Saisir la réalisation : Contrôle qualité complet interne.*échéance le 10\/07\/2026/ });
+      await user.click(btn);
+      const date = screen.getByLabelText(/Date de réalisation/);
+      await user.clear(date);
+      await user.type(date, '15012020');
+      await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+      expect(await screen.findByText(/ne peut pas précéder le contrôle externe du cycle \(réalisé le 10\/01\/2026\)/)).toBeInTheDocument();
+      expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('controle_qualite_update', expect.anything());
+      await user.click(screen.getByRole('button', { name: 'Annuler' }));
+      await waitFor(() => expect(btn).toHaveFocus());
     });
 
     it('suppression : erreur backend traduite dans la confirmation', async () => {
