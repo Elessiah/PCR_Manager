@@ -1,6 +1,6 @@
 [package]
 name = "pcr-manager"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2024"
 description = "PCR Manager — suivi radioprotection"
 authors = ["PCR Manager"]
