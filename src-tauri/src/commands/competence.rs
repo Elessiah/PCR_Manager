@@ -153,7 +153,7 @@ pub async fn competence_get_for_travailleur(
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
     // Même état que habilitation_compute : une validation périmée est lue désactivée.
-    let _ = crate::commands::habilitation::desactiver_competences_perimees(&conn);
+    crate::commands::habilitation::appliquer_peremption_competences(&conn);
     list_competences_travailleur(&conn, travailleur_id).map_err(|e| e.to_string())
 }
 
@@ -234,7 +234,7 @@ pub async fn competence_general_get_for_travailleur(
 ) -> Result<Vec<CompetenceTravailleurGeneral>, String> {
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
-    let _ = crate::commands::habilitation::desactiver_competences_perimees(&conn);
+    crate::commands::habilitation::appliquer_peremption_competences(&conn);
     let mut stmt = conn
         .prepare("SELECT id, travailleur_id, competence_ref_id, date_validation, date_peremption, validated FROM competence_travailleur_general WHERE travailleur_id = ?1 ORDER BY id")
         .map_err(|e| e.to_string())?;

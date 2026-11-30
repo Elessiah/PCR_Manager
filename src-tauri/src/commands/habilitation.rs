@@ -11,6 +11,14 @@ pub fn desactiver_competences_perimees(conn: &rusqlite::Connection) -> rusqlite:
     desactiver_competences_perimees_au(conn, &today)
 }
 
+/// Comme `desactiver_competences_perimees`, mais un échec n'interrompt pas la lecture : il est
+/// journalisé, et `verify_competences_ok` applique de toute façon la péremption à la lecture.
+pub fn appliquer_peremption_competences(conn: &rusqlite::Connection) {
+    if let Err(e) = desactiver_competences_perimees(conn) {
+        eprintln!("[ERR] désactivation des compétences périmées : {e}");
+    }
+}
+
 fn desactiver_competences_perimees_au(conn: &rusqlite::Connection, today: &str) -> rusqlite::Result<()> {
     conn.execute(
         "UPDATE competence_travailleur SET validated = 0 WHERE validated = 1 AND date_peremption IS NOT NULL AND date_peremption <= ?1",
@@ -32,7 +40,7 @@ pub async fn habilitation_compute(travailleur_id: i64, session: tauri::State<'_,
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
 
-    let _ = desactiver_competences_perimees(&conn);
+    appliquer_peremption_competences(&conn);
 
     let habilitation_result: HabilitationDates = match conn
         .query_row(
@@ -338,6 +346,13 @@ fn check_habilitation_bornes(
 }
 
 fn verify_competences_ok(conn: &rusqlite::Connection, travailleur_id: i64) -> rusqlite::Result<bool> {
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    verify_competences_ok_au(conn, travailleur_id, &today)
+}
+
+/// Une validation n'est retenue que si elle est active ET non périmée au jour `today` (date
+/// locale) : le statut reste juste même si la désactivation automatique n'a pas pu s'exécuter.
+fn verify_competences_ok_au(conn: &rusqlite::Connection, travailleur_id: i64, today: &str) -> rusqlite::Result<bool> {
     let has_appareils: bool = conn
         .query_row(
             "SELECT COUNT(*) > 0 FROM travailleur_appareil WHERE travailleur_id = ?1",
@@ -372,8 +387,8 @@ fn verify_competences_ok(conn: &rusqlite::Connection, travailleur_id: i64) -> ru
         for competence_id in competence_ids {
             let exists: bool = conn
                 .query_row(
-                    "SELECT COUNT(*) > 0 FROM competence_travailleur WHERE travailleur_id = ?1 AND appareil_id = ?2 AND competence_ref_id = ?3 AND validated = 1",
-                    rusqlite::params![travailleur_id, appareil_id, competence_id],
+                    "SELECT COUNT(*) > 0 FROM competence_travailleur WHERE travailleur_id = ?1 AND appareil_id = ?2 AND competence_ref_id = ?3 AND validated = 1 AND (date_peremption IS NULL OR date_peremption > ?4)",
+                    rusqlite::params![travailleur_id, appareil_id, competence_id, today],
                     |row| row.get(0),
                 )
                 .unwrap_or(false);
@@ -395,8 +410,8 @@ fn verify_competences_ok(conn: &rusqlite::Connection, travailleur_id: i64) -> ru
     for competence_id in general_competence_ids {
         let is_validated: bool = conn
             .query_row(
-                "SELECT COUNT(*) > 0 FROM competence_travailleur_general WHERE travailleur_id = ?1 AND competence_ref_id = ?2 AND validated = 1",
-                rusqlite::params![travailleur_id, competence_id],
+                "SELECT COUNT(*) > 0 FROM competence_travailleur_general WHERE travailleur_id = ?1 AND competence_ref_id = ?2 AND validated = 1 AND (date_peremption IS NULL OR date_peremption > ?3)",
+                rusqlite::params![travailleur_id, competence_id, today],
                 |row| row.get(0),
             )
             .unwrap_or(false);
@@ -532,9 +547,32 @@ mod tests {
             "INSERT INTO competence_travailleur (travailleur_id, appareil_id, competence_ref_id, validated, date_peremption) VALUES (?1, ?2, 1, 1, ?3)",
             rusqlite::params![trav, app, today],
         ).unwrap();
-        assert!(verify_competences_ok(&conn, trav).unwrap());
+        assert!(!verify_competences_ok(&conn, trav).unwrap(), "expirée le jour même, même avant la désactivation automatique");
         desactiver_competences_perimees(&conn).unwrap();
         assert!(!verify_competences_ok(&conn, trav).unwrap(), "expirée le jour même, comme l'onglet Habilitation");
+    }
+
+    #[test]
+    fn test_competences_ok_applique_la_peremption_meme_si_validated_reste_a_un() {
+        // La désactivation automatique a échoué (validated = 1 sur des validations périmées).
+        let conn = setup_db();
+        let (trav, app) = setup_travailleur_avec_appareil(&conn);
+        conn.execute("INSERT INTO appareil_competence_ref (appareil_id, competence_ref_id) VALUES (?1, 1)", [app]).unwrap();
+        conn.execute("UPDATE competence_ref SET propre_appareil = 0 WHERE id <> 1", []).unwrap();
+        conn.execute(
+            "INSERT INTO competence_travailleur (travailleur_id, appareil_id, competence_ref_id, validated, date_peremption) VALUES (?1, ?2, 1, 1, '2026-12-01')",
+            [trav, app],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO competence_travailleur_general (travailleur_id, competence_ref_id, validated, date_peremption) SELECT ?1, id, 1, CASE WHEN id = 2 THEN '2026-12-01' END FROM competence_ref WHERE id <> 1",
+            [trav],
+        ).unwrap();
+        assert!(verify_competences_ok_au(&conn, trav, "2026-11-30").unwrap(), "péremption demain : encore valide");
+        assert!(!verify_competences_ok_au(&conn, trav, "2026-12-01").unwrap(), "péremption atteinte : non valide");
+        conn.execute("UPDATE competence_travailleur SET date_peremption = NULL", []).unwrap();
+        assert!(!verify_competences_ok_au(&conn, trav, "2026-12-01").unwrap(), "compétence générale périmée : non valide");
+        conn.execute("UPDATE competence_travailleur_general SET date_peremption = NULL", []).unwrap();
+        assert!(verify_competences_ok_au(&conn, trav, "2026-12-01").unwrap(), "sans péremption : valide");
     }
 
     /// Établissement + travailleur + appareil assigné ; renvoie (travailleur, appareil).

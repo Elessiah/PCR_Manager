@@ -839,6 +839,11 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'appareil_competence_update_links': {
       // Comme maj_liens_competence (une transaction) : tout est appliqué d'un coup.
       const cId = a?.competenceRefId as number;
+      // Clé étrangère côté Rust : un id inconnu annule tout, retraits compris.
+      if (!competenceRefs.some(c => c.id === cId)
+          || ((a?.ajouts as number[] | undefined) ?? []).some(aId => !appareils.some(ap => ap.id === aId))) {
+        fail("Impossible d'enregistrer les appareils concernés : un appareil ou la compétence n'existe plus. Rechargez la page.");
+      }
       for (const aId of (a?.ajouts as number[] | undefined) ?? []) {
         if (!appareilCompetenceRefs.has(aId)) appareilCompetenceRefs.set(aId, new Set());
         appareilCompetenceRefs.get(aId)!.add(cId);
