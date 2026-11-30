@@ -16,10 +16,10 @@ import { formatDateFr, todayIso } from '../../lib/dates';
 import { verificationDeadline } from '../../lib/deadlines';
 import { habilitationItemStatuses, useAlertDelayConfig, type HabItemType } from '../../lib/alertDelays';
 import { relativeDayLabel } from '../../lib/relativeDays';
-import { competenceStatus } from '../../lib/status';
 import { filterCurrentCycles } from '../../lib/cqCycles';
 import { ALERT_MONTHS, appareilGlobalStatus } from '../../lib/appareilStatus';
 import { FieldError, FieldHint, FormError } from '../../components/ui/FormField';
+import { competenceStatus } from '../../lib/status';
 import {
   IMPORT_CODE_EXAMPLE,
   IMPORT_MAX_LABEL,
