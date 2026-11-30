@@ -16,7 +16,8 @@ import type {
   CompetenceTravailleurGeneral,
   Document,
 } from '../../types/domain';
-import { normalizeNss, validateNss, normalizeSiret, validateSiret, validateEmail } from '../formats';
+import { normalizeNss, validateNss, normalizeSiret, validateSiret, validateEmail, validateCodePostal, validatePhone } from '../formats';
+import { validateSiteInternet } from '../../modules/etablissement/validation';
 import { addMonthsIso } from '../dates';
 import { irsnEcheanceParDefaut } from '../etablissementEcheances';
 
@@ -426,26 +427,29 @@ function checkEtablissement(a: Record<string, unknown> | undefined) {
 // ── Import : établissement existant (miroir de commands::import_etablissement) ─
 
 type GroupeImport = 'identite' | 'enregistrement' | 'irsn';
-type FormatImport = 'texte' | 'siret' | 'email' | 'numero' | 'date';
+type FormatImport = 'texte' | 'siret' | 'email' | 'code_postal' | 'telephone' | 'site' | 'numero' | 'date';
 
 const CHAMPS_IMPORT_ETAB: ReadonlyArray<{ champ: string; libelle: string; groupe: GroupeImport; format: FormatImport }> = [
   { champ: 'denomination', libelle: 'Dénomination', groupe: 'identite', format: 'texte' },
   { champ: 'statut_juridique', libelle: 'Statut juridique', groupe: 'identite', format: 'texte' },
   { champ: 'siret', libelle: 'SIRET', groupe: 'identite', format: 'siret' },
   { champ: 'adresse', libelle: 'Adresse', groupe: 'identite', format: 'texte' },
-  { champ: 'code_postal', libelle: 'Code postal', groupe: 'identite', format: 'texte' },
+  { champ: 'code_postal', libelle: 'Code postal', groupe: 'identite', format: 'code_postal' },
   { champ: 'ville', libelle: 'Ville', groupe: 'identite', format: 'texte' },
-  { champ: 'telephone', libelle: 'Téléphone', groupe: 'identite', format: 'texte' },
+  { champ: 'telephone', libelle: 'Téléphone', groupe: 'identite', format: 'telephone' },
   { champ: 'email', libelle: 'E-mail', groupe: 'identite', format: 'email' },
-  { champ: 'site_internet', libelle: 'Site internet', groupe: 'identite', format: 'texte' },
+  { champ: 'site_internet', libelle: 'Site internet', groupe: 'identite', format: 'site' },
   { champ: 'numero_enregistrement', libelle: "Numéro d'enregistrement", groupe: 'enregistrement', format: 'numero' },
   { champ: 'enregistrement_date_echeance', libelle: "Date d'échéance du numéro d'enregistrement", groupe: 'enregistrement', format: 'date' },
   { champ: 'irsn_date_envoi', libelle: "Date d'envoi de l'inventaire IRSN", groupe: 'irsn', format: 'date' },
   { champ: 'irsn_date_echeance', libelle: "Date d'échéance de l'inventaire IRSN", groupe: 'irsn', format: 'date' },
 ];
+const GROUPES_ECHEANCES = ['enregistrement', 'irsn'] as const;
 
 type ValeursImport = Array<string | null>;
 type EtabFichier = Record<string, unknown>;
+/** [indice dans CHAMPS_IMPORT_ETAB, valeur] */
+type ApportChamp = [number, string | null];
 
 /**
  * Le mock ne déchiffre pas : le « fichier » importé est le JSON en clair
@@ -479,20 +483,12 @@ function valeurImportee(c: (typeof CHAMPS_IMPORT_ETAB)[number], brute: unknown):
     case 'texte': return v;
     case 'siret': return sansErreur(() => optSiret(v));
     case 'email': return sansErreur(() => optEmail(v));
+    case 'code_postal': return validateCodePostal(v) ? null : v.replace(/\s/g, '');
+    case 'telephone': return validatePhone(v) ? null : v;
+    case 'site': return validateSiteInternet(v) ? null : v;
     case 'numero': return [...v].length > 100 ? null : v;
     case 'date': return sansErreur(() => optDate(c.libelle, v));
   }
-}
-
-const valeursImportees = (e: EtabFichier): ValeursImport => CHAMPS_IMPORT_ETAB.map(c => valeurImportee(c, e[c.champ]));
-const valeursActuelles = (e: Etablissement): ValeursImport =>
-  CHAMPS_IMPORT_ETAB.map(c => nonVide((e as unknown as Record<string, unknown>)[c.champ]));
-const groupeVide = (act: ValeursImport, g: GroupeImport) => CHAMPS_IMPORT_ETAB.every((c, i) => c.groupe !== g || act[i] === null);
-const reprisSansQuestion = (act: ValeursImport, i: number) =>
-  act[i] === null && (CHAMPS_IMPORT_ETAB[i].groupe === 'identite' || groupeVide(act, CHAMPS_IMPORT_ETAB[i].groupe));
-
-function indicesConflits(act: ValeursImport, imp: ValeursImport): number[] {
-  return CHAMPS_IMPORT_ETAB.map((_, i) => i).filter(i => imp[i] !== null && imp[i] !== act[i] && !reprisSansQuestion(act, i));
 }
 
 const CLES_ECHEANCES: Record<string, string> = {
@@ -503,90 +499,117 @@ const CLES_ECHEANCES: Record<string, string> = {
 };
 
 /** Groupe d'échéances du fichier validé en bloc ; null s'il est vide ou incohérent. */
-function groupeEcheancesImporte(e: EtabFichier, g: GroupeImport): Record<string, string | null> | null {
+function groupeImporte(e: EtabFichier, g: GroupeImport): ApportChamp[] | null {
   const saisie: Record<string, unknown> = {};
   for (const c of CHAMPS_IMPORT_ETAB) if (c.groupe === g) saisie[CLES_ECHEANCES[c.champ]] = e[c.champ];
-  const v = sansErreur(() => checkEcheancesEtablissement(saisie));
-  if (!v || Object.values(v).every(x => x === null)) return null;
-  return v;
+  const v = sansErreur(() => checkEcheancesEtablissement(saisie)) as Record<string, string | null> | null;
+  if (!v) return null;
+  const groupe: ApportChamp[] = CHAMPS_IMPORT_ETAB.flatMap((c, i): ApportChamp[] => (c.groupe === g ? [[i, v[c.champ]]] : []));
+  return groupe.some(([, x]) => x !== null) ? groupe : null;
+}
+
+const valeursActuelles = (e: Etablissement): ValeursImport =>
+  CHAMPS_IMPORT_ETAB.map(c => nonVide((e as unknown as Record<string, unknown>)[c.champ]));
+const groupeVide = (act: ValeursImport, g: GroupeImport) => CHAMPS_IMPORT_ETAB.every((c, i) => c.groupe !== g || act[i] === null);
+
+function apport(act: ValeursImport, e: EtabFichier): { automatiques: ApportChamp[]; conflits: ApportChamp[] } {
+  const automatiques: ApportChamp[] = [];
+  const conflits: ApportChamp[] = [];
+  CHAMPS_IMPORT_ETAB.forEach((c, i) => {
+    if (c.groupe !== 'identite') return;
+    const v = valeurImportee(c, e[c.champ]);
+    if (v === null) return;
+    if (act[i] === null) automatiques.push([i, v]);
+    else if (act[i] !== v) conflits.push([i, v]);
+  });
+  for (const g of GROUPES_ECHEANCES) {
+    const groupe = groupeImporte(e, g);
+    if (!groupe) continue;
+    if (groupeVide(act, g)) automatiques.push(...groupe);
+    else conflits.push(...groupe.filter(([i, v]) => v !== act[i]));
+  }
+  return { automatiques, conflits };
 }
 
 function fusionnerEtablissement(act: ValeursImport, e: EtabFichier, champsImportes: string[]): ValeursImport {
-  const imp = valeursImportees(e);
+  const a = apport(act, e);
+  const choisi = (i: number) => champsImportes.includes(CHAMPS_IMPORT_ETAB[i].champ);
+  const groupesChoisis = a.conflits.filter(([i]) => CHAMPS_IMPORT_ETAB[i].groupe !== 'identite' && choisi(i)).map(([i]) => CHAMPS_IMPORT_ETAB[i].groupe);
   const v = [...act];
-  CHAMPS_IMPORT_ETAB.forEach((c, i) => { if (c.groupe === 'identite' && act[i] === null) v[i] = imp[i]; });
-  for (const g of ['enregistrement', 'irsn'] as const) {
-    const groupe = groupeVide(act, g) ? groupeEcheancesImporte(e, g) : null;
-    if (groupe) CHAMPS_IMPORT_ETAB.forEach((c, i) => { if (c.groupe === g) v[i] = groupe[c.champ]; });
+  for (const [i, val] of a.automatiques) v[i] = val;
+  for (const [i, val] of a.conflits) {
+    const g = CHAMPS_IMPORT_ETAB[i].groupe;
+    if ((g === 'identite' && choisi(i)) || groupesChoisis.includes(g)) v[i] = val;
   }
-  for (const i of indicesConflits(act, imp)) {
-    if (champsImportes.includes(CHAMPS_IMPORT_ETAB[i].champ)) v[i] = imp[i];
-  }
-  const saisie: Record<string, unknown> = {};
-  CHAMPS_IMPORT_ETAB.forEach((c, i) => { if (CLES_ECHEANCES[c.champ]) saisie[CLES_ECHEANCES[c.champ]] = v[i]; });
-  let ech: Record<string, string | null>;
-  try {
-    ech = checkEcheancesEtablissement(saisie);
-  } catch (err) {
-    if (!(err instanceof MockCommandError)) throw err;
-    fail(`Import interrompu, aucune donnée n'a été modifiée : établissement « ${act[0] ?? ''} » — ${err.message} Modifiez vos choix puis confirmez à nouveau.`);
-  }
-  CHAMPS_IMPORT_ETAB.forEach((c, i) => { if (c.champ in ech) v[i] = ech[c.champ]; });
   return v;
+}
+
+/** Première occurrence de chaque id (les lignes sans id sont gardées). */
+function sansDoublons(fichier: EtabFichier[]): EtabFichier[] {
+  const vus = new Set<number>();
+  return fichier.filter(e => {
+    if (typeof e.id !== 'number') return true;
+    if (vus.has(e.id)) return false;
+    vus.add(e.id);
+    return true;
+  });
 }
 
 /** data_import_analyser : conflits avec les établissements existants (rien n'est écrit). */
 export function analyserImportEtablissements(fichier: EtabFichier[]) {
   const conflits: Array<{ etablissement_id: number; denomination: string; champs: unknown[] }> = [];
-  for (const e of fichier) {
+  for (const e of sansDoublons(fichier)) {
     const existant = etablissements.find(x => typeof e.id === 'number' && x.id === e.id);
-    if (!existant || conflits.some(c => c.etablissement_id === existant.id)) continue;
+    if (!existant) continue;
     const act = valeursActuelles(existant);
-    const imp = valeursImportees(e);
-    const champs = indicesConflits(act, imp).map(i => ({
-      champ: CHAMPS_IMPORT_ETAB[i].champ,
-      libelle: CHAMPS_IMPORT_ETAB[i].libelle,
-      est_date: CHAMPS_IMPORT_ETAB[i].format === 'date',
-      valeur_actuelle: act[i],
-      valeur_importee: imp[i] as string,
-    }));
+    const champs = apport(act, e).conflits
+      .sort(([a], [b]) => a - b)
+      .map(([i, v]) => ({
+        champ: CHAMPS_IMPORT_ETAB[i].champ,
+        libelle: CHAMPS_IMPORT_ETAB[i].libelle,
+        est_date: CHAMPS_IMPORT_ETAB[i].format === 'date',
+        groupe: CHAMPS_IMPORT_ETAB[i].groupe === 'identite' ? null : CHAMPS_IMPORT_ETAB[i].groupe,
+        valeur_actuelle: act[i],
+        valeur_importee: v,
+      }));
     if (champs.length > 0) conflits.push({ etablissement_id: existant.id, denomination: act[0] ?? '', champs });
   }
   return conflits;
 }
 
-/** Partie « établissements » de data_import_encrypted, tout ou rien (comme la transaction Rust). */
+/** Partie « établissements » de data_import_encrypted. */
 export function importerEtablissementsMock(
   fichier: EtabFichier[],
   choix: Array<{ etablissementId: number; champsImportes: string[] }>,
 ): { ajoutes: number; champsModifies: number } {
-  const copie: Etablissement[] = etablissements.map(e => ({ ...e }));
   let ajoutes = 0;
   let champsModifies = 0;
   const maintenant = new Date().toISOString();
-  for (const e of fichier) {
-    const idx = copie.findIndex(x => typeof e.id === 'number' && x.id === e.id);
+  for (const e of sansDoublons(fichier)) {
+    const idx = etablissements.findIndex(x => typeof e.id === 'number' && x.id === e.id);
     if (idx < 0) {
-      const denomination = nonVide(e.denomination);
-      if (denomination === null) continue; // NOT NULL → INSERT OR IGNORE
-      const etab: Record<string, unknown> = { id: typeof e.id === 'number' ? e.id : newId(), created_at: maintenant, updated_at: maintenant, kbis_chemin: null };
-      for (const c of CHAMPS_IMPORT_ETAB) etab[c.champ] = c.groupe === 'identite' ? (typeof e[c.champ] === 'string' ? e[c.champ] : null) : null;
-      for (const g of ['enregistrement', 'irsn'] as const) Object.assign(etab, groupeEcheancesImporte(e, g) ?? {});
-      copie.push(etab as unknown as Etablissement);
+      const etab: Record<string, unknown> = {
+        id: typeof e.id === 'number' ? e.id : newId(),
+        created_at: maintenant,
+        updated_at: maintenant,
+        kbis_chemin: typeof e.kbis_chemin === 'string' ? e.kbis_chemin : null,
+      };
+      CHAMPS_IMPORT_ETAB.forEach(c => { etab[c.champ] = c.groupe === 'identite' ? valeurImportee(c, e[c.champ]) : null; });
+      for (const g of GROUPES_ECHEANCES) for (const [i, v] of groupeImporte(e, g) ?? []) etab[CHAMPS_IMPORT_ETAB[i].champ] = v;
+      if (etab.denomination === null) continue; // NOT NULL → rien n'est créé
+      etablissements.push(etab as unknown as Etablissement);
       ajoutes += 1;
       continue;
     }
-    const act = valeursActuelles(copie[idx]);
-    const champs = choix.find(c => c.etablissementId === copie[idx].id)?.champsImportes ?? [];
+    const act = valeursActuelles(etablissements[idx]);
+    const champs = choix.find(c => c.etablissementId === etablissements[idx].id)?.champsImportes ?? [];
     const v = fusionnerEtablissement(act, e, champs);
     const maj: Record<string, unknown> = {};
     CHAMPS_IMPORT_ETAB.forEach((c, i) => { if (v[i] !== act[i]) maj[c.champ] = v[i]; });
     const n = Object.keys(maj).length;
-    if (n > 0) copie[idx] = { ...copie[idx], ...maj, updated_at: maintenant };
+    if (n > 0) etablissements[idx] = { ...etablissements[idx], ...maj, updated_at: maintenant };
     champsModifies += n;
   }
-  etablissements.length = 0;
-  etablissements.push(...copie);
   saveStore();
   return { ajoutes, champsModifies };
 }

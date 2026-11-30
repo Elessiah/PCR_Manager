@@ -1,14 +1,19 @@
 //! Import de l'établissement : résolution des conflits champ par champ (« comme git »).
 //!
-//! Un établissement absent de la base est créé tel quel. Pour un établissement déjà présent
-//! (même id, typiquement l'établissement n°1 créé au premier lancement), l'import ne remplace
-//! jamais une valeur en silence :
-//! - un champ identique, ou absent / invalide dans le fichier, n'est pas concerné ;
-//! - un champ vide sur ce poste reprend la valeur importée sans question (pour le numéro
-//!   d'enregistrement et l'inventaire IRSN : seulement si tout le groupe est vide, pour ne pas
-//!   associer un numéro à l'échéance d'un autre) ;
+//! Un établissement absent de la base est créé avec les valeurs valides du fichier. Pour un
+//! établissement déjà présent (même id, typiquement l'établissement n°1 créé au premier
+//! lancement), l'import ne remplace jamais une valeur en silence :
+//! - une valeur identique, absente ou invalide dans le fichier (validateurs de la fiche) n'est
+//!   pas concernée ;
+//! - un champ vide sur ce poste reprend la valeur importée sans question ;
 //! - sinon le champ est un conflit : `data_import_analyser` le liste (valeur actuelle / valeur
 //!   importée) et l'utilisateur choisit ; sans choix explicite, la valeur actuelle est gardée.
+//!
+//! Le numéro d'enregistrement + son échéance, et l'inventaire IRSN (envoi + échéance), sont
+//! traités en bloc : le groupe importé est validé entier (échéance IRSN par défaut : envoi
+//! plus 1 an), repris seulement si le groupe local est entièrement vide, et sinon choisi en bloc.
+//! Un numéro n'est donc jamais associé à l'échéance d'un autre, et un groupe local que
+//! l'import ne remplace pas reste intact (ni revalidé ni normalisé).
 //!
 //! Les documents joints (K-bis, PDF) ne sont jamais modifiés ni supprimés par l'import.
 
@@ -25,11 +30,26 @@ enum Groupe {
     Irsn,
 }
 
+impl Groupe {
+    fn nom(self) -> Option<&'static str> {
+        match self {
+            Groupe::Identite => None,
+            Groupe::Enregistrement => Some("enregistrement"),
+            Groupe::Irsn => Some("irsn"),
+        }
+    }
+}
+
+const GROUPES_ECHEANCES: [Groupe; 2] = [Groupe::Enregistrement, Groupe::Irsn];
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Format {
     Texte,
     Siret,
     Email,
+    CodePostal,
+    Telephone,
+    Site,
     Numero,
     Date,
 }
@@ -52,11 +72,11 @@ const CHAMPS: [Champ; 13] = [
     champ("statut_juridique", "Statut juridique", Groupe::Identite, Format::Texte),
     champ("siret", "SIRET", Groupe::Identite, Format::Siret),
     champ("adresse", "Adresse", Groupe::Identite, Format::Texte),
-    champ("code_postal", "Code postal", Groupe::Identite, Format::Texte),
+    champ("code_postal", "Code postal", Groupe::Identite, Format::CodePostal),
     champ("ville", "Ville", Groupe::Identite, Format::Texte),
-    champ("telephone", "Téléphone", Groupe::Identite, Format::Texte),
+    champ("telephone", "Téléphone", Groupe::Identite, Format::Telephone),
     champ("email", "E-mail", Groupe::Identite, Format::Email),
-    champ("site_internet", "Site internet", Groupe::Identite, Format::Texte),
+    champ("site_internet", "Site internet", Groupe::Identite, Format::Site),
     champ("numero_enregistrement", "Numéro d'enregistrement", Groupe::Enregistrement, Format::Numero),
     champ("enregistrement_date_echeance", "Date d'échéance du numéro d'enregistrement", Groupe::Enregistrement, Format::Date),
     champ("irsn_date_envoi", "Date d'envoi de l'inventaire IRSN", Groupe::Irsn, Format::Date),
@@ -77,9 +97,12 @@ pub struct ChampConflit {
     pub champ: String,
     pub libelle: String,
     pub est_date: bool,
-    /// `None` : champ vide sur ce poste (groupe d'échéances partiellement rempli).
+    /// `enregistrement` / `irsn` : champs choisis ensemble ; `None` : champ indépendant.
+    pub groupe: Option<String>,
+    /// `None` : champ vide sur ce poste.
     pub valeur_actuelle: Option<String>,
-    pub valeur_importee: String,
+    /// `None` : le groupe importé n'a pas cette valeur (elle serait effacée).
+    pub valeur_importee: Option<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -95,7 +118,8 @@ pub struct AnalyseImport {
 }
 
 /// Choix de l'utilisateur : champs (noms de colonne) pour lesquels la valeur importée remplace
-/// la valeur actuelle. Tout autre champ en conflit garde la valeur actuelle.
+/// la valeur actuelle. Tout autre champ en conflit garde la valeur actuelle. Un champ d'un
+/// groupe d'échéances choisi entraîne tout son groupe.
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ChoixEtablissement {
@@ -104,11 +128,58 @@ pub struct ChoixEtablissement {
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// Lecture et comparaison
+// Validation des valeurs importées (mêmes règles que la fiche établissement)
 // ────────────────────────────────────────────────────────────────────────────
 
 fn non_vide(v: Option<&str>) -> Option<String> {
     v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// `validateCodePostal` (src/lib/formats.ts) : 5 chiffres, espaces retirés.
+fn code_postal(v: &str) -> Option<String> {
+    let n: String = v.chars().filter(|c| !c.is_whitespace()).collect();
+    (n.len() == 5 && n.chars().all(|c| c.is_ascii_digit())).then_some(n)
+}
+
+/// `validatePhone` (src/lib/formats.ts) : 10 chiffres français (0X ou +33 / 0033), ou
+/// numéro international « + » de 8 à 15 chiffres.
+fn telephone_valide(s: &str) -> bool {
+    if s.chars().any(|c| !(c.is_ascii_digit() || c.is_whitespace() || ".+-()".contains(c))) {
+        return false;
+    }
+    let mut d: String = s.chars().filter(|c| c.is_ascii_digit() || *c == '+').collect();
+    if let Some(rest) = d.strip_prefix("0033") {
+        d = format!("+33{rest}");
+    }
+    if let Some(rest) = d.strip_prefix("+33") {
+        let rest = rest.strip_prefix('0').unwrap_or(rest);
+        if rest.len() == 9 {
+            d = format!("0{rest}");
+        }
+    }
+    if d.len() == 10 && d.starts_with('0') && d.chars().all(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    let chiffres = s.chars().filter(char::is_ascii_digit).count();
+    s.starts_with('+') && (8..=15).contains(&chiffres)
+}
+
+/// `validateSiteInternet` (src/modules/etablissement/validation.ts) :
+/// `^(https?://)?[^\s/]+\.[a-z]{2,}(/.*)?$` (insensible à la casse).
+fn site_valide(s: &str) -> bool {
+    if s.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let bas = s.to_ascii_lowercase();
+    let sans_schema = bas
+        .strip_prefix("https://")
+        .or_else(|| bas.strip_prefix("http://"))
+        .unwrap_or(&bas);
+    let hote = sans_schema.split('/').next().unwrap_or_default();
+    match hote.rsplit_once('.') {
+        Some((avant, tld)) => !avant.is_empty() && tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_lowercase()),
+        None => false,
+    }
 }
 
 /// Valeur importée normalisée avec les validateurs de la fiche ; `None` si absente ou invalide
@@ -116,22 +187,50 @@ fn non_vide(v: Option<&str>) -> Option<String> {
 fn valeur_importee(c: &Champ, brute: Option<&str>) -> Option<String> {
     let v = non_vide(brute)?;
     let r = match c.format {
-        Format::Texte => Ok(v),
-        Format::Siret => crate::validators::validate_siret(&v),
-        Format::Email => crate::validators::validate_email(&v).map(|_| v),
-        Format::Numero if v.chars().count() > NUMERO_ENREGISTREMENT_MAX => Err(String::new()),
-        Format::Numero => Ok(v),
-        Format::Date => crate::validators::validate_date_field(c.libelle, &v).map(|_| v),
+        Format::Texte => Some(v),
+        Format::Siret => crate::validators::validate_siret(&v).ok(),
+        Format::Email => crate::validators::validate_email(&v).ok().map(|_| v),
+        Format::CodePostal => code_postal(&v),
+        Format::Telephone => telephone_valide(&v).then_some(v),
+        Format::Site => site_valide(&v).then_some(v),
+        Format::Numero => (v.chars().count() <= NUMERO_ENREGISTREMENT_MAX).then_some(v),
+        Format::Date => crate::validators::validate_date_field(c.libelle, &v).ok().map(|_| v),
     };
-    r.map_err(|_| eprintln!("[import] établissement : « {} » ignoré (valeur invalide)", c.libelle)).ok()
+    if r.is_none() {
+        eprintln!("[import] établissement : « {} » ignoré (valeur invalide)", c.libelle);
+    }
+    r
 }
 
-fn valeurs_importees(e: &serde_json::Value) -> Valeurs {
-    std::array::from_fn(|i| valeur_importee(&CHAMPS[i], e[CHAMPS[i].colonne].as_str()))
+/// Groupe d'échéances du fichier validé en bloc (échéance IRSN par défaut, cohérence des
+/// dates) : `(indice dans CHAMPS, valeur)` ; `None` s'il est vide ou incohérent.
+fn groupe_importe(e: &serde_json::Value, g: Groupe) -> Option<Vec<(usize, Option<String>)>> {
+    let t = |k: usize| -> Option<String> {
+        let c = &CHAMPS[ECHEANCES[k]];
+        if c.groupe == g { e[c.colonne].as_str().map(str::to_string) } else { None }
+    };
+    let v = valider_echeances(t(0), t(1), t(2), t(3))
+        .map_err(|_| eprintln!("[import] échéances de l'établissement ignorées : valeur invalide"))
+        .ok()?;
+    let v = [v.numero_enregistrement, v.enregistrement_date_echeance, v.irsn_date_envoi, v.irsn_date_echeance];
+    let groupe: Vec<(usize, Option<String>)> = ECHEANCES
+        .into_iter()
+        .zip(v)
+        .filter(|(i, _)| CHAMPS[*i].groupe == g)
+        .collect();
+    groupe.iter().any(|(_, v)| v.is_some()).then_some(groupe)
 }
+
+// ────────────────────────────────────────────────────────────────────────────
+// Comparaison et fusion
+// ────────────────────────────────────────────────────────────────────────────
 
 fn colonnes() -> String {
     CHAMPS.iter().map(|c| c.colonne).collect::<Vec<_>>().join(", ")
+}
+
+fn db_err() -> impl Fn(rusqlite::Error) -> String {
+    crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL)
 }
 
 /// Valeurs actuelles (espaces retirés, vide → `None`) ; `None` si l'établissement n'existe pas.
@@ -152,99 +251,80 @@ fn valeurs_actuelles(conn: &rusqlite::Connection, id: i64) -> Result<Option<Vale
     .map_err(db_err())
 }
 
-fn db_err() -> impl Fn(rusqlite::Error) -> String {
-    crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL)
-}
-
 fn groupe_vide(actuelles: &Valeurs, g: Groupe) -> bool {
     CHAMPS.iter().zip(actuelles).all(|(c, v)| c.groupe != g || v.is_none())
 }
 
-/// Le champ vide sur ce poste reprend-il la valeur importée sans question ?
-fn repris_sans_question(actuelles: &Valeurs, i: usize) -> bool {
-    actuelles[i].is_none()
-        && (CHAMPS[i].groupe == Groupe::Identite || groupe_vide(actuelles, CHAMPS[i].groupe))
+/// Ce que le fichier apporte à un établissement existant.
+struct Apport {
+    /// Champs repris sans question (vides sur ce poste) : `(indice, valeur)`.
+    automatiques: Vec<(usize, Option<String>)>,
+    /// Champs en conflit : `(indice, valeur importée)`.
+    conflits: Vec<(usize, Option<String>)>,
 }
 
-/// Indices des champs en conflit (valeurs différentes, sans reprise automatique).
-fn indices_conflits(actuelles: &Valeurs, importees: &Valeurs) -> Vec<usize> {
-    (0..CHAMPS.len())
-        .filter(|&i| {
-            importees[i].is_some() && importees[i] != actuelles[i] && !repris_sans_question(actuelles, i)
-        })
-        .collect()
-}
-
-/// Groupe d'échéances importé, validé en bloc (échéance IRSN par défaut, cohérence des dates),
-/// dans l'ordre de `ECHEANCES` ; `None` s'il est vide ou incohérent.
-fn groupe_echeances_importe(e: &serde_json::Value, g: Groupe) -> Option<[Option<String>; 4]> {
-    let t = |k: usize| -> Option<String> {
-        let c = &CHAMPS[ECHEANCES[k]];
-        if c.groupe == g { e[c.colonne].as_str().map(str::to_string) } else { None }
-    };
-    let v = valider_echeances(t(0), t(1), t(2), t(3))
-        .map_err(|_| eprintln!("[import] échéances de l'établissement ignorées : valeur invalide"))
-        .ok()?;
-    let v = [v.numero_enregistrement, v.enregistrement_date_echeance, v.irsn_date_envoi, v.irsn_date_echeance];
-    v.iter().any(Option::is_some).then_some(v)
+fn apport(actuelles: &Valeurs, e: &serde_json::Value) -> Apport {
+    let mut a = Apport { automatiques: Vec::new(), conflits: Vec::new() };
+    for (i, c) in CHAMPS.iter().enumerate().filter(|(_, c)| c.groupe == Groupe::Identite) {
+        let Some(v) = valeur_importee(c, e[c.colonne].as_str()) else { continue };
+        match &actuelles[i] {
+            None => a.automatiques.push((i, Some(v))),
+            Some(actuelle) if *actuelle != v => a.conflits.push((i, Some(v))),
+            Some(_) => {}
+        }
+    }
+    for g in GROUPES_ECHEANCES {
+        let Some(groupe) = groupe_importe(e, g) else { continue };
+        if groupe_vide(actuelles, g) {
+            a.automatiques.extend(groupe);
+        } else if groupe.iter().any(|(i, v)| *v != actuelles[*i]) {
+            // Tout le groupe est remplacé en bloc : chaque valeur qui changerait est montrée,
+            // y compris une valeur locale que le groupe importé effacerait.
+            a.conflits.extend(groupe.into_iter().filter(|(i, v)| *v != actuelles[*i]));
+        }
+    }
+    a
 }
 
 /// Valeurs à enregistrer pour un établissement existant.
-/// Erreur (rien n'est écrit) si les choix aboutissent à des échéances incohérentes.
-fn fusionner(actuelles: &Valeurs, e: &serde_json::Value, champs_importes: &[String]) -> Result<Valeurs, String> {
-    let importees = valeurs_importees(e);
+fn fusionner(actuelles: &Valeurs, e: &serde_json::Value, champs_importes: &[String]) -> Valeurs {
+    let a = apport(actuelles, e);
+    let choisi = |i: usize| champs_importes.iter().any(|c| c == CHAMPS[i].colonne);
+    // Un groupe d'échéances est choisi dès qu'un de ses champs l'est.
+    let groupes_choisis: Vec<Groupe> = a
+        .conflits
+        .iter()
+        .filter(|(i, _)| CHAMPS[*i].groupe != Groupe::Identite && choisi(*i))
+        .map(|(i, _)| CHAMPS[*i].groupe)
+        .collect();
     let mut v = actuelles.clone();
-    // Champs administratifs vides : repris.
-    for i in 0..CHAMPS.len() {
-        if CHAMPS[i].groupe == Groupe::Identite && actuelles[i].is_none() {
-            v[i] = importees[i].clone();
+    for (i, val) in a.automatiques {
+        v[i] = val;
+    }
+    for (i, val) in a.conflits {
+        let g = CHAMPS[i].groupe;
+        if (g == Groupe::Identite && choisi(i)) || groupes_choisis.contains(&g) {
+            v[i] = val;
         }
     }
-    // Groupe d'échéances entièrement vide : repris en bloc s'il est cohérent.
-    for g in [Groupe::Enregistrement, Groupe::Irsn] {
-        if groupe_vide(actuelles, g)
-            && let Some(groupe) = groupe_echeances_importe(e, g)
-        {
-            for (k, &i) in ECHEANCES.iter().enumerate() {
-                if CHAMPS[i].groupe == g {
-                    v[i] = groupe[k].clone();
-                }
-            }
-        }
-    }
-    // Conflits : valeur importée seulement si l'utilisateur l'a choisie.
-    for i in indices_conflits(actuelles, &importees) {
-        if champs_importes.iter().any(|c| c == CHAMPS[i].colonne) {
-            v[i] = importees[i].clone();
-        }
-    }
-    // Mêmes règles que la fiche pour le résultat (échéance IRSN postérieure à l'envoi…).
-    let [a, b, c, d] = ECHEANCES.map(|i| v[i].clone());
-    let ech = valider_echeances(a, b, c, d).map_err(|msg| {
-        let nom = actuelles[0].as_deref().unwrap_or_default();
-        format!("{IMPORT_FAIL} : établissement « {nom} » — {msg} Modifiez vos choix puis confirmez à nouveau.")
-    })?;
-    let [a, b, c, d] = ECHEANCES;
-    v[a] = ech.numero_enregistrement;
-    v[b] = ech.enregistrement_date_echeance;
-    v[c] = ech.irsn_date_envoi;
-    v[d] = ech.irsn_date_echeance;
-    Ok(v)
+    v
 }
 
-/// Conflits de l'établissement `e` du fichier avec la base (`None` s'il est nouveau ou identique).
+/// Conflits de l'établissement `e` du fichier avec la base (`None` s'il est nouveau ou sans conflit).
 fn conflit(conn: &rusqlite::Connection, e: &serde_json::Value) -> Result<Option<ConflitEtablissement>, String> {
     let Some(id) = e["id"].as_i64() else { return Ok(None) };
     let Some(actuelles) = valeurs_actuelles(conn, id)? else { return Ok(None) };
-    let importees = valeurs_importees(e);
-    let champs: Vec<ChampConflit> = indices_conflits(&actuelles, &importees)
+    let mut conflits = apport(&actuelles, e).conflits;
+    conflits.sort_by_key(|(i, _)| *i);
+    let champs: Vec<ChampConflit> = conflits
         .into_iter()
-        .map(|i| ChampConflit {
+        .map(|(i, valeur_importee)| ChampConflit {
             champ: CHAMPS[i].colonne.to_string(),
             libelle: CHAMPS[i].libelle.to_string(),
             est_date: CHAMPS[i].format == Format::Date,
+            groupe: CHAMPS[i].groupe.nom().map(str::to_string),
             valeur_actuelle: actuelles[i].clone(),
-            valeur_importee: importees[i].clone().unwrap_or_default(),
+            valeur_importee,
         })
         .collect();
     Ok((!champs.is_empty()).then(|| ConflitEtablissement {
@@ -254,16 +334,24 @@ fn conflit(conn: &rusqlite::Connection, e: &serde_json::Value) -> Result<Option<
     }))
 }
 
+/// Ne garde que la première occurrence de chaque id (comme l'analyse : ce que l'utilisateur a
+/// vu est ce qui est appliqué) ; les lignes sans id sont toutes gardées.
+fn sans_doublons(etablissements: &[serde_json::Value]) -> Vec<&serde_json::Value> {
+    let mut vus = std::collections::HashSet::new();
+    etablissements
+        .iter()
+        .filter(|e| e["id"].as_i64().is_none_or(|id| vus.insert(id)))
+        .collect()
+}
+
 /// Liste les conflits de tous les établissements du fichier (lecture seule).
 pub fn analyser_etablissements(
     conn: &rusqlite::Connection,
     etablissements: &[serde_json::Value],
 ) -> Result<Vec<ConflitEtablissement>, String> {
-    let mut conflits: Vec<ConflitEtablissement> = Vec::new();
-    for e in etablissements {
-        if let Some(c) = conflit(conn, e)?
-            && !conflits.iter().any(|x| x.etablissement_id == c.etablissement_id)
-        {
+    let mut conflits = Vec::new();
+    for e in sans_doublons(etablissements) {
+        if let Some(c) = conflit(conn, e)? {
             conflits.push(c);
         }
     }
@@ -296,49 +384,33 @@ fn mettre_a_jour(tx: &rusqlite::Transaction, id: i64, actuelles: &Valeurs, v: &V
     Ok(modifies.len())
 }
 
-/// Établissement absent de la base : créé avec les valeurs du fichier ; chaque groupe
-/// d'échéances est repris s'il est cohérent (un groupe invalide est ignoré).
+/// Établissement absent de la base : créé avec les valeurs valides du fichier (une valeur
+/// invalide est laissée vide ; sans dénomination, rien n'est créé). Chaque groupe d'échéances
+/// est repris s'il est cohérent.
 fn creer(tx: &rusqlite::Transaction, e: &serde_json::Value) -> Result<usize, String> {
-    let rows = tx
-        .execute(
-            "INSERT OR IGNORE INTO etablissement \
-             (id, denomination, statut_juridique, siret, adresse, code_postal, \
-              ville, telephone, email, site_internet, kbis_chemin) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-            rusqlite::params![
-                e["id"].as_i64(),
-                e["denomination"].as_str(),
-                e["statut_juridique"].as_str(),
-                e["siret"].as_str(),
-                e["adresse"].as_str(),
-                e["code_postal"].as_str(),
-                e["ville"].as_str(),
-                e["telephone"].as_str(),
-                e["email"].as_str(),
-                e["site_internet"].as_str(),
-                e["kbis_chemin"].as_str(),
-            ],
-        )
-        .map_err(db_err())?;
-    if rows == 0 {
-        return Ok(0);
+    let mut v: Valeurs = Default::default();
+    for (i, c) in CHAMPS.iter().enumerate().filter(|(_, c)| c.groupe == Groupe::Identite) {
+        v[i] = valeur_importee(c, e[c.colonne].as_str());
     }
-    // Ligne créée sans id dans le fichier : les échéances visent l'id attribué par SQLite.
-    let id = tx.last_insert_rowid();
-    for g in [Groupe::Enregistrement, Groupe::Irsn] {
-        if let Some(groupe) = groupe_echeances_importe(e, g) {
-            for (k, &i) in ECHEANCES.iter().enumerate() {
-                if CHAMPS[i].groupe == g {
-                    tx.execute(
-                        &format!("UPDATE etablissement SET {} = ?1 WHERE id = ?2", CHAMPS[i].colonne),
-                        rusqlite::params![groupe[k], id],
-                    )
-                    .map_err(db_err())?;
-                }
-            }
+    for g in GROUPES_ECHEANCES {
+        for (i, val) in groupe_importe(e, g).unwrap_or_default() {
+            v[i] = val;
         }
     }
-    Ok(rows)
+    if v[0].is_none() {
+        eprintln!("[import] établissement sans dénomination ignoré");
+        return Ok(0);
+    }
+    let marques = (3..=CHAMPS.len() + 2).map(|k| format!("?{k}")).collect::<Vec<_>>().join(", ");
+    let sql = format!(
+        "INSERT OR IGNORE INTO etablissement (id, kbis_chemin, {}) VALUES (?1, ?2, {marques})",
+        colonnes()
+    );
+    let id = e["id"].as_i64();
+    let kbis = e["kbis_chemin"].as_str();
+    let mut params: Vec<&dyn rusqlite::ToSql> = vec![&id, &kbis];
+    params.extend(v.iter().map(|x| x as &dyn rusqlite::ToSql));
+    tx.execute(&sql, params.as_slice()).map_err(db_err())
 }
 
 /// Résultat de l'import des établissements.
@@ -356,7 +428,7 @@ pub fn importer_etablissements(
     choix: &[ChoixEtablissement],
 ) -> Result<BilanEtablissements, String> {
     let mut bilan = BilanEtablissements::default();
-    for e in etablissements {
+    for e in sans_doublons(etablissements) {
         let existant = match e["id"].as_i64() {
             Some(id) => valeurs_actuelles(tx, id)?.map(|v| (id, v)),
             None => None,
@@ -369,7 +441,7 @@ pub fn importer_etablissements(
                     .find(|c| c.etablissement_id == id)
                     .map(|c| c.champs_importes.as_slice())
                     .unwrap_or(&[]);
-                let v = fusionner(&actuelles, e, champs_importes)?;
+                let v = fusionner(&actuelles, e, champs_importes);
                 bilan.champs_modifies += mettre_a_jour(tx, id, &actuelles, &v)?;
             }
         }
@@ -507,15 +579,17 @@ mod tests {
                         champ: "denomination".into(),
                         libelle: "Dénomination".into(),
                         est_date: false,
+                        groupe: None,
                         valeur_actuelle: s("Clinique Locale"),
-                        valeur_importee: "Clinique Importée".into(),
+                        valeur_importee: s("Clinique Importée"),
                     },
                     ChampConflit {
                         champ: "siret".into(),
                         libelle: "SIRET".into(),
                         est_date: false,
+                        groupe: None,
                         valeur_actuelle: s(SIRET_A),
-                        valeur_importee: SIRET_B.into(),
+                        valeur_importee: s(SIRET_B),
                     },
                 ],
             }]
@@ -574,8 +648,9 @@ mod tests {
                 champ: "enregistrement_date_echeance".into(),
                 libelle: "Date d'échéance du numéro d'enregistrement".into(),
                 est_date: true,
+                groupe: s("enregistrement"),
                 valeur_actuelle: None,
-                valeur_importee: "2029-03-31".into(),
+                valeur_importee: s("2029-03-31"),
             }]
         );
     }
@@ -585,6 +660,24 @@ mod tests {
         let conn = db_avec_etab();
         let etabs = [json!({"id": 1, "denomination": "X"}), json!({"id": 1, "denomination": "Y"})];
         assert_eq!(analyser_etablissements(&conn, &etabs).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn telephone_valide_formats_de_la_fiche() {
+        assert!(telephone_valide("04 72 12 34 56"));
+        assert!(telephone_valide("0033 4 72 12 34 56"));
+        assert!(telephone_valide("+1 202 555 0100"));
+        assert!(!telephone_valide("04 72 12 34"));
+        assert!(!telephone_valide("04-72-12-34-5a"));
+    }
+
+    #[test]
+    fn site_valide_formats_de_la_fiche() {
+        assert!(site_valide("www.clinique.fr"));
+        assert!(site_valide("HTTP://clinique.com/contact"));
+        assert!(!site_valide("clinique"));
+        assert!(!site_valide("www.clinique.f"));
+        assert!(!site_valide("https://.fr"));
     }
 
     // ── Application ──────────────────────────────────────────────────────────
@@ -650,7 +743,7 @@ mod tests {
     }
 
     #[test]
-    fn importer_choix_irsn_incoherent_erreur_et_rien_ecrit() {
+    fn importer_choix_envoi_irsn_seul_groupe_entier_avec_echeance_par_defaut() {
         let mut conn = db_vide();
         conn.execute_batch(
             "INSERT INTO etablissement (id, denomination, irsn_date_envoi, irsn_date_echeance)
@@ -658,14 +751,113 @@ mod tests {
         )
         .unwrap();
         let etabs = [json!({"id": 1, "ville": "Lyon", "irsn_date_envoi": "2026-06-01"})];
-        let tx = conn.transaction().unwrap();
-        let err = importer_etablissements(&tx, &etabs, &choix(&["irsn_date_envoi"])).unwrap_err();
-        drop(tx);
-        assert!(err.contains("Import interrompu"), "{err}");
-        assert!(err.contains("« Existant »"), "{err}");
-        assert!(err.contains("postérieure à sa date d'envoi"), "{err}");
-        assert_eq!(texte(&conn, "ville"), None);
-        assert_eq!(echeances_etab(&conn, 1), (None, None, s("2025-01-10"), s("2026-01-10")));
+        importer(&mut conn, &etabs, &choix(&["irsn_date_envoi"])).unwrap();
+        assert_eq!(texte(&conn, "ville"), s("Lyon"));
+        assert_eq!(echeances_etab(&conn, 1), (None, None, s("2026-06-01"), s("2027-06-01")));
+    }
+
+    #[test]
+    fn analyser_envoi_irsn_seul_liste_aussi_l_echeance_par_defaut() {
+        let conn = db_vide();
+        conn.execute(
+            "INSERT INTO etablissement (id, denomination, irsn_date_envoi, irsn_date_echeance) VALUES (1, 'C', '2025-01-10', '2026-01-10')",
+            [],
+        )
+        .unwrap();
+        let etabs = [json!({"id": 1, "irsn_date_envoi": "2026-06-01"})];
+        assert_eq!(noms_conflits(&conn, &etabs), vec!["irsn_date_envoi", "irsn_date_echeance"]);
+    }
+
+    #[test]
+    fn analyser_groupe_importe_sans_echeance_liste_l_effacement() {
+        let conn = db_vide();
+        conn.execute(
+            "INSERT INTO etablissement (id, denomination, numero_enregistrement, enregistrement_date_echeance) VALUES (1, 'C', 'N-1', '2027-01-01')",
+            [],
+        )
+        .unwrap();
+        let champs = &analyser_etablissements(&conn, &[json!({"id": 1, "numero_enregistrement": "N-2"})]).unwrap()[0].champs;
+        assert_eq!(champs[1].champ, "enregistrement_date_echeance");
+        assert_eq!(champs[1].valeur_importee, None);
+    }
+
+    #[test]
+    fn importer_choix_numero_seul_reprend_aussi_son_echeance() {
+        let mut conn = db_vide();
+        conn.execute(
+            "INSERT INTO etablissement (id, denomination, numero_enregistrement, enregistrement_date_echeance) VALUES (1, 'C', 'N-1', '2027-01-01')",
+            [],
+        )
+        .unwrap();
+        let etabs = [json!({"id": 1, "numero_enregistrement": "N-2", "enregistrement_date_echeance": "2029-03-31"})];
+        importer(&mut conn, &etabs, &choix(&["numero_enregistrement"])).unwrap();
+        assert_eq!(echeances_etab(&conn, 1), (s("N-2"), s("2029-03-31"), None, None));
+    }
+
+    #[test]
+    fn importer_groupe_local_incoherent_non_choisi_intact_et_import_reussi() {
+        // Donnée locale ancienne que la fiche refuserait : l'import ne la revalide pas.
+        let mut conn = db_vide();
+        conn.execute_batch(
+            "INSERT INTO etablissement (id, denomination, irsn_date_envoi, irsn_date_echeance)
+             VALUES (1, 'C', '2026-05-01', '2026-04-01');",
+        )
+        .unwrap();
+        let etabs = [json!({"id": 1, "denomination": "X", "ville": "Lyon", "irsn_date_envoi": "2026-06-01"})];
+        importer(&mut conn, &etabs, &[]).unwrap();
+        assert_eq!(texte(&conn, "ville"), s("Lyon"));
+        assert_eq!(echeances_etab(&conn, 1), (None, None, s("2026-05-01"), s("2026-04-01")));
+    }
+
+    #[test]
+    fn importer_envoi_local_sans_echeance_non_normalise() {
+        let mut conn = db_vide();
+        conn.execute("INSERT INTO etablissement (id, denomination, irsn_date_envoi) VALUES (1, 'C', '2025-01-10')", []).unwrap();
+        let bilan = importer(&mut conn, &[json!({"id": 1, "denomination": "C"})], &[]).unwrap();
+        assert_eq!(bilan.champs_modifies, 0);
+        assert_eq!(echeances_etab(&conn, 1), (None, None, s("2025-01-10"), None));
+    }
+
+    #[test]
+    fn importer_champs_vides_valeurs_invalides_non_reprises() {
+        let mut conn = db_avec_etab();
+        let etabs = [json!({"id": 1, "code_postal": "ABCDE", "telephone": "pas un numéro", "site_internet": "site sans point"})];
+        let bilan = importer(&mut conn, &etabs, &[]).unwrap();
+        assert_eq!(bilan.champs_modifies, 0);
+        assert_eq!(texte(&conn, "code_postal"), None);
+    }
+
+    #[test]
+    fn importer_champs_vides_valeurs_valides_normalisees() {
+        let mut conn = db_avec_etab();
+        let etabs = [json!({"id": 1, "code_postal": "69 003", "telephone": "+33 4 72 12 34 56", "site_internet": "https://www.a.fr/x"})];
+        importer(&mut conn, &etabs, &[]).unwrap();
+        assert_eq!(texte(&conn, "code_postal"), s("69003"));
+        assert_eq!(texte(&conn, "telephone"), s("+33 4 72 12 34 56"));
+        assert_eq!(texte(&conn, "site_internet"), s("https://www.a.fr/x"));
+    }
+
+    #[test]
+    fn importer_id_en_double_seule_la_premiere_ligne_appliquee() {
+        let mut conn = db_avec_etab();
+        let etabs = [json!({"id": 1, "denomination": "X"}), json!({"id": 1, "denomination": "Y"})];
+        importer(&mut conn, &etabs, &choix(&["denomination"])).unwrap();
+        assert_eq!(texte(&conn, "denomination"), s("X"));
+    }
+
+    #[test]
+    fn importer_nouveau_siret_avec_espaces_normalise() {
+        let mut conn = db_vide();
+        let etabs = [json!({"id": 1, "denomination": "C", "siret": "732 829 320 00074", "email": "pas un email"})];
+        assert_eq!(importer(&mut conn, &etabs, &[]).unwrap().ajoutes, 1);
+        assert_eq!(texte(&conn, "siret"), s(SIRET_A));
+        assert_eq!(texte(&conn, "email"), None);
+    }
+
+    #[test]
+    fn importer_nouveau_sans_denomination_ignore() {
+        let mut conn = db_vide();
+        assert_eq!(importer(&mut conn, &[json!({"id": 1, "denomination": "  "})], &[]).unwrap().ajoutes, 0);
     }
 
     #[test]

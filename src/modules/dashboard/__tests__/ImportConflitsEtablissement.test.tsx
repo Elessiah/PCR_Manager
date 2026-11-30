@@ -4,13 +4,14 @@ import { render, screen } from '@testing-library/react';
 import {
   ImportConflitsEtablissement,
   choixEtablissement,
-  erreurValeurImportee,
+  clesLiees,
 } from '../ImportConflitsEtablissement';
 import type { ChampConflitEtablissement, ConflitEtablissement } from '../../../types/domain';
 
 const champ = (c: Partial<ChampConflitEtablissement> & { champ: string }): ChampConflitEtablissement => ({
   libelle: c.champ,
   est_date: false,
+  groupe: null,
   valeur_actuelle: 'actuelle',
   valeur_importee: 'importee',
   ...c,
@@ -21,8 +22,9 @@ const conflits: ConflitEtablissement[] = [{
   denomination: 'Clinique Locale',
   champs: [
     champ({ champ: 'denomination', libelle: 'Dénomination', valeur_actuelle: 'Clinique Locale', valeur_importee: 'Clinique Importée' }),
-    champ({ champ: 'code_postal', libelle: 'Code postal', valeur_actuelle: '69003', valeur_importee: '6900' }),
-    champ({ champ: 'irsn_date_echeance', libelle: "Date d'échéance de l'inventaire IRSN", est_date: true, valeur_actuelle: null, valeur_importee: '2027-01-15' }),
+    champ({ champ: 'numero_enregistrement', libelle: "Numéro d'enregistrement", groupe: 'enregistrement', valeur_actuelle: 'N-1', valeur_importee: 'N-2' }),
+    champ({ champ: 'enregistrement_date_echeance', libelle: "Date d'échéance du numéro d'enregistrement", groupe: 'enregistrement', est_date: true, valeur_actuelle: '2027-01-01', valeur_importee: null }),
+    champ({ champ: 'irsn_date_echeance', libelle: "Date d'échéance de l'inventaire IRSN", groupe: 'irsn', est_date: true, valeur_actuelle: null, valeur_importee: '2027-01-15' }),
   ],
 }];
 
@@ -33,17 +35,13 @@ function renderStep(props: Partial<React.ComponentProps<typeof ImportConflitsEta
   return { onConfirm, onCancel, user: userEvent.setup() };
 }
 
-describe('erreurValeurImportee', () => {
-  it('erreurValeurImportee_codePostalInvalide_message', () => {
-    expect(erreurValeurImportee(champ({ champ: 'code_postal', valeur_importee: '6900' }))).toMatch(/.+/);
+describe('clesLiees', () => {
+  it('clesLiees_champDeGroupe_toutLeGroupe', () => {
+    expect(clesLiees(conflits[0], conflits[0].champs[1])).toEqual(['1:numero_enregistrement', '1:enregistrement_date_echeance']);
   });
 
-  it('erreurValeurImportee_codePostalValide_null', () => {
-    expect(erreurValeurImportee(champ({ champ: 'code_postal', valeur_importee: '69003' }))).toBeNull();
-  });
-
-  it('erreurValeurImportee_champNonControle_null', () => {
-    expect(erreurValeurImportee(champ({ champ: 'ville', valeur_importee: '' }))).toBeNull();
+  it('clesLiees_champIndependant_luiSeul', () => {
+    expect(clesLiees(conflits[0], conflits[0].champs[0])).toEqual(['1:denomination']);
   });
 });
 
@@ -69,13 +67,25 @@ describe('ImportConflitsEtablissement', () => {
     expect(onConfirm).toHaveBeenCalledWith([{ etablissementId: 1, champsImportes: ['denomination'] }]);
   });
 
-  it('toutImporter_valeurInvalide_ignoreeEtRadioDesactive', async () => {
+  it('choix_champDeGroupe_basculeToutLeGroupe', async () => {
     const { onConfirm, user } = renderStep();
-    expect(screen.getByLabelText('Code postal : prendre la valeur importée')).toBeDisabled();
-    expect(screen.getByText(/Valeur importée invalide, non proposée/)).toBeInTheDocument();
+    await user.click(screen.getByLabelText("Numéro d'enregistrement : prendre la valeur importée"));
+    expect(screen.getByLabelText("Date d'échéance du numéro d'enregistrement : prendre la valeur importée")).toBeChecked();
+    await user.click(screen.getByLabelText("Date d'échéance du numéro d'enregistrement : garder la valeur actuelle"));
+    expect(screen.getByLabelText("Numéro d'enregistrement : garder la valeur actuelle")).toBeChecked();
+    await user.click(screen.getByLabelText("Numéro d'enregistrement : prendre la valeur importée"));
+    await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
+    expect(onConfirm).toHaveBeenCalledWith([{ etablissementId: 1, champsImportes: ['numero_enregistrement', 'enregistrement_date_echeance'] }]);
+  });
+
+  it('toutImporter_tousLesChamps', async () => {
+    const { onConfirm, user } = renderStep();
     await user.click(screen.getByRole('button', { name: 'Tout importer' }));
     await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
-    expect(onConfirm).toHaveBeenCalledWith([{ etablissementId: 1, champsImportes: ['denomination', 'irsn_date_echeance'] }]);
+    expect(onConfirm).toHaveBeenCalledWith([{
+      etablissementId: 1,
+      champsImportes: ['denomination', 'numero_enregistrement', 'enregistrement_date_echeance', 'irsn_date_echeance'],
+    }]);
   });
 
   it('toutGarder_apresToutImporter_aucunChamp', async () => {
@@ -96,7 +106,7 @@ describe('ImportConflitsEtablissement', () => {
   it('affichage_dateEtValeurVide_formatFrancais', () => {
     renderStep();
     expect(screen.getByText('15/01/2027')).toBeInTheDocument();
-    expect(screen.getByText('(vide)')).toBeInTheDocument();
+    expect(screen.getAllByText('(vide)')).toHaveLength(2);
   });
 
   it('affichage_erreur_messageVisible', () => {

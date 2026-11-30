@@ -189,9 +189,12 @@ export interface ChampConflitEtablissement {
   champ: string;
   libelle: string;
   est_date: boolean;
+  /** 'enregistrement' / 'irsn' : champs choisis ensemble ; null : champ indépendant. */
+  groupe: string | null;
   /** null : champ vide sur ce poste. */
   valeur_actuelle: string | null;
-  valeur_importee: string;
+  /** null : le groupe importé n'a pas cette valeur (elle serait effacée). */
+  valeur_importee: string | null;
 }
 
 export interface ConflitEtablissement {

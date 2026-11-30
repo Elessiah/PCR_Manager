@@ -100,7 +100,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
   const conflits = [{
     etablissement_id: 1,
     denomination: 'Clinique Locale',
-    champs: [{ champ: 'denomination', libelle: 'Dénomination', est_date: false, valeur_actuelle: 'Clinique Locale', valeur_importee: 'Clinique Importée' }],
+    champs: [{ champ: 'denomination', libelle: 'Dénomination', est_date: false, groupe: null, valeur_actuelle: 'Clinique Locale', valeur_importee: 'Clinique Importée' }],
   }];
   const resultat = {
     travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,

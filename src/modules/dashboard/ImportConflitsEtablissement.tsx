@@ -1,42 +1,26 @@
 // Étape « conflits » de l'import : l'établissement de la sauvegarde diffère de celui de ce poste.
 // Pour chaque champ différent, l'utilisateur garde la valeur actuelle (par défaut) ou prend la
 // valeur importée, comme une résolution de conflit git. Rien n'est écrit avant la confirmation.
-import React, { useMemo, useState } from 'react';
+// Les valeurs importées invalides (validateurs de la fiche) ne sont jamais proposées par le Rust.
+import React, { useState } from 'react';
 import { FormError } from '../../components/ui/FormField';
 import { isoToFr } from '../../lib/dates';
-import {
-  validateEtablissementField,
-  type EtablissementField,
-  type EtablissementFormValues,
-} from '../etablissement/validation';
 import type {
   ChampConflitEtablissement,
   ChoixEtablissement,
   ConflitEtablissement,
 } from '../../types/domain';
 
-/** Champs contrôlés par la fiche établissement côté front (le Rust contrôle SIRET, e-mail et dates). */
-const CHAMPS_CONTROLES: EtablissementField[] = ['siret', 'code_postal', 'telephone', 'email', 'site_internet'];
-
-/** Message de la fiche si la valeur importée y serait refusée, sinon null. */
-export function erreurValeurImportee(c: ChampConflitEtablissement): string | null {
-  if (!(CHAMPS_CONTROLES as string[]).includes(c.champ)) return null;
-  const values: EtablissementFormValues = {
-    denomination: '-',
-    statut_juridique: null,
-    siret: null,
-    adresse: null,
-    code_postal: null,
-    ville: null,
-    telephone: null,
-    email: null,
-    site_internet: null,
-    [c.champ]: c.valeur_importee,
-  };
-  return validateEtablissementField(c.champ as EtablissementField, values);
-}
-
 const cle = (etablissementId: number, champ: string) => `${etablissementId}:${champ}`;
+
+/**
+ * Clés à basculer ensemble : le numéro d'enregistrement et son échéance, l'envoi et l'échéance
+ * IRSN se choisissent en bloc (jamais un numéro avec l'échéance d'un autre).
+ */
+export function clesLiees(conflit: ConflitEtablissement, champ: ChampConflitEtablissement): string[] {
+  const champs = champ.groupe ? conflit.champs.filter(c => c.groupe === champ.groupe) : [champ];
+  return champs.map(c => cle(conflit.etablissement_id, c.champ));
+}
 
 /** Choix envoyés au backend : seuls les champs où la valeur importée est retenue. */
 export function choixEtablissement(
@@ -66,35 +50,19 @@ export function ImportConflitsEtablissement({ conflits, loading, error, onConfir
   // Clés `${id}:${champ}` des champs où la valeur importée est retenue (par défaut : aucun).
   const [importes, setImportes] = useState<Set<string>>(() => new Set());
 
-  const erreurs = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const c of conflits) {
-      for (const ch of c.champs) {
-        const err = erreurValeurImportee(ch);
-        if (err) m.set(cle(c.etablissement_id, ch.champ), err);
-      }
-    }
-    return m;
-  }, [conflits]);
-
-  const choisir = (k: string, importer: boolean) => {
+  const choisir = (cles: string[], importer: boolean) => {
     setImportes(prev => {
       const next = new Set(prev);
-      if (importer) next.add(k);
-      else next.delete(k);
+      for (const k of cles) {
+        if (importer) next.add(k);
+        else next.delete(k);
+      }
       return next;
     });
   };
 
   const toutImporter = () => {
-    const next = new Set<string>();
-    for (const c of conflits) {
-      for (const ch of c.champs) {
-        const k = cle(c.etablissement_id, ch.champ);
-        if (!erreurs.has(k)) next.add(k);
-      }
-    }
-    setImportes(next);
+    setImportes(new Set(conflits.flatMap(c => c.champs.map(ch => cle(c.etablissement_id, ch.champ)))));
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -110,7 +78,8 @@ export function ImportConflitsEtablissement({ conflits, loading, error, onConfir
       <h3 className="text-sm font-semibold">Établissement : valeurs différentes</h3>
       <p className="text-xs text-textSoft">
         La sauvegarde contient des informations différentes de celles de ce poste. Pour chaque champ, choisissez
-        la valeur à garder (par défaut : la valeur actuelle). Les champs vides sur ce poste sont complétés
+        la valeur à garder (par défaut : la valeur actuelle). Le numéro d'enregistrement et sa date d'échéance,
+        comme les dates de l'inventaire IRSN, se choisissent ensemble. Les champs vides sur ce poste sont complétés
         automatiquement et les documents joints ne sont pas modifiés. Rien n'est enregistré avant
         « Confirmer l'import ».
       </p>
@@ -140,8 +109,8 @@ export function ImportConflitsEtablissement({ conflits, loading, error, onConfir
               <tbody>
                 {c.champs.map(ch => {
                   const k = cle(c.etablissement_id, ch.champ);
+                  const liees = clesLiees(c, ch);
                   const importe = importes.has(k);
-                  const err = erreurs.get(k);
                   return (
                     <tr key={k} className="border-t border-border align-top" data-champ={ch.champ}>
                       <th scope="row" className="py-2 pr-2 text-left font-medium">{ch.libelle}</th>
@@ -152,7 +121,7 @@ export function ImportConflitsEtablissement({ conflits, loading, error, onConfir
                             name={k}
                             checked={!importe}
                             disabled={loading}
-                            onChange={() => choisir(k, false)}
+                            onChange={() => choisir(liees, false)}
                             aria-label={`${ch.libelle} : garder la valeur actuelle`}
                             className="mt-0.5"
                           />
@@ -160,24 +129,18 @@ export function ImportConflitsEtablissement({ conflits, loading, error, onConfir
                         </label>
                       </td>
                       <td className="py-2">
-                        <label className={`flex items-start gap-1.5 ${err ? 'opacity-60' : 'cursor-pointer'}`}>
+                        <label className="flex items-start gap-1.5 cursor-pointer">
                           <input
                             type="radio"
                             name={k}
                             checked={importe}
-                            disabled={loading || !!err}
-                            onChange={() => choisir(k, true)}
+                            disabled={loading}
+                            onChange={() => choisir(liees, true)}
                             aria-label={`${ch.libelle} : prendre la valeur importée`}
-                            aria-describedby={err ? `${k}-err` : undefined}
                             className="mt-0.5"
                           />
                           <Valeur champ={ch} valeur={ch.valeur_importee} />
                         </label>
-                        {err && (
-                          <p id={`${k}-err`} className="mt-1 text-danger">
-                            Valeur importée invalide, non proposée : {err}
-                          </p>
-                        )}
                       </td>
                     </tr>
                   );

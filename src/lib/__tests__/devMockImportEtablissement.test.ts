@@ -31,8 +31,8 @@ describe('devMockInvoke — data_import_analyser', () => {
       etablissement_id: 1,
       denomination: 'Clinique Saint-Exupéry [DEV]',
       champs: [
-        { champ: 'denomination', libelle: 'Dénomination', est_date: false, valeur_actuelle: 'Clinique Saint-Exupéry [DEV]', valeur_importee: 'Clinique Importée' },
-        { champ: 'siret', libelle: 'SIRET', est_date: false, valeur_actuelle: '12345678900015', valeur_importee: SIRET_B },
+        { champ: 'denomination', libelle: 'Dénomination', est_date: false, groupe: null, valeur_actuelle: 'Clinique Saint-Exupéry [DEV]', valeur_importee: 'Clinique Importée' },
+        { champ: 'siret', libelle: 'SIRET', est_date: false, groupe: null, valeur_actuelle: '12345678900015', valeur_importee: SIRET_B },
       ],
     }]);
   });
@@ -77,16 +77,36 @@ describe('devMockInvoke — data_import_encrypted (établissement)', () => {
     expect(e.irsn_date_echeance).toBe('2027-01-15');
   });
 
-  it('importer_choixIncoherent_erreurEtStoreInchange', async () => {
+  it('analyser_envoiIrsnSeul_listeAussiLEcheanceParDefaut', async () => {
     await mock.devMockInvoke('etablissement_update_echeances', {
       id: 1, numeroEnregistrement: null, enregistrementDateEcheance: null, irsnDateEnvoi: '2025-01-10', irsnDateEcheance: '2026-01-10',
     });
-    const f = fichier([{ id: 1, ville: 'Lyon', denomination: 'X', irsn_date_envoi: '2026-06-01' }]);
-    await expect(importer(f, [{ etablissementId: 1, champsImportes: ['irsn_date_envoi', 'denomination'] }]))
-      .rejects.toMatch(/Import interrompu.*postérieure à sa date d'envoi/);
+    const r = await analyser(fichier([{ id: 1, irsn_date_envoi: '2026-06-01' }]));
+    expect(r.conflits_etablissement[0].champs.map(c => [c.champ, c.groupe, c.valeur_importee])).toEqual([
+      ['irsn_date_envoi', 'irsn', '2026-06-01'],
+      ['irsn_date_echeance', 'irsn', '2027-06-01'],
+    ]);
+  });
+
+  it('importer_choixEnvoiIrsnSeul_groupeEntier', async () => {
+    await mock.devMockInvoke('etablissement_update_echeances', {
+      id: 1, numeroEnregistrement: null, enregistrementDateEcheance: null, irsnDateEnvoi: '2025-01-10', irsnDateEcheance: '2026-01-10',
+    });
+    await importer(fichier([{ id: 1, irsn_date_envoi: '2026-06-01' }]), [{ etablissementId: 1, champsImportes: ['irsn_date_envoi'] }]);
     const e = await etab();
-    expect(e.denomination).toBe('Clinique Saint-Exupéry [DEV]');
-    expect(e.irsn_date_envoi).toBe('2025-01-10');
+    expect(e.irsn_date_envoi).toBe('2026-06-01');
+    expect(e.irsn_date_echeance).toBe('2027-06-01');
+  });
+
+  it('importer_champVideValeurInvalide_nonReprise', async () => {
+    const r = await importer(fichier([{ id: 1, site_internet: 'site sans point' }]));
+    expect(r.etablissement_champs_modifies).toBe(0);
+    expect((await etab()).site_internet).toBeNull();
+  });
+
+  it('importer_idEnDouble_premiereLigneSeulement', async () => {
+    await importer(fichier([{ id: 1, denomination: 'X' }, { id: 1, denomination: 'Y' }]), [{ etablissementId: 1, champsImportes: ['denomination'] }]);
+    expect((await etab()).denomination).toBe('X');
   });
 
   it('importer_etablissementNouveau_ajoute', async () => {
