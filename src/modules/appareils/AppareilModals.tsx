@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { X, Users } from 'lucide-react';
 import { api } from '../../lib/api';
 import { addMonthsIso, formatDateFr, todayIso, validateDate } from '../../lib/dates';
-import { isRealise } from '../../lib/cqCycles';
+import { dateACompleter, isRealise } from '../../lib/cqCycles';
 import { getErrorMessage } from '../../lib/errors';
 import type { Appareil, ControleQualite } from '../../types/domain';
 import { Button } from '../../components/ui/Button';
@@ -520,7 +520,12 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
   const [confirmAnnulation, setConfirmAnnulation] = useState(false);
   const minDate = externeDate ? externeDate.slice(0, 10) : null;
   const dejaRealise = isRealise(snapshot);
-  const [dateRealisation, setDateRealisation] = useState(snapshot.date_realisation?.slice(0, 10) || todayIso());
+  // CQ externe : seule sa date se complète (ou se corrige si elle est dans le futur) ; ses échéances
+  // fixent les jalons des internes et il ne repasse pas en planifié.
+  const estExterne = snapshot.type_ === 'externe';
+  const aCompleter = dateACompleter(snapshot);
+  // « Réalisé » sans date : champ vide, pour que la PCR tape la vraie date (pas celle du jour).
+  const [dateRealisation, setDateRealisation] = useState(snapshot.date_realisation?.slice(0, 10) || (aCompleter ? '' : todayIso()));
   const [realisePar, setRealisePar] = useState(snapshot.realise_par ?? '');
   const [observations, setObservations] = useState(snapshot.observations ?? '');
   const [attempted, setAttempted] = useState(false);
@@ -547,8 +552,8 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
       controleExterneId: controle.controle_externe_id ?? null,
       organisme: controle.organisme ?? null,
       // Annuler la réalisation efface aussi « réalisé par » et le résultat.
-      realisePar: realise ? realisePar.trim() || null : null,
-      observations: realise ? observations.trim() || null : null,
+      realisePar: estExterne ? controle.realise_par ?? null : realise ? realisePar.trim() || null : null,
+      observations: estExterne ? controle.observations ?? null : realise ? observations.trim() || null : null,
     }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['controles'] });
@@ -571,7 +576,7 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
   };
 
   return (
-    <ModalShell title={dejaRealise ? 'Modifier la réalisation' : 'Saisir la réalisation'} onClose={onClose}>
+    <ModalShell title={estExterne ? 'Compléter la date du contrôle externe' : aCompleter ? 'Compléter la date de réalisation' : dejaRealise ? 'Modifier la réalisation' : 'Saisir la réalisation'} onClose={onClose}>
       <p className="text-[13px] text-textSoft">
         {libelle} · échéance le <span className="font-mono">{formatDateFr(controle.date_echeance)}</span>
       </p>
@@ -586,18 +591,22 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
             autoFocus
           />
         </FormField>
-        <FormField label="Réalisé par" hint="Ex. Jean Martin (PCR)">
-          <Input id="cqint-realisePar" value={realisePar} onChange={e => setRealisePar(e.target.value)} placeholder="Ex. Jean Martin" />
-        </FormField>
-        <FormField label="Résultat / observations" hint="Ex. Conforme, ou détail des non-conformités relevées.">
-          <Textarea
-            id="cqint-observations"
-            value={observations}
-            onChange={e => setObservations(e.target.value)}
-            className="resize-none h-20"
-            placeholder="Ex. Conforme"
-          />
-        </FormField>
+        {!estExterne && (
+          <>
+            <FormField label="Réalisé par" hint="Ex. Jean Martin (PCR)">
+              <Input id="cqint-realisePar" value={realisePar} onChange={e => setRealisePar(e.target.value)} placeholder="Ex. Jean Martin" />
+            </FormField>
+            <FormField label="Résultat / observations" hint="Ex. Conforme, ou détail des non-conformités relevées.">
+              <Textarea
+                id="cqint-observations"
+                value={observations}
+                onChange={e => setObservations(e.target.value)}
+                className="resize-none h-20"
+                placeholder="Ex. Conforme"
+              />
+            </FormField>
+          </>
+        )}
         <FormError>{submitError}</FormError>
         {confirmAnnulation && (
           <div role="alert" className="rounded-md border border-border bg-surfaceHover p-3 text-[13px] space-y-2">
@@ -611,7 +620,7 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
           </div>
         )}
         <div className="flex gap-2 justify-between pt-2">
-          {dejaRealise && !confirmAnnulation ? (
+          {dejaRealise && !estExterne && !confirmAnnulation ? (
             <Button type="button" variant="dangerGhost" onClick={() => setConfirmAnnulation(true)} disabled={mutation.isPending}>
               Annuler la réalisation
             </Button>

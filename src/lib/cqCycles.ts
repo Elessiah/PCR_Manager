@@ -51,6 +51,19 @@ export function isRealise(c: Pick<ControleQualite, 'statut'> & { date_realisatio
   return c.statut === 'realise' || !!c.date_realisation;
 }
 
+/** « Réalisé » sans date de réalisation (ancienne saisie, laissée telle quelle par la
+ *  migration 4) : la PCR doit saisir la date. N'est jamais « en retard » ni compté dans les
+ *  compteurs d'actions. */
+export function dateACompleter(c: Pick<ControleQualite, 'statut'> & { date_realisation?: string | null }): boolean {
+  return c.statut === 'realise' && !(c.date_realisation ?? '').trim();
+}
+
+/** Date de réalisation dans le futur (faute de frappe ou contrôle à venir ?) : à vérifier.
+ *  `today` = date du jour ISO (AAAA-MM-JJ). */
+export function dateAVerifier(c: { date_realisation?: string | null }, today: string): boolean {
+  return !!c.date_realisation && c.date_realisation.slice(0, 10) > today;
+}
+
 /** Contrôle renseigné : « réalisé par », organisme ou observations saisis. Un interne non
  *  réalisé mais renseigné (ligne héritée) est conservé, détaché, quand on supprime son CQ
  *  externe (même règle que supprimer_controle_qualite, Rust). */

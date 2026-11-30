@@ -12,6 +12,7 @@ import { getErrorMessage } from '../../lib/errors';
 import { externeDate, interneLabel, isRealise, type CqCycleHistorique, type CqInterneHistorique } from '../../lib/cqCycles';
 import type { ControleQualite } from '../../types/domain';
 import CqExterneSuppression from './CqExterneSuppression';
+import { CqDateBadge, CqDateButton, cqDateEtat } from './CqDateAction';
 
 type Interne = CqInterneHistorique<ControleQualite>;
 
@@ -33,8 +34,10 @@ function EtatBadge({ controle, closDate }: { controle: Interne; closDate?: strin
   return <Badge variant="neutral" icon={null}>Non réalisé (cycle clos)</Badge>;
 }
 
-function InterneRow({ controle, cycle, closDate, action, children }: {
+function InterneRow({ controle, cycle, closDate, action, onCompleterDate, children }: {
   controle: Interne;
+  /** Ouvre la modale de saisie de la date (« Réalisé » sans date, ou date dans le futur). */
+  onCompleterDate?: (c: ControleQualite) => void;
   cycle?: CqCycleHistorique<ControleQualite>;
   closDate?: string;
   /** Bouton en fin de ligne (contrôle détaché non réalisé : « Supprimer »). */
@@ -48,11 +51,15 @@ function InterneRow({ controle, cycle, closDate, action, children }: {
         <div className="flex-1 text-[13px]">{interneLabel(controle, cycle)}</div>
         <div className="text-right">
           <div className="text-[12.5px] font-mono">{formatDateFr(controle.date_echeance)}</div>
-          {controle.etat === 'realise' && controle.date_realisation && (
-            <div className="text-[11.5px] mt-0.5">Réalisé le {formatDateFr(controle.date_realisation)}</div>
+          {controle.etat === 'realise' && (
+            <div className="text-[11.5px] mt-0.5">
+              {controle.date_realisation ? `Réalisé le ${formatDateFr(controle.date_realisation)}` : 'Date de réalisation non saisie'}
+            </div>
           )}
         </div>
         <EtatBadge controle={controle} closDate={closDate} />
+        <CqDateBadge controle={controle} />
+        {onCompleterDate && <CqDateButton controle={controle} libelle={interneLabel(controle, cycle)} onClick={onCompleterDate} />}
         {action}
       </div>
       {children}
@@ -149,10 +156,11 @@ function DetacheNonRealiseRow({ controle, onDeleted }: { controle: Interne; onDe
   );
 }
 
-export default function CqHistorique({ history, orphans, onExterneDeleted }: {
+export default function CqHistorique({ history, orphans, onExterneDeleted, onCompleterDate }: {
   history: Array<CqCycleHistorique<ControleQualite>>;
   orphans: Interne[];
   onExterneDeleted?: () => void;
+  onCompleterDate?: (c: ControleQualite) => void;
 }) {
   const [open, setOpen] = useState(false);
   const panelId = useId();
@@ -165,9 +173,11 @@ export default function CqHistorique({ history, orphans, onExterneDeleted }: {
   }, 0);
   if (history.length === 0 && orphans.length === 0) return null;
   const plural = (n: number, word: string) => `${n} ${word}${n > 1 ? 's' : ''}`;
+  const aDater = [...history.flatMap(h => [h.externe, ...h.internes]), ...orphans].filter(c => cqDateEtat(c) !== null).length;
   const summary = [
     history.length > 0 && `${plural(history.length, 'cycle')} ${history.length > 1 ? 'précédents' : 'précédent'}`,
     orphans.length > 0 && `${plural(orphans.length, 'contrôle')} ${orphans.length > 1 ? 'détachés' : 'détaché'}`,
+    aDater > 0 && `${aDater} ${aDater > 1 ? 'dates à compléter ou vérifier' : 'date à compléter ou vérifier'}`,
   ].filter(Boolean).join(', ');
 
   return (
@@ -194,6 +204,8 @@ export default function CqHistorique({ history, orphans, onExterneDeleted }: {
                       Cycle du {formatDateFr(externeDate(cycle.externe))}
                       <span className="font-normal text-textSoft"> · clos par le contrôle externe du {formatDateFr(cycle.closDate)}</span>
                     </div>
+                    <CqDateBadge controle={cycle.externe} />
+                    {onCompleterDate && <CqDateButton controle={cycle.externe} libelle={`contrôle externe du cycle du ${formatDateFr(externeDate(cycle.externe))}`} onClick={onCompleterDate} />}
                     {boutonSupprimer}
                   </div>
                 )}
@@ -201,7 +213,7 @@ export default function CqHistorique({ history, orphans, onExterneDeleted }: {
               {cycle.internes.length > 0 ? (
                 <ul className="divide-y divide-border">
                   {cycle.internes.map(c => (
-                    <InterneRow key={c.id} controle={c} cycle={cycle} closDate={cycle.closDate} />
+                    <InterneRow key={c.id} controle={c} cycle={cycle} closDate={cycle.closDate} onCompleterDate={onCompleterDate} />
                   ))}
                 </ul>
               ) : (
@@ -217,7 +229,7 @@ export default function CqHistorique({ history, orphans, onExterneDeleted }: {
               </div>
               <ul className="divide-y divide-border">
                 {orphans.map(c => (isRealise(c)
-                  ? <InterneRow key={c.id} controle={c} />
+                  ? <InterneRow key={c.id} controle={c} onCompleterDate={onCompleterDate} />
                   : <DetacheNonRealiseRow key={c.id} controle={c} onDeleted={focusApresSuppression} />))}
               </ul>
             </section>

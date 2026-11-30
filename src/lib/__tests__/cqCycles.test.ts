@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import {
   aDesDonnees,
   currentCycleControles,
+  dateACompleter,
+  dateAVerifier,
   cycleMilestoneMonths,
   cycleOffsetMonths,
   filterCurrentCycles,
@@ -182,5 +184,25 @@ describe('aDesDonnees', () => {
 
   it.each(['realise_par', 'organisme', 'observations'])('%s saisi : vrai', champ => {
     expect(aDesDonnees({ [champ]: 'Dr X' })).toBe(true);
+  });
+});
+
+describe('dateACompleter / dateAVerifier (H3)', () => {
+  it('« Réalisé » sans date ou date blanche : à compléter', () => {
+    expect(dateACompleter({ statut: 'realise', date_realisation: null })).toBe(true);
+    expect(dateACompleter({ statut: 'realise' })).toBe(true);
+    expect(dateACompleter({ statut: 'realise', date_realisation: '  ' })).toBe(true);
+  });
+
+  it('daté ou non réalisé : rien à compléter', () => {
+    expect(dateACompleter({ statut: 'realise', date_realisation: '2026-05-02' })).toBe(false);
+    expect(dateACompleter({ statut: 'planifie', date_realisation: null })).toBe(false);
+  });
+
+  it("date strictement postérieure à aujourd'hui : à vérifier", () => {
+    expect(dateAVerifier({ date_realisation: '2026-12-01' }, '2026-11-30')).toBe(true);
+    expect(dateAVerifier({ date_realisation: '2026-11-30' }, '2026-11-30')).toBe(false);
+    expect(dateAVerifier({ date_realisation: '2026-01-01T10:00:00' }, '2026-11-30')).toBe(false);
+    expect(dateAVerifier({ date_realisation: null }, '2026-11-30')).toBe(false);
   });
 });

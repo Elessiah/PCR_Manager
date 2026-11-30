@@ -266,4 +266,34 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
     await goto(page, '/actions');
     await waitForText(page, 'Contrôle qualité partiel interne (3 mois)');
   });
+  it('CQ externe « Réalisé » sans date : « Date à compléter », saisie de la date, compteurs inchangés', async () => {
+    // État hérité (ancienne saisie) : le CQ externe courant devient « Réalisé » sans date.
+    const ancien = addMonthsIso(TODAY, -5);
+    await page.evaluate((iso: string) => {
+      const raw = JSON.parse(sessionStorage.getItem('pcr-dev-mock-store')!);
+      const externe = raw.controles.find((c: { type_: string; date_realisation: string | null }) => c.type_ === 'externe' && (c.date_realisation ?? '').startsWith(iso));
+      externe.date_realisation = null;
+      sessionStorage.setItem('pcr-dev-mock-store', JSON.stringify(raw));
+    }, ancien);
+    // Le test précédent finit sur la page Actions : retour à la fiche de l'appareil.
+    await goto(page, '/appareils');
+    await clickRow(page, 'Arceau E2E A');
+    await waitForText(page, 'Contrôle qualité externe — point de départ du cycle');
+    await waitForText(page, 'Date à compléter');
+    await waitForText(page, `Contrôle externe réalisé, date non saisie (échéance le ${isoToFr(ancien)})`);
+    const avant = await compteurActions(page);
+
+    await page.evaluate(() => {
+      (document.querySelector('button[aria-label^="Compléter la date : contrôle qualité externe"]') as HTMLButtonElement).click();
+    });
+    await waitForModalOpen(page);
+    await waitForText(page, 'Compléter la date du contrôle externe');
+    await fillDate(page, 'Date de réalisation', addDaysIso(ancien, -2));
+    await pressEnterIn(page, 'Date de réalisation');
+    await waitForModalClosed(page);
+
+    await waitForText(page, `Dernier contrôle externe : ${isoToFr(addDaysIso(ancien, -2))}`);
+    expect(await page.evaluate(() => document.body.innerText.includes('Date à compléter'))).toBe(false);
+    expect(await compteurActions(page)).toBe(avant);
+  });
 });

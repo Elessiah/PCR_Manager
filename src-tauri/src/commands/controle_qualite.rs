@@ -103,6 +103,10 @@ pub fn verifier_creation(type_: &str, controle_externe_id: Option<i64>) -> Resul
     Ok(())
 }
 
+fn jour_de(d: &str) -> &str {
+    d.get(..10).unwrap_or(d)
+}
+
 /// Une modification ne change ni le type, ni l'appareil, ni le rattachement d'un contrôle
 /// (sinon un cycle n'aurait plus exactement ses 3 contrôles internes), ni les dates d'un
 /// externe (le trigger n'a calculé les jalons des internes qu'à l'insertion).
@@ -143,7 +147,12 @@ pub fn verifier_modification(
     let realisation_actuelle = realisation_actuelle.filter(|d| !d.is_empty());
     if !est_interne(type_) {
         // Les jalons des internes (+3 / +6 / +9 mois) dépendent des dates de l'externe.
-        if echeance_actuelle != date_echeance || realisation_actuelle.as_deref() != date_realisation {
+        // Seule exception : une date de réalisation absente (« Réalisé » hérité sans date) ou
+        // dans le futur se complète / se corrige ; l'échéance reste figée (les jalons des
+        // internes ont été calculés sur elle) et une date valide ne se change plus.
+        let a_corriger = realisation_actuelle.as_deref().is_none_or(|d| jour_de(d) > aujourd_hui().as_str());
+        let completion = a_corriger && date_realisation.is_some() && statut_actuel == "realise" && echeance_actuelle == date_echeance;
+        if !completion && (echeance_actuelle != date_echeance || realisation_actuelle.as_deref() != date_realisation) {
             return Err("Les dates d'un contrôle qualité externe ne se modifient pas : elles fixent les échéances des 3 contrôles internes du cycle.".into());
         }
         return Ok(());
@@ -948,6 +957,59 @@ mod tests {
         assert!(verifier_modification(&conn, 9999, 1, "externe", None, "2026-01-15", None, p).unwrap_err().contains("n'existe plus"));
         // Toujours exactement 3 internes rattachés.
         assert_eq!(internes(&conn, e).len(), 3);
+    }
+
+    /// Externe « Réalisé » sans date (ancienne saisie) : sa date se complète, une fois ;
+    /// l'échéance (jalons des internes) et une date valide restent figées.
+    #[test]
+    fn test_externe_realise_sans_date_se_complete() {
+        let conn = db_avec_appareil();
+        conn.execute(
+            "INSERT INTO controle_qualite (appareil_id, type, date_echeance, statut) VALUES (1, 'externe', '2026-01-15', 'realise')",
+            [],
+        ).unwrap();
+        let e = conn.last_insert_rowid();
+        let r = "realise";
+        assert!(verifier_modification(&conn, e, 1, "externe", None, "2026-01-15", Some("2026-01-10"), r).is_ok());
+        assert!(verifier_modification(&conn, e, 1, "externe", None, "2026-01-15", None, r).is_ok());
+        // Échéance figée, statut « planifié » refusé.
+        assert!(verifier_modification(&conn, e, 1, "externe", None, "2026-02-15", Some("2026-01-10"), r).is_err());
+        // Une fois la date saisie, elle ne change plus.
+        conn.execute("UPDATE controle_qualite SET date_realisation = '2026-01-10' WHERE id = ?1", [e]).unwrap();
+        assert!(verifier_modification(&conn, e, 1, "externe", None, "2026-01-15", Some("2026-01-12"), r).is_err());
+        assert!(verifier_modification(&conn, e, 1, "externe", None, "2026-01-15", Some("2026-01-10"), r).is_ok());
+    }
+
+    /// Date de réalisation d'un externe dans le futur (« Date à vérifier ») : corrigeable.
+    #[test]
+    fn test_externe_date_future_se_corrige() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2099-01-15");
+        let r = "realise";
+        assert!(verifier_modification(&conn, e, 1, "externe", None, "2099-01-15", Some("2026-01-10"), r).is_ok());
+        assert!(verifier_modification(&conn, e, 1, "externe", None, "2099-06-15", Some("2026-01-10"), r).is_err());
+    }
+
+    /// Cas H3 (b), (c), (e) : un interne « Réalisé » sans date (détaché, ancien cycle ou hors
+    /// jalon) se complète, avec la règle « pas avant son externe » seulement s'il en a un.
+    #[test]
+    fn test_interne_realise_sans_date_se_complete() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        conn.execute(
+            "INSERT INTO controle_qualite (appareil_id, type, date_echeance, controle_externe_id, statut)
+             VALUES (1, 'partiel_interne', '2026-02-20', ?1, 'realise')", [e],
+        ).unwrap();
+        let hors_jalon = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO controle_qualite (appareil_id, type, date_echeance, statut)
+             VALUES (1, 'complet_interne', '2026-03-01', 'realise')", [],
+        ).unwrap();
+        let detache = conn.last_insert_rowid();
+        let r = "realise";
+        assert!(verifier_modification(&conn, hors_jalon, 1, "partiel_interne", Some(e), "2026-02-20", Some("2026-02-25"), r).is_ok());
+        assert!(verifier_modification(&conn, hors_jalon, 1, "partiel_interne", Some(e), "2026-02-20", Some("2026-01-01"), r).is_err());
+        assert!(verifier_modification(&conn, detache, 1, "complet_interne", None, "2026-03-01", Some("2026-03-05"), r).is_ok());
     }
 
     #[test]

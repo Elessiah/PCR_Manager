@@ -1015,7 +1015,11 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         }
         if (cur.type_ === 'externe') {
           // Les jalons des internes (+3 / +6 / +9 mois) dépendent des dates de l'externe.
-          if (cur.date_echeance !== dateEcheance || (cur.date_realisation || null) !== dateRealisation) {
+          // Exception (miroir de verifier_modification) : une date absente (« Réalisé » hérité) ou
+          // future se complète / se corrige, l'échéance reste figée.
+          const aCorriger = !cur.date_realisation || cur.date_realisation.slice(0, 10) > todayIso();
+          const completion = aCorriger && !!dateRealisation && cur.statut === 'realise' && cur.date_echeance === dateEcheance;
+          if (!completion && (cur.date_echeance !== dateEcheance || (cur.date_realisation || null) !== dateRealisation)) {
             fail("Les dates d'un contrôle qualité externe ne se modifient pas : elles fixent les échéances des 3 contrôles internes du cycle.");
           }
         } else {

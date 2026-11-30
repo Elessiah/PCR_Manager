@@ -134,4 +134,16 @@ describe('dev mock — contrôles qualité', () => {
     expect(seraitUnDoublonMock(exact, [externe, ...generes, exact])).toBe(true);
     expect(seraitUnDoublonMock(generes[1], [externe, ...generes])).toBe(false);
   });
+  it("externe « Réalisé » sans date : la date se complète, l'échéance et une date valide restent figées", async () => {
+    const id = await devMockInvoke<number>('controle_qualite_create', { appareilId: 1, type: 'externe', dateEcheance: '2026-03-10', statut: 'planifie' });
+    const base = { id, appareilId: 1, type: 'externe', controleExterneId: null, dateEcheance: '2026-03-10' };
+    // « Réalisé » hérité sans date (le mock normalise au chargement ; on le fabrique ici directement).
+    const c = (await list()).find(x => x.id === id)!;
+    c.statut = 'realise';
+    c.date_realisation = null;
+    await devMockInvoke('controle_qualite_update', { ...base, statut: 'realise', dateRealisation: '2026-03-01' });
+    expect((await list()).find(x => x.id === id)?.date_realisation).toBe('2026-03-01');
+    await expect(devMockInvoke('controle_qualite_update', { ...base, statut: 'realise', dateRealisation: '2026-03-05' })).rejects.toMatch(/dates d'un contrôle qualité externe/);
+    await expect(devMockInvoke('controle_qualite_update', { ...base, dateEcheance: '2026-04-10', statut: 'realise', dateRealisation: '2026-03-01' })).rejects.toMatch(/dates d'un contrôle qualité externe/);
+  });
 });

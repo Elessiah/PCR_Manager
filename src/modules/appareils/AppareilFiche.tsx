@@ -13,10 +13,11 @@ import { ChevronLeft, Pencil, Plus, Calendar, Check, Trash2 } from 'lucide-react
 import type { StatusColor } from '../../lib/status';
 import { formatDateFr, todayIso } from '../../lib/dates';
 import { getErrorMessage } from '../../lib/errors';
+import { CqDateBadge, CqDateButton, cqDateEtat } from './CqDateAction';
 import { AppareilFormModal, ControleExterneModal, ControleInterneRealisationModal, VerificationFormModal } from './AppareilModals';
 import type { ControleQualite } from '../../types/domain';
 import { appareilTypeLabel, nextVerificationDue, useEscapeKey } from './labels';
-import { cycleMilestoneMonths, externeDate, interneLabel, isRealise, splitCqCycles } from '../../lib/cqCycles';
+import { cycleMilestoneMonths, dateACompleter, externeDate, interneLabel, isRealise, splitCqCycles } from '../../lib/cqCycles';
 import CqHistorique from './CqHistorique';
 import CqExterneSuppression from './CqExterneSuppression';
 
@@ -146,6 +147,14 @@ export default function AppareilFiche() {
     triennaleStatus === 'non_applicable' && 'vérification triennale',
     !externe && 'contrôle qualité externe',
   ].filter(Boolean) as string[];
+  // Cycle (courant ou historique) d'un interne, et date de son CQ externe : la modale de saisie sert
+  // aussi aux contrôles de l'historique et aux internes d'anciens cycles.
+  const cycleDe = (c: ControleQualite) => [cqCycles.current, ...cqCycles.history].find(cy => cy && cy.externe.id === c.controle_externe_id) ?? undefined;
+  const externeDeLInterne = (c: ControleQualite) => {
+    const cycle = c.type_ === 'externe' ? null : cycleDe(c);
+    return cycle ? externeDate(cycle.externe) : null;
+  };
+  const libelleDate = (c: ControleQualite) => { const e = cqDateEtat(c); return e === 'completer' ? 'Compléter la date' : e === 'verifier' ? 'Corriger la date' : null; };
   const incomplet = statutGlobalStatus === 'valide' && donneesManquantes.length > 0;
 
   return (
@@ -252,7 +261,9 @@ export default function AppareilFiche() {
                     <div className="flex-1">
                       <div className="font-semibold text-[14px]">Contrôle qualité externe — point de départ du cycle</div>
                       <div className="text-textSoft text-[12.5px] mt-px">
-                        {isRealise(externe)
+                        {dateACompleter(externe)
+                          ? `Contrôle externe réalisé, date non saisie (échéance le ${formatDateFr(externe.date_echeance)})`
+                          : isRealise(externe)
                           ? `Dernier contrôle externe : ${formatDateFr(externe.date_realisation)}`
                           : `Contrôle externe non réalisé (ancienne saisie), échéance le ${formatDateFr(externe.date_echeance)}`}
                         {' '}· les contrôles internes sont calculés automatiquement
@@ -261,6 +272,8 @@ export default function AppareilFiche() {
                     <Badge variant="accent" icon={null}>
                       Référence cycle
                     </Badge>
+                    <CqDateBadge controle={externe} />
+                    <CqDateButton controle={externe} libelle="contrôle qualité externe" onClick={setCqEnSaisie} />
                     {boutonSupprimer}
                   </div>
                 )}
@@ -286,7 +299,7 @@ export default function AppareilFiche() {
                       <div className="min-w-32 text-right">
                         <div className="text-sm font-mono">{formatDateFr(controle.date_echeance)}</div>
                         <div className="text-xs text-textMuted mt-0.5">
-                          {realise ? `Réalisé le ${formatDateFr(controle.date_realisation)}` : (() => {
+                          {realise ? (controle.date_realisation ? `Réalisé le ${formatDateFr(controle.date_realisation)}` : 'Date de réalisation non saisie') : (() => {
                             const diff = daysFromToday(controle.date_echeance);
                             if (diff < 0) return `${Math.abs(diff)} jour(s) passé(s)`;
                             if (diff === 0) return 'Aujourd\'hui';
@@ -296,7 +309,10 @@ export default function AppareilFiche() {
                         </div>
                       </div>
                       {realise ? (
-                        <Badge variant="ok">Réalisé</Badge>
+                        <>
+                          <Badge variant="ok">Réalisé</Badge>
+                          <CqDateBadge controle={controle} />
+                        </>
                       ) : (
                         <Badge variant={statusToBadgeVariant[status]}>
                           {status === 'valide' && 'Valide'}
@@ -310,16 +326,16 @@ export default function AppareilFiche() {
                         size="sm"
                         id={`cq-interne-btn-${controle.id}`}
                         onClick={() => setCqEnSaisie(controle)}
-                        aria-label={`${realise ? 'Modifier la réalisation' : 'Saisir la réalisation'} : ${typeLabel}, échéance le ${formatDateFr(controle.date_echeance)}`}
+                        aria-label={`${libelleDate(controle) ?? (realise ? 'Modifier la réalisation' : 'Saisir la réalisation')} : ${typeLabel}, échéance le ${formatDateFr(controle.date_echeance)}`}
                       >
-                        {realise ? 'Modifier' : 'Saisir la réalisation'}
+                        {libelleDate(controle) ?? (realise ? 'Modifier' : 'Saisir la réalisation')}
                       </Button>
                     </div>
                   );
                 })}
               </div>
             )}
-            <CqHistorique history={cqCycles.history} orphans={cqCycles.orphans} onExterneDeleted={focusSaisirExterne} />
+            <CqHistorique history={cqCycles.history} orphans={cqCycles.orphans} onExterneDeleted={focusSaisirExterne} onCompleterDate={setCqEnSaisie} />
           </CardBody>
         </Card>
 
@@ -335,13 +351,13 @@ export default function AppareilFiche() {
       {cqEnSaisie && (
         <ControleInterneRealisationModal
           controle={cqEnSaisie}
-          libelle={interneLabel(cqEnSaisie, cqCycles.current)}
-          externeDate={cqCycles.current ? externeDate(cqCycles.current.externe) : null}
+          libelle={cqEnSaisie.type_ === 'externe' ? 'Contrôle qualité externe' : interneLabel(cqEnSaisie, cycleDe(cqEnSaisie))}
+          externeDate={externeDeLInterne(cqEnSaisie)}
           onClose={() => {
             const id = cqEnSaisie.id;
             setCqEnSaisie(null);
             // Rend le focus au bouton de la ligne (la modale démonte son propre focus).
-            setTimeout(() => document.getElementById(`cq-interne-btn-${id}`)?.focus(), 0);
+            setTimeout(() => (document.getElementById(`cq-interne-btn-${id}`) ?? document.getElementById(`cq-date-btn-${id}`))?.focus(), 0);
           }}
         />
       )}
