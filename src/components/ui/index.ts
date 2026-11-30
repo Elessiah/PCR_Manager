@@ -13,7 +13,10 @@ export { Table, THead, TBody, TR, TH, TD } from './Table';
 
 export { KpiTile } from './KpiTile';
 
-export { Field, Label, Input, Select, Textarea } from './FormField';
+export { Field, Label, Input, Select, Textarea, FormField, FieldHint, FieldError, FormError } from './FormField';
+
+export { DateInput } from './DateInput';
+export type { DateInputProps } from './DateInput';
 
 export { Tabs, TabList, Tab, TabPanel } from './Tabs';
 

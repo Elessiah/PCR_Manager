@@ -1,0 +1,173 @@
+// Helpers de dates : saisie et affichage TOUJOURS au format français JJ/MM/AAAA,
+// stockage TOUJOURS au format ISO AAAA-MM-JJ (attendu par le backend Rust).
+//
+// On n'utilise pas <input type="date"> : son ordre jour/mois dépend de la langue
+// du système (macOS en anglais → MM/JJ/AAAA), ce qui provoquait des dates inversées.
+
+const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+function pad(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function isRealDate(y: number, m: number, d: number): boolean {
+  if (y < 1000 || y > 9999 || m < 1 || m > 12 || d < 1) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+/** Vrai si `s` est une date ISO AAAA-MM-JJ existante dans le calendrier. */
+export function isValidIsoDate(s: string | null | undefined): boolean {
+  if (!s) return false;
+  const m = ISO_RE.exec(s);
+  if (!m) return false;
+  return isRealDate(Number(m[1]), Number(m[2]), Number(m[3]));
+}
+
+/** ISO (AAAA-MM-JJ, éventuellement suivi d'une heure) → JJ/MM/AAAA. Retourne '' si vide/invalide. */
+export function isoToFr(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  if (!m) return '';
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+/** Affichage lecture seule : JJ/MM/AAAA, ou `fallback` (défaut '—') si absent. Ne dépend pas du fuseau horaire. */
+export function formatDateFr(iso: string | null | undefined, fallback = '—'): string {
+  return isoToFr(iso) || fallback;
+}
+
+/**
+ * Interprète une saisie française souple et renvoie l'ISO, ou null si incomplète/invalide.
+ * Accepte : 15/03/1985, 15-03-1985, 15.03.1985, 15 03 1985, 15031985, 15/3/85, 1985-03-15.
+ * Années sur 2 chiffres : ≤ (année courante + 10) % 100 → 20xx, sinon 19xx.
+ */
+export function parseFrDate(input: string): string | null {
+  const s = input.trim();
+  if (!s) return null;
+  if (isValidIsoDate(s)) return s;
+
+  let d: number, mo: number, y: number;
+  const digitsOnly = s.replace(/\D/g, '');
+  const parts = s.split(/[^\d]+/).filter(Boolean);
+
+  if (parts.length === 3) {
+    [d, mo, y] = parts.map(Number);
+    if (parts[2].length === 2) y = expandYear(y);
+    else if (parts[2].length !== 4) return null;
+  } else if (parts.length === 1 && (digitsOnly.length === 8 || digitsOnly.length === 6)) {
+    d = Number(digitsOnly.slice(0, 2));
+    mo = Number(digitsOnly.slice(2, 4));
+    y = digitsOnly.length === 8 ? Number(digitsOnly.slice(4)) : expandYear(Number(digitsOnly.slice(4)));
+  } else {
+    return null;
+  }
+  if (!isRealDate(y, mo, d)) return null;
+  return `${y}-${pad(mo)}-${pad(d)}`;
+}
+
+function expandYear(yy: number): number {
+  const pivot = (new Date().getFullYear() + 10) % 100;
+  return yy <= pivot ? 2000 + yy : 1900 + yy;
+}
+
+/**
+ * Masque de saisie : insère automatiquement les « / » pendant la frappe.
+ * « 1503 » → « 15/03 », « 15031985 » → « 15/03/1985 ».
+ */
+export function maskFrDate(raw: string): string {
+  // L'utilisateur a tapé ses propres séparateurs (ex. 1/3/85 ou 15-03-1985) :
+  // on respecte sa saisie, elle sera interprétée et normalisée à la sortie du champ.
+  if (/[^\d/]/.test(raw) || /(^|\/)\d?\//.test(raw)) return raw.slice(0, 10);
+  const digits = raw.replace(/\D/g, '').slice(0, 8);
+  const auto = autoMask(digits);
+  if (raw.endsWith('/') && (digits.length === 2 || digits.length === 4)) return `${auto}/`;
+  return auto;
+}
+
+function autoMask(digits: string): string {
+  if (digits.length <= 2) return digits;
+  if (digits.length <= 4) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+  return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
+}
+
+/** Date du jour en ISO (heure locale). */
+export function todayIso(): string {
+  const n = new Date();
+  return `${n.getFullYear()}-${pad(n.getMonth() + 1)}-${pad(n.getDate())}`;
+}
+
+/** Ajoute des mois à une date ISO (utile pour proposer une date d'échéance). */
+export function addMonthsIso(iso: string, months: number): string {
+  const m = ISO_RE.exec(iso);
+  if (!m) return iso;
+  const y = Number(m[1]);
+  const mo = Number(m[2]) - 1 + months;
+  const d = Number(m[3]);
+  const target = new Date(Date.UTC(y, mo, 1));
+  const lastDay = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate();
+  target.setUTCDate(Math.min(d, lastDay));
+  return `${target.getUTCFullYear()}-${pad(target.getUTCMonth() + 1)}-${pad(target.getUTCDate())}`;
+}
+
+export interface DateRules {
+  /** Libellé du champ, utilisé dans les messages (ex. « La date de naissance »). */
+  label?: string;
+  required?: boolean;
+  /** La date ne peut pas être dans le futur (naissance, réalisation…). */
+  notFuture?: boolean;
+  /** Bornes ISO incluses. */
+  min?: string;
+  max?: string;
+  /** Message personnalisé si < min / > max. */
+  minMessage?: string;
+  maxMessage?: string;
+}
+
+/**
+ * Valide la valeur produite par <DateInput> (ISO, '' ou saisie brute incomplète).
+ * Retourne un message d'erreur compréhensible, ou null si tout va bien.
+ */
+export function validateDate(value: string | null | undefined, rules: DateRules = {}): string | null {
+  const label = rules.label ?? 'La date';
+  if (!value) return rules.required ? `${label} est obligatoire (format JJ/MM/AAAA, ex. 15/03/2025).` : null;
+  if (!isValidIsoDate(value)) {
+    const parts = value.split(/[^\d]+/).filter(Boolean);
+    if (parts.length === 3 && parts[2].length === 4) {
+      const [d, m] = parts.map(Number);
+      if (m > 12 && d >= 1 && d <= 12) {
+        return `${label} n'est pas valide : le mois ne peut pas dépasser 12. Jour et mois semblent inversés — saisissez ${String(m).padStart(2, '0')}/${String(d).padStart(2, '0')}/${parts[2]} (JJ/MM/AAAA).`;
+      }
+      if (m > 12) return `${label} n'est pas valide : le mois (${m}) ne peut pas dépasser 12. Format JJ/MM/AAAA, ex. 15/03/2025.`;
+      if (d > 31 || d < 1) return `${label} n'est pas valide : le jour (${d}) doit être compris entre 1 et 31. Format JJ/MM/AAAA, ex. 15/03/2025.`;
+      return `${label} n'existe pas dans le calendrier (ex. 31/04 ou 29/02 hors année bissextile). Vérifiez le jour.`;
+    }
+    if (parts.join('').length < 8) {
+      return `${label} est incomplète. Saisissez jour, mois et année sur 4 chiffres : JJ/MM/AAAA, ex. 15/03/2025.`;
+    }
+    return `${label} n'est pas valide. Saisissez-la au format JJ/MM/AAAA, ex. 15/03/2025.`;
+  }
+  if (rules.notFuture && value > todayIso()) {
+    return `${label} ne peut pas être dans le futur.`;
+  }
+  if (rules.min && value < rules.min) {
+    return rules.minMessage ?? `${label} doit être postérieure ou égale au ${isoToFr(rules.min)}.`;
+  }
+  if (rules.max && value > rules.max) {
+    return rules.maxMessage ?? `${label} doit être antérieure ou égale au ${isoToFr(rules.max)}.`;
+  }
+  return null;
+}
+
+/** Règles préconfigurées pour une date de naissance (pas dans le futur, âge entre 14 et 100 ans). */
+export function birthDateRules(): DateRules {
+  const today = todayIso();
+  return {
+    label: 'La date de naissance',
+    notFuture: true,
+    min: addMonthsIso(today, -100 * 12),
+    max: addMonthsIso(today, -14 * 12),
+    minMessage: 'La date de naissance semble trop ancienne (plus de 100 ans). Vérifiez l\'année.',
+    maxMessage: 'La date de naissance indique moins de 14 ans. Vérifiez l\'année (format JJ/MM/AAAA).',
+  };
+}

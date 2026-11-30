@@ -15,6 +15,7 @@ import type {
   CompetenceTravailleur,
   CompetenceTravailleurGeneral,
 } from '../../types/domain';
+import { normalizeNss, validateNss, normalizeSiret, validateSiret, validateEmail } from '../formats';
 
 // ── Stores ────────────────────────────────────────────────────────────────────
 
@@ -25,7 +26,7 @@ const etablissements: Etablissement[] = [
     id: 1,
     denomination: 'Clinique Saint-Exupéry [DEV]',
     statut_juridique: 'SAS',
-    siret: '12345678900001',
+    siret: '12345678900015',
     adresse: '42 rue de la Paix',
     code_postal: '75001',
     ville: 'Paris',
@@ -211,9 +212,187 @@ function computeHabilitation(travailleurId: number): HabilitationStatus {
   return { statut, details: { formation_rp_ok, formation_rp_patients_ok, dosimetries_ok, competences_ok, visite_med_ok } };
 }
 
+// ── Validations (miroir de src-tauri/src/validators.rs et des commandes) ──────
+// Les commandes Tauri rejettent avec une CHAÎNE : le mock fait de même, avec les
+// mêmes messages que le backend Rust, pour tester l'UX d'erreur dans le navigateur.
+// NSS / SIRET / email : mêmes règles et mêmes messages dans src/lib/formats.ts.
+
+class MockCommandError {
+  constructor(readonly message: string) {}
+}
+
+function fail(message: string): never {
+  throw new MockCommandError(message);
+}
+
+const ANNEE_MIN = 1900;
+const ANNEE_MAX = 2200;
+
+/** Valeur optionnelle : vide / espaces → null, sinon valeur nettoyée. */
+function nonVide(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const s = v.trim();
+  return s ? s : null;
+}
+
+/** NSS optionnel → valeur normalisée (validators::opt_nss). */
+function optNss(v: unknown): string | null {
+  const s = nonVide(v);
+  if (s === null) return null;
+  const err = validateNss(s);
+  if (err) fail(err);
+  return normalizeNss(s);
+}
+
+/** SIRET optionnel → valeur normalisée (validators::opt_siret). */
+function optSiret(v: unknown): string | null {
+  const s = nonVide(v);
+  if (s === null) return null;
+  const err = validateSiret(s);
+  if (err) fail(err);
+  return normalizeSiret(s);
+}
+
+/** Email optionnel → valeur nettoyée (validators::opt_email). */
+function optEmail(v: unknown): string | null {
+  const s = nonVide(v);
+  if (s === null) return null;
+  const err = validateEmail(s);
+  if (err) fail(err);
+  return s;
+}
+
+/** validators::validate_date_field */
+function validateDateField(label: string, raw: string): void {
+  const s = raw.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    fail(`${label} : « ${s} » n'est pas une date valide. Saisissez-la au format JJ/MM/AAAA, ex. 15/03/1985.`);
+  }
+  const [y, m, d] = s.split('-').map(Number);
+  const dt = new Date(Date.UTC(2000, m - 1, d));
+  dt.setUTCFullYear(y);
+  if (m < 1 || m > 12 || dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+    fail(`${label} : le ${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)} n'existe pas dans le calendrier. Vérifiez le jour et le mois (format JJ/MM/AAAA, ex. 15/03/1985).`);
+  }
+  if (y < ANNEE_MIN || y > ANNEE_MAX) {
+    fail(`${label} : l'année ${y} n'est pas plausible (attendue entre ${ANNEE_MIN} et ${ANNEE_MAX}). Vérifiez la saisie, ex. 15/03/1985.`);
+  }
+}
+
+/** validators::opt_date_field */
+function optDate(label: string, v: unknown): string | null {
+  const s = nonVide(v);
+  if (s === null) return null;
+  validateDateField(label, s);
+  return s;
+}
+
+/** validators::required_date_field */
+function requiredDate(label: string, v: unknown): string {
+  const s = nonVide(v);
+  if (s === null) fail(`${label} est obligatoire. Ex. 15/03/2025.`);
+  validateDateField(label, s);
+  return s;
+}
+
+function required(v: unknown, message: string): string {
+  const s = nonVide(v);
+  if (s === null) fail(message);
+  return s;
+}
+
+function checkRange(v: unknown, min: number, max: number, message: (n: number) => string): void {
+  if (typeof v === 'number' && (v < min || v > max)) fail(message(v));
+}
+
+/** commands::appareil::check_appareil_fields + check_numero_serie_unique */
+function checkAppareil(a: Record<string, unknown> | undefined, excludeId: number | null): string | null {
+  required(a?.designation, 'La désignation de l\'appareil est obligatoire. Ex. Salle 2 – Arceau Philips Allura.');
+  const max = new Date().getFullYear() + 1;
+  checkRange(a?.anneeMiseEnService, 1950, max, n => `L'année de mise en service doit être comprise entre 1950 et ${max} (saisi : ${n}). Ex. 2018.`);
+  const kv = a?.tensionNominaleKv;
+  if (typeof kv === 'number' && !(Number.isFinite(kv) && kv > 0)) fail('La tension nominale doit être un nombre positif, en kV. Ex. 125.');
+  const ma = a?.intensiteMaximaleMa;
+  if (typeof ma === 'number' && !(Number.isFinite(ma) && ma > 0)) fail('L\'intensité maximale doit être un nombre positif, en mA. Ex. 1000.');
+  const ns = nonVide(a?.numeroSerie);
+  if (ns !== null) {
+    const dup = appareils.find(ap => ap.id !== excludeId && (ap.numero_serie ?? '').trim().toLowerCase() === ns.toLowerCase());
+    if (dup) fail(`Un appareil avec ce numéro de série existe déjà (« ${ns} » : ${dup.designation}). Vérifiez le numéro sur la plaque signalétique.`);
+  }
+  return ns;
+}
+
+/** commands::competence::check_competence_ref_fields + contrainte UNIQUE(ordre) */
+function checkCompetenceRef(a: Record<string, unknown> | undefined, action: string, excludeId: number | null): void {
+  required(a?.libelle, 'Le libellé de la compétence est obligatoire. Ex. Mise sous tension de l\'appareil.');
+  const ordre = a?.ordre;
+  if (typeof ordre === 'number' && ordre < 1) fail(`Le numéro d'ordre doit être un entier positif (saisi : ${ordre}). Ex. 10.`);
+  checkRange(a?.dureeValiditeMois, 1, 600, n => `La durée de validité doit être comprise entre 1 et 600 mois (saisi : ${n}). Ex. 36. Laissez vide si la compétence n'expire pas.`);
+  checkRange(a?.dureeAlerteMois, 0, 120, n => `Le délai d'alerte doit être compris entre 0 et 120 mois (saisi : ${n}). Ex. 3.`);
+  if (competenceRefs.some(c => c.id !== excludeId && c.ordre === ordre)) {
+    fail(`${action} : une compétence porte déjà ce numéro d'ordre. Choisissez un autre numéro.`);
+  }
+}
+
+/** commands::habilitation::habilitation_update (contrôles de saisie) */
+function checkHabilitation(a: Record<string, unknown> | undefined) {
+  const dates = {
+    dosimetrie_passive_date: optDate('Date de dosimétrie passive', a?.dosimetriePassiveDate),
+    dosimetrie_operationnelle_date: optDate('Date de dosimétrie opérationnelle', a?.dosimetrieOperationnelleDate),
+    formation_rp_travailleurs_date: optDate('Date de formation RP travailleurs', a?.formationRpTravailleursDate),
+    formation_rp_patients_date: optDate('Date de formation RP patients', a?.formationRpPatientsDate),
+    visite_medicale_date: optDate('Date de visite médicale', a?.visiteMedicaleDate),
+    visite_medicale_date_peremption: optDate('Date de péremption de la visite médicale', a?.visiteMedicaleDatePeremption),
+  };
+  if (dates.visite_medicale_date && dates.visite_medicale_date_peremption
+      && dates.visite_medicale_date_peremption < dates.visite_medicale_date) {
+    fail('La date de péremption de la visite médicale doit être postérieure à la date de la visite.');
+  }
+  checkRange(a?.visiteMedicaleDureeMois, 1, 120, n => `La durée de validité de la visite médicale doit être comprise entre 1 et 120 mois (saisi : ${n}). Ex. 24.`);
+  const delais: Array<[string, unknown]> = [
+    ['dosimétrie passive', a?.delaiAlerteDosimetriePassive],
+    ['dosimétrie opérationnelle', a?.delaiAlerteDosimetrieOp],
+    ['formation RP travailleurs', a?.delaiAlerteFormationRpTrav],
+    ['formation RP patients', a?.delaiAlerteFormationRpPat],
+    ['visite médicale', a?.delaiAlerteVisiteMed],
+  ];
+  for (const [label, d] of delais) {
+    checkRange(d, 1, 120, n => `Délai d'alerte « ${label} » : doit être compris entre 1 et 120 mois (saisi : ${n}). Ex. 3.`);
+  }
+  return dates;
+}
+
+/** commands::travailleur (create/update) */
+function checkTravailleur(a: Record<string, unknown> | undefined) {
+  required(a?.nom, 'Le nom est obligatoire. Ex. Dupont.');
+  required(a?.prenom, 'Le prénom est obligatoire. Ex. Marie.');
+  return {
+    numero_securite_sociale: optNss(a?.numeroSecuriteSociale),
+    email: optEmail(a?.email),
+    date_naissance: optDate('Date de naissance', a?.dateNaissance),
+    date_debut_activite: optDate('Date de début d\'activité', a?.dateDebutActivite),
+  };
+}
+
+/** commands::etablissement (create/update) */
+function checkEtablissement(a: Record<string, unknown> | undefined) {
+  required(a?.denomination, 'La dénomination de l\'établissement est obligatoire. Ex. Clinique du Parc.');
+  return { siret: optSiret(a?.siret), email: optEmail(a?.email) };
+}
+
 // ── Handler principal ─────────────────────────────────────────────────────────
 
 export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> {
+  try {
+    return await handleCommand<T>(cmd, args);
+  } catch (e) {
+    // Comme Tauri : rejet avec une chaîne (pas une Error).
+    if (e instanceof MockCommandError) return Promise.reject(e.message);
+    throw e;
+  }
+}
+
+async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
   const a = args as Record<string, unknown> | undefined;
   await new Promise(r => setTimeout(r, 20));
 
@@ -238,16 +417,17 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
     case 'etablissement_get':
       return (etablissements.find(e => e.id === a?.id) ?? etablissements[0]) as T;
     case 'etablissement_create': {
+      const v = checkEtablissement(a);
       const etab: Etablissement = {
         id: newId(),
         denomination: a?.denomination as string,
         statut_juridique: (a?.statutJuridique as string | null) ?? null,
-        siret: (a?.siret as string | null) ?? null,
+        siret: v.siret,
         adresse: (a?.adresse as string | null) ?? null,
         code_postal: (a?.codePostal as string | null) ?? null,
         ville: (a?.ville as string | null) ?? null,
         telephone: (a?.telephone as string | null) ?? null,
-        email: (a?.email as string | null) ?? null,
+        email: v.email,
         site_internet: (a?.siteInternet as string | null) ?? null,
         kbis_chemin: (a?.kbisChemin as string | null) ?? null,
         created_at: new Date().toISOString(),
@@ -258,18 +438,19 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
       return etab.id as T;
     }
     case 'etablissement_update': {
+      const v = checkEtablissement(a);
       const idx = etablissements.findIndex(e => e.id === a?.id);
       if (idx >= 0) {
         etablissements[idx] = {
           ...etablissements[idx],
           denomination: a?.denomination as string,
           statut_juridique: (a?.statutJuridique as string | null) ?? null,
-          siret: (a?.siret as string | null) ?? null,
+          siret: v.siret,
           adresse: (a?.adresse as string | null) ?? null,
           code_postal: (a?.codePostal as string | null) ?? null,
           ville: (a?.ville as string | null) ?? null,
           telephone: (a?.telephone as string | null) ?? null,
-          email: (a?.email as string | null) ?? null,
+          email: v.email,
           site_internet: (a?.siteInternet as string | null) ?? null,
           kbis_chemin: (a?.kbisChemin as string | null) ?? null,
           updated_at: new Date().toISOString(),
@@ -285,22 +466,23 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
     case 'travailleur_get':
       return (travailleurs.find(t => t.id === a?.id) ?? null) as T;
     case 'travailleur_create': {
+      const v = checkTravailleur(a);
       const t: Travailleur = {
         id: newId(),
         etablissement_id: (a?.etablissementId as number) ?? 1,
         nom: a?.nom as string,
         prenom: a?.prenom as string,
         sexe: (a?.sexe as string | null) ?? null,
-        date_naissance: (a?.dateNaissance as string | null) ?? null,
+        date_naissance: v.date_naissance,
         lieu_naissance: (a?.lieuNaissance as string | null) ?? null,
         pays_naissance: (a?.paysNaissance as string | null) ?? null,
         fonction: (a?.fonction as string | null) ?? null,
-        date_debut_activite: (a?.dateDebutActivite as string | null) ?? null,
+        date_debut_activite: v.date_debut_activite,
         categorie_reglementaire: (a?.categorieReglementaire as string | null) ?? null,
         numero_adeli_rpps: (a?.numeroAdeliRpps as string | null) ?? null,
-        email: (a?.email as string | null) ?? null,
+        email: v.email,
         telephone: (a?.telephone as string | null) ?? null,
-        numero_securite_sociale: (a?.numeroSecuriteSociale as string | null) ?? null,
+        numero_securite_sociale: v.numero_securite_sociale,
         numero_porteur_dosimetrie_passive: (a?.numeroPorteurDosimetriePassive as string | null) ?? null,
         numero_suivi_medical: (a?.numeroSuiviMedical as string | null) ?? null,
         created_at: new Date().toISOString(),
@@ -311,6 +493,7 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
       return t.id as T;
     }
     case 'travailleur_update': {
+      const v = checkTravailleur(a);
       const idx = travailleurs.findIndex(t => t.id === a?.id);
       if (idx >= 0) {
         travailleurs[idx] = {
@@ -318,16 +501,16 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
           nom: (a?.nom as string) ?? travailleurs[idx].nom,
           prenom: (a?.prenom as string) ?? travailleurs[idx].prenom,
           sexe: (a?.sexe as string | null) ?? null,
-          date_naissance: (a?.dateNaissance as string | null) ?? null,
+          date_naissance: v.date_naissance,
           lieu_naissance: (a?.lieuNaissance as string | null) ?? null,
           pays_naissance: (a?.paysNaissance as string | null) ?? null,
           fonction: (a?.fonction as string | null) ?? null,
-          date_debut_activite: (a?.dateDebutActivite as string | null) ?? null,
+          date_debut_activite: v.date_debut_activite,
           categorie_reglementaire: (a?.categorieReglementaire as string | null) ?? null,
           numero_adeli_rpps: (a?.numeroAdeliRpps as string | null) ?? null,
-          email: (a?.email as string | null) ?? null,
+          email: v.email,
           telephone: (a?.telephone as string | null) ?? null,
-          numero_securite_sociale: (a?.numeroSecuriteSociale as string | null) ?? null,
+          numero_securite_sociale: v.numero_securite_sociale,
           numero_porteur_dosimetrie_passive: (a?.numeroPorteurDosimetriePassive as string | null) ?? null,
           numero_suivi_medical: (a?.numeroSuiviMedical as string | null) ?? null,
           updated_at: new Date().toISOString(),
@@ -366,16 +549,12 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
       return computeHabilitation(a?.travailleurId as number) as T;
     case 'habilitation_update': {
       const tId = a?.travailleurId as number;
+      const dates = checkHabilitation(a);
       const existing = habilitationsMap.get(tId);
       habilitationsMap.set(tId, {
         id: existing?.id ?? newId(),
         travailleur_id: tId,
-        dosimetrie_passive_date: (a?.dosimetriePassiveDate as string | null) ?? null,
-        dosimetrie_operationnelle_date: (a?.dosimetrieOperationnelleDate as string | null) ?? null,
-        formation_rp_travailleurs_date: (a?.formationRpTravailleursDate as string | null) ?? null,
-        formation_rp_patients_date: (a?.formationRpPatientsDate as string | null) ?? null,
-        visite_medicale_date: (a?.visiteMedicaleDate as string | null) ?? null,
-        visite_medicale_date_peremption: (a?.visiteMedicaleDatePeremption as string | null) ?? null,
+        ...dates,
         visite_medicale_duree_mois: (a?.visiteMedicaleDureeMois as number | null) ?? null,
         updated_at: new Date().toISOString(),
         delai_alerte_dosimetrie_passive: (a?.delaiAlerteDosimetriePassive as number | null) ?? null,
@@ -393,6 +572,9 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
       const itemType = a?.itemType as string;
       const delaiMois = a?.delaiMois as number;
       const scope = a?.scope as string;
+      if (typeof delaiMois !== 'number' || delaiMois < 1 || delaiMois > 120) {
+        fail(`Délai d'alerte invalide : il doit être compris entre 1 et 120 mois (saisi : ${delaiMois}). Ex. 3.`);
+      }
       const idx = habilitationConfig.findIndex(c => c.item_type === itemType);
       if (idx >= 0) habilitationConfig[idx].delai_alerte_mois = delaiMois;
       if (scope === 'all') {
@@ -420,13 +602,14 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
     case 'appareil_get':
       return (appareils.find(ap => ap.id === a?.id) ?? null) as T;
     case 'appareil_create': {
+      const numeroSerie = checkAppareil(a, null);
       const ap: Appareil = {
         id: newId(),
         etablissement_id: (a?.etablissementId as number) ?? 1,
         designation: a?.designation as string,
         marque: (a?.marque as string | null) ?? null,
         modele: (a?.modele as string | null) ?? null,
-        numero_serie: (a?.numeroSerie as string | null) ?? null,
+        numero_serie: numeroSerie,
         type_: (a?.type as string | null) ?? null,
         annee_mise_en_service: (a?.anneeMiseEnService as number | null) ?? null,
         lieu_utilisation: (a?.lieuUtilisation as string | null) ?? null,
@@ -441,6 +624,7 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
       return ap.id as T;
     }
     case 'appareil_update': {
+      const numeroSerie = checkAppareil(a, a?.id as number);
       const idx = appareils.findIndex(ap => ap.id === a?.id);
       if (idx >= 0) {
         appareils[idx] = {
@@ -448,7 +632,7 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
           designation: a?.designation as string,
           marque: (a?.marque as string | null) ?? null,
           modele: (a?.modele as string | null) ?? null,
-          numero_serie: (a?.numeroSerie as string | null) ?? null,
+          numero_serie: numeroSerie,
           type_: (a?.type as string | null) ?? null,
           annee_mise_en_service: (a?.anneeMiseEnService as number | null) ?? null,
           lieu_utilisation: (a?.lieuUtilisation as string | null) ?? null,
@@ -473,6 +657,7 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
     case 'competence_list':
       return [...competenceRefs] as T;
     case 'competence_ref_create': {
+      checkCompetenceRef(a, 'Impossible de créer la compétence', null);
       const comp: CompetenceRef = {
         id: newId(),
         libelle: a?.libelle as string,
@@ -487,6 +672,7 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
       return comp as T;
     }
     case 'competence_ref_update': {
+      checkCompetenceRef(a, 'Impossible d\'enregistrer la compétence', a?.id as number);
       const idx = competenceRefs.findIndex(c => c.id === a?.id);
       if (idx >= 0) {
         competenceRefs[idx] = {
@@ -534,7 +720,7 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
         travailleur_id: a?.travailleurId as number,
         appareil_id: a?.appareilId as number,
         competence_ref_id: a?.competenceRefId as number,
-        date_validation: (a?.dateValidation as string | null) ?? null,
+        date_validation: optDate('Date de validation', a?.dateValidation),
         validated: (a?.validated as number) ?? 0,
         date_peremption: null,
       });
@@ -554,7 +740,7 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
         id: existing?.id ?? newId(),
         travailleur_id: a?.travailleurId as number,
         competence_ref_id: a?.competenceRefId as number,
-        date_validation: (a?.dateValidation as string | null) ?? null,
+        date_validation: optDate('Date de validation', a?.dateValidation),
         date_peremption: null,
         validated: (a?.validated as number) ?? 0,
       });
@@ -612,7 +798,7 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
         id: newId(),
         appareil_id: a?.appareilId as number,
         type_: a?.type as string,
-        date_realisation: a?.dateRealisation as string,
+        date_realisation: requiredDate('La date de réalisation', a?.dateRealisation),
         realise_par: (a?.realisePar as string | null) ?? null,
         organisme: (a?.organisme as string | null) ?? null,
         observations: (a?.observations as string | null) ?? null,
@@ -623,9 +809,10 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
       return v.id as T;
     }
     case 'verification_update': {
+      const dateRealisation = requiredDate('La date de réalisation', a?.dateRealisation);
       const idx = verifications.findIndex(v => v.id === a?.id);
       if (idx >= 0) {
-        verifications[idx] = { ...verifications[idx], type_: a?.type as string, date_realisation: a?.dateRealisation as string, realise_par: (a?.realisePar as string | null) ?? null, organisme: (a?.organisme as string | null) ?? null, observations: (a?.observations as string | null) ?? null };
+        verifications[idx] = { ...verifications[idx], type_: a?.type as string, date_realisation: dateRealisation, realise_par: (a?.realisePar as string | null) ?? null, organisme: (a?.organisme as string | null) ?? null, observations: (a?.observations as string | null) ?? null };
         saveStore();
       }
       return undefined as T;
@@ -647,8 +834,8 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
         id: newId(),
         appareil_id: a?.appareilId as number,
         type_: a?.type as string,
-        date_realisation: (a?.dateRealisation as string | null) ?? null,
-        date_echeance: a?.dateEcheance as string,
+        date_realisation: optDate('Date de réalisation', a?.dateRealisation),
+        date_echeance: requiredDate('La date d\'échéance', a?.dateEcheance),
         controle_externe_id: (a?.controleExterneId as number | null) ?? null,
         organisme: (a?.organisme as string | null) ?? null,
         realise_par: (a?.realisePar as string | null) ?? null,
@@ -696,14 +883,20 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
       return c.id as T;
     }
     case 'controle_qualite_update': {
+      const dateEcheance = requiredDate('La date d\'échéance', a?.dateEcheance);
+      const dateRealisation = optDate('Date de réalisation', a?.dateRealisation);
       const idx = controles.findIndex(c => c.id === a?.id);
       if (idx >= 0) {
-        controles[idx] = { ...controles[idx], type_: a?.type as string, date_realisation: (a?.dateRealisation as string | null) ?? null, date_echeance: a?.dateEcheance as string, organisme: (a?.organisme as string | null) ?? null, realise_par: (a?.realisePar as string | null) ?? null, statut: (a?.statut as string) ?? 'effectue', observations: (a?.observations as string | null) ?? null };
+        controles[idx] = { ...controles[idx], type_: a?.type as string, date_realisation: dateRealisation, date_echeance: dateEcheance, organisme: (a?.organisme as string | null) ?? null, realise_par: (a?.realisePar as string | null) ?? null, statut: (a?.statut as string) ?? 'effectue', observations: (a?.observations as string | null) ?? null };
         saveStore();
       }
       return undefined as T;
     }
     case 'controle_qualite_delete': {
+      // Miroir de la contrainte FK controle_externe_id (sans ON DELETE CASCADE).
+      if (controles.some(c => c.controle_externe_id === a?.id)) {
+        fail('Impossible de supprimer le contrôle qualité : des contrôles internes (partiels/complets) y sont encore rattachés. Supprimez-les d\'abord.');
+      }
       const idx = controles.findIndex(c => c.id === a?.id);
       if (idx >= 0) controles.splice(idx, 1);
       saveStore();

@@ -125,12 +125,36 @@ pub async fn habilitation_update(
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
-    if let Some(ref d) = dosimetrie_passive_date { crate::validators::validate_date(d)?; }
-    if let Some(ref d) = dosimetrie_operationnelle_date { crate::validators::validate_date(d)?; }
-    if let Some(ref d) = formation_rp_travailleurs_date { crate::validators::validate_date(d)?; }
-    if let Some(ref d) = formation_rp_patients_date { crate::validators::validate_date(d)?; }
-    if let Some(ref d) = visite_medicale_date { crate::validators::validate_date(d)?; }
-    if let Some(ref d) = visite_medicale_date_peremption { crate::validators::validate_date(d)?; }
+    use crate::validators::opt_date_field;
+    let dosimetrie_passive_date = opt_date_field("Date de dosimétrie passive", dosimetrie_passive_date)?;
+    let dosimetrie_operationnelle_date = opt_date_field("Date de dosimétrie opérationnelle", dosimetrie_operationnelle_date)?;
+    let formation_rp_travailleurs_date = opt_date_field("Date de formation RP travailleurs", formation_rp_travailleurs_date)?;
+    let formation_rp_patients_date = opt_date_field("Date de formation RP patients", formation_rp_patients_date)?;
+    let visite_medicale_date = opt_date_field("Date de visite médicale", visite_medicale_date)?;
+    let visite_medicale_date_peremption = opt_date_field("Date de péremption de la visite médicale", visite_medicale_date_peremption)?;
+    if let (Some(v), Some(p)) = (&visite_medicale_date, &visite_medicale_date_peremption) {
+        if p < v {
+            return Err("La date de péremption de la visite médicale doit être postérieure à la date de la visite.".to_string());
+        }
+    }
+    if let Some(m) = visite_medicale_duree_mois {
+        if !(1..=120).contains(&m) {
+            return Err(format!("La durée de validité de la visite médicale doit être comprise entre 1 et 120 mois (saisi : {m}). Ex. 24."));
+        }
+    }
+    for (label, d) in [
+        ("dosimétrie passive", delai_alerte_dosimetrie_passive),
+        ("dosimétrie opérationnelle", delai_alerte_dosimetrie_op),
+        ("formation RP travailleurs", delai_alerte_formation_rp_trav),
+        ("formation RP patients", delai_alerte_formation_rp_pat),
+        ("visite médicale", delai_alerte_visite_med),
+    ] {
+        if let Some(m) = d {
+            if !(1..=120).contains(&m) {
+                return Err(format!("Délai d'alerte « {label} » : doit être compris entre 1 et 120 mois (saisi : {m}). Ex. 3."));
+            }
+        }
+    }
     let conn = state.get()?;
 
     conn.execute(
@@ -150,7 +174,11 @@ pub async fn habilitation_update(
             delai_alerte_formation_rp_pat,
             delai_alerte_visite_med,
         ],
-    ).map_err(|e| e.to_string())?;
+    ).map_err(crate::validators::db_err(
+        "Impossible d'enregistrer l'habilitation",
+        "une habilitation existe déjà pour ce travailleur.",
+        "le travailleur n'existe plus. Rechargez la page.",
+    ))?;
 
     Ok(())
 }
@@ -246,7 +274,7 @@ pub async fn habilitation_alerte_propagate(
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
     if delai_mois < 1 || delai_mois > 120 {
-        return Err("Délai invalide : doit être compris entre 1 et 120 mois".into());
+        return Err(format!("Délai d'alerte invalide : il doit être compris entre 1 et 120 mois (saisi : {delai_mois}). Ex. 3."));
     }
     let col = match item_type.as_str() {
         "dosimetrie_passive"        => "delai_alerte_dosimetrie_passive",
@@ -262,7 +290,11 @@ pub async fn habilitation_alerte_propagate(
         "INSERT INTO habilitation_config (item_type, delai_alerte_mois) VALUES (?1, ?2) ON CONFLICT(item_type) DO UPDATE SET delai_alerte_mois = excluded.delai_alerte_mois",
         rusqlite::params![item_type, delai_mois],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible d'enregistrer le délai d'alerte",
+        "conflit de données.",
+        "référence invalide.",
+    ))?;
 
     if scope == "all" {
         // Réinitialise tous les délais par travailleur → héritage du nouveau défaut global

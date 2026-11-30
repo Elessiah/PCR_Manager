@@ -10,6 +10,7 @@ import { Card } from '../../components/ui/Card';
 import { Table, THead, TBody, TR, TH, TD } from '../../components/ui/Table';
 import { Badge } from '../../components/ui/Badge';
 import { Dot } from '../../components/ui/Dot';
+import { formatDateFr } from '../../lib/dates';
 
 type FilterValue = 'tout' | 'en_retard' | 'a_venir' | 'non_renseigne' | 'formation' | 'controle' | 'visite_med' | 'dosimetrie' | 'competence';
 type ActionCategory = 'verification' | 'controle' | 'formation' | 'visite_med' | 'dosimetrie' | 'competence';
@@ -295,12 +296,6 @@ export default function Actions() {
     return labels[status] || 'Non renseigné';
   };
 
-  const formatDate = (deadline: string | null): string => {
-    if (!deadline) return '—';
-    const date = new Date(deadline);
-    return date.toLocaleDateString('fr-FR');
-  };
-
   const relDay = (deadline: string | null): string => {
     if (!deadline) return '';
     const deadlineDate = new Date(deadline);
@@ -441,7 +436,7 @@ export default function Actions() {
                       </Badge>
                     </TD>
                     <TD>
-                      <div className="font-mono tabular-nums text-[12.5px]">{formatDate(action.deadline)}</div>
+                      <div className="font-mono tabular-nums text-[12.5px]">{formatDateFr(action.deadline)}</div>
                       <div className="text-textSoft text-[11.5px] mt-px">{relDay(action.deadline)}</div>
                     </TD>
                     <TD className="text-right">

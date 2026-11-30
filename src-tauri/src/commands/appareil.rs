@@ -85,7 +85,9 @@ pub async fn appareil_create(
     state: tauri::State<'_, DbState>,
 ) -> Result<i64, String> {
     auth_totp::ensure_authenticated(&session)?;
+    let numero_serie = check_appareil_fields(&designation, numero_serie, annee_mise_en_service, tension_nominale_kv, intensite_maximale_ma)?;
     let conn = state.get()?;
+    check_numero_serie_unique(&conn, numero_serie.as_deref(), None)?;
     conn.execute(
         "INSERT INTO appareil (etablissement_id, designation, marque, modele, numero_serie, type, annee_mise_en_service, lieu_utilisation, utilisation_partagee, tension_nominale_kv, intensite_maximale_ma)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
@@ -103,7 +105,11 @@ pub async fn appareil_create(
             intensite_maximale_ma,
         ],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible de créer l'appareil",
+        "un appareil avec ce numéro de série existe déjà.",
+        "l'établissement sélectionné n'existe plus. Rechargez la page.",
+    ))?;
 
     Ok(conn.last_insert_rowid())
 }
@@ -126,7 +132,9 @@ pub async fn appareil_update(
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
+    let numero_serie = check_appareil_fields(&designation, numero_serie, annee_mise_en_service, tension_nominale_kv, intensite_maximale_ma)?;
     let conn = state.get()?;
+    check_numero_serie_unique(&conn, numero_serie.as_deref(), Some(id))?;
     conn.execute(
         "UPDATE appareil SET etablissement_id = ?1, designation = ?2, marque = ?3, modele = ?4, numero_serie = ?5, type = ?6, annee_mise_en_service = ?7, lieu_utilisation = ?8, utilisation_partagee = ?9, tension_nominale_kv = ?10, intensite_maximale_ma = ?11 WHERE id = ?12",
         rusqlite::params![
@@ -144,7 +152,11 @@ pub async fn appareil_update(
             id,
         ],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible d'enregistrer l'appareil",
+        "un appareil avec ce numéro de série existe déjà.",
+        "l'établissement sélectionné n'existe plus. Rechargez la page.",
+    ))?;
 
     Ok(())
 }
@@ -155,8 +167,79 @@ pub async fn appareil_delete(id: i64, session: tauri::State<'_, auth_totp::Sessi
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
     conn.execute("DELETE FROM appareil WHERE id = ?1", [id])
-        .map_err(|e| e.to_string())?;
+        .map_err(crate::validators::db_err(
+            "Impossible de supprimer l'appareil",
+            "conflit de données.",
+            "il est encore lié à des contrôles qualité, vérifications ou compétences.",
+        ))?;
     Ok(())
+}
+
+/// Contrôles de saisie communs à la création et à la modification d'un appareil.
+/// Renvoie le numéro de série nettoyé (vide → None).
+fn check_appareil_fields(
+    designation: &str,
+    numero_serie: Option<String>,
+    annee_mise_en_service: Option<i64>,
+    tension_nominale_kv: Option<f64>,
+    intensite_maximale_ma: Option<f64>,
+) -> Result<Option<String>, String> {
+    use chrono::Datelike;
+    if designation.trim().is_empty() {
+        return Err("La désignation de l'appareil est obligatoire. Ex. Salle 2 – Arceau Philips Allura.".to_string());
+    }
+    if let Some(a) = annee_mise_en_service {
+        let max = i64::from(chrono::Local::now().year()) + 1;
+        if !(1950..=max).contains(&a) {
+            return Err(format!(
+                "L'année de mise en service doit être comprise entre 1950 et {max} (saisi : {a}). Ex. 2018."
+            ));
+        }
+    }
+    if let Some(kv) = tension_nominale_kv {
+        if !kv.is_finite() || kv <= 0.0 {
+            return Err("La tension nominale doit être un nombre positif, en kV. Ex. 125.".to_string());
+        }
+    }
+    if let Some(ma) = intensite_maximale_ma {
+        if !ma.is_finite() || ma <= 0.0 {
+            return Err("L'intensité maximale doit être un nombre positif, en mA. Ex. 1000.".to_string());
+        }
+    }
+    Ok(numero_serie
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty()))
+}
+
+/// Refuse un numéro de série déjà attribué à un autre appareil (comparaison insensible à la casse).
+fn check_numero_serie_unique(
+    conn: &rusqlite::Connection,
+    numero_serie: Option<&str>,
+    exclude_id: Option<i64>,
+) -> Result<(), String> {
+    let Some(ns) = numero_serie else { return Ok(()) };
+    let existing: Option<String> = conn
+        .query_row(
+            "SELECT designation FROM appareil WHERE lower(trim(numero_serie)) = lower(?1) AND id != ?2 LIMIT 1",
+            rusqlite::params![ns, exclude_id.unwrap_or(-1)],
+            |row| row.get(0),
+        )
+        .map(Some)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            e => Err(e),
+        })
+        .map_err(crate::validators::db_err(
+            "Impossible de vérifier le numéro de série",
+            "",
+            "",
+        ))?;
+    match existing {
+        Some(designation) => Err(format!(
+            "Un appareil avec ce numéro de série existe déjà (« {ns} » : {designation}). Vérifiez le numéro sur la plaque signalétique."
+        )),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { renderWithProviders, screen, waitFor, fireEvent } from '../../../test/test-utils';
 import Etablissement from '../Etablissement';
 import { invoke } from '@tauri-apps/api/core';
+import userEvent from '@testing-library/user-event';
 
 const mockEtablissement = {
   id: 1,
@@ -124,6 +125,105 @@ describe('Etablissement', () => {
       expect(screen.getByText('kbis.pdf')).toBeInTheDocument();
       expect(screen.getByText('Ouvrir')).toBeInTheDocument();
       expect(screen.getByText('Remplacer')).toBeInTheDocument();
+    });
+  });
+  describe('validation du formulaire', () => {
+    const setupMock = () => {
+      vi.mocked(invoke).mockImplementation(async (cmd) => {
+        switch (cmd) {
+          case 'etablissement_get':
+            return { ...mockEtablissement, siret: '73282932000074', telephone: '0472123456' };
+          case 'document_list_for_entity':
+            return [];
+          default:
+            return undefined;
+        }
+      });
+    };
+
+    it("bloque l'envoi et explique quoi corriger (SIRET, email, code postal)", async () => {
+      setupMock();
+      const user = userEvent.setup();
+      renderWithProviders(<Etablissement />, { route: '/etablissement' });
+      await user.click(await screen.findByText('Modifier'));
+
+      const siret = screen.getByLabelText('Numéro SIRET');
+      await user.clear(siret);
+      await user.type(siret, '123 456');
+      const email = screen.getByLabelText('Email');
+      await user.clear(email);
+      await user.type(email, 'contact.clinique.fr');
+      const cp = screen.getByLabelText('Code postal');
+      await user.clear(cp);
+      await user.type(cp, '750');
+
+      await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+
+      expect(await screen.findByText(/14 chiffres .*6 saisis/)).toBeInTheDocument();
+      expect(screen.getByText(/Il manque le « @ »/)).toBeInTheDocument();
+      expect(screen.getByText(/5 chiffres\. Ex\. 75015\./)).toBeInTheDocument();
+      expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'etablissement_update')).toBe(false);
+      // Le focus est placé sur le premier champ en erreur
+      expect(document.activeElement).toBe(siret);
+    });
+
+    it("exige la dénomination et efface l'erreur dès la correction", async () => {
+      setupMock();
+      const user = userEvent.setup();
+      renderWithProviders(<Etablissement />, { route: '/etablissement' });
+      await user.click(await screen.findByText('Modifier'));
+
+      const denom = screen.getByLabelText(/Dénomination/);
+      await user.clear(denom);
+      await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+      expect(await screen.findByText(/La dénomination est obligatoire/)).toBeInTheDocument();
+
+      await user.type(denom, 'Clinique du Parc');
+      await waitFor(() => {
+        expect(screen.queryByText(/La dénomination est obligatoire/)).not.toBeInTheDocument();
+      });
+    });
+
+    it('normalise les valeurs avant envoi (SIRET sans espace, email en minuscules, téléphone formaté)', async () => {
+      setupMock();
+      const user = userEvent.setup();
+      renderWithProviders(<Etablissement />, { route: '/etablissement' });
+      await user.click(await screen.findByText('Modifier'));
+
+      const email = screen.getByLabelText('Email');
+      await user.clear(email);
+      await user.type(email, '  Contact@Clinique.FR ');
+      await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+
+      await waitFor(() => {
+        const call = vi.mocked(invoke).mock.calls.find(([cmd]) => cmd === 'etablissement_update');
+        expect(call).toBeDefined();
+        expect(call![1]).toMatchObject({
+          siret: '73282932000074',
+          email: 'contact@clinique.fr',
+          telephone: '04 72 12 34 56',
+        });
+      });
+    });
+
+    it('affiche une erreur backend compréhensible', async () => {
+      vi.mocked(invoke).mockImplementation(async (cmd) => {
+        switch (cmd) {
+          case 'etablissement_get':
+            return { ...mockEtablissement, siret: null };
+          case 'document_list_for_entity':
+            return [];
+          case 'etablissement_update':
+            throw 'database is locked';
+          default:
+            return undefined;
+        }
+      });
+      const user = userEvent.setup();
+      renderWithProviders(<Etablissement />, { route: '/etablissement' });
+      await user.click(await screen.findByText('Modifier'));
+      await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+      expect(await screen.findByText(/Impossible d'enregistrer l'établissement : la base de données est occupée/)).toBeInTheDocument();
     });
   });
 });

@@ -4,6 +4,7 @@ import { useQuery, useQueries } from '@tanstack/react-query';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../lib/api';
 import { statusFromDate } from '../../lib/status';
+import { formatSiret } from '../../lib/formats';
 import type { Etablissement, Travailleur, Appareil, VerificationTechnique, ControleQualite, Habilitation, HabilitationStatus } from '../../types/domain';
 
 interface NavItem {
@@ -259,7 +260,7 @@ export default function Sidebar() {
               {etablissement?.ville ?? '—'}
             </div>
             <div className="text-[10.5px] font-mono text-textSoft mt-1">
-              {etablissement?.siret ? `SIRET ${etablissement.siret}` : '—'}
+              {etablissement?.siret ? `SIRET ${formatSiret(etablissement.siret)}` : '—'}
             </div>
           </div>
         </div>

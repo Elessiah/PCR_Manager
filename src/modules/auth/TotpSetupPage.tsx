@@ -1,8 +1,9 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 import { QrCode } from '../../components/ui/QrCode';
+import { sanitizeTotp, totpErrorMessage } from './authErrors';
 
 type Step = 'loading' | 'scan' | 'confirm' | 'error';
 
@@ -15,11 +16,12 @@ export default function TotpSetupPage() {
   const [code, setCode]       = useState('');
   const [verifying, setVerifying] = useState(false);
   const [error, setError]     = useState<string | null>(null);
+  const codeInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     api.totpAuth.setupStart()
       .then(uri => { setQrUri(uri); setStep('scan'); })
-      .catch(e => { setError(e instanceof Error ? e.message : String(e)); setStep('error'); });
+      .catch(e => { setError(totpErrorMessage(e, 'setup')); setStep('error'); });
   }, []);
 
   const submitCode = useCallback(async (codeValue: string) => {
@@ -32,7 +34,7 @@ export default function TotpSetupPage() {
       if (ok) navigate('/', { replace: true });
       else navigate('/login', { replace: true });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(totpErrorMessage(e, 'setup'));
       setCode('');
     } finally {
       setVerifying(false);
@@ -40,10 +42,16 @@ export default function TotpSetupPage() {
   }, [confirmAuth, navigate]);
 
   const handleCodeInput = useCallback((value: string) => {
-    const digits = value.replace(/\D/g, '').slice(0, 6);
+    const digits = sanitizeTotp(value);
     setCode(digits);
+    if (digits.length > 0) setError(null);
     if (digits.length === 6) submitCode(digits);
   }, [submitCode]);
+
+  // Après une erreur, le champ (désactivé pendant la vérification) reprend le focus.
+  useEffect(() => {
+    if (!verifying && step === 'scan') codeInputRef.current?.focus();
+  }, [verifying, step]);
 
   if (step === 'loading') {
     return (
@@ -96,19 +104,33 @@ export default function TotpSetupPage() {
           <p className="text-sm text-textSoft text-center">
             Entrez le code affiché pour confirmer la configuration.
           </p>
-          {error && <p className="text-danger text-sm text-center">{error}</p>}
+          {error && <p role="alert" className="text-danger text-sm text-center">{error}</p>}
           <input
-            type="tel"
+            ref={codeInputRef}
+            type="text"
             inputMode="numeric"
-            maxLength={6}
+            autoComplete="one-time-code"
+            pattern="[0-9]*"
+            aria-label="Code à 6 chiffres"
+            aria-invalid={error ? true : undefined}
+            aria-describedby="totp-setup-hint"
             value={code}
             onChange={e => handleCodeInput(e.target.value)}
-            onKeyDown={e => e.key === 'Enter' && submitCode(code)}
+            onKeyDown={e => {
+              if (e.key !== 'Enter') return;
+              if (code.length < 6) setError('Le code doit comporter 6 chiffres (ex. 482913).');
+              else submitCode(code);
+            }}
             disabled={verifying}
-            placeholder="000000"
+            placeholder="123456"
             autoFocus
-            className="w-full text-center text-3xl tracking-[0.5em] font-mono py-3 px-4 rounded-lg bg-surface2 border border-border text-text disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-accent/50"
+            className={`w-full text-center text-3xl tracking-[0.5em] font-mono py-3 px-4 rounded-lg bg-surface2 border text-text placeholder:text-textSoft/50 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-accent/50 ${error ? 'border-danger' : 'border-border'}`}
           />
+          <p id="totp-setup-hint" className="text-xs text-textSoft text-center">
+            {code.length > 0 && code.length < 6
+              ? `${code.length}/6 chiffres`
+              : 'Uniquement des chiffres (ex. 482913) ; vous pouvez aussi coller le code.'}
+          </p>
           <button
             onClick={() => submitCode(code)}
             disabled={code.length !== 6 || verifying}

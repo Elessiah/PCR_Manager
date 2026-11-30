@@ -4,6 +4,7 @@ import { useLocation, useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useQueries } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import { statusFromDate } from '../../lib/status';
+import { formatDateFr } from '../../lib/dates';
 import type { Etablissement, Travailleur, Appareil, VerificationTechnique, ControleQualite, Habilitation } from '../../types/domain';
 
 export default function Topbar() {
@@ -88,7 +89,7 @@ export default function Topbar() {
       if (statusFromDate(deadlineStr) === 'en_retard') {
         items.push({
           label: `Vérification — ${v.type_}`,
-          detail: `Échue le ${deadline.toLocaleDateString('fr-FR')}`,
+          detail: `Échue le ${formatDateFr(deadline.toISOString().split('T')[0])}`,
           path: `/appareils/${v.appareil_id}`,
         });
       }
@@ -99,7 +100,7 @@ export default function Topbar() {
       if (statusFromDate(cq.date_echeance) === 'en_retard') {
         items.push({
           label: `Contrôle qualité — ${cq.type_}`,
-          detail: `Échue le ${new Date(cq.date_echeance!).toLocaleDateString('fr-FR')}`,
+          detail: `Échue le ${formatDateFr(cq.date_echeance)}`,
           path: `/appareils/${cq.appareil_id}`,
         });
       }
@@ -123,7 +124,7 @@ export default function Topbar() {
         if (statusFromDate(deadline.toISOString().split('T')[0]) === 'en_retard') {
           items.push({
             label: `Formation radioprotection — ${name}`,
-            detail: `Échue le ${deadline.toLocaleDateString('fr-FR')}`,
+            detail: `Échue le ${formatDateFr(deadline.toISOString().split('T')[0])}`,
             path: `/travailleurs/${t.id}`,
           });
         }
@@ -135,7 +136,7 @@ export default function Topbar() {
         if (statusFromDate(deadline.toISOString().split('T')[0]) === 'en_retard') {
           items.push({
             label: `Formation RP patients — ${name}`,
-            detail: `Échue le ${deadline.toLocaleDateString('fr-FR')}`,
+            detail: `Échue le ${formatDateFr(deadline.toISOString().split('T')[0])}`,
             path: `/travailleurs/${t.id}`,
           });
         }
@@ -147,7 +148,7 @@ export default function Topbar() {
         if (statusFromDate(deadline.toISOString().split('T')[0]) === 'en_retard') {
           items.push({
             label: `Dosimétrie passive — ${name}`,
-            detail: `Échue le ${deadline.toLocaleDateString('fr-FR')}`,
+            detail: `Échue le ${formatDateFr(deadline.toISOString().split('T')[0])}`,
             path: `/travailleurs/${t.id}`,
           });
         }
@@ -159,7 +160,7 @@ export default function Topbar() {
         if (statusFromDate(deadline.toISOString().split('T')[0]) === 'en_retard') {
           items.push({
             label: `Dosimétrie opérationnelle — ${name}`,
-            detail: `Échue le ${deadline.toLocaleDateString('fr-FR')}`,
+            detail: `Échue le ${formatDateFr(deadline.toISOString().split('T')[0])}`,
             path: `/travailleurs/${t.id}`,
           });
         }
@@ -169,7 +170,7 @@ export default function Topbar() {
         if (statusFromDate(hab.visite_medicale_date_peremption) === 'en_retard') {
           items.push({
             label: `Visite médicale — ${name}`,
-            detail: `Échue le ${new Date(hab.visite_medicale_date_peremption).toLocaleDateString('fr-FR')}`,
+            detail: `Échue le ${formatDateFr(hab.visite_medicale_date_peremption)}`,
             path: `/travailleurs/${t.id}`,
           });
         }
@@ -183,7 +184,7 @@ export default function Topbar() {
         if (statusFromDate(deadline.toISOString().split('T')[0]) === 'en_retard') {
           items.push({
             label: `Visite médicale — ${name}`,
-            detail: `Échue le ${deadline.toLocaleDateString('fr-FR')}`,
+            detail: `Échue le ${formatDateFr(deadline.toISOString().split('T')[0])}`,
             path: `/travailleurs/${t.id}`,
           });
         }

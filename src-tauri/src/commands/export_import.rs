@@ -18,9 +18,9 @@ use std::io::{Read, Write};
 const MAGIC: &[u8] = b"PCREXP01";
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// Types partagÃ©s export / import
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ────────────────────────────────────────────────────────────────────────────
+// Types partagés export / import
+// ────────────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ExportPayload {
@@ -56,9 +56,9 @@ pub struct ExportEncryptedResult {
     pub file_b64: String,
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// Export chiffrÃ© (v2 complet)
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ────────────────────────────────────────────────────────────────────────────
+// Export chiffré (v2 complet)
+// ────────────────────────────────────────────────────────────────────────────
 
 fn generate_short_code() -> String {
     let mut code = [0u8; 10];
@@ -99,7 +99,7 @@ fn encrypt_payload(payload: &ExportPayload, code: &str) -> Result<(String, Strin
     let mut key = [0u8; 32];
     Argon2::default()
         .hash_password_into(code_clean.as_bytes(), &salt, &mut key)
-        .map_err(|e| format!("Erreur Argon2: {}", e))?;
+        .map_err(|e| { eprintln!("[export/import] argon2: {}", e); "Erreur interne lors de la préparation du chiffrement. Réessayez ; si le problème persiste, redémarrez l'application.".to_string() })?;
 
     let mut nonce_bytes = [0u8; 12];
     OsRng.fill_bytes(&mut nonce_bytes);
@@ -107,7 +107,7 @@ fn encrypt_payload(payload: &ExportPayload, code: &str) -> Result<(String, Strin
     let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(key));
     let ciphertext = cipher
         .encrypt(&nonce, plaintext.as_ref())
-        .map_err(|e| format!("Erreur chiffrement: {}", e))?;
+        .map_err(|e| { eprintln!("[export] chiffrement: {}", e); "Erreur interne lors du chiffrement de l'export. Réessayez.".to_string() })?;
 
     let mut file_bytes = Vec::new();
     file_bytes.extend_from_slice(MAGIC);
@@ -123,14 +123,14 @@ fn encrypt_payload(payload: &ExportPayload, code: &str) -> Result<(String, Strin
 fn decrypt_payload(file_b64: &str, code: &str) -> Result<ExportPayload, String> {
     let file_bytes = general_purpose::STANDARD
         .decode(&file_b64)
-        .map_err(|e| format!("Base64 invalide: {}", e))?;
+        .map_err(|e| { eprintln!("[import] base64: {}", e); "Ce fichier n'est pas un export PCR Manager valide (encodage incorrect). Choisissez le fichier .pcrexp produit par « Exporter les données ».".to_string() })?;
 
     if file_bytes.len() < 8 || &file_bytes[..8] != MAGIC {
-        return Err("Fichier invalide ou corrompu".to_string());
+        return Err("Ce fichier n'est pas un export PCR Manager valide. Choisissez le fichier .pcrexp produit par « Exporter les données » (sans l'ouvrir ni le modifier).".to_string());
     }
 
     if file_bytes.len() < 36 {
-        return Err("Fichier trop court".to_string());
+        return Err("Le fichier d'export est incomplet (tronqué). Refaites l'export sur le poste d'origine et transférez-le à nouveau.".to_string());
     }
 
     let salt = &file_bytes[8..24];
@@ -145,22 +145,22 @@ fn decrypt_payload(file_b64: &str, code: &str) -> Result<ExportPayload, String> 
     let mut key = [0u8; 32];
     Argon2::default()
         .hash_password_into(code_clean.as_bytes(), salt, &mut key)
-        .map_err(|e| format!("Erreur Argon2: {}", e))?;
+        .map_err(|e| { eprintln!("[export/import] argon2: {}", e); "Erreur interne lors de la préparation du chiffrement. Réessayez ; si le problème persiste, redémarrez l'application.".to_string() })?;
 
     let nonce_arr: [u8; 12] = nonce_bytes.try_into().expect("nonce 12 bytes");
     let nonce = Nonce::from(nonce_arr);
     let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(key));
     let plaintext = cipher
         .decrypt(&nonce, ciphertext)
-        .map_err(|_| "Code incorrect ou fichier corrompu".to_string())?;
+        .map_err(|_| "Code incorrect ou fichier modifié. Vérifiez le code à 10 caractères affiché lors de l'export (format XXXXX-XXXXX, les tirets et la casse sont ignorés) et que le fichier .pcrexp est bien celui correspondant à ce code.".to_string())?;
 
     let mut decoder = GzDecoder::new(&plaintext[..]);
     let mut json_str = String::new();
     decoder.read_to_string(&mut json_str)
-        .map_err(|e| format!("Erreur dÃ©compression: {}", e))?;
+        .map_err(|e| { eprintln!("[import] décompression: {}", e); "Le contenu du fichier d'export est illisible (décompression impossible). Refaites l'export sur le poste d'origine.".to_string() })?;
 
     let payload: ExportPayload = serde_json::from_str(&json_str)
-        .map_err(|e| format!("JSON invalide: {}", e))?;
+        .map_err(|e| { eprintln!("[import] JSON: {}", e); "Le contenu du fichier d'export est illisible (données mal formées). Refaites l'export sur le poste d'origine avec la même version de PCR Manager.".to_string() })?;
 
     Ok(payload)
 }
@@ -173,7 +173,7 @@ pub async fn data_export_encrypted(
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
 
-    // Ã‰tablissements
+    // Établissements
     let mut stmt = conn
         .prepare("SELECT id, denomination, statut_juridique, siret, adresse, code_postal, ville, telephone, email, site_internet, kbis_chemin FROM etablissement")
         .map_err(|e| e.to_string())?;
@@ -265,7 +265,7 @@ pub async fn data_export_encrypted(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
 
-    // CompÃ©tences
+    // Compétences
     let mut stmt = conn
         .prepare("SELECT id, libelle, ordre, description FROM competence_ref ORDER BY ordre")
         .map_err(|e| e.to_string())?;
@@ -311,7 +311,7 @@ pub async fn data_export_encrypted(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
 
-    // VÃ©rifications
+    // Vérifications
     let mut stmt = conn
         .prepare(
             "SELECT id, appareil_id, type, date_realisation, realise_par, organisme, observations \
@@ -335,7 +335,7 @@ pub async fn data_export_encrypted(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
 
-    // ContrÃ´les qualitÃ©
+    // Contrôles qualité
     let mut stmt = conn
         .prepare(
             "SELECT id, appareil_id, type, date_realisation, date_echeance, \
@@ -363,7 +363,7 @@ pub async fn data_export_encrypted(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
 
-    // CompÃ©tences travailleur
+    // Compétences travailleur
     let mut stmt = conn
         .prepare(
             "SELECT id, travailleur_id, appareil_id, competence_ref_id, \
@@ -387,7 +387,7 @@ pub async fn data_export_encrypted(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
 
-    // CompÃ©tences travailleur gÃ©nÃ©ral
+    // Compétences travailleur général
     let mut stmt = conn
         .prepare(
             "SELECT id, travailleur_id, competence_ref_id, date_validation, \
@@ -427,7 +427,7 @@ pub async fn data_export_encrypted(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
 
-    // Appareils compÃ©tences ref
+    // Appareils compétences ref
     let mut stmt = conn
         .prepare("SELECT id, appareil_id, competence_ref_id FROM appareil_competence_ref")
         .map_err(|e| e.to_string())?;
@@ -460,13 +460,13 @@ pub async fn data_export_encrypted(
         appareils_competences_ref,
     };
 
-    // SÃ©rialiser et compresser
+    // Sérialiser et compresser
     let json_str = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(json_str.as_bytes()).map_err(|e| e.to_string())?;
     let plaintext = encoder.finish().map_err(|e| e.to_string())?;
 
-    // GÃ©nÃ©rer code et dÃ©river clÃ©
+    // Générer code et dériver clé
     let code = generate_short_code();
     let mut salt = [0u8; 16];
     OsRng.fill_bytes(&mut salt);
@@ -474,7 +474,7 @@ pub async fn data_export_encrypted(
     let mut key = [0u8; 32];
     Argon2::default()
         .hash_password_into(code.as_bytes(), &salt, &mut key)
-        .map_err(|e| format!("Erreur Argon2: {}", e))?;
+        .map_err(|e| { eprintln!("[export/import] argon2: {}", e); "Erreur interne lors de la préparation du chiffrement. Réessayez ; si le problème persiste, redémarrez l'application.".to_string() })?;
 
     // Chiffrer
     let mut nonce_bytes = [0u8; 12];
@@ -483,7 +483,7 @@ pub async fn data_export_encrypted(
     let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(key));
     let ciphertext = cipher
         .encrypt(&nonce, plaintext.as_ref())
-        .map_err(|e| format!("Erreur chiffrement: {}", e))?;
+        .map_err(|e| { eprintln!("[export] chiffrement: {}", e); "Erreur interne lors du chiffrement de l'export. Réessayez.".to_string() })?;
 
     // Construire fichier
     let mut file_bytes = Vec::new();
@@ -498,9 +498,12 @@ pub async fn data_export_encrypted(
     })
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// Import chiffrÃ© v2 uniquement
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ────────────────────────────────────────────────────────────────────────────
+// Import chiffré v2 uniquement
+// ────────────────────────────────────────────────────────────────────────────
+
+const IMPORT_FAIL: &str = "Import interrompu, aucune donnée n'a été modifiée";
+const IMPORT_FAIL_DETAIL: &str = "le fichier contient des données incohérentes avec la base actuelle (doublon ou élément lié manquant). Vérifiez que le fichier provient bien d'un export PCR Manager v2 non modifié.";
 
 #[tauri::command]
 pub async fn data_import_encrypted(
@@ -512,27 +515,27 @@ pub async fn data_import_encrypted(
     auth_totp::ensure_authenticated(&session)?;
     const MAX_B64: usize = 70 * 1024 * 1024;
     if file_b64.len() > MAX_B64 {
-        return Err("Fichier d'import trop volumineux (max 70 Mo)".to_string());
+        return Err("Le fichier d'import est trop volumineux (70 Mo maximum). Vérifiez que vous avez choisi le bon fichier .pcrexp.".to_string());
     }
-    // DÃ©coder base64
+    // Décoder base64
     let file_bytes = general_purpose::STANDARD
         .decode(&file_b64)
-        .map_err(|e| format!("Base64 invalide: {}", e))?;
+        .map_err(|e| { eprintln!("[import] base64: {}", e); "Ce fichier n'est pas un export PCR Manager valide (encodage incorrect). Choisissez le fichier .pcrexp produit par « Exporter les données ».".to_string() })?;
 
-    // VÃ©rifier magic
+    // Vérifier magic
     if file_bytes.len() < 8 || &file_bytes[..8] != MAGIC {
-        return Err("Fichier invalide ou corrompu".to_string());
+        return Err("Ce fichier n'est pas un export PCR Manager valide. Choisissez le fichier .pcrexp produit par « Exporter les données » (sans l'ouvrir ni le modifier).".to_string());
     }
 
     if file_bytes.len() < 36 {
-        return Err("Fichier trop court".to_string());
+        return Err("Le fichier d'export est incomplet (tronqué). Refaites l'export sur le poste d'origine et transférez-le à nouveau.".to_string());
     }
 
     let salt = &file_bytes[8..24];
     let nonce_bytes = &file_bytes[24..36];
     let ciphertext = &file_bytes[36..];
 
-    // Normaliser et dÃ©river clÃ©
+    // Normaliser et dériver clé
     let code_upper = code.to_uppercase();
     let code_clean: String = code_upper.chars()
         .filter(|c| c.is_alphanumeric())
@@ -541,37 +544,37 @@ pub async fn data_import_encrypted(
     let mut key = [0u8; 32];
     Argon2::default()
         .hash_password_into(code_clean.as_bytes(), salt, &mut key)
-        .map_err(|e| format!("Erreur Argon2: {}", e))?;
+        .map_err(|e| { eprintln!("[export/import] argon2: {}", e); "Erreur interne lors de la préparation du chiffrement. Réessayez ; si le problème persiste, redémarrez l'application.".to_string() })?;
 
-    // DÃ©chiffrer
+    // Déchiffrer
     let nonce_arr: [u8; 12] = nonce_bytes.try_into().expect("nonce 12 bytes");
     let nonce = Nonce::from(nonce_arr);
     let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(key));
     let plaintext = cipher
         .decrypt(&nonce, ciphertext)
-        .map_err(|_| "Code incorrect ou fichier corrompu".to_string())?;
+        .map_err(|_| "Code incorrect ou fichier modifié. Vérifiez le code à 10 caractères affiché lors de l'export (format XXXXX-XXXXX, les tirets et la casse sont ignorés) et que le fichier .pcrexp est bien celui correspondant à ce code.".to_string())?;
 
-    // DÃ©compresser (borne anti-zip-bomb: on ne lit jamais plus que la limite + 1 octet)
+    // Décompresser (borne anti-zip-bomb: on ne lit jamais plus que la limite + 1 octet)
     const MAX_JSON_DEC: u64 = 50 * 1024 * 1024;
     let mut decoder = GzDecoder::new(&plaintext[..]).take(MAX_JSON_DEC + 1);
     let mut json_str = String::new();
     decoder.read_to_string(&mut json_str)
-        .map_err(|e| format!("Erreur dÃ©compression: {}", e))?;
+        .map_err(|e| { eprintln!("[import] décompression: {}", e); "Le contenu du fichier d'export est illisible (décompression impossible). Refaites l'export sur le poste d'origine.".to_string() })?;
 
     if json_str.len() as u64 > MAX_JSON_DEC {
-        return Err("Payload dÃ©compress\u{00e9} trop volumineux (max 50 Mo)".to_string());
+        return Err("Le contenu du fichier d'export est trop volumineux (plus de 50 Mo une fois décompressé). Import refusé par sécurité.".to_string());
     }
 
     // Parser JSON
     let payload: ExportPayload = serde_json::from_str(&json_str)
-        .map_err(|e| format!("JSON invalide: {}", e))?;
+        .map_err(|e| { eprintln!("[import] JSON: {}", e); "Le contenu du fichier d'export est illisible (données mal formées). Refaites l'export sur le poste d'origine avec la même version de PCR Manager.".to_string() })?;
 
     if payload.version != 2 {
-        return Err(format!("Version non supportÃ©e: {}", payload.version));
+        return Err(format!("Ce fichier d'export a été produit par une version de PCR Manager non compatible (format v{}, attendu v2). Mettez à jour PCR Manager sur les deux postes puis refaites l'export.", payload.version));
     }
 
     let mut conn = state.get()?;
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let tx = conn.transaction().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
 
     let mut etablissements_added = 0;
     let mut travailleurs_added = 0;
@@ -581,7 +584,7 @@ pub async fn data_import_encrypted(
     let mut verifications_added = 0;
     let mut controles_added = 0;
 
-    // Ã‰tablissements
+    // Établissements
     for e in &payload.etablissements {
         let rows = tx.execute(
             "INSERT OR IGNORE INTO etablissement \
@@ -601,7 +604,7 @@ pub async fn data_import_encrypted(
                 e["site_internet"].as_str(),
                 e["kbis_chemin"].as_str(),
             ],
-        ).map_err(|e| e.to_string())?;
+        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
         etablissements_added += rows;
     }
 
@@ -634,7 +637,7 @@ pub async fn data_import_encrypted(
                 t["numero_porteur_dosimetrie_passive"].as_str(),
                 t["numero_suivi_medical"].as_str(),
             ],
-        ).map_err(|e| e.to_string())?;
+        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
         travailleurs_added += rows;
     }
 
@@ -660,11 +663,11 @@ pub async fn data_import_encrypted(
                 a["tension_nominale_kv"].as_f64(),
                 a["intensite_maximale_ma"].as_f64(),
             ],
-        ).map_err(|e| e.to_string())?;
+        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
         appareils_added += rows;
     }
 
-    // CompÃ©tences
+    // Compétences
     for c in &payload.competences {
         let rows = tx.execute(
             "INSERT OR IGNORE INTO competence_ref (id, libelle, ordre, description) \
@@ -675,7 +678,7 @@ pub async fn data_import_encrypted(
                 c["ordre"].as_i64(),
                 c["description"].as_str(),
             ],
-        ).map_err(|e| e.to_string())?;
+        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
         competences_added += rows;
     }
 
@@ -698,11 +701,11 @@ pub async fn data_import_encrypted(
                 h["visite_medicale_date_peremption"].as_str(),
                 h["visite_medicale_duree_mois"].as_i64(),
             ],
-        ).map_err(|e| e.to_string())?;
+        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
         habilitations_added += rows;
     }
 
-    // VÃ©rifications
+    // Vérifications
     for v in &payload.verifications {
         let rows = tx.execute(
             "INSERT OR IGNORE INTO verification_technique \
@@ -717,11 +720,11 @@ pub async fn data_import_encrypted(
                 v["organisme"].as_str(),
                 v["observations"].as_str(),
             ],
-        ).map_err(|e| e.to_string())?;
+        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
         verifications_added += rows;
     }
 
-    // ContrÃ´les qualitÃ©
+    // Contrôles qualité
     for cq in &payload.controles_qualite {
         let rows = tx.execute(
             "INSERT OR IGNORE INTO controle_qualite \
@@ -740,11 +743,11 @@ pub async fn data_import_encrypted(
                 cq["statut"].as_str(),
                 cq["observations"].as_str(),
             ],
-        ).map_err(|e| e.to_string())?;
+        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
         controles_added += rows;
     }
 
-    // CompÃ©tences travailleur
+    // Compétences travailleur
     for ct in &payload.competences_travailleur {
         tx.execute(
             "INSERT OR IGNORE INTO competence_travailleur \
@@ -760,10 +763,10 @@ pub async fn data_import_encrypted(
                 ct["validated"].as_i64(),
                 ct["date_peremption"].as_str(),
             ],
-        ).map_err(|e| e.to_string())?;
+        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     }
 
-    // CompÃ©tences travailleur gÃ©nÃ©ral
+    // Compétences travailleur général
     for ctg in &payload.competences_travailleur_general {
         tx.execute(
             "INSERT OR IGNORE INTO competence_travailleur_general \
@@ -778,7 +781,7 @@ pub async fn data_import_encrypted(
                 ctg["date_peremption"].as_str(),
                 ctg["validated"].as_i64(),
             ],
-        ).map_err(|e| e.to_string())?;
+        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     }
 
     // Travailleurs appareils
@@ -792,10 +795,10 @@ pub async fn data_import_encrypted(
                 ta["travailleur_id"].as_i64(),
                 ta["appareil_id"].as_i64(),
             ],
-        ).map_err(|e| e.to_string())?;
+        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     }
 
-    // Appareils compÃ©tences ref
+    // Appareils compétences ref
     for acr in &payload.appareils_competences_ref {
         tx.execute(
             "INSERT OR IGNORE INTO appareil_competence_ref \
@@ -806,10 +809,10 @@ pub async fn data_import_encrypted(
                 acr["appareil_id"].as_i64(),
                 acr["competence_ref_id"].as_i64(),
             ],
-        ).map_err(|e| e.to_string())?;
+        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     }
 
-    tx.commit().map_err(|e| e.to_string())?;
+    tx.commit().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
 
     Ok(ImportResultExtended {
         travailleurs_added,
@@ -845,15 +848,21 @@ pub async fn save_export_file(
     auth_totp::ensure_authenticated(&session)?;
 
     if dest_path.is_empty() || dest_path.contains('\0') {
-        return Err("Chemin de destination invalide".to_string());
+        return Err("Emplacement d'enregistrement invalide. Choisissez un dossier et un nom de fichier dans la fenêtre d'enregistrement.".to_string());
     }
     // No confinement applied to dest_path because it is chosen by the user via the native save dialog.
     if !std::path::Path::new(&dest_path).is_absolute() {
-        return Err("Chemin de destination invalide".to_string());
+        return Err("Emplacement d'enregistrement invalide. Choisissez un dossier et un nom de fichier dans la fenêtre d'enregistrement.".to_string());
     }
 
-    let bytes = general_purpose::STANDARD.decode(&file_b64).map_err(|e| e.to_string())?;
-    fs::write(&dest_path, &bytes).map_err(|e| e.to_string())?;
+    let bytes = general_purpose::STANDARD.decode(&file_b64).map_err(|e| {
+        eprintln!("[export] base64: {}", e);
+        "Le contenu de l'export est invalide. Relancez l'export.".to_string()
+    })?;
+    fs::write(&dest_path, &bytes).map_err(|e| {
+        eprintln!("[export] écriture {}: {}", dest_path, e);
+        "Impossible d'enregistrer le fichier à cet emplacement. Vérifiez que vous avez les droits d'écriture sur ce dossier (ex. Documents ou Bureau) et qu'il reste de l'espace disque.".to_string()
+    })?;
     Ok(dest_path)
 }
 

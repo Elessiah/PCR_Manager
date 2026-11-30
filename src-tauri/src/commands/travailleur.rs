@@ -102,15 +102,16 @@ pub async fn travailleur_create(
     state: tauri::State<'_, DbState>,
 ) -> Result<i64, String> {
     auth_totp::ensure_authenticated(&session)?;
-    if let Some(ref nss) = numero_securite_sociale {
-        crate::validators::validate_nss(nss)?;
+    if nom.trim().is_empty() {
+        return Err("Le nom est obligatoire. Ex. Dupont.".to_string());
     }
-    if let Some(ref e) = email {
-        crate::validators::validate_email(e)?;
+    if prenom.trim().is_empty() {
+        return Err("Le prénom est obligatoire. Ex. Marie.".to_string());
     }
-    if let Some(ref d) = date_naissance {
-        crate::validators::validate_date(d)?;
-    }
+    let numero_securite_sociale = crate::validators::opt_nss(numero_securite_sociale)?;
+    let email = crate::validators::opt_email(email)?;
+    let date_naissance = crate::validators::opt_date_field("Date de naissance", date_naissance)?;
+    let date_debut_activite = crate::validators::opt_date_field("Date de début d'activité", date_debut_activite)?;
     let conn = state.get()?;
     conn.execute(
         "INSERT INTO travailleur (etablissement_id, nom, prenom, sexe, date_naissance, lieu_naissance, pays_naissance, fonction, date_debut_activite, categorie_reglementaire, numero_adeli_rpps, email, telephone, numero_securite_sociale, numero_porteur_dosimetrie_passive, numero_suivi_medical)
@@ -134,7 +135,11 @@ pub async fn travailleur_create(
             numero_suivi_medical,
         ],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible de créer le travailleur",
+        "un travailleur identique existe déjà.",
+        "l'établissement sélectionné n'existe plus. Rechargez la page.",
+    ))?;
 
     let new_id = conn.last_insert_rowid();
     log_acces(&conn, "CREATION", "travailleur", Some(new_id), numero_securite_sociale.is_some());
@@ -164,15 +169,16 @@ pub async fn travailleur_update(
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
-    if let Some(ref nss) = numero_securite_sociale {
-        crate::validators::validate_nss(nss)?;
+    if nom.trim().is_empty() {
+        return Err("Le nom est obligatoire. Ex. Dupont.".to_string());
     }
-    if let Some(ref e) = email {
-        crate::validators::validate_email(e)?;
+    if prenom.trim().is_empty() {
+        return Err("Le prénom est obligatoire. Ex. Marie.".to_string());
     }
-    if let Some(ref d) = date_naissance {
-        crate::validators::validate_date(d)?;
-    }
+    let numero_securite_sociale = crate::validators::opt_nss(numero_securite_sociale)?;
+    let email = crate::validators::opt_email(email)?;
+    let date_naissance = crate::validators::opt_date_field("Date de naissance", date_naissance)?;
+    let date_debut_activite = crate::validators::opt_date_field("Date de début d'activité", date_debut_activite)?;
     let conn = state.get()?;
     log_acces(&conn, "MODIFICATION", "travailleur", Some(id), numero_securite_sociale.is_some());
     conn.execute(
@@ -197,7 +203,11 @@ pub async fn travailleur_update(
             id,
         ],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible d'enregistrer le travailleur",
+        "un travailleur identique existe déjà.",
+        "l'établissement sélectionné n'existe plus. Rechargez la page.",
+    ))?;
 
     Ok(())
 }
@@ -208,7 +218,11 @@ pub async fn travailleur_delete(id: i64, session: tauri::State<'_, auth_totp::Se
     let conn = state.get()?;
     log_acces(&conn, "SUPPRESSION", "travailleur", Some(id), false);
     conn.execute("DELETE FROM travailleur WHERE id = ?1", [id])
-        .map_err(|e| e.to_string())?;
+        .map_err(crate::validators::db_err(
+            "Impossible de supprimer le travailleur",
+            "conflit de données.",
+            "il est encore lié à d'autres données (habilitation, compétences, affectations).",
+        ))?;
     Ok(())
 }
 

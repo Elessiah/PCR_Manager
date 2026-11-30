@@ -240,4 +240,87 @@ describe('AppareilFiche', () => {
       expect(screen.getByText('20/06/2023')).toBeInTheDocument();
     });
   });
+
+  describe('formulaires', () => {
+    it('vérification : refuse une date de réalisation future, avec un message explicite', async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /^Saisir$/ }));
+
+      const date = screen.getByLabelText(/Date de réalisation/);
+      await user.clear(date);
+      await user.type(date, '15/03/2099');
+      await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
+
+      expect(await screen.findByText(/La date de réalisation ne peut pas être dans le futur/)).toBeInTheDocument();
+      expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('verification_create', expect.anything());
+    });
+
+    it('vérification : propose l\'échéance (réalisation + 12 / 36 mois) et envoie la date ISO', async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /^Saisir$/ }));
+
+      const date = screen.getByLabelText(/Date de réalisation/);
+      await user.clear(date);
+      await user.type(date, '15/03/2025');
+      expect(screen.getByText(/Prochaine échéance proposée : 15\/03\/2026 \(réalisation \+ 12 mois\)/)).toBeInTheDocument();
+
+      await user.selectOptions(screen.getByLabelText(/Type de vérification/), 'triennale_externe');
+      expect(screen.getByText(/Prochaine échéance proposée : 15\/03\/2028 \(réalisation \+ 36 mois\)/)).toBeInTheDocument();
+
+      await user.type(screen.getByLabelText(/Organisme/), '  Bureau Veritas ');
+      await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
+
+      await waitFor(() => {
+        expect(vi.mocked(invoke)).toHaveBeenCalledWith('verification_create', expect.objectContaining({
+          appareilId: 1,
+          type: 'triennale_externe',
+          dateRealisation: '2025-03-15',
+          organisme: 'Bureau Veritas',
+        }));
+      });
+    });
+
+    it('CQ externe : crée le contrôle réalisé puis 3 partiels internes à +3, +6 et +9 mois', async () => {
+      const user = userEvent.setup();
+      const base = vi.mocked(invoke).getMockImplementation()!;
+      vi.mocked(invoke).mockImplementation((command: string, args?: unknown) =>
+        command === 'controle_qualite_create' ? Promise.resolve(42) : base(command, args as never));
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByText('Saisir CQ externe'));
+
+      const date = screen.getByLabelText(/Date de réalisation/);
+      await user.clear(date);
+      await user.type(date, '31/05/2025');
+      expect(screen.getByText(/planifiés automatiquement au 31\/08\/2025, 30\/11\/2025, 28\/02\/2026/)).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
+
+      await waitFor(() => {
+        expect(vi.mocked(invoke)).toHaveBeenCalledWith('controle_qualite_create', expect.objectContaining({
+          type: 'externe', statut: 'realise', dateRealisation: '2025-05-31',
+        }));
+        expect(vi.mocked(invoke)).toHaveBeenCalledWith('controle_qualite_create', expect.objectContaining({
+          type: 'partiel_interne', statut: 'planifie', dateEcheance: '2026-02-28', controleExterneId: 42,
+        }));
+      });
+    });
+
+    it('modification : affiche le message backend traduit (rejet en chaîne)', async () => {
+      const user = userEvent.setup();
+      const base = vi.mocked(invoke).getMockImplementation()!;
+      vi.mocked(invoke).mockImplementation((command: string, args?: unknown) =>
+        command === 'appareil_update'
+          ? Promise.reject('CHECK constraint failed: type IN (\'Fixe\', \'Deplacable\')')
+          : base(command, args as never));
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /Modifier/ }));
+
+      // Valeur héritée hors liste → le select repart sur « Non précisé » au lieu d'envoyer une valeur refusée.
+      expect(screen.getByLabelText(/Type d'installation/)).toHaveValue('');
+      await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }));
+
+      expect(await screen.findByText(/Impossible d'enregistrer les modifications : valeur non autorisée pour le type/)).toBeInTheDocument();
+    });
+  });
 });

@@ -3,7 +3,7 @@ import { renderWithProviders, screen, waitFor } from '../../../test/test-utils'
 import { within } from '@testing-library/react'
 import { invoke } from '@tauri-apps/api/core'
 import userEvent from '@testing-library/user-event'
-import CompetencesList from '../CompetencesList'
+import CompetencesList, { validateCompetence } from '../CompetencesList'
 import type { CompetenceRef } from '../../../types/domain'
 
 const mockCompetences: CompetenceRef[] = [
@@ -182,5 +182,55 @@ describe('CompetencesList', () => {
         id: expect.any(Number),
       }))
     })
+  })
+
+  it('validation : durée manquante, alerte > durée et doublon de libellé sont expliqués sous les champs', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<CompetencesList />, { route: '/competences' })
+    await waitFor(() => screen.getByText('Enregistrement patient'))
+
+    await user.click(screen.getByRole('button', { name: /ajouter une compétence/i }))
+    await user.type(screen.getByLabelText(/libellé/i), '  enregistrement PATIENT ')
+    await user.click(screen.getByRole('button', { name: /^ajouter$/i }))
+
+    expect(await screen.findByText(/Une compétence porte déjà ce libellé/)).toBeInTheDocument()
+    expect(screen.getByText(/Indiquez la durée de validité en mois/)).toBeInTheDocument()
+
+    await user.type(screen.getByLabelText(/Durée de validité \(mois\)/), '2')
+    expect(screen.getByText(/L'alerte \(3 mois\) ne peut pas dépasser la durée de validité \(2 mois\)/)).toBeInTheDocument()
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('competence_ref_create', expect.anything())
+  })
+
+  it('affiche l\'erreur backend traduite (rejet en chaîne)', async () => {
+    const user = userEvent.setup()
+    const base = vi.mocked(invoke).getMockImplementation()!
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
+      cmd === 'competence_ref_create' ? Promise.reject('UNIQUE constraint failed: competence_ref.ordre') : base(cmd, args as never))
+    renderWithProviders(<CompetencesList />, { route: '/competences' })
+    await waitFor(() => screen.getByText('Enregistrement patient'))
+
+    await user.click(screen.getByRole('button', { name: /ajouter une compétence/i }))
+    await user.type(screen.getByLabelText(/libellé/i), 'Nouvelle')
+    await user.click(screen.getByLabelText(/permanente/i))
+    await user.click(screen.getByRole('button', { name: /^ajouter$/i }))
+
+    expect(await screen.findByText(/Impossible d'ajouter la compétence : cette valeur existe déjà : l'ordre doit être unique/)).toBeInTheDocument()
+  })
+})
+
+describe('validateCompetence', () => {
+  const base = { libelle: 'Test', permanente: false, dureeMois: '12', alerteMois: '3' }
+  it('accepte une saisie correcte', () => {
+    expect(validateCompetence(base)).toEqual({})
+  })
+  it('permanente : pas de contrôle sur les durées', () => {
+    expect(validateCompetence({ ...base, permanente: true, dureeMois: '', alerteMois: '' })).toEqual({})
+  })
+  it('refuse une durée nulle ou trop grande', () => {
+    expect(validateCompetence({ ...base, dureeMois: '0' }).dureeMois).toMatch(/entre 1 et 600/)
+    expect(validateCompetence({ ...base, dureeMois: '9999' }).dureeMois).toMatch(/entre 1 et 600/)
+  })
+  it('refuse une alerte nulle', () => {
+    expect(validateCompetence({ ...base, alerteMois: '0' }).alerteMois).toMatch(/au moins 1/)
   })
 })

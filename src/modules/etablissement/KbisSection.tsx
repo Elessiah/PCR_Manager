@@ -5,6 +5,9 @@ import { Card, CardBody, CardHead, CardTitle } from '../../components/ui/Card';
 import { Field, Label, Input } from '../../components/ui/FormField';
 import type { Etablissement } from '../../types/domain';
 import { api } from '../../lib/api';
+import { formatDateFr } from '../../lib/dates';
+import { getErrorMessage } from '../../lib/errors';
+import { formatSiret, normalizeSiret, validateSiret } from '../../lib/formats';
 
 interface KbisSectionProps {
   etablissement: Etablissement;
@@ -18,6 +21,7 @@ export default function KbisSection({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [siret, setSiret] = useState(etablissement.siret || '');
   const [siretError, setSiretError] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadedFile, setUploadedFile] = useState<{
     name: string;
     uploadedAt: string;
@@ -49,35 +53,23 @@ export default function KbisSection({
         fileInputRef.current.value = '';
       }
     },
-    onError: () => {},
+    onError: err => {
+      setUploadError(getErrorMessage(err, 'Impossible de charger le K-Bis'));
+    },
   });
 
-  const validateSiret = (value: string): string | null => {
-    if (!value) return null;
-    if (value.length !== 14) {
-      return 'Le SIRET doit contenir exactement 14 chiffres';
-    }
-    if (!/^\d+$/.test(value)) {
-      return 'Le SIRET doit contenir uniquement des chiffres';
-    }
-    return null;
-  };
-
   const handleSiretChange = (value: string) => {
-    const cleanValue = value.replace(/\D/g, '');
+    const cleanValue = value.replace(/[^\d\s]/g, '');
     setSiret(cleanValue);
-    if (cleanValue) {
-      setSiretError(validateSiret(cleanValue));
-    } else {
-      setSiretError(null);
-    }
+    // Pas d'erreur pendant la frappe : seulement mise à jour d'une erreur déjà affichée.
+    setSiretError(prev => (prev ? validateSiret(cleanValue) : null));
   };
 
   const handleFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.currentTarget.files?.[0];
     if (file) {
       if (file.type !== 'application/pdf') {
-        setSiretError('Le fichier doit être un PDF');
+        setSiretError(`« ${file.name} » n'est pas un PDF. Sélectionnez l'extrait Kbis au format PDF (ex. kbis-2025.pdf).`);
         return;
       }
       uploadMutation.mutate(file);
@@ -100,17 +92,26 @@ export default function KbisSection({
                   <Input
                     value={siret}
                     onChange={e => handleSiretChange(e.target.value)}
-                    maxLength={14}
-                    placeholder="14 chiffres"
+                    onBlur={() => {
+                      const err = validateSiret(siret);
+                      setSiretError(err);
+                      if (siret && !err) setSiret(formatSiret(siret));
+                    }}
+                    inputMode="numeric"
+                    maxLength={20}
+                    placeholder="Ex. 732 829 320 00074"
                     className="font-mono"
+                    invalid={!!siretError}
                   />
-                  {siretError && (
-                    <p className="text-xs text-danger mt-1">{siretError}</p>
+                  {siretError ? (
+                    <p role="alert" className="text-xs text-danger mt-1">{siretError}</p>
+                  ) : (
+                    <p className="text-[11px] text-textSoft mt-1">14 chiffres, espaces acceptés. Ex. 732 829 320 00074</p>
                   )}
                 </>
               ) : (
                 <div className="px-3 py-2 bg-surface2 border border-border rounded text-sm text-text font-mono">
-                  {siret || '—'}
+                  {siret ? formatSiret(normalizeSiret(siret)) : '—'}
                 </div>
               )}
             </Field>
@@ -134,7 +135,7 @@ export default function KbisSection({
               <div>
                 <p className="text-sm font-medium text-text">{uploadedFile.name}</p>
                 <p className="text-xs text-textMuted mt-1">
-                  Mis à jour le {new Date(uploadedFile.uploadedAt).toLocaleDateString('fr-FR')}
+                  Mis à jour le {formatDateFr(uploadedFile.uploadedAt)}
                 </p>
               </div>
               <div className="flex gap-2 justify-center pt-2">
@@ -181,9 +182,9 @@ export default function KbisSection({
           />
         </div>
 
-        {uploadMutation.isError && (
-          <p className="text-sm text-danger">
-            Erreur lors du chargement du fichier
+        {uploadMutation.isError && uploadError && (
+          <p role="alert" className="text-sm text-danger">
+            {uploadError}
           </p>
         )}
       </CardBody>

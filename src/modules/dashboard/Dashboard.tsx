@@ -12,6 +12,18 @@ import { Table, THead, TBody, TR, TH, TD } from '../../components/ui/Table';
 import { api } from '../../lib/api';
 import { statusFromDate, statusToBadgeVariant } from '../../lib/status';
 import { useMidnightRefresh } from '../../hooks/useMidnightRefresh';
+import { formatDateFr, todayIso } from '../../lib/dates';
+import { FieldError, FieldHint, FormError } from '../../components/ui/FormField';
+import {
+  IMPORT_CODE_EXAMPLE,
+  IMPORT_MAX_LABEL,
+  cleanImportCode,
+  exportErrorMessage,
+  formatImportCode,
+  importErrorMessage,
+  validateImportCode,
+  validateImportFile,
+} from './dataTransfer';
 import type { ControleQualite, Habilitation, HabilitationStatus, CompetenceTravailleurGeneral, CompetenceTravailleur, ImportResultExtended } from '../../types/domain';
 import { RefreshCw, FileCheck, CheckCircle, ShieldCheck, Activity, Zap, Database, ChevronDown, GraduationCap, X } from 'lucide-react';
 
@@ -51,6 +63,8 @@ export default function Dashboard() {
   const [importLoading, setImportLoading] = useState(false);
   const [importError, setImportError] = useState<string>('');
   const [importSuccess, setImportSuccess] = useState<ImportResultExtended | null>(null);
+  const [importFileError, setImportFileError] = useState<string | null>(null);
+  const [importCodeError, setImportCodeError] = useState<string | null>(null);
 
   // Close menu on outside click
   useEffect(() => {
@@ -62,6 +76,31 @@ export default function Dashboard() {
     document.addEventListener('mousedown', handleMouseDown);
     return () => document.removeEventListener('mousedown', handleMouseDown);
   }, []);
+
+  // Échap ferme les modales d'export / import (sauf pendant un traitement en cours)
+  useEffect(() => {
+    if (!exportModalOpen && !importModalOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (exportModalOpen && !exportLoading) {
+        setExportModalOpen(false);
+        setExportCode('');
+        setExportFileB64('');
+        setExportError('');
+      }
+      if (importModalOpen && !importLoading) {
+        setImportModalOpen(false);
+        setImportSuccess(null);
+        setImportFile(null);
+        setImportCode('');
+        setImportError('');
+        setImportFileError(null);
+        setImportCodeError(null);
+      }
+    };
+    document.addEventListener('keydown', handleKey);
+    return () => document.removeEventListener('keydown', handleKey);
+  }, [exportModalOpen, importModalOpen, exportLoading, importLoading]);
 
   const { data: travailleurs = [], isLoading: loadingTrav, isError: errorTrav } = useQuery({
     queryKey: ['travailleurs'],
@@ -488,17 +527,7 @@ export default function Dashboard() {
     return Object.values(alertCategories).reduce((sum, cat) => sum + cat.warn, 0);
   }, [alertCategories]);
 
-  const todayFormatted = new Date().toLocaleDateString('fr-FR', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-  });
-
-  const formatDate = (dateStr: string | null) => {
-    if (!dateStr) return 'N/A';
-    const date = new Date(dateStr);
-    return date.toLocaleDateString('fr-FR', { month: 'short', day: 'numeric' });
-  };
+  const todayFormatted = formatDateFr(todayIso());
 
   const relDay = (dateStr: string | null) => {
     if (!dateStr) return '';
@@ -518,15 +547,20 @@ export default function Dashboard() {
       setExportCode(result.code);
       setExportFileB64(result.file_b64);
     } catch (err) {
-      setExportError(err instanceof Error ? err.message : 'Erreur lors de l\'export');
+      setExportError(exportErrorMessage(err, 'generate'));
     } finally {
       setExportLoading(false);
     }
   };
 
-  const handleCopyExportCode = () => {
+  const handleCopyExportCode = async () => {
     const codeWithoutDashes = exportCode.replace(/-/g, '');
-    navigator.clipboard.writeText(codeWithoutDashes);
+    try {
+      await navigator.clipboard.writeText(codeWithoutDashes);
+      toast.success('Code copié dans le presse-papiers');
+    } catch {
+      toast.error('Copie impossible : sélectionnez le code à la souris et notez-le.');
+    }
   };
 
   const handleDownloadExportFile = async () => {
@@ -539,18 +573,42 @@ export default function Dashboard() {
       setExportError('');
       toast.success(`Fichier enregistré : ${destPath}`);
     } catch (err) {
-      setExportError(err instanceof Error ? err.message : 'Erreur lors de la sauvegarde du fichier');
+      setExportError(exportErrorMessage(err, 'save'));
     }
   };
 
   const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    setImportFile(file || null);
+    const file = e.target.files?.[0] ?? null;
+    setImportFile(file);
+    setImportError('');
+    // Vérification immédiate (extension, taille) dès la sélection du fichier.
+    setImportFileError(file ? validateImportFile(file) : null);
   };
 
-  const handleImport = async () => {
-    if (!importFile || !importCode) {
-      setImportError('Veuillez sélectionner un fichier et entrer le code');
+  const handleImportCodeChange = (value: string) => {
+    const formatted = formatImportCode(value);
+    setImportCode(formatted);
+    setImportError('');
+    if (importCodeError) setImportCodeError(validateImportCode(formatted));
+  };
+
+  const resetImportForm = () => {
+    setImportFile(null);
+    setImportCode('');
+    setImportError('');
+    setImportFileError(null);
+    setImportCodeError(null);
+  };
+
+  const handleImport = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (importLoading) return;
+    const fileErr = validateImportFile(importFile);
+    const codeErr = validateImportCode(importCode);
+    setImportFileError(fileErr);
+    setImportCodeError(codeErr);
+    if (fileErr || codeErr || !importFile) {
+      document.getElementById(fileErr ? 'import-file' : 'import-code')?.focus();
       return;
     }
 
@@ -570,10 +628,9 @@ export default function Dashboard() {
           }
           const fileB64 = btoa(binaryString);
 
-          const result = await api.data.importEncrypted({ fileB64, code: importCode });
+          const result = await api.data.importEncrypted({ fileB64, code: cleanImportCode(importCode) });
           setImportSuccess(result);
-          setImportFile(null);
-          setImportCode('');
+          resetImportForm();
 
           // Invalider toutes les requêtes impactées par l'import
           await qc.invalidateQueries({ queryKey: ['travailleurs'] });
@@ -585,14 +642,20 @@ export default function Dashboard() {
           await qc.invalidateQueries({ queryKey: ['competenceGeneral'] });
           await qc.invalidateQueries({ queryKey: ['travailleurAppareils'] });
         } catch (err) {
-          setImportError(err instanceof Error ? err.message : 'Erreur lors de l\'import');
+          const msg = importErrorMessage(err);
+          setImportError(msg);
+          if (/code incorrect/i.test(msg)) document.getElementById('import-code')?.focus();
         } finally {
           setImportLoading(false);
         }
       };
+      reader.onerror = () => {
+        setImportError('Impossible de lire ce fichier. Vérifiez qu\'il n\'est pas ouvert dans une autre application ou stocké sur un disque déconnecté, puis réessayez.');
+        setImportLoading(false);
+      };
       reader.readAsArrayBuffer(importFile);
     } catch {
-      setImportError('Erreur lors de la lecture du fichier');
+      setImportError('Impossible de lire ce fichier. Vérifiez qu\'il n\'est pas ouvert dans une autre application, puis réessayez.');
       setImportLoading(false);
     }
   };
@@ -665,9 +728,7 @@ export default function Dashboard() {
                   <button
                     onClick={() => {
                       setImportModalOpen(true);
-                      setImportFile(null);
-                      setImportCode('');
-                      setImportError('');
+                      resetImportForm();
                       setImportSuccess(null);
                       setDataMenuOpen(false);
                     }}
@@ -755,7 +816,7 @@ export default function Dashboard() {
                         {action.categorie === 'verification' ? 'Vérification' : 'Contrôle'}
                       </TD>
                       <TD>
-                        <div className="font-mono tabular-nums text-xs">{formatDate(action.deadline)}</div>
+                        <div className="font-mono tabular-nums text-xs">{formatDateFr(action.deadline)}</div>
                         <div className="text-textSoft text-xs mt-px">{relDay(action.deadline)}</div>
                       </TD>
                       <TD className="text-right">
@@ -921,11 +982,7 @@ export default function Dashboard() {
                 <p className="text-xs text-textSoft mb-4">
                   Générez un code d'export chiffré avec les données de votre établissement. Vous pourrez utiliser ce code et le fichier généré pour restaurer vos données ailleurs.
                 </p>
-                {exportError && (
-                  <div className="p-3 mb-4 bg-red-100 border border-red-300 rounded-md text-xs text-red-700">
-                    {exportError}
-                  </div>
-                )}
+                <FormError className="mb-4">{exportError || null}</FormError>
                 <button
                   onClick={handleGenerateExport}
                   disabled={exportLoading}
@@ -952,11 +1009,7 @@ export default function Dashboard() {
                     <X className="w-5 h-5" />
                   </button>
                 </div>
-                {exportError && (
-                  <div className="p-3 bg-red-100 border border-red-300 rounded-md text-xs text-red-700">
-                    {exportError}
-                  </div>
-                )}
+                <FormError>{exportError || null}</FormError>
 
                 <div className="p-3 bg-orange-50 border border-orange-200 rounded-md text-xs text-orange-800">
                   <strong>⚠ Important :</strong> Notez ou copiez ce code MAINTENANT. Il ne sera plus jamais affiché.
@@ -1008,62 +1061,79 @@ export default function Dashboard() {
             <h2 className="text-lg font-semibold mb-4">Importer les données</h2>
 
             {!importSuccess ? (
-              <div className="space-y-4">
-                {importError && (
-                  <div className="p-3 bg-red-100 border border-red-300 rounded-md text-xs text-red-700">
-                    {importError}
-                  </div>
-                )}
+              <form noValidate onSubmit={handleImport} className="space-y-4">
+                <FormError>{importError || null}</FormError>
 
-                <div>
-                  <label className="text-xs font-semibold text-textMuted block mb-2">
-                    Fichier d'export (.pcrexp, .bin)
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="import-file" className="text-xs font-semibold text-textMuted">
+                    Fichier d'export (.pcrexp)<span className="text-danger ml-0.5" aria-hidden="true">*</span>
                   </label>
                   <input
+                    id="import-file"
                     type="file"
                     accept=".pcrexp,.bin"
                     onChange={handleImportFile}
-                    className="w-full px-3 py-2 text-xs border border-border rounded-md"
+                    aria-invalid={importFileError ? true : undefined}
+                    aria-describedby={importFileError ? 'import-file-error' : 'import-file-hint'}
+                    className={`w-full px-3 py-2 text-xs border rounded-md ${importFileError ? 'border-danger' : 'border-border'}`}
                   />
-                  {importFile && (
-                    <p className="text-xs text-textSoft mt-1">{importFile.name}</p>
+                  {importFileError ? (
+                    <FieldError id="import-file-error">{importFileError}</FieldError>
+                  ) : (
+                    <FieldHint id="import-file-hint">
+                      {importFile
+                        ? `Fichier sélectionné : ${importFile.name}`
+                        : `Fichier créé via « Données › Exporter (chiffré) », ex. pcr-export-20250315.pcrexp (${IMPORT_MAX_LABEL} max).`}
+                    </FieldHint>
                   )}
                 </div>
 
-                <div>
-                  <label className="text-xs font-semibold text-textMuted block mb-2">
-                    Code (10 caractères)
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="import-code" className="text-xs font-semibold text-textMuted">
+                    Code d'export (10 caractères)<span className="text-danger ml-0.5" aria-hidden="true">*</span>
                   </label>
                   <input
+                    id="import-code"
                     type="text"
                     value={importCode}
-                    onChange={(e) => setImportCode(e.target.value.toUpperCase())}
-                    placeholder="XXXXX-XXXXX"
-                    maxLength={11}
-                    className="w-full px-3 py-2 text-xs border border-border rounded-md font-mono"
+                    onChange={(e) => handleImportCodeChange(e.target.value)}
+                    onBlur={() => { if (importCode) setImportCodeError(validateImportCode(importCode)); }}
+                    placeholder={IMPORT_CODE_EXAMPLE}
+                    autoComplete="off"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                    aria-invalid={importCodeError ? true : undefined}
+                    aria-describedby={importCodeError ? 'import-code-error' : 'import-code-hint'}
+                    className={`w-full px-3 py-2 text-sm border rounded-md font-mono tracking-widest ${importCodeError ? 'border-danger' : 'border-border'}`}
                   />
+                  {importCodeError ? (
+                    <FieldError id="import-code-error">{importCodeError}</FieldError>
+                  ) : (
+                    <FieldHint id="import-code-hint">
+                      Code affiché au moment de l'export, ex. {IMPORT_CODE_EXAMPLE}. Le tiret et les minuscules sont acceptés.
+                    </FieldHint>
+                  )}
                 </div>
 
                 <button
-                  onClick={handleImport}
-                  disabled={importLoading || !importFile || !importCode}
+                  type="submit"
+                  disabled={importLoading}
                   className="w-full px-4 py-2.5 bg-accent hover:bg-accentDark text-white text-xs font-semibold rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  {importLoading ? 'Import en cours...' : 'Importer'}
+                  {importLoading ? 'Import en cours…' : 'Importer'}
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => {
                     setImportModalOpen(false);
-                    setImportFile(null);
-                    setImportCode('');
-                    setImportError('');
+                    resetImportForm();
                   }}
                   className="w-full px-4 py-2 text-xs font-semibold border border-border rounded-md hover:bg-surface2"
                 >
                   Fermer
                 </button>
-              </div>
+              </form>
             ) : (
               <div className="space-y-4">
                 <div className="p-3 bg-green-50 border border-green-200 rounded-md text-xs text-green-800">

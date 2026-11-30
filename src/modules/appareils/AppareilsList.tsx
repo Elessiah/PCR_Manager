@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useState, useEffect } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../../lib/api';
 import { statusFromDate, statusToBadgeVariant } from '../../lib/status';
@@ -8,185 +8,10 @@ import { Badge } from '../../components/ui/Badge';
 import { PageHead } from '../../components/ui/PageHead';
 import { Table, THead, TBody, TR, TH, TD } from '../../components/ui/Table';
 import { Card } from '../../components/ui/Card';
-import { Field, Label, Input, Select } from '../../components/ui/FormField';
-import { Plus, Search, ChevronRight, Users } from 'lucide-react';
-
-function AddAppareilModal({ onClose }: { onClose: () => void }) {
-  const qc = useQueryClient();
-  const [designation, setDesignation] = useState('');
-  const [marque, setMarque] = useState('');
-  const [modele, setModele] = useState('');
-  const [numeroSerie, setNumeroSerie] = useState('');
-  const [type, setType] = useState('');
-  const [lieuUtilisation, setLieuUtilisation] = useState('');
-  const [utilisationPartagee, setUtilisationPartagee] = useState(false);
-  const [mutationError, setMutationError] = useState<string | null>(null);
-  const [attempted, setAttempted] = useState(false);
-
-  const formRef = useRef<HTMLFormElement>(null);
-  const marqueRef = useRef<HTMLInputElement>(null);
-  const modeleRef = useRef<HTMLInputElement>(null);
-  const numeroSerieRef = useRef<HTMLInputElement>(null);
-  const typeRef = useRef<HTMLSelectElement>(null);
-  const lieuRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [onClose]);
-
-  const mutation = useMutation({
-    mutationFn: () =>
-      api.appareil.create({
-        etablissementId: 1,
-        designation,
-        marque: marque || null,
-        modele: modele || null,
-        numeroSerie: numeroSerie || null,
-        type: type || null,
-        lieuUtilisation: lieuUtilisation || null,
-        utilisationPartagee: utilisationPartagee ? 1 : 0,
-      }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['appareils'] });
-      onClose();
-    },
-    onError: (err: unknown) => {
-      setMutationError(err instanceof Error ? err.message : 'Erreur lors de la création');
-    },
-  });
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setAttempted(true);
-    if (!designation.trim()) return;
-    setMutationError(null);
-    mutation.mutate();
-  };
-
-  return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
-      <div
-        className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4"
-        onClick={e => e.stopPropagation()}
-      >
-        <h2 className="text-lg font-semibold">Ajouter un appareil</h2>
-        <form ref={formRef} onSubmit={handleSubmit} className="space-y-4">
-          <Field>
-            <Label htmlFor="designation">Désignation *</Label>
-            <Input
-              id="designation"
-              value={designation}
-              onChange={e => setDesignation(e.target.value)}
-              placeholder="Ex : Tube radiogène"
-              autoFocus
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); marqueRef.current?.focus(); } }}
-            />
-            {attempted && !designation.trim() && (
-              <p className="text-xs text-danger">La désignation est obligatoire.</p>
-            )}
-          </Field>
-          <Field>
-            <Label htmlFor="marque">Marque</Label>
-            <Input
-              ref={marqueRef}
-              id="marque"
-              value={marque}
-              onChange={e => setMarque(e.target.value)}
-              placeholder="Ex : Philips"
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); modeleRef.current?.focus(); } }}
-            />
-          </Field>
-          <Field>
-            <Label htmlFor="modele">Modèle</Label>
-            <Input
-              ref={modeleRef}
-              id="modele"
-              value={modele}
-              onChange={e => setModele(e.target.value)}
-              placeholder="Ex : X200"
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); numeroSerieRef.current?.focus(); } }}
-            />
-          </Field>
-          <Field>
-            <Label htmlFor="numeroSerie">Numéro de série</Label>
-            <Input
-              ref={numeroSerieRef}
-              id="numeroSerie"
-              value={numeroSerie}
-              onChange={e => setNumeroSerie(e.target.value)}
-              placeholder="Ex : NS-123456"
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); typeRef.current?.focus(); } }}
-            />
-          </Field>
-          <Field>
-            <Label htmlFor="type">Type</Label>
-            <Select ref={typeRef} id="type" value={type} onChange={e => setType(e.target.value)}>
-              <option value="">— Sélectionner —</option>
-              <option value="Fixe">Fixe</option>
-              <option value="Deplacable">Déplaçable</option>
-            </Select>
-          </Field>
-          <Field>
-            <Label htmlFor="lieuUtilisation">Lieu d'utilisation</Label>
-            <Input
-              ref={lieuRef}
-              id="lieuUtilisation"
-              value={lieuUtilisation}
-              onChange={e => setLieuUtilisation(e.target.value)}
-              placeholder="Ex : Salle 101"
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); formRef.current?.requestSubmit(); } }}
-            />
-          </Field>
-          <button
-            type="button"
-            onClick={() => setUtilisationPartagee(v => !v)}
-            className={[
-              'flex items-center gap-3 w-full px-3 py-2.5 rounded border text-sm font-medium transition-colors duration-150',
-              utilisationPartagee
-                ? 'border-accent bg-accentSoft text-accent'
-                : 'border-border bg-surface text-textMuted hover:bg-surfaceHover',
-            ].join(' ')}
-          >
-            <span
-              className={[
-                'relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors duration-200',
-                utilisationPartagee ? 'bg-accent' : 'bg-border',
-              ].join(' ')}
-            >
-              <span
-                className={[
-                  'absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform duration-200',
-                  utilisationPartagee ? 'translate-x-4' : 'translate-x-0',
-                ].join(' ')}
-              />
-            </span>
-            <Users size={14} className="shrink-0" />
-            Utilisation partagée
-          </button>
-          {mutationError && (
-            <div className="p-3 bg-red-50 border border-red-200 rounded text-xs text-red-700">
-              {mutationError}
-            </div>
-          )}
-          <div className="flex gap-2 justify-end pt-2">
-            <Button type="button" variant="ghost" onClick={onClose}>
-              Annuler
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={mutation.isPending || !designation.trim()}
-            >
-              {mutation.isPending ? 'Enregistrement…' : 'Ajouter'}
-            </Button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
+import { formatDateFr, todayIso } from '../../lib/dates';
+import { Plus, Search, ChevronRight } from 'lucide-react';
+import { AppareilFormModal } from './AppareilModals';
+import { nextVerificationDue } from './labels';
 
 export default function AppareilsList() {
   const navigate = useNavigate();
@@ -230,19 +55,13 @@ export default function AppareilsList() {
   const getLatestVerification = (appareilId: number, type: string) => {
     return verifications
       .filter(v => v.appareil_id === appareilId && v.type_ === type)
-      .sort((a, b) => new Date(b.date_realisation).getTime() - new Date(a.date_realisation).getTime())[0];
+      .sort((a, b) => b.date_realisation.localeCompare(a.date_realisation))[0];
   };
 
   const getNextVerificationDue = (appareilId: number, type: string) => {
     const latest = getLatestVerification(appareilId, type);
     if (!latest) return null;
-    const next = new Date(latest.date_realisation);
-    if (type === 'annuelle_interne') {
-      next.setFullYear(next.getFullYear() + 1);
-    } else {
-      next.setFullYear(next.getFullYear() + 3);
-    }
-    return next.toISOString().split('T')[0];
+    return nextVerificationDue(type, latest.date_realisation);
   };
 
   const getVerificationStatus = (appareilId: number) => {
@@ -254,9 +73,9 @@ export default function AppareilsList() {
 
   const getNextControleQualite = (appareilId: number) => {
     const internes = controles.filter(c => c.appareil_id === appareilId && c.type_ !== 'externe' && c.statut !== 'realise');
-    const pending = internes.filter(c => new Date(c.date_echeance) >= new Date());
+    const pending = internes.filter(c => c.date_echeance >= todayIso());
     if (pending.length > 0) {
-      return pending.sort((a, b) => new Date(a.date_echeance).getTime() - new Date(b.date_echeance).getTime())[0].date_echeance;
+      return pending.sort((a, b) => a.date_echeance.localeCompare(b.date_echeance))[0].date_echeance;
     }
     return internes.length > 0 ? internes[internes.length - 1].date_echeance : null;
   };
@@ -362,13 +181,13 @@ export default function AppareilsList() {
                   <TD>
                     <Badge variant={verifVariant}>{statusLabel(verifStatus)}</Badge>
                     <div className="text-textSoft font-mono text-[11.5px] mt-1">
-                      Échéance {nextVerifDate ?? '—'}
+                      Échéance {formatDateFr(nextVerifDate)}
                     </div>
                   </TD>
                   <TD>
                     <Badge variant={cqVariant}>{statusLabel(cqStatus)}</Badge>
                     <div className="text-textSoft font-mono text-[11.5px] mt-1">
-                      Prochain {nextCqDate ?? '—'}
+                      Prochain {formatDateFr(nextCqDate)}
                     </div>
                   </TD>
                   <TD className="text-right">
@@ -381,7 +200,7 @@ export default function AppareilsList() {
         </Table>
       </Card>
 
-      {showAdd && <AddAppareilModal onClose={() => setShowAdd(false)} />}
+      {showAdd && <AppareilFormModal onClose={() => setShowAdd(false)} />}
     </div>
   );
 }
