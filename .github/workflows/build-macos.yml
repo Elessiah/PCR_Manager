@@ -1,0 +1,118 @@
+# Build macOS universel (Apple Silicon + Intel), réutilisé par la CI et par la publication.
+#
+# - Sans `release-tag` : le .dmg est publié comme artefact du run (CI des PR et de main).
+# - Avec `release-tag` : il est en plus attaché à la GitHub Release correspondante, sous son
+#   nom versionné et sous un nom stable (PCR-Manager-macOS.dmg) pour le lien
+#   https://github.com/<owner>/<repo>/releases/latest/download/PCR-Manager-macOS.dmg
+#
+# Signature / notarisation : activées automatiquement si les secrets APPLE_* sont configurés.
+name: Build macOS
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit, branche ou tag à construire (vide = celui de l'événement)"
+        type: string
+        default: ''
+      release-tag:
+        description: "Tag de la GitHub Release à laquelle attacher le .dmg (vide = aucune)"
+        type: string
+        default: ''
+
+env:
+  NODE_VERSION: '20'
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: macOS universel
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: macos-release
+
+      - name: Import Apple Developer certificate
+        # Ignoré si le secret APPLE_CERTIFICATE n'est pas configuré. Exporte aussi les variables
+        # de signature/notarisation dans GITHUB_ENV, pour que le build ne les reçoive qu'avec un
+        # vrai certificat.
+        if: ${{ env.APPLE_CERTIFICATE != '' }}
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          CERTIFICATE_PATH="$RUNNER_TEMP/build_certificate.p12"
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          echo -n "$APPLE_CERTIFICATE" | base64 --decode -o "$CERTIFICATE_PATH"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERTIFICATE_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" \
+            -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: \
+            -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          rm -f "$CERTIFICATE_PATH"
+          echo "APPLE_SIGNING_IDENTITY=${{ secrets.APPLE_SIGNING_IDENTITY }}" >> "$GITHUB_ENV"
+          echo "APPLE_ID=${{ secrets.APPLE_ID }}" >> "$GITHUB_ENV"
+          echo "APPLE_PASSWORD=${{ secrets.APPLE_PASSWORD }}" >> "$GITHUB_ENV"
+          echo "APPLE_TEAM_ID=${{ secrets.APPLE_TEAM_ID }}" >> "$GITHUB_ENV"
+
+      - run: npm ci
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: 'true'
+
+      - name: Vérifier que les versions sont alignées
+        # package.json, Cargo.toml, Cargo.lock et tauri.conf.json doivent porter la même version
+        # (release-please les met à jour ensemble) ; sur une release, elle doit égaler le tag.
+        env:
+          RELEASE_TAG: ${{ inputs.release-tag }}
+        run: node scripts/check-versions.mjs
+
+      - name: Build universel (signé si configuré)
+        run: npm run tauri:build -- --target universal-apple-darwin --bundles dmg
+
+      - name: Cleanup keychain
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" 2>/dev/null || true
+
+      - name: Préparer les fichiers à publier
+        id: dist
+        run: |
+          set -euo pipefail
+          mkdir -p dist-release
+          DMG=$(ls src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -1)
+          VERSION=$(node -p "require('./package.json').version")
+          cp "$DMG" "dist-release/PCR-Manager_${VERSION}_macOS-universal.dmg"
+          cp "$DMG" "dist-release/PCR-Manager-macOS.dmg"
+          (cd dist-release && shasum -a 256 *.dmg > SHA256SUMS.txt)
+          cat dist-release/SHA256SUMS.txt
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pcr-manager-macos-${{ steps.dist.outputs.version }}
+          path: dist-release/PCR-Manager_*_macOS-universal.dmg
+          if-no-files-found: error
+
+      - name: Attacher le .dmg à la GitHub Release
+        if: ${{ inputs.release-tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release-tag }}
+        run: gh release upload "$TAG" dist-release/* --clobber --repo "$GITHUB_REPOSITORY"

@@ -1,8 +1,8 @@
 # PCR Manager — Application de Suivi Radioprotection
 
-**Version**: 0.1.4  
-**Dernière mise à jour**: Mai 2026  
-**Statut**: Initialisation du dépôt
+[![Dernière version](https://img.shields.io/github/v/release/Elessiah/PCR_Manager?label=version)](https://github.com/Elessiah/PCR_Manager/releases/latest)
+
+**⬇️ Télécharger pour macOS** (Apple Silicon et Intel) : [PCR-Manager-macOS.dmg](https://github.com/Elessiah/PCR_Manager/releases/latest/download/PCR-Manager-macOS.dmg) — notes de version et versions précédentes sur la [page des releases](https://github.com/Elessiah/PCR_Manager/releases) ; historique dans le [CHANGELOG](CHANGELOG.md).
 
 ---
 

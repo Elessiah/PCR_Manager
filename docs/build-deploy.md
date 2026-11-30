@@ -150,6 +150,62 @@ npx vite build
 
 Génère `dist/` pour un déploiement web pur.
 
+## Versions et publication (automatiques)
+
+La version suit [SemVer](https://semver.org/lang/fr/) et est calculée automatiquement par
+[release-please](https://github.com/googleapis/release-please) à partir des messages de commit
+de `main` ([Conventional Commits](https://www.conventionalcommits.org/fr/)).
+
+| Préfixe du titre de PR (= commit sur `main`) | Effet sur la version |
+|---|---|
+| `fix: …` / `fix(scope): …` | correctif : 1.2.3 → 1.2.4 |
+| `feat: …` | mineure : 1.2.3 → 1.3.0 |
+| `feat!: …` ou pied `BREAKING CHANGE:` | majeure : 1.2.3 → 2.0.0 |
+| `chore`, `ci`, `docs`, `test`, `refactor`, `build`, `style` | aucune release |
+
+Les PR étant fusionnées en *squash*, **c'est le titre de la PR** qui compte : le workflow
+« Titre de PR » (`.github/workflows/pr-title.yml`) le vérifie.
+
+### Cycle de publication
+
+1. À chaque push sur `main`, le workflow **Release** (`.github/workflows/release.yml`) ouvre ou met à
+   jour la PR `chore(release): version X.Y.Z` : CHANGELOG.md et version alignée dans
+   `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` et
+   `src-tauri/tauri.conf.json`.
+2. **Fusionner cette PR publie la version** : tag `vX.Y.Z` + GitHub Release avec les notes.
+3. Le build macOS universel (`.github/workflows/build-macos.yml`) attache à la release :
+   - `PCR-Manager_X.Y.Z_macOS-universal.dmg` ;
+   - `PCR-Manager-macOS.dmg` (nom stable : le lien
+     `https://github.com/Elessiah/PCR_Manager/releases/latest/download/PCR-Manager-macOS.dmg`
+     pointe toujours sur la dernière version) ;
+   - `SHA256SUMS.txt`.
+
+Ne pas modifier les numéros de version à la main : `scripts/check-versions.mjs`
+(`node scripts/check-versions.mjs`) vérifie qu'ils sont identiques partout, et égaux au tag lors
+d'une release.
+
+### Reconstruire l'installeur d'une release
+
+*Actions → Release → Run workflow*, champ `rebuild-tag` = `vX.Y.Z` : reconstruit le `.dmg`
+depuis le tag et remplace les fichiers de la release.
+
+### Builds intermédiaires
+
+Chaque exécution de la CI (PR et `main`) produit aussi un `.dmg` téléchargeable dans les
+artefacts du run (*Actions → CI → run → Artifacts*, conservé 90 jours).
+
+### Configuration du dépôt (une fois)
+
+- *Settings → General → Pull Requests* : « Allow squash merging » avec
+  « Default commit message : Pull request title ».
+- *Settings → Branches* : rendre **CI OK** et **Titre Conventional Commits** obligatoires sur `main`.
+- Les PR ouvertes avec le `GITHUB_TOKEN` ne déclenchent pas la CI. Pour que la PR de release
+  la passe (indispensable si CI OK est obligatoire), créer le secret `RELEASE_PLEASE_TOKEN` :
+  PAT *fine-grained* limité au dépôt, permissions *Contents* et *Pull requests* en écriture.
+- Signature et notarisation Apple : secrets `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`,
+  `KEYCHAIN_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`.
+  Sans eux, le `.dmg` n'est pas signé : au premier lancement, clic droit → *Ouvrir*.
+
 ## Distribution
 
 ### Windows

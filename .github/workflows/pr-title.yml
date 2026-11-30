@@ -1,0 +1,37 @@
+# Les PR sont fusionnées en « squash » : leur titre devient le message de commit sur main,
+# que release-please lit pour calculer la version. Il doit donc suivre Conventional Commits :
+#   feat(scope): …  → version mineure      fix: …  → correctif
+#   feat!: …        → version majeure      chore/ci/docs/test/refactor: … → pas de release
+name: Titre de PR
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  conventional-title:
+    name: Titre Conventional Commits
+    runs-on: ubuntu-latest
+    steps:
+      - uses: amannn/action-semantic-pull-request@v5
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          types: |
+            feat
+            fix
+            perf
+            revert
+            refactor
+            docs
+            test
+            ci
+            build
+            chore
+            style
+          requireScope: false
+          # Le sujet est libre (en français) ; seul le préfixe « type(scope): » est imposé.
+          subjectPattern: ^.+$

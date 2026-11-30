@@ -1,3 +1,5 @@
+# Titres au format Conventional Commits (vérifiés sur les PR, lus par release-please) :
+# dépendances embarquées dans l'app → fix(deps) = version corrective ; outillage → chore/ci.
 version: 2
 updates:
   - package-ecosystem: npm
@@ -6,6 +8,10 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 5
+    commit-message:
+      prefix: fix
+      prefix-development: chore
+      include: scope
     groups:
       npm-minor-patch:
         update-types: [minor, patch]
@@ -16,6 +22,10 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 5
+    commit-message:
+      prefix: fix
+      prefix-development: chore
+      include: scope
     groups:
       cargo-minor-patch:
         update-types: [minor, patch]
@@ -24,6 +34,8 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    commit-message:
+      prefix: ci
     groups:
       actions:
         patterns: ['*']
