@@ -146,4 +146,22 @@ describe('dev mock — contrôles qualité', () => {
     await expect(devMockInvoke('controle_qualite_update', { ...base, statut: 'realise', dateRealisation: '2026-03-05' })).rejects.toMatch(/dates d'un contrôle qualité externe/);
     await expect(devMockInvoke('controle_qualite_update', { ...base, dateEcheance: '2026-04-10', statut: 'realise', dateRealisation: '2026-03-01' })).rejects.toMatch(/dates d'un contrôle qualité externe/);
   });
+  it("externe dont la date complétée suivrait un interne déjà réalisé : refusé ; date future corrigeable même « planifié »", async () => {
+    const id = await creerExterne('2026-02-01');
+    const interne = (await list()).find(c => c.controle_externe_id === id)!;
+    await devMockInvoke('controle_qualite_update', {
+      id: interne.id, appareilId: 1, type: interne.type_, controleExterneId: id,
+      dateRealisation: '2026-04-30', dateEcheance: interne.date_echeance, statut: 'realise',
+    });
+    const externe = (await list()).find(c => c.id === id)!;
+    externe.date_realisation = null;
+    const base = { id, appareilId: 1, type: 'externe', controleExterneId: null, dateEcheance: '2026-02-01', statut: 'realise' };
+    await expect(devMockInvoke('controle_qualite_update', { ...base, dateRealisation: '2026-05-15' })).rejects.toMatch(/postérieur à un contrôle interne/);
+    await devMockInvoke('controle_qualite_update', { ...base, dateRealisation: '2026-04-30' });
+    const complete = (await list()).find(c => c.id === id)!;
+    complete.date_realisation = '2099-02-01';
+    complete.statut = 'planifie';
+    await devMockInvoke('controle_qualite_update', { ...base, dateRealisation: '2026-02-01' });
+    expect((await list()).find(c => c.id === id)).toMatchObject({ statut: 'realise', date_realisation: '2026-02-01' });
+  });
 });

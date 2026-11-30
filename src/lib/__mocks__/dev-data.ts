@@ -1017,8 +1017,15 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
           // Les jalons des internes (+3 / +6 / +9 mois) dépendent des dates de l'externe.
           // Exception (miroir de verifier_modification) : une date absente (« Réalisé » hérité) ou
           // future se complète / se corrige, l'échéance reste figée.
-          const aCorriger = !cur.date_realisation || cur.date_realisation.slice(0, 10) > todayIso();
-          const completion = aCorriger && !!dateRealisation && cur.statut === 'realise' && cur.date_echeance === dateEcheance;
+          const actuelle = (cur.date_realisation ?? '').trim() ? cur.date_realisation!.slice(0, 10) : null;
+          const future = !!actuelle && actuelle > todayIso();
+          const completion = (future || (!actuelle && cur.statut === 'realise')) && !!dateRealisation && cur.date_echeance === dateEcheance;
+          if (completion) {
+            const premier = controles.filter(c => c.controle_externe_id === cur.id && (c.date_realisation ?? '').trim()).map(c => c.date_realisation!.slice(0, 10)).sort()[0];
+            if (premier && dateRealisation!.slice(0, 10) > premier) {
+              fail('Le contrôle externe ne peut pas être postérieur à un contrôle interne déjà réalisé de son cycle.');
+            }
+          }
           if (!completion && (cur.date_echeance !== dateEcheance || (cur.date_realisation || null) !== dateRealisation)) {
             fail("Les dates d'un contrôle qualité externe ne se modifient pas : elles fixent les échéances des 3 contrôles internes du cycle.");
           }

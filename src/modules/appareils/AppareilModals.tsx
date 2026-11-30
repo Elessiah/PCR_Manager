@@ -576,7 +576,7 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
   };
 
   return (
-    <ModalShell title={estExterne ? 'Compléter la date du contrôle externe' : aCompleter ? 'Compléter la date de réalisation' : dejaRealise ? 'Modifier la réalisation' : 'Saisir la réalisation'} onClose={onClose}>
+    <ModalShell title={estExterne ? (aCompleter ? 'Compléter la date du contrôle externe' : 'Corriger la date du contrôle externe') : aCompleter ? 'Compléter la date de réalisation' : dejaRealise ? 'Modifier la réalisation' : 'Saisir la réalisation'} onClose={onClose}>
       <p className="text-[13px] text-textSoft">
         {libelle} · échéance le <span className="font-mono">{formatDateFr(controle.date_echeance)}</span>
       </p>
@@ -591,6 +591,9 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
             autoFocus
           />
         </FormField>
+        {estExterne && (
+          <p className="text-[12.5px] text-textSoft">Cette date devient la référence du cycle : elle ne pourra plus être modifiée ensuite.</p>
+        )}
         {!estExterne && (
           <>
             <FormField label="Réalisé par" hint="Ex. Jean Martin (PCR)">

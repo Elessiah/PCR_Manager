@@ -357,7 +357,7 @@ export default function AppareilFiche() {
             const id = cqEnSaisie.id;
             setCqEnSaisie(null);
             // Rend le focus au bouton de la ligne (la modale démonte son propre focus).
-            setTimeout(() => (document.getElementById(`cq-interne-btn-${id}`) ?? document.getElementById(`cq-date-btn-${id}`))?.focus(), 0);
+            setTimeout(() => (document.getElementById(`cq-interne-btn-${id}`) ?? document.getElementById(`cq-date-btn-${id}`) ?? document.getElementById('cq-saisir-externe-btn'))?.focus(), 0);
           }}
         />
       )}
