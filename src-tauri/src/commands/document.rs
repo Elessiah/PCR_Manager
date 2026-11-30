@@ -24,12 +24,11 @@ fn resolve_safe_document_path(base: &Path, chemin_relatif: &str) -> Result<PathB
     }
     let mut found_documents = false;
     for component in path.components() {
-        if let std::path::Component::Normal(name) = component {
-            if name.to_string_lossy() == "documents" {
+        if let std::path::Component::Normal(name) = component
+            && name.to_string_lossy() == "documents" {
                 found_documents = true;
                 break;
             }
-        }
     }
     if !found_documents {
         return Err("Chemin de document invalide".to_string());
@@ -40,29 +39,28 @@ fn resolve_safe_document_path(base: &Path, chemin_relatif: &str) -> Result<PathB
 fn validate_source_path(p: &str) -> Result<PathBuf, String> {
     let path = PathBuf::from(p);
     let canonical = std::fs::canonicalize(&path)
-        .map_err(|e| { eprintln!("[ERR] canonicalize: {}", e); "Chemin source invalide".to_string() })?;
+        .map_err(|e| { eprintln!("[ERR] canonicalize: {}", e); "Fichier introuvable ou inaccessible. Vérifiez qu'il existe toujours à cet emplacement.".to_string() })?;
     if canonical.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-        return Err("Chemin source invalide".to_string());
+        return Err("Fichier introuvable ou inaccessible. Vérifiez qu'il existe toujours à cet emplacement.".to_string());
     }
     #[cfg(target_os = "windows")]
     {
         use std::path::Prefix;
-        if let Some(std::path::Component::Prefix(p)) = canonical.components().next() {
-            if matches!(p.kind(), Prefix::UNC(_, _) | Prefix::DeviceNS(_)) {
+        if let Some(std::path::Component::Prefix(p)) = canonical.components().next()
+            && matches!(p.kind(), Prefix::UNC(_, _) | Prefix::DeviceNS(_)) {
                 return Err("Chemin réseau non autorisé".to_string());
             }
-        }
     }
     if std::fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0) > 50 * 1024 * 1024 {
-        return Err("Fichier source trop volumineux (max 50 Mo)".to_string());
+        return Err("Le fichier dépasse la taille maximale de 50 Mo. Réduisez-le (ex. PDF compressé ou scan en plus basse résolution) avant de l'ajouter.".to_string());
     }
     const ALLOWED_EXT: &[&str] = &["pdf", "jpg", "jpeg", "png", "doc", "docx"];
     let ext_low = canonical.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     if !ALLOWED_EXT.contains(&ext_low.as_str()) {
-        return Err("Extension de fichier non autorisée".to_string());
+        return Err("Type de fichier non accepté : choisissez un PDF, une image (JPG, PNG) ou un document Word (DOC, DOCX).".to_string());
     }
     if !canonical.exists() {
-        return Err("Chemin source invalide".to_string());
+        return Err("Fichier introuvable ou inaccessible. Vérifiez qu'il existe toujours à cet emplacement.".to_string());
     }
     Ok(canonical)
 }
@@ -149,7 +147,7 @@ pub async fn document_upload(
         .map_err(|e| e.to_string())?;
 
     let docs_dir = app_data_dir.join("documents");
-    std::fs::create_dir_all(&docs_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&docs_dir).map_err(|e| { eprintln!("[ERR] dossier documents: {}", e); "Impossible de créer le dossier des documents de l'application. Vérifiez l'espace disque disponible.".to_string() })?;
 
     let source_path_validated = validate_source_path(&source_path)?;
     let ext = source_path_validated
@@ -159,7 +157,7 @@ pub async fn document_upload(
     let uuid_name = format!("{}.{}", Uuid::new_v4(), ext);
     let dest_path = docs_dir.join(&uuid_name);
 
-    std::fs::copy(&source_path_validated, &dest_path).map_err(|e| e.to_string())?;
+    std::fs::copy(&source_path_validated, &dest_path).map_err(|e| { eprintln!("[ERR] copie document: {}", e); "Impossible de copier le fichier dans l'application. Vérifiez qu'il n'est pas ouvert dans un autre logiciel et qu'il reste de l'espace disque.".to_string() })?;
 
     let chemin_relatif = format!("documents/{}", uuid_name);
 
@@ -169,7 +167,11 @@ pub async fn document_upload(
          VALUES (?1, ?2, ?3, ?4, ?5)",
         rusqlite::params![entity_type, entity_id, type_document, nom_fichier, chemin_relatif],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible d'enregistrer le document",
+        "ce document est déjà enregistré.",
+        "l'élément auquel rattacher le document n'existe plus. Rechargez la page.",
+    ))?;
 
     let id = conn.last_insert_rowid();
 
@@ -281,7 +283,7 @@ pub async fn document_pick_and_upload(
         .map_err(|e| e.to_string())?;
 
     let docs_dir = app_data_dir.join("documents");
-    std::fs::create_dir_all(&docs_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&docs_dir).map_err(|e| { eprintln!("[ERR] dossier documents: {}", e); "Impossible de créer le dossier des documents de l'application. Vérifiez l'espace disque disponible.".to_string() })?;
 
     let ext = source_path
         .extension()
@@ -289,15 +291,15 @@ pub async fn document_pick_and_upload(
         .unwrap_or("pdf");
     const ALLOWED_PICK_EXT: &[&str] = &["pdf", "jpg", "jpeg", "png", "doc", "docx"];
     if !ALLOWED_PICK_EXT.contains(&ext.to_lowercase().as_str()) {
-        return Err("Extension de fichier non autorisée".to_string());
+        return Err("Type de fichier non accepté : choisissez un PDF, une image (JPG, PNG) ou un document Word (DOC, DOCX).".to_string());
     }
     if std::fs::metadata(&source_path).map(|m| m.len()).unwrap_or(0) > 50 * 1024 * 1024 {
-        return Err("Fichier source trop volumineux (max 50 Mo)".to_string());
+        return Err("Le fichier dépasse la taille maximale de 50 Mo. Réduisez-le (ex. PDF compressé ou scan en plus basse résolution) avant de l'ajouter.".to_string());
     }
     let uuid_name = format!("{}.{}", Uuid::new_v4(), ext);
     let dest_path = docs_dir.join(&uuid_name);
 
-    std::fs::copy(&source_path, &dest_path).map_err(|e| e.to_string())?;
+    std::fs::copy(&source_path, &dest_path).map_err(|e| { eprintln!("[ERR] copie document: {}", e); "Impossible de copier le fichier dans l'application. Vérifiez qu'il n'est pas ouvert dans un autre logiciel et qu'il reste de l'espace disque.".to_string() })?;
 
     let chemin_relatif = format!("documents/{}", uuid_name);
 
@@ -306,7 +308,11 @@ pub async fn document_pick_and_upload(
         "INSERT INTO document (entity_type, entity_id, type_document, nom_fichier, chemin_relatif) VALUES (?1, ?2, ?3, ?4, ?5)",
         rusqlite::params![entity_type, entity_id, type_document, nom_fichier, chemin_relatif],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible d'enregistrer le document",
+        "ce document est déjà enregistré.",
+        "l'élément auquel rattacher le document n'existe plus. Rechargez la page.",
+    ))?;
 
     let id = conn.last_insert_rowid();
 
@@ -344,7 +350,7 @@ pub async fn document_open(
     let conn = state.get()?;
     let chemin_relatif: String = conn
         .query_row("SELECT chemin_relatif FROM document WHERE id = ?1", [id], |row| row.get(0))
-        .map_err(|_| "Document non trouvé".to_string())?;
+        .map_err(|_| "Document introuvable : il a peut-être été supprimé. Rechargez la page.".to_string())?;
 
     let app_local_data_dir = app_handle
         .path()
@@ -402,14 +408,14 @@ mod tests {
     fn test_validate_source_path_rejects_nonexistent() {
         let result = validate_source_path("/nonexistent/path/to/file.txt");
         assert!(result.is_err());
-        assert_eq!(result.unwrap_err(), "Chemin source invalide");
+        assert_eq!(result.unwrap_err(), "Fichier introuvable ou inaccessible. Vérifiez qu'il existe toujours à cet emplacement.");
     }
 
     #[test]
     fn test_validate_source_path_rejects_dotdot() {
         let result = validate_source_path("../../../etc/passwd");
         assert!(result.is_err());
-        assert_eq!(result.unwrap_err(), "Chemin source invalide");
+        assert_eq!(result.unwrap_err(), "Fichier introuvable ou inaccessible. Vérifiez qu'il existe toujours à cet emplacement.");
     }
 
     #[test]
@@ -464,7 +470,7 @@ mod tests {
         let path_str = temp_file.path().to_str().unwrap();
         let result = validate_source_path(path_str);
         assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Extension"));
+        assert!(result.unwrap_err().contains("Type de fichier non accepté"));
     }
 
     #[test]

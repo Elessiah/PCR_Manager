@@ -35,7 +35,11 @@ pub async fn travailleur_appareil_add(
         "INSERT OR IGNORE INTO travailleur_appareil (travailleur_id, appareil_id) VALUES (?1, ?2)",
         rusqlite::params![travailleur_id, appareil_id],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible d'affecter l'appareil au travailleur",
+        "il est déjà affecté.",
+        "le travailleur ou l'appareil n'existe plus. Rechargez la page.",
+    ))?;
     Ok(())
 }
 
@@ -52,7 +56,11 @@ pub async fn travailleur_appareil_remove(
         "DELETE FROM travailleur_appareil WHERE travailleur_id = ?1 AND appareil_id = ?2",
         rusqlite::params![travailleur_id, appareil_id],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible de retirer l'appareil du travailleur",
+        "conflit de données.",
+        "des compétences validées sur cet appareil y sont encore liées.",
+    ))?;
     Ok(())
 }
 

@@ -222,4 +222,97 @@ describe('TravailleurFiche', () => {
       )
     })
   })
+
+  describe('Modale de modification', () => {
+    async function openEdit() {
+      const user = userEvent.setup()
+      renderWithProviders(<TravailleurFiche />, { route: '/travailleurs/1' })
+      await user.click(await screen.findByRole('button', { name: /Modifier/ }))
+      await screen.findByRole('heading', { name: /Modifier le travailleur/ })
+      return user
+    }
+
+    it('affiche la date de naissance au format JJ/MM/AAAA', async () => {
+      await openEdit()
+      expect(screen.getByLabelText(/Date de naissance/)).toHaveValue('15/01/1980')
+      expect(screen.getByLabelText(/Date de début d'activité/)).toHaveValue('01/06/2010')
+    })
+
+    it('refuse un NSS incomplet avec un message explicite', async () => {
+      const user = await openEdit()
+      const nss = screen.getByLabelText(/N° sécurité sociale/)
+      await user.clear(nss)
+      await user.type(nss, '1 85 03 75')
+      await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+
+      expect(await screen.findByText(/doit comporter 15 chiffres/)).toBeInTheDocument()
+      expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('travailleur_update', expect.anything())
+    })
+
+    it('envoie le NSS normalisé (sans espaces) et les identifiants nettoyés', async () => {
+      const user = await openEdit()
+      const nss = screen.getByLabelText(/N° sécurité sociale/)
+      await user.clear(nss)
+      await user.type(nss, '1 85 03 75 123 456 41')
+      const rpps = screen.getByLabelText(/ADELI \/ RPPS/)
+      await user.clear(rpps)
+      await user.type(rpps, '100 0123 4567')
+      await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+
+      await waitFor(() => {
+        expect(vi.mocked(invoke)).toHaveBeenCalledWith(
+          'travailleur_update',
+          expect.objectContaining({
+            id: 1,
+            numeroSecuriteSociale: '185037512345641',
+            numeroAdeliRpps: '10001234567',
+            dateNaissance: '1980-01-15',
+          })
+        )
+      })
+    })
+
+    it('date de naissance jour/mois inversés : message explicite, focus sur le champ', async () => {
+      const user = await openEdit()
+      await user.clear(screen.getByLabelText(/N° sécurité sociale/))
+      const naissance = screen.getByLabelText(/Date de naissance/)
+      await user.clear(naissance)
+      await user.type(naissance, '03251985')
+      await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+
+      expect(await screen.findByText(/Jour et mois semblent inversés — saisissez 25\/03\/1985/)).toBeInTheDocument()
+      expect(naissance).toHaveFocus()
+      expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('travailleur_update', expect.anything())
+    })
+
+    it('affiche le message backend traduit et garde la modale ouverte', async () => {
+      const base = vi.mocked(invoke).getMockImplementation()!
+      vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
+        cmd === 'travailleur_update' ? Promise.reject("CHECK constraint failed: fonction IN ('Radiologue')") : base(cmd, args as never))
+      try {
+        const user = await openEdit()
+        // Données de test héritées invalides (NSS à 16 chiffres, ADELI à 8) : on les efface.
+        await user.clear(screen.getByLabelText(/N° sécurité sociale/))
+        await user.clear(screen.getByLabelText(/ADELI \/ RPPS/))
+        await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+        expect(await screen.findByText(/Impossible d'enregistrer les modifications : valeur non autorisée pour la fonction/)).toBeInTheDocument()
+        expect(screen.getByRole('heading', { name: /Modifier le travailleur/ })).toBeInTheDocument()
+      } finally {
+        vi.mocked(invoke).mockImplementation(base)
+      }
+    })
+
+    it("refuse une date de début d'activité antérieure aux 14 ans du travailleur", async () => {
+      const user = await openEdit()
+      const nss = screen.getByLabelText(/N° sécurité sociale/)
+      await user.clear(nss)
+      const debut = screen.getByLabelText(/Date de début d'activité/)
+      await user.clear(debut)
+      await user.type(debut, '01/01/1990')
+      await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+
+      expect(await screen.findByText(/antérieure aux 14 ans du travailleur \(né le 15\/01\/1980\)/)).toBeInTheDocument()
+      expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('travailleur_update', expect.anything())
+    })
+  })
 })

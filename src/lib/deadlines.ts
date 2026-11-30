@@ -1,0 +1,66 @@
+// Échéances réglementaires calculées côté frontend (Actions, Dashboard, Sidebar, Topbar).
+//
+// Les calculs passent par addMonthsIso (arithmétique calendaire pure sur AAAA-MM-JJ) :
+// pas de décalage d'un jour lié au fuseau horaire / changement d'heure, et un
+// 29/02 + 12 mois donne le 28/02 (au lieu de déborder au 01/03).
+
+import { addMonthsIso } from './dates';
+import type { Habilitation } from '../types/domain';
+
+/** Durées de validité, en mois. */
+export const VALIDITE_MOIS = {
+  verificationAnnuelle: 12,
+  verificationTriennale: 36,
+  dosimetrie: 24,
+  formationRpTravailleurs: 36,
+  formationRpPatients: 84,
+  /** Visite médicale sans date de péremption ni durée renseignée. */
+  visiteMedicaleDefaut: 12,
+} as const;
+
+/** Date ISO + `months` mois, ou null si la date est absente. */
+function plusMonths(iso: string | null | undefined, months: number): string | null {
+  if (!iso) return null;
+  return addMonthsIso(iso.slice(0, 10), months);
+}
+
+/**
+ * Échéance d'une vérification technique : annuelle interne → +12 mois,
+ * triennale externe → +36 mois. Autres types : null (pas d'échéance calculée).
+ */
+export function verificationDeadline(v: { type_: string; date_realisation: string }): string | null {
+  if (v.type_ === 'annuelle_interne') return plusMonths(v.date_realisation, VALIDITE_MOIS.verificationAnnuelle);
+  if (v.type_ === 'triennale_externe') return plusMonths(v.date_realisation, VALIDITE_MOIS.verificationTriennale);
+  return null;
+}
+
+/**
+ * Visite médicale : date de péremption explicite > date + durée en mois > date + 12 mois.
+ * Une durée à 0 ou null est traitée comme non renseignée (→ 12 mois).
+ */
+export function visiteMedicaleDeadline(
+  hab: Pick<Habilitation, 'visite_medicale_date' | 'visite_medicale_date_peremption' | 'visite_medicale_duree_mois'>,
+): string | null {
+  if (hab.visite_medicale_date_peremption) return hab.visite_medicale_date_peremption;
+  if (!hab.visite_medicale_date) return null;
+  return plusMonths(hab.visite_medicale_date, hab.visite_medicale_duree_mois || VALIDITE_MOIS.visiteMedicaleDefaut);
+}
+
+export interface HabilitationDeadlines {
+  dosimetriePassive: string | null;
+  dosimetrieOperationnelle: string | null;
+  formationRpTravailleurs: string | null;
+  formationRpPatients: string | null;
+  visiteMedicale: string | null;
+}
+
+/** Échéances de toutes les rubriques d'une habilitation (null = non renseigné). */
+export function habilitationDeadlines(hab: Habilitation): HabilitationDeadlines {
+  return {
+    dosimetriePassive: plusMonths(hab.dosimetrie_passive_date, VALIDITE_MOIS.dosimetrie),
+    dosimetrieOperationnelle: plusMonths(hab.dosimetrie_operationnelle_date, VALIDITE_MOIS.dosimetrie),
+    formationRpTravailleurs: plusMonths(hab.formation_rp_travailleurs_date, VALIDITE_MOIS.formationRpTravailleurs),
+    formationRpPatients: plusMonths(hab.formation_rp_patients_date, VALIDITE_MOIS.formationRpPatients),
+    visiteMedicale: visiteMedicaleDeadline(hab),
+  };
+}

@@ -1,49 +1,32 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import { Avatar } from '../../components/ui/Avatar';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
-import { Field, Label, Input, Select } from '../../components/ui/FormField';
+import { FormError } from '../../components/ui/FormField';
+import { toast } from 'sonner';
+import { getErrorMessage } from '../../lib/errors';
+import TravailleurFormFields from './TravailleurFormFields';
+import { normalizeTravailleur, travailleurToValues, useTravailleurForm } from './travailleurForm';
 import { ChevronLeft, Users, Shield, Pencil, Trash2 } from 'lucide-react';
-import { statusFromDate, statusToBadgeVariant } from '../../lib/status';
+import { statusToBadgeVariant } from '../../lib/status';
+import { HAB_ITEM_TYPES, habilitationItemStatuses, useAlertDelayConfig, type AlertDelayConfig } from '../../lib/alertDelays';
 import { fonctionLabel } from '../../lib/labels';
 import DonneesPersonnellesTab from './DonneesPersonnellesTab';
 import HabilitationTab from './HabilitationTab';
 import type { Travailleur, Habilitation, HabilitationStatus } from '../../types/domain';
 
 /** Calcule le statut global de l'habilitation à partir des données brutes,
- *  en utilisant les mêmes alertMonths que HabilitationTab.
+ *  avec les mêmes délais d'alerte par item que HabilitationTab (travailleur > établissement > défaut).
  *  competences_ok : résultat du calcul backend (inclut la vérification des compétences).
  *  Si les dates sont toutes à jour mais les compétences non validées → badge "Partielle". */
-function computeHabBadgeFromRaw(hab: Habilitation | undefined, competences_ok?: boolean) {
+function computeHabBadgeFromRaw(hab: Habilitation | undefined, alertConfig: AlertDelayConfig, competences_ok?: boolean) {
   if (!hab) return null;
 
-  const addYears = (d: string | null | undefined, y: number) => {
-    if (!d) return null;
-    const dt = new Date(d);
-    dt.setFullYear(dt.getFullYear() + y);
-    return dt.toISOString().split('T')[0];
-  };
-
-  const visitDeadline = hab.visite_medicale_date_peremption
-    ?? (() => {
-      if (!hab.visite_medicale_date) return null;
-      const dt = new Date(hab.visite_medicale_date);
-      if (hab.visite_medicale_duree_mois) dt.setMonth(dt.getMonth() + hab.visite_medicale_duree_mois);
-      else dt.setFullYear(dt.getFullYear() + 1);
-      return dt.toISOString().split('T')[0];
-    })();
-
-  // Mêmes alertMonths que HabilitationTab (dosimétrie=1, formation=1, visite=3)
-  const statuses = [
-    statusFromDate(addYears(hab.dosimetrie_passive_date, 2), 1),
-    statusFromDate(addYears(hab.dosimetrie_operationnelle_date, 2), 1),
-    statusFromDate(addYears(hab.formation_rp_travailleurs_date, 3), 1),
-    statusFromDate(addYears(hab.formation_rp_patients_date, 7), 1),
-    statusFromDate(visitDeadline, 3),
-  ];
+  const items = habilitationItemStatuses(hab, alertConfig);
+  const statuses = HAB_ITEM_TYPES.map(k => items[k].status);
 
   let worst: 'en_retard' | 'a_prevoir' | 'valide' | 'non_applicable' = 'non_applicable';
   if (statuses.includes('en_retard')) worst = 'en_retard';
@@ -96,17 +79,22 @@ export default function TravailleurFiche() {
     enabled: !!id,
   });
 
+  const alertConfig = useAlertDelayConfig();
+
   const deleteMutation = useMutation({
     mutationFn: () => api.travailleur.delete(Number(id!)),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['travailleurs'] });
       navigate('/travailleurs');
     },
+    onError: (err: unknown) => {
+      toast.error(getErrorMessage(err, 'Impossible de supprimer le travailleur'));
+    },
   });
 
   if (!travailleur) return null;
 
-  const habBadge = computeHabBadgeFromRaw(habRaw, habStatus?.details.competences_ok);
+  const habBadge = computeHabBadgeFromRaw(habRaw, alertConfig, habStatus?.details.competences_ok);
 
   return (
     <div className="space-y-4">
@@ -128,7 +116,7 @@ export default function TravailleurFiche() {
             {travailleur.fonction && travailleur.categorie_reglementaire && <span>·</span>}
             {travailleur.categorie_reglementaire && <span>Catégorie {travailleur.categorie_reglementaire}</span>}
             {(travailleur.fonction || travailleur.categorie_reglementaire) && travailleur.date_debut_activite && <span>·</span>}
-            {travailleur.date_debut_activite && <span>Depuis {new Date(travailleur.date_debut_activite).getFullYear()}</span>}
+            {travailleur.date_debut_activite && <span>Depuis {travailleur.date_debut_activite.slice(0, 4)}</span>}
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -206,119 +194,54 @@ function EditTravailleurModal({ travailleur, onClose, onSaved }: {
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [nom, setNom] = useState(travailleur.nom);
-  const [prenom, setPrenom] = useState(travailleur.prenom);
-  const [sexe, setSexe] = useState(travailleur.sexe ?? '');
-  const [dateNaissance, setDateNaissance] = useState(travailleur.date_naissance ?? '');
-  const [lieuNaissance, setLieuNaissance] = useState(travailleur.lieu_naissance ?? '');
-  const [paysNaissance, setPaysNaissance] = useState(travailleur.pays_naissance ?? '');
-  const [fonction, setFonction] = useState(travailleur.fonction ?? '');
-  const [dateDebutActivite, setDateDebutActivite] = useState(travailleur.date_debut_activite ?? '');
-  const [categorieReglementaire, setCategorieReglementaire] = useState(travailleur.categorie_reglementaire ?? '');
-  const [numeroAdeliRpps, setNumeroAdeliRpps] = useState(travailleur.numero_adeli_rpps ?? '');
-  const [email, setEmail] = useState(travailleur.email ?? '');
-  const [telephone, setTelephone] = useState(travailleur.telephone ?? '');
-  const [numeroSecuriteSociale, setNumeroSecuriteSociale] = useState(travailleur.numero_securite_sociale ?? '');
-  const [numeroPorteurDosimetriePassive, setNumeroPorteurDosimetriePassive] = useState(travailleur.numero_porteur_dosimetrie_passive ?? '');
-  const [numeroSuiviMedical, setNumeroSuiviMedical] = useState(travailleur.numero_suivi_medical ?? '');
+  const form = useTravailleurForm(travailleurToValues(travailleur));
   const [error, setError] = useState<string | null>(null);
-  const [attempted, setAttempted] = useState(false);
+
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [onClose]);
 
   const { mutate, isPending } = useMutation({
-    mutationFn: () => api.travailleur.update({
+    mutationFn: (input: ReturnType<typeof normalizeTravailleur>) => api.travailleur.update({
       id: travailleur.id,
       etablissementId: travailleur.etablissement_id,
-      nom: nom.trim(),
-      prenom: prenom.trim(),
-      sexe: sexe || null,
-      dateNaissance: dateNaissance || null,
-      lieuNaissance: lieuNaissance || null,
-      paysNaissance: paysNaissance || null,
-      fonction: fonction || null,
-      dateDebutActivite: dateDebutActivite || null,
-      categorieReglementaire: categorieReglementaire || null,
-      numeroAdeliRpps: numeroAdeliRpps || null,
-      email: email || null,
-      telephone: telephone || null,
-      numeroSecuriteSociale: numeroSecuriteSociale || null,
-      numeroPorteurDosimetriePassive: numeroPorteurDosimetriePassive || null,
-      numeroSuiviMedical: numeroSuiviMedical || null,
+      ...input,
     }),
     onSuccess: onSaved,
-    onError: (err: unknown) => setError(err instanceof Error ? err.message : 'Erreur lors de la modification'),
+    onError: (err: unknown) => setError(getErrorMessage(err, "Impossible d'enregistrer les modifications")),
   });
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setAttempted(true);
-    if (!nom.trim() || !prenom.trim()) return;
+    if (isPending || !form.checkBeforeSubmit()) return;
     setError(null);
-    mutate();
+    mutate(normalizeTravailleur(form.values));
   };
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 overflow-y-auto py-8" onClick={onClose}>
       <div className="bg-surface border border-border rounded-lg shadow-lg w-full max-w-2xl p-6 m-auto" onClick={e => e.stopPropagation()}>
-        <h2 className="text-lg font-semibold mb-4">Modifier le travailleur</h2>
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <h2 className="text-lg font-semibold mb-1">Modifier le travailleur</h2>
+        <p className="text-xs text-textSoft mb-4">
+          Les champs marqués <span className="text-danger">*</span> sont obligatoires. Dates au format JJ/MM/AAAA.
+        </p>
+        <form noValidate onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-2 gap-4">
-            <Field>
-              <Label>Nom *</Label>
-              <Input value={nom} onChange={e => setNom(e.target.value)} placeholder="Dupont" />
-              {attempted && !nom.trim() && (
-                <p className="text-xs text-danger">Le nom est obligatoire.</p>
-              )}
-            </Field>
-            <Field>
-              <Label>Prénom *</Label>
-              <Input value={prenom} onChange={e => setPrenom(e.target.value)} placeholder="Jean" />
-              {attempted && !prenom.trim() && (
-                <p className="text-xs text-danger">Le prénom est obligatoire.</p>
-              )}
-            </Field>
-            <Field>
-              <Label>Sexe</Label>
-              <Select value={sexe} onChange={e => setSexe(e.target.value)}>
-                <option value="">— Sélectionner —</option>
-                <option value="M">Masculin</option>
-                <option value="F">Féminin</option>
-                <option value="Autre">Autre</option>
-              </Select>
-            </Field>
-            <Field><Label>Date de naissance</Label><Input type="date" value={dateNaissance} onChange={e => setDateNaissance(e.target.value)} /></Field>
-            <Field><Label>Lieu de naissance</Label><Input value={lieuNaissance} onChange={e => setLieuNaissance(e.target.value)} /></Field>
-            <Field><Label>Pays de naissance</Label><Input value={paysNaissance} onChange={e => setPaysNaissance(e.target.value)} /></Field>
-            <Field>
-              <Label>Fonction</Label>
-              <Select value={fonction} onChange={e => setFonction(e.target.value)}>
-                <option value="">— Sélectionner —</option>
-                <option value="Cardiologue">Cardiologue</option>
-                <option value="Cardiologue_liberal">Cardiologue libéral</option>
-                <option value="MERM">MERM</option>
-                <option value="Infirmier">Infirmier</option>
-              </Select>
-            </Field>
-            <Field><Label>Date de début d'activité</Label><Input type="date" value={dateDebutActivite} onChange={e => setDateDebutActivite(e.target.value)} /></Field>
-            <Field>
-              <Label>Catégorie réglementaire</Label>
-              <Select value={categorieReglementaire} onChange={e => setCategorieReglementaire(e.target.value)}>
-                <option value="">— Sélectionner —</option>
-                <option value="A">A</option>
-                <option value="B">B</option>
-              </Select>
-            </Field>
-            <Field><Label>N° ADELI / RPPS</Label><Input value={numeroAdeliRpps} onChange={e => setNumeroAdeliRpps(e.target.value)} /></Field>
-            <Field><Label>Email</Label><Input type="email" value={email} onChange={e => setEmail(e.target.value)} /></Field>
-            <Field><Label>Téléphone</Label><Input type="tel" value={telephone} onChange={e => setTelephone(e.target.value)} /></Field>
-            <Field><Label>N° sécurité sociale</Label><Input value={numeroSecuriteSociale} onChange={e => setNumeroSecuriteSociale(e.target.value)} /></Field>
-            <Field><Label>N° porteur dosimétrie passive</Label><Input value={numeroPorteurDosimetriePassive} onChange={e => setNumeroPorteurDosimetriePassive(e.target.value)} /></Field>
-            <Field><Label>N° suivi médical</Label><Input value={numeroSuiviMedical} onChange={e => setNumeroSuiviMedical(e.target.value)} /></Field>
+            <TravailleurFormFields
+              values={form.values}
+              errors={form.errors}
+              setField={form.setField}
+              touch={form.touch}
+              autoFocus
+            />
           </div>
-          {error && <div className="p-3 bg-red-50 border border-red-200 rounded text-xs text-red-700">{error}</div>}
+          <FormError>{error}</FormError>
           <div className="flex gap-3 justify-end pt-2">
             <Button variant="ghost" type="button" onClick={onClose}>Annuler</Button>
             <Button variant="primary" type="submit" disabled={isPending}>
-              {isPending ? 'Enregistrement...' : 'Enregistrer'}
+              {isPending ? 'Enregistrement…' : 'Enregistrer'}
             </Button>
           </div>
         </form>

@@ -1,7 +1,8 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
+import { macAuthErrorMessage, sanitizeTotp, totpErrorMessage } from './authErrors';
 
 type Mode = 'loading' | 'mac' | 'totp' | 'setup';
 type MacStep = 'idle' | 'waiting' | 'failed';
@@ -19,6 +20,10 @@ export default function LoginPage() {
   // TOTP auth
   const [totpCode, setTotpCode]       = useState('');
   const [totpLoading, setTotpLoading] = useState(false);
+  const totpInputRef = useRef<HTMLInputElement>(null);
+  // Vérification en cours : empêche une 2e tentative (ex. Entrée juste après le 6e chiffre,
+  // qui a déjà lancé la vérification automatique) avant que le champ ne soit désactivé.
+  const totpInFlightRef = useRef(false);
 
   // First-time setup
   const [activating, setActivating] = useState(false);
@@ -46,7 +51,7 @@ export default function LoginPage() {
       const ok = await confirmAuth();
       if (ok) navigate('/', { replace: true });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(macAuthErrorMessage(e, 'unlock'));
       setMacStep('failed');
     }
   }, [confirmAuth, navigate]);
@@ -54,7 +59,8 @@ export default function LoginPage() {
   // ── TOTP auth ──────────────────────────────────────────────────────────────
 
   const submitTotpCode = useCallback(async (code: string) => {
-    if (code.length !== 6) return;
+    if (code.length !== 6 || totpInFlightRef.current) return;
+    totpInFlightRef.current = true;
     setTotpLoading(true);
     setError(null);
     try {
@@ -62,18 +68,25 @@ export default function LoginPage() {
       const ok = await confirmAuth();
       if (ok) navigate('/', { replace: true });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(totpErrorMessage(e, 'login'));
       setTotpCode('');
     } finally {
+      totpInFlightRef.current = false;
       setTotpLoading(false);
     }
   }, [confirmAuth, navigate]);
 
   const handleTotpInput = useCallback((value: string) => {
-    const digits = value.replace(/\D/g, '').slice(0, 6);
+    const digits = sanitizeTotp(value);
     setTotpCode(digits);
+    if (digits.length > 0) setError(null);
     if (digits.length === 6) submitTotpCode(digits);
   }, [submitTotpCode]);
+
+  // Après une erreur, le champ (désactivé pendant la vérification) reprend le focus.
+  useEffect(() => {
+    if (!totpLoading && mode === 'totp') totpInputRef.current?.focus();
+  }, [totpLoading, mode]);
 
   // ── First-time setup ───────────────────────────────────────────────────────
 
@@ -86,7 +99,7 @@ export default function LoginPage() {
       setMode('mac');
       setMacStep('idle');
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(macAuthErrorMessage(e, 'activate'));
       setActivating(false);
     }
   }, []);
@@ -123,7 +136,7 @@ export default function LoginPage() {
               </div>
             ) : (
               <>
-                {error && <p className="text-danger text-sm text-center">{error}</p>}
+                {error && <p role="alert" className="text-danger text-sm text-center">{error}</p>}
                 <button
                   onClick={startMacAuth}
                   className="w-full py-3 rounded-lg bg-accent text-white font-semibold text-sm hover:bg-accent/90 transition-colors flex items-center justify-center gap-2"
@@ -144,18 +157,33 @@ export default function LoginPage() {
             <p className="text-sm text-textSoft text-center">
               Saisissez le code à 6 chiffres affiché dans Google Authenticator ou Authy.
             </p>
-            {error && <p className="text-danger text-sm text-center">{error}</p>}
+            {error && <p role="alert" className="text-danger text-sm text-center">{error}</p>}
             <input
-              type="tel"
+              ref={totpInputRef}
+              type="text"
               inputMode="numeric"
-              maxLength={6}
+              autoComplete="one-time-code"
+              pattern="[0-9]*"
+              aria-label="Code à 6 chiffres"
+              aria-invalid={error ? true : undefined}
+              aria-describedby="totp-login-hint"
               value={totpCode}
               onChange={e => handleTotpInput(e.target.value)}
+              onKeyDown={e => {
+                if (e.key !== 'Enter') return;
+                if (totpCode.length < 6) setError('Le code doit comporter 6 chiffres (ex. 482913).');
+                else submitTotpCode(totpCode);
+              }}
               disabled={totpLoading}
-              placeholder="000000"
+              placeholder="123456"
               autoFocus
-              className="w-full text-center text-3xl tracking-[0.5em] font-mono py-3 px-4 rounded-lg bg-surface2 border border-border text-text disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-accent/50"
+              className={`w-full text-center text-3xl tracking-[0.5em] font-mono py-3 px-4 rounded-lg bg-surface2 border text-text placeholder:text-textSoft/50 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-accent/50 ${error ? 'border-danger' : 'border-border'}`}
             />
+            <p id="totp-login-hint" className="text-xs text-textSoft text-center">
+              {totpCode.length > 0 && totpCode.length < 6
+                ? `${totpCode.length}/6 chiffres — la vérification démarre automatiquement au 6e.`
+                : 'Uniquement des chiffres (ex. 482913) ; vous pouvez aussi coller le code.'}
+            </p>
             {totpLoading && (
               <div className="text-center text-textSoft text-sm animate-pulse">
                 Vérification…
@@ -176,7 +204,7 @@ export default function LoginPage() {
                 <p className="text-sm text-textSoft text-center">
                   Choisissez comment protéger l'accès à vos données.
                 </p>
-                {error && <p className="text-danger text-sm text-center">{error}</p>}
+                {error && <p role="alert" className="text-danger text-sm text-center">{error}</p>}
                 <button
                   onClick={activateMacAuth}
                   className="w-full py-3 rounded-lg bg-accent text-white font-semibold text-sm hover:bg-accent/90 transition-colors flex items-center justify-center gap-2"

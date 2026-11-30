@@ -1,11 +1,13 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, type FormEvent } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import { Check, X } from 'lucide-react';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { competenceStatus } from '../../lib/status';
-import { Field, Input, Label } from '../../components/ui/FormField';
+import { DateInput, FormError, FormField } from '../../components/ui';
+import { formatDateFr, todayIso, validateDate } from '../../lib/dates';
+import { getErrorMessage } from '../../lib/errors';
 
 interface CompetencesAppareilSubsheetProps {
   appareilId: number;
@@ -25,6 +27,8 @@ export default function CompetencesAppareilSubsheet({
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<EditingState | null>(null);
   const [editDate, setEditDate] = useState('');
+  const [dateTouched, setDateTouched] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const { data: competences = [] } = useQuery({
     queryKey: ['competence', travailleurId],
@@ -57,51 +61,58 @@ export default function CompetencesAppareilSubsheet({
     );
     const isValidated = existing?.validated === 1;
     setEditing({ competenceRefId, libelle, isValidated });
-    setEditDate(
-      isValidated
-        ? (existing?.date_validation || new Date().toISOString().slice(0, 10))
-        : new Date().toISOString().slice(0, 10)
-    );
+    // Préremplissage : date existante, sinon date du jour.
+    setEditDate(isValidated ? (existing?.date_validation || todayIso()) : todayIso());
+    setDateTouched(false);
+    setSaveError(null);
   };
 
-  const handleSave = async () => {
-    if (!editing) return;
-    await setMutation.mutateAsync({
-      travailleurId,
-      appareilId,
-      competenceRefId: editing.competenceRefId,
-      dateValidation: editDate || null,
-      validated: 1,
-    });
-    setEditing(null);
+  const dateError = validateDate(editDate, { label: 'La date de validation', required: true, notFuture: true });
+
+  const handleSave = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!editing || setMutation.isPending) return;
+    setDateTouched(true);
+    if (dateError) return;
+    setSaveError(null);
+    try {
+      await setMutation.mutateAsync({
+        travailleurId,
+        appareilId,
+        competenceRefId: editing.competenceRefId,
+        dateValidation: editDate,
+        validated: 1,
+      });
+      setEditing(null);
+    } catch (err) {
+      setSaveError(getErrorMessage(err, 'Impossible de valider la compétence'));
+    }
   };
 
   const handleInvalidate = async () => {
     if (!editing) return;
-    await setMutation.mutateAsync({
-      travailleurId,
-      appareilId,
-      competenceRefId: editing.competenceRefId,
-      validated: 0,
-    });
-    setEditing(null);
+    setSaveError(null);
+    try {
+      await setMutation.mutateAsync({
+        travailleurId,
+        appareilId,
+        competenceRefId: editing.competenceRefId,
+        validated: 0,
+      });
+      setEditing(null);
+    } catch (err) {
+      setSaveError(getErrorMessage(err, "Impossible d'invalider la compétence"));
+    }
   };
 
   useEffect(() => {
     if (!editing) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setEditing(null);
-      else if (e.key === 'Enter' && !setMutation.isPending && editDate) handleSave();
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editing, editDate, setMutation.isPending]);
-
-  const formatDate = (dateStr: string | null | undefined) => {
-    if (!dateStr) return null;
-    return new Date(dateStr).toLocaleDateString('fr-FR');
-  };
+  }, [editing]);
 
   const appareilCompetences = competences.filter(c => c.appareil_id === appareilId);
   const requiredSet = new Set(requiredCompetenceIds);
@@ -171,7 +182,7 @@ export default function CompetencesAppareilSubsheet({
                     </div>
                     {compSt !== null && competence?.date_validation && (
                       <div className="text-xs text-textMuted mt-0.5">
-                        {formatDate(competence.date_validation)}
+                        {formatDateFr(competence.date_validation)}
                       </div>
                     )}
                   </div>
@@ -194,18 +205,26 @@ export default function CompetencesAppareilSubsheet({
               </button>
             </div>
             <p className="text-xs text-textMuted mb-4">{editing.libelle}</p>
-            <div className="space-y-4">
-              <Field>
-                <Label>Date de validation</Label>
-                <Input
-                  type="date"
+            <form noValidate onSubmit={handleSave} className="space-y-4">
+              <FormField
+                label="Date de validation"
+                required
+                hint="Ex. 15/03/2025 — la date de péremption est calculée automatiquement."
+                error={dateTouched ? dateError : null}
+              >
+                <DateInput
                   value={editDate}
-                  onChange={(e) => setEditDate(e.target.value)}
+                  onChange={setEditDate}
+                  onBlur={() => setDateTouched(true)}
+                  max={todayIso()}
+                  autoFocus
                 />
-              </Field>
+              </FormField>
+              <FormError>{saveError}</FormError>
               <div className="flex gap-2 justify-end mt-2">
                 {editing.isValidated && (
                   <Button
+                    type="button"
                     variant="dangerGhost"
                     onClick={handleInvalidate}
                     disabled={setMutation.isPending}
@@ -213,14 +232,14 @@ export default function CompetencesAppareilSubsheet({
                     Invalider
                   </Button>
                 )}
-                <Button variant="ghost" onClick={() => setEditing(null)} disabled={setMutation.isPending}>
+                <Button type="button" variant="ghost" onClick={() => setEditing(null)} disabled={setMutation.isPending}>
                   Annuler
                 </Button>
-                <Button variant="primary" onClick={handleSave} disabled={setMutation.isPending || !editDate}>
+                <Button type="submit" variant="primary" disabled={setMutation.isPending}>
                   {setMutation.isPending ? 'Enregistrement…' : editing.isValidated ? 'Mettre à jour' : 'Valider'}
                 </Button>
               </div>
-            </div>
+            </form>
           </div>
         </div>
       )}

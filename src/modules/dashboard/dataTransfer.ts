@@ -1,0 +1,107 @@
+// Export / import chiffré : validation côté client et messages d'erreur actionnables.
+import { getErrorMessage } from '../../lib/errors';
+
+/** Alphabet du code d'export (backend : sans 0/O, 1/I/L pour éviter les confusions). */
+const CODE_ALPHABET_RE = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]+$/;
+export const IMPORT_CODE_LENGTH = 10;
+export const IMPORT_CODE_EXAMPLE = 'AB3KD-7XQ2M';
+
+/**
+ * Le backend refuse un fichier dont l'encodage base64 dépasse 70 Mo,
+ * soit un fichier d'environ 52 Mo sur le disque.
+ */
+export const IMPORT_MAX_BYTES = Math.floor((70 * 1024 * 1024 * 3) / 4);
+export const IMPORT_MAX_LABEL = '52 Mo';
+const IMPORT_EXTENSIONS = ['.pcrexp', '.bin'];
+
+/** Majuscules, sans espaces ni tirets, 10 caractères max. */
+export function cleanImportCode(raw: string): string {
+  return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, IMPORT_CODE_LENGTH);
+}
+
+/** Mise en forme pendant la frappe : « AB3KD7XQ2M » → « AB3KD-7XQ2M ». */
+export function formatImportCode(raw: string): string {
+  const c = cleanImportCode(raw);
+  return c.length > 5 ? `${c.slice(0, 5)}-${c.slice(5)}` : c;
+}
+
+export function validateImportCode(raw: string): string | null {
+  const c = cleanImportCode(raw);
+  if (!c) {
+    return `Saisissez le code de 10 caractères affiché lors de l'export (ex. ${IMPORT_CODE_EXAMPLE}).`;
+  }
+  if (!CODE_ALPHABET_RE.test(c)) {
+    return 'Le code ne contient jamais les caractères 0, O, 1, I ni L : relisez-le attentivement ou copiez-collez-le.';
+  }
+  if (c.length !== IMPORT_CODE_LENGTH) {
+    return `Le code comporte 10 caractères — ${c.length} saisi${c.length > 1 ? 's' : ''}. Ex. ${IMPORT_CODE_EXAMPLE}.`;
+  }
+  return null;
+}
+
+function formatMo(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} Mo`;
+}
+
+export function validateImportFile(file: File | null): string | null {
+  if (!file) {
+    return 'Choisissez le fichier d\'export (.pcrexp) créé via « Données › Exporter (chiffré) ».';
+  }
+  const name = file.name.toLowerCase();
+  if (!IMPORT_EXTENSIONS.some(ext => name.endsWith(ext))) {
+    return `« ${file.name} » n'est pas un fichier d'export PCR Manager. Sélectionnez un fichier se terminant par .pcrexp (ex. pcr-export-20250315.pcrexp).`;
+  }
+  if (file.size === 0) {
+    return `« ${file.name} » est vide. Refaites l'export depuis le Mac d'origine puis réessayez.`;
+  }
+  if (file.size > IMPORT_MAX_BYTES) {
+    return `Fichier trop volumineux (${formatMo(file.size)}) : la taille maximale est de ${IMPORT_MAX_LABEL}. Vérifiez que vous avez choisi le bon fichier d'export.`;
+  }
+  return null;
+}
+
+function rawMessage(err: unknown): string {
+  if (typeof err === 'string') return err;
+  if (err instanceof Error) return err.message;
+  if (err && typeof err === 'object' && 'message' in err && typeof (err as { message: unknown }).message === 'string') {
+    return (err as { message: string }).message;
+  }
+  return '';
+}
+
+/** Erreurs renvoyées par `data_import_encrypted`, reformulées avec la marche à suivre. */
+export function importErrorMessage(err: unknown): string {
+  const m = rawMessage(err);
+  if (/code incorrect/i.test(m)) {
+    return `Code incorrect pour ce fichier. Vérifiez les 10 caractères (ex. ${IMPORT_CODE_EXAMPLE}) : il doit s'agir du code affiché lors de CET export précis. `
+      + 'Si le code est correct, le fichier a pu être abîmé pendant la copie : refaites l\'export depuis le Mac d\'origine.';
+  }
+  if (/trop volumineux/i.test(m)) {
+    return `Fichier trop volumineux : la taille maximale est de ${IMPORT_MAX_LABEL}. Vérifiez que vous avez choisi le bon fichier d'export.`;
+  }
+  if (/fichier invalide|fichier trop court|base64 invalide/i.test(m)) {
+    return 'Ce fichier n\'est pas un export PCR Manager valide. Sélectionnez le fichier .pcrexp créé via « Données › Exporter (chiffré) ».';
+  }
+  if (/compression|json invalide/i.test(m)) {
+    return 'Le contenu du fichier est illisible (fichier abîmé ou incomplet). Refaites l\'export depuis le Mac d\'origine, puis réessayez.';
+  }
+  if (/version non support/i.test(m)) {
+    return 'Ce fichier a été créé par une version plus récente de PCR Manager. Mettez l\'application à jour, puis relancez l\'import.';
+  }
+  return getErrorMessage(err, 'L\'import a échoué');
+}
+
+/** Erreurs d'export ou d'enregistrement du fichier d'export. */
+export function exportErrorMessage(err: unknown, step: 'generate' | 'save'): string {
+  const m = rawMessage(err);
+  if (step === 'save' && /chemin de destination invalide/i.test(m)) {
+    return 'Emplacement d\'enregistrement invalide. Choisissez un dossier de votre Mac (ex. Documents) et un nom se terminant par .pcrexp.';
+  }
+  if (step === 'save' && /permission denied|operation not permitted|refus/i.test(m)) {
+    return 'Impossible d\'écrire dans ce dossier (accès refusé). Choisissez un autre emplacement, par exemple le dossier Documents.';
+  }
+  return getErrorMessage(
+    err,
+    step === 'generate' ? 'L\'export a échoué' : 'Impossible d\'enregistrer le fichier d\'export',
+  );
+}

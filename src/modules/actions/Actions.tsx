@@ -10,6 +10,12 @@ import { Card } from '../../components/ui/Card';
 import { Table, THead, TBody, TR, TH, TD } from '../../components/ui/Table';
 import { Badge } from '../../components/ui/Badge';
 import { Dot } from '../../components/ui/Dot';
+import { formatDateFr } from '../../lib/dates';
+import { verificationDeadline } from '../../lib/deadlines';
+import { ALERT_MONTHS } from '../../lib/appareilStatus';
+import { habilitationItemStatuses, useAlertDelayConfig } from '../../lib/alertDelays';
+import { relativeDayLabel } from '../../lib/relativeDays';
+import { filterCurrentCycles } from '../../lib/cqCycles';
 
 type FilterValue = 'tout' | 'en_retard' | 'a_venir' | 'non_renseigne' | 'formation' | 'controle' | 'visite_med' | 'dosimetrie' | 'competence';
 type ActionCategory = 'verification' | 'controle' | 'formation' | 'visite_med' | 'dosimetrie' | 'competence';
@@ -19,6 +25,8 @@ interface Action {
   categorie: ActionCategory;
   libelle: string;
   deadline: string | null;
+  /** Délai d'alerte « À prévoir » (mois) : par item pour les habilitations, 3 mois pour les appareils. */
+  alertMonths: number;
   cible: {
     type: 'appareil' | 'travailleur';
     id: number;
@@ -49,6 +57,8 @@ export default function Actions() {
     queryKey: ['travailleurs'],
     queryFn: () => api.travailleur.list(),
   });
+
+  const alertConfig = useAlertDelayConfig();
 
   const habilitationQueries = useQueries({
     queries: travailleurs.map((t) => ({
@@ -97,24 +107,15 @@ export default function Actions() {
       const appareil = appareilMap.get(v.appareil_id);
       if (!appareil) return;
 
-      const realisationDate = new Date(v.date_realisation);
-      let deadline: Date;
-
-      if (v.type_ === 'annuelle_interne') {
-        deadline = new Date(realisationDate);
-        deadline.setFullYear(deadline.getFullYear() + 1);
-      } else if (v.type_ === 'triennale_externe') {
-        deadline = new Date(realisationDate);
-        deadline.setFullYear(deadline.getFullYear() + 3);
-      } else {
-        return;
-      }
+      const deadline = verificationDeadline(v);
+      if (!deadline) return;
 
       actions.push({
         id: `verif-${v.id}`,
         categorie: 'verification',
         libelle: `Vérification ${v.type_ === 'annuelle_interne' ? 'annuelle' : 'triennale'}`,
-        deadline: deadline.toISOString().split('T')[0],
+        deadline,
+        alertMonths: ALERT_MONTHS,
         cible: {
           type: 'appareil',
           id: v.appareil_id,
@@ -132,6 +133,7 @@ export default function Actions() {
           categorie: 'verification',
           libelle: 'Vérification annuelle',
           deadline: null,
+          alertMonths: ALERT_MONTHS,
           cible: cibleAppareil,
         });
       }
@@ -141,13 +143,16 @@ export default function Actions() {
           categorie: 'verification',
           libelle: 'Vérification triennale',
           deadline: null,
+          alertMonths: ALERT_MONTHS,
           cible: cibleAppareil,
         });
       }
     });
 
     // Contrôles qualité: utiliser date_echeance directement (ignorer les CQ déjà réalisés)
-    controleQualites.forEach((cq) => {
+    // Seul le cycle courant (dernier CQ externe + ses internes) génère des actions :
+    // les internes des cycles précédents sont dans l'historique de la fiche appareil.
+    filterCurrentCycles(controleQualites).forEach((cq) => {
       if (cq.statut === 'realise') return;
       const appareil = appareilMap.get(cq.appareil_id);
       if (!appareil) return;
@@ -166,6 +171,7 @@ export default function Actions() {
         categorie: 'controle',
         libelle,
         deadline: cq.date_echeance,
+        alertMonths: ALERT_MONTHS,
         cible: {
           type: 'appareil',
           id: cq.appareil_id,
@@ -185,53 +191,17 @@ export default function Actions() {
         label: `${travailleur.prenom} ${travailleur.nom}`,
       };
 
-      // Dosimétrie passive: validité 2 ans
-      if (hab.dosimetrie_passive_date) {
-        const d = new Date(hab.dosimetrie_passive_date);
-        d.setFullYear(d.getFullYear() + 2);
-        actions.push({ id: `dosimetrie_passive-${travailleur.id}`, categorie: 'dosimetrie', libelle: 'Dosimétrie passive', deadline: d.toISOString().split('T')[0], cible: cibleTravailleur });
-      } else {
-        actions.push({ id: `dosimetrie_passive-${travailleur.id}`, categorie: 'dosimetrie', libelle: 'Dosimétrie passive', deadline: null, cible: cibleTravailleur });
-      }
-
-      // Dosimétrie opérationnelle: validité 2 ans
-      if (hab.dosimetrie_operationnelle_date) {
-        const d = new Date(hab.dosimetrie_operationnelle_date);
-        d.setFullYear(d.getFullYear() + 2);
-        actions.push({ id: `dosimetrie_op-${travailleur.id}`, categorie: 'dosimetrie', libelle: 'Dosimétrie opérationnelle', deadline: d.toISOString().split('T')[0], cible: cibleTravailleur });
-      } else {
-        actions.push({ id: `dosimetrie_op-${travailleur.id}`, categorie: 'dosimetrie', libelle: 'Dosimétrie opérationnelle', deadline: null, cible: cibleTravailleur });
-      }
-
-      // Formation RP travailleurs: validité 3 ans (CDC §5)
-      if (hab.formation_rp_travailleurs_date) {
-        const d = new Date(hab.formation_rp_travailleurs_date);
-        d.setFullYear(d.getFullYear() + 3);
-        actions.push({ id: `formation-${travailleur.id}`, categorie: 'formation', libelle: 'Formation radioprotection travailleurs', deadline: d.toISOString().split('T')[0], cible: cibleTravailleur });
-      } else {
-        actions.push({ id: `formation-${travailleur.id}`, categorie: 'formation', libelle: 'Formation radioprotection travailleurs', deadline: null, cible: cibleTravailleur });
-      }
-
-      // Formation RP patients: validité 7 ans
-      if (hab.formation_rp_patients_date) {
-        const d = new Date(hab.formation_rp_patients_date);
-        d.setFullYear(d.getFullYear() + 7);
-        actions.push({ id: `formation_patients-${travailleur.id}`, categorie: 'formation', libelle: 'Formation radioprotection patients', deadline: d.toISOString().split('T')[0], cible: cibleTravailleur });
-      } else {
-        actions.push({ id: `formation_patients-${travailleur.id}`, categorie: 'formation', libelle: 'Formation radioprotection patients', deadline: null, cible: cibleTravailleur });
-      }
-
-      // Visite médicale: date_peremption explicite > durée en mois > +1 an par défaut
-      if (hab.visite_medicale_date_peremption) {
-        actions.push({ id: `visite_med-${travailleur.id}`, categorie: 'visite_med', libelle: 'Visite médicale', deadline: hab.visite_medicale_date_peremption, cible: cibleTravailleur });
-      } else if (hab.visite_medicale_date) {
-        const d = new Date(hab.visite_medicale_date);
-        if (hab.visite_medicale_duree_mois) d.setMonth(d.getMonth() + hab.visite_medicale_duree_mois);
-        else d.setFullYear(d.getFullYear() + 1);
-        actions.push({ id: `visite_med-${travailleur.id}`, categorie: 'visite_med', libelle: 'Visite médicale', deadline: d.toISOString().split('T')[0], cible: cibleTravailleur });
-      } else {
-        actions.push({ id: `visite_med-${travailleur.id}`, categorie: 'visite_med', libelle: 'Visite médicale', deadline: null, cible: cibleTravailleur });
-      }
+      // Échéances (null = non renseigné) : dosimétries 2 ans, formation RP travailleurs
+      // 3 ans (CDC §5), patients 7 ans, visite médicale péremption > durée > 1 an.
+      // Délai d'alerte par item, comme la fiche travailleur : travailleur > établissement > défaut.
+      const it = habilitationItemStatuses(hab, alertConfig);
+      const item = (id: string, categorie: ActionCategory, libelle: string, x: { deadline: string | null; alertMonths: number }): Action =>
+        ({ id: `${id}-${travailleur.id}`, categorie, libelle, deadline: x.deadline, alertMonths: x.alertMonths, cible: cibleTravailleur });
+      actions.push(item('dosimetrie_passive', 'dosimetrie', 'Dosimétrie passive', it.dosimetrie_passive));
+      actions.push(item('dosimetrie_op', 'dosimetrie', 'Dosimétrie opérationnelle', it.dosimetrie_operationnelle));
+      actions.push(item('formation', 'formation', 'Formation radioprotection travailleurs', it.formation_rp_travailleur));
+      actions.push(item('formation_patients', 'formation', 'Formation radioprotection patients', it.formation_rp_patient));
+      actions.push(item('visite_med', 'visite_med', 'Visite médicale', it.visite_medicale));
     });
 
     // Compétences non validées : une action par travailleur concerné
@@ -243,6 +213,7 @@ export default function Actions() {
           categorie: 'competence',
           libelle: 'Compétences non validées',
           deadline: null,
+          alertMonths: ALERT_MONTHS,
           cible: {
             type: 'travailleur',
             id: travailleur.id,
@@ -255,13 +226,15 @@ export default function Actions() {
     return actions;
   };
 
+  const actionStatus = (a: Action) => statusFromDate(a.deadline, a.alertMonths);
+
   const allActions = buildActions().filter((a) => {
-    const s = statusFromDate(a.deadline, 3);
+    const s = actionStatus(a);
     return s === 'en_retard' || s === 'a_prevoir' || s === 'non_applicable';
   });
 
   const countByStatus = (status: string): number => {
-    return allActions.filter(a => statusFromDate(a.deadline, 3) === status).length;
+    return allActions.filter(a => actionStatus(a) === status).length;
   };
 
   const countByCategorie = (categorie: ActionCategory): number => {
@@ -269,7 +242,7 @@ export default function Actions() {
   };
 
   const countNonRenseigne = (): number => {
-    return allActions.filter(a => statusFromDate(a.deadline, 3) === 'non_applicable').length;
+    return allActions.filter(a => actionStatus(a) === 'non_applicable').length;
   };
 
   const typeLabel = (categorie: ActionCategory): string => {
@@ -284,8 +257,8 @@ export default function Actions() {
     return labels[categorie];
   };
 
-  const statusLabel = (deadline: string | null): string => {
-    const status = statusFromDate(deadline, 3);
+  const statusLabel = (action: Action): string => {
+    const status = actionStatus(action);
     const labels: Record<string, string> = {
       en_retard: 'En retard',
       a_prevoir: 'À prévoir',
@@ -295,26 +268,7 @@ export default function Actions() {
     return labels[status] || 'Non renseigné';
   };
 
-  const formatDate = (deadline: string | null): string => {
-    if (!deadline) return '—';
-    const date = new Date(deadline);
-    return date.toLocaleDateString('fr-FR');
-  };
-
-  const relDay = (deadline: string | null): string => {
-    if (!deadline) return '';
-    const deadlineDate = new Date(deadline);
-    const today = new Date();
-    const daysUntil = Math.ceil((deadlineDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-
-    if (daysUntil === 0) return "aujourd'hui";
-    if (daysUntil === 1) return 'demain';
-    if (daysUntil === -1) return 'hier';
-    if (daysUntil > 0 && daysUntil < 30) return `dans ${daysUntil} j`;
-    if (daysUntil < 0 && daysUntil > -30) return `il y a ${-daysUntil} j`;
-    if (daysUntil > 0) return `dans ${Math.round(daysUntil / 30)} mois`;
-    return `il y a ${Math.round(-daysUntil / 30)} mois`;
-  };
+  const relDay = (deadline: string | null): string => relativeDayLabel(deadline);
 
   const filters = [
     { value: 'tout' as FilterValue, label: 'Tout', count: allActions.length },
@@ -331,7 +285,7 @@ export default function Actions() {
   const filtered = allActions.filter((action) => {
     if (filter === 'tout') return true;
 
-    const status = statusFromDate(action.deadline, 3);
+    const status = actionStatus(action);
     if (filter === 'en_retard') return status === 'en_retard';
     if (filter === 'a_venir') return status === 'a_prevoir';
     if (filter === 'non_renseigne') return status === 'non_applicable';
@@ -350,8 +304,8 @@ export default function Actions() {
   // 3. Dans "À prévoir" : deadline croissante (la plus proche d'abord)
   // 4. Égalité de deadline : ordre alphabétique par label
   filtered.sort((a, b) => {
-    const statusA = statusFromDate(a.deadline, 3);
-    const statusB = statusFromDate(b.deadline, 3);
+    const statusA = actionStatus(a);
+    const statusB = actionStatus(b);
 
     const statusOrder: Record<string, number> = {
       en_retard: 0,
@@ -422,7 +376,7 @@ export default function Actions() {
               </TR>
             ) : (
               filtered.map((action) => {
-                const status = statusFromDate(action.deadline, 3);
+                const status = actionStatus(action);
                 const statusVariant = statusToBadgeVariant[status];
                 return (
                   <TR
@@ -441,11 +395,11 @@ export default function Actions() {
                       </Badge>
                     </TD>
                     <TD>
-                      <div className="font-mono tabular-nums text-[12.5px]">{formatDate(action.deadline)}</div>
+                      <div className="font-mono tabular-nums text-[12.5px]">{formatDateFr(action.deadline)}</div>
                       <div className="text-textSoft text-[11.5px] mt-px">{relDay(action.deadline)}</div>
                     </TD>
                     <TD className="text-right">
-                      <Badge variant={statusVariant}>{statusLabel(action.deadline)}</Badge>
+                      <Badge variant={statusVariant}>{statusLabel(action)}</Badge>
                     </TD>
                     <TD className="text-right">
                       <ChevronRight size={14} className="text-textSoft" />

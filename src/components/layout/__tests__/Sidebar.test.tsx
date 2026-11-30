@@ -118,7 +118,7 @@ describe('Sidebar', () => {
       // denomination appears in both the etablissement section and footer
       expect(screen.getAllByText('Centre Hospitalier Universitaire').length).toBeGreaterThanOrEqual(1);
       expect(screen.getByText('Paris')).toBeInTheDocument();
-      expect(screen.getByText(/SIRET 12345678900012/)).toBeInTheDocument();
+      expect(screen.getByText(/SIRET 123 456 789 00012/)).toBeInTheDocument();
     });
   });
 
@@ -284,7 +284,7 @@ describe('Sidebar', () => {
 
       expect(screen.getAllByText('Centre Hospitalier Universitaire').length).toBeGreaterThanOrEqual(1);
       expect(screen.getByText('Paris')).toBeInTheDocument();
-      expect(screen.getByText(/SIRET 12345678900012/)).toBeInTheDocument();
+      expect(screen.getByText(/SIRET 123 456 789 00012/)).toBeInTheDocument();
     });
   });
 

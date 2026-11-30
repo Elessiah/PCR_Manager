@@ -73,3 +73,18 @@ describe('status', () => {
     });
   });
 });
+
+describe('statusFromDate — seuil d\'alerte en fin de mois', () => {
+  it('30/11 + 3 mois = 28/02 : une échéance au 01/03 reste « valide »', async () => {
+    const { vi } = await import('vitest');
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 10, 30, 10, 0, 0));
+    try {
+      expect(statusFromDate('2027-02-28', 3)).toBe('a_prevoir');
+      expect(statusFromDate('2027-03-01', 3)).toBe('valide');
+      expect(statusFromDate('2026-11-30', 3)).toBe('en_retard');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

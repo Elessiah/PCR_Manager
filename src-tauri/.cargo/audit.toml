@@ -1,0 +1,15 @@
+# Configuration de `cargo audit` (lu depuis src-tauri/). Chaque exception doit être
+# justifiée et réévaluée : supprimez la ligne dès qu'un correctif est disponible.
+[advisories]
+ignore = [
+  # quick-xml 0.39 (RUSTSEC-2026-0194 / -0195, DoS sur XML malveillant) : tiré par
+  # plist ← tauri-utils, utilisé uniquement à la compilation pour lire Info.plist.
+  # Aucune donnée externe n'est parsée à l'exécution. À retirer quand tauri-utils
+  # passera à plist ≥ quick-xml 0.41.
+  "RUSTSEC-2026-0194",
+  "RUSTSEC-2026-0195",
+  # libsqlite3-sys 0.28 (RUSTSEC-2026-0459, CVE SQLite) : corrigé dans 0.39, qui
+  # impose une montée de version de rusqlite (0.31 → récente) et de SQLCipher.
+  # Migration suivie à part — exception TEMPORAIRE, à lever en priorité.
+  "RUSTSEC-2026-0459",
+]

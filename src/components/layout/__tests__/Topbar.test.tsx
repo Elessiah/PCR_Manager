@@ -120,6 +120,23 @@ describe('Topbar', () => {
     });
   });
 
+  it('affiche « Compétences » (et non « PCR Manager ») sur /competences', async () => {
+    renderWithProviders(<Topbar />, { route: '/competences' });
+
+    // Attendre l'établissement : avant son chargement, le 1er segment affiche « PCR Manager ».
+    await screen.findByText('Centre Hospitalier Universitaire');
+    expect(screen.getByText('Compétences')).toHaveClass('font-semibold');
+    expect(screen.queryByText('PCR Manager')).not.toBeInTheDocument();
+  });
+
+  it('garde « PCR Manager » pour une route inconnue', async () => {
+    renderWithProviders(<Topbar />, { route: '/inconnue' });
+
+    await waitFor(() => {
+      expect(screen.getByText('PCR Manager')).toBeInTheDocument();
+    });
+  });
+
   it('should display travailleur name on detail path', async () => {
     renderWithProviders(<Topbar />, { route: '/travailleurs/1', path: '/travailleurs/:id' });
 

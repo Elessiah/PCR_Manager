@@ -1,6 +1,11 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup } from '@testing-library/react'
+import { cleanup, configure } from '@testing-library/react'
+
 import { afterEach, vi } from 'vitest'
+
+// findBy*/waitFor : 1 s par défaut, trop juste pour les saisies clavier simulées
+// (userEvent.type) quand la machine est chargée (suite complète, runners CI partagés).
+configure({ asyncUtilTimeout: 3000 })
 
 // Mock Tauri API : invoke() retourne Promise<null> par défaut.
 // Chaque test peut surcharger avec vi.mocked(invoke).mockImplementation(...)

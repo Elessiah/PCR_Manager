@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -7,8 +7,11 @@ import { Badge } from '../../components/ui/Badge';
 import { statusFromDate, statusToBadgeVariant, competenceStatus } from '../../lib/status';
 import { Card, CardBody, CardHead, CardTitle } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
-import { Field, Input, Label } from '../../components/ui/FormField';
-import { Activity, ArrowUpRight, GraduationCap, X, Check, Monitor, Search, Users, Star } from 'lucide-react';
+import { DateInput, FormError, FormField, Input } from '../../components/ui';
+import { addMonthsIso, formatDateFr, isValidIsoDate, todayIso, validateDate } from '../../lib/dates';
+import { getErrorMessage } from '../../lib/errors';
+import { effectiveAlertDelay, useAlertDelayConfig, type HabItemType } from '../../lib/alertDelays';
+import { Activity, ArrowUpRight, ChevronRight, GraduationCap, X, Check, Monitor, Search, Users, Star } from 'lucide-react';
 import type { Habilitation } from '../../types/domain';
 import CompetencesAppareilSubsheet from './CompetencesAppareilSubsheet';
 
@@ -32,13 +35,6 @@ interface PendingAlerte {
   newDelai: number;
 }
 
-const DEFAULT_DELAYS: Record<string, number> = {
-  dosimetrie_passive:        1,
-  dosimetrie_operationnelle: 1,
-  formation_rp_travailleur:  1,
-  formation_rp_patient:      1,
-  visite_medicale:           3,
-};
 export default function HabilitationTab({ travailleurId }: HabilitationTabProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -48,6 +44,10 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
   const [appareilSearchQuery, setAppareilSearchQuery] = useState('');
   const [editingGeneralComp, setEditingGeneralComp] = useState<EditingGeneralComp | null>(null);
   const [editGeneralDate, setEditGeneralDate] = useState('');
+  const [generalDateTouched, setGeneralDateTouched] = useState(false);
+  const [generalSaveError, setGeneralSaveError] = useState<string | null>(null);
+  const [isSavingGeneral, setIsSavingGeneral] = useState(false);
+  const closeModal = useCallback(() => setEditingModal(null), []);
   const [pendingAlerte, setPendingAlerte] = useState<PendingAlerte | null>(null);
   const [isPropagating, setIsPropagating] = useState(false);
 
@@ -86,17 +86,14 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     queryFn: () => api.travailleurAppareil.list(travailleurId),
   });
 
-  const { data: habConfig = [] } = useQuery({
-    queryKey: ['habilitationConfig'],
-    queryFn: () => api.habilitation.getConfig(),
-  });
+  const alertConfig = useAlertDelayConfig();
 
-  const configMap = Object.fromEntries((habConfig ?? []).map(c => [c.item_type, c.delai_alerte_mois]));
-
-  const effectiveDelay = (itemType: string, perWorkerDelay: number | null | undefined): number => {
-    if (perWorkerDelay !== null && perWorkerDelay !== undefined) return perWorkerDelay;
-    return configMap[itemType] ?? DEFAULT_DELAYS[itemType] ?? 1;
-  };
+  useEffect(() => {
+    if (!editingGeneralComp) return;
+    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') setEditingGeneralComp(null); };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [editingGeneralComp]);
 
   if (!habStatus || !travailleur || !habilitation) {
     return (
@@ -161,12 +158,14 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
         delaiMois: pendingAlerte.newDelai,
         scope,
       });
+      // Le délai est propagé à d'autres travailleurs : on invalide tous les caches d'habilitation
+      // (['habilitation', id], ['habilitation', 'raw', id] lus par Actions / Dashboard / Sidebar).
       queryClient.invalidateQueries({ queryKey: ['habilitationConfig'] });
-      queryClient.invalidateQueries({ queryKey: ['habilitationRaw', travailleurId] });
-      queryClient.invalidateQueries({ queryKey: ['habilitation', travailleurId] });
+      queryClient.invalidateQueries({ queryKey: ['habilitationRaw'] });
+      queryClient.invalidateQueries({ queryKey: ['habilitation'] });
       setPendingAlerte(null);
-    } catch {
-      toast.error('Erreur lors de la mise à jour du délai d\'alerte');
+    } catch (err) {
+      toast.error(getErrorMessage(err, 'Impossible de mettre à jour le délai d\'alerte'));
     } finally {
       setIsPropagating(false);
     }
@@ -176,38 +175,60 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     const existing = generalCompetences.find(c => c.competence_ref_id === competenceRefId);
     const isValidated = existing?.validated === 1;
     setEditingGeneralComp({ competenceRefId, libelle, isValidated });
-    setEditGeneralDate(
-      isValidated
-        ? (existing?.date_validation || new Date().toISOString().slice(0, 10))
-        : new Date().toISOString().slice(0, 10)
-    );
+    // Préremplissage : date existante, sinon date du jour.
+    setEditGeneralDate(isValidated ? (existing?.date_validation || todayIso()) : todayIso());
+    setGeneralDateTouched(false);
+    setGeneralSaveError(null);
   };
 
-  const handleSaveGeneralComp = async () => {
-    if (!editingGeneralComp) return;
-    await api.competence.generalSet({
-      travailleurId,
-      competenceRefId: editingGeneralComp.competenceRefId,
-      dateValidation: editGeneralDate || null,
-      validated: 1,
-    });
+  const generalDateError = validateDate(editGeneralDate, { label: 'La date de validation', required: true, notFuture: true });
+
+  const refreshGeneralComp = () => {
     queryClient.invalidateQueries({ queryKey: ['competenceGeneral', travailleurId] });
     queryClient.invalidateQueries({ queryKey: ['habilitation', travailleurId] });
     queryClient.invalidateQueries({ queryKey: ['habilitationRaw', travailleurId] });
-    setEditingGeneralComp(null);
+  };
+
+  const handleSaveGeneralComp = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!editingGeneralComp || isSavingGeneral) return;
+    setGeneralDateTouched(true);
+    if (generalDateError) return;
+    setGeneralSaveError(null);
+    setIsSavingGeneral(true);
+    try {
+      await api.competence.generalSet({
+        travailleurId,
+        competenceRefId: editingGeneralComp.competenceRefId,
+        dateValidation: editGeneralDate,
+        validated: 1,
+      });
+      refreshGeneralComp();
+      setEditingGeneralComp(null);
+    } catch (err) {
+      setGeneralSaveError(getErrorMessage(err, 'Impossible de valider la compétence'));
+    } finally {
+      setIsSavingGeneral(false);
+    }
   };
 
   const handleInvalidateGeneralComp = async () => {
-    if (!editingGeneralComp) return;
-    await api.competence.generalSet({
-      travailleurId,
-      competenceRefId: editingGeneralComp.competenceRefId,
-      validated: 0,
-    });
-    queryClient.invalidateQueries({ queryKey: ['competenceGeneral', travailleurId] });
-    queryClient.invalidateQueries({ queryKey: ['habilitation', travailleurId] });
-    queryClient.invalidateQueries({ queryKey: ['habilitationRaw', travailleurId] });
-    setEditingGeneralComp(null);
+    if (!editingGeneralComp || isSavingGeneral) return;
+    setGeneralSaveError(null);
+    setIsSavingGeneral(true);
+    try {
+      await api.competence.generalSet({
+        travailleurId,
+        competenceRefId: editingGeneralComp.competenceRefId,
+        validated: 0,
+      });
+      refreshGeneralComp();
+      setEditingGeneralComp(null);
+    } catch (err) {
+      setGeneralSaveError(getErrorMessage(err, 'Impossible d\'invalider la compétence'));
+    } finally {
+      setIsSavingGeneral(false);
+    }
   };
 
   const handleRemoveAppareil = async (appareilId: number) => {
@@ -215,8 +236,8 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
       await api.travailleurAppareil.remove(travailleurId, appareilId);
       queryClient.invalidateQueries({ queryKey: ['travailleurAppareils', travailleurId] });
       queryClient.invalidateQueries({ queryKey: ['habilitation', travailleurId] });
-    } catch (error) {
-      toast.error('Erreur lors du retrait de l\'appareil');
+    } catch (err) {
+      toast.error(getErrorMessage(err, 'Impossible de retirer l\'appareil'));
     }
   };
 
@@ -229,15 +250,12 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
       queryClient.invalidateQueries({ queryKey: ['travailleurAppareils', travailleurId] });
       queryClient.invalidateQueries({ queryKey: ['habilitation', travailleurId] });
       setSelectedAppareilIds([]);
-    } catch (error) {
-      toast.error('Erreur lors de l\'ajout de l\'appareil');
+    } catch (err) {
+      toast.error(getErrorMessage(err, 'Impossible d\'ajouter l\'appareil'));
     }
   };
 
-  const formatDate = (dateStr: string | null | undefined) => {
-    if (!dateStr) return 'Non validé';
-    return new Date(dateStr).toLocaleDateString('fr-FR');
-  };
+  const formatDate = (dateStr: string | null | undefined) => formatDateFr(dateStr, 'Non renseigné — cliquez pour saisir la date');
 
   const visitStatusLabels: Record<string, string> = {
     valide: 'À jour',
@@ -249,31 +267,21 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
   const visitDeadline = (() => {
     if (habilitation.visite_medicale_date_peremption) return habilitation.visite_medicale_date_peremption;
     if (habilitation.visite_medicale_date) {
-      const d = new Date(habilitation.visite_medicale_date);
-      if (habilitation.visite_medicale_duree_mois) {
-        d.setMonth(d.getMonth() + habilitation.visite_medicale_duree_mois);
-      } else {
-        d.setFullYear(d.getFullYear() + 1);
-      }
-      return d.toISOString().split('T')[0];
+      return addMonthsIso(habilitation.visite_medicale_date, habilitation.visite_medicale_duree_mois || 12);
     }
     return null;
   })();
-  const visitAlertDelay = effectiveDelay('visite_medicale', habilitation.delai_alerte_visite_med);
+  const visitAlertDelay = effectiveAlertDelay('visite_medicale', habilitation, alertConfig);
   const visitStatus = statusFromDate(visitDeadline, visitAlertDelay);
 
-  const addYears = (dateStr: string | null | undefined, years: number): string | null => {
-    if (!dateStr) return null;
-    const d = new Date(dateStr);
-    d.setFullYear(d.getFullYear() + years);
-    return d.toISOString().split('T')[0];
-  };
+  const addYears = (dateStr: string | null | undefined, years: number): string | null =>
+    dateStr ? addMonthsIso(dateStr, years * 12) : null;
 
-  const passiveAlertDelay = effectiveDelay('dosimetrie_passive', habilitation.delai_alerte_dosimetrie_passive);
+  const passiveAlertDelay = effectiveAlertDelay('dosimetrie_passive', habilitation, alertConfig);
   const passiveDeadline = addYears(habilitation.dosimetrie_passive_date, 2);
   const passiveStatus = statusFromDate(passiveDeadline, passiveAlertDelay);
 
-  const operationnelleAlertDelay = effectiveDelay('dosimetrie_operationnelle', habilitation.delai_alerte_dosimetrie_op);
+  const operationnelleAlertDelay = effectiveAlertDelay('dosimetrie_operationnelle', habilitation, alertConfig);
   const operationnelleDeadline = addYears(habilitation.dosimetrie_operationnelle_date, 2);
   const operationnelleStatus = statusFromDate(operationnelleDeadline, operationnelleAlertDelay);
 
@@ -284,13 +292,13 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     non_applicable: 'Non renseigné',
   };
 
-  const formRpTravAlertDelay = effectiveDelay('formation_rp_travailleur', habilitation.delai_alerte_formation_rp_trav);
+  const formRpTravAlertDelay = effectiveAlertDelay('formation_rp_travailleur', habilitation, alertConfig);
   const formRpTravDeadline = habilitation.formation_rp_travailleurs_date
     ? addYears(habilitation.formation_rp_travailleurs_date, 3)
     : null;
   const formRpTravStatus = statusFromDate(formRpTravDeadline, formRpTravAlertDelay);
 
-  const formRpPatAlertDelay = effectiveDelay('formation_rp_patient', habilitation.delai_alerte_formation_rp_pat);
+  const formRpPatAlertDelay = effectiveAlertDelay('formation_rp_patient', habilitation, alertConfig);
   const formRpPatDeadline = habilitation.formation_rp_patients_date
     ? addYears(habilitation.formation_rp_patients_date, 7)
     : null;
@@ -308,6 +316,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
       id: 'dosimetries',
       icon: Activity,
       title: 'Dosimétrie passive',
+      deadline: passiveDeadline,
       variant: statusToBadgeVariant[passiveStatus],
       label: dosStatusLabels[passiveStatus],
     },
@@ -315,6 +324,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
       id: 'dosimetries_op',
       icon: Activity,
       title: 'Dosimétrie opérationnelle',
+      deadline: operationnelleDeadline,
       variant: statusToBadgeVariant[operationnelleStatus],
       label: dosStatusLabels[operationnelleStatus],
     },
@@ -322,6 +332,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
       id: 'formationRpTravailleur',
       icon: GraduationCap,
       title: 'Formation RP travailleurs',
+      deadline: formRpTravDeadline,
       variant: statusToBadgeVariant[formRpTravStatus],
       label: formStatusLabels[formRpTravStatus],
     },
@@ -329,6 +340,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
       id: 'formationRpPatient',
       icon: GraduationCap,
       title: 'Formation RP patients',
+      deadline: formRpPatDeadline,
       variant: statusToBadgeVariant[formRpPatStatus],
       label: formStatusLabels[formRpPatStatus],
     },
@@ -336,6 +348,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
       id: 'visiteMedicale',
       icon: Activity,
       title: 'Visite médicale',
+      deadline: visitDeadline,
       variant: statusToBadgeVariant[visitStatus],
       label: visitStatusLabels[visitStatus],
     },
@@ -350,8 +363,12 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
           {habItems.map((item, i) => (
             <div
               key={item.id}
+              role="button"
+              tabIndex={0}
+              title="Cliquez pour renseigner ou modifier"
               onClick={() => setEditingModal(item.id as EditModalType)}
-              className={`flex items-center gap-3.5 px-4 py-3.5 cursor-pointer hover:bg-surface2 transition-colors ${i < habItems.length - 1 ? 'border-b border-border' : ''}`}
+              onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setEditingModal(item.id as EditModalType); } }}
+              className={`group flex items-center gap-3.5 px-4 py-3.5 cursor-pointer hover:bg-surface2 transition-colors ${i < habItems.length - 1 ? 'border-b border-border' : ''}`}
             >
               <div className="w-8 h-8 flex items-center justify-center">
                 <item.icon className="w-5 h-5 text-textMuted" />
@@ -359,15 +376,21 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
               <div className="flex-1">
                 <div className="font-medium">{item.title}</div>
                 <div className="text-xs text-textMuted mt-0.5">
+                  {item.deadline ? 'Réalisé le ' : ''}
                   {item.id === 'dosimetries' && formatDate(habilitation.dosimetrie_passive_date)}
                   {item.id === 'dosimetries_op' && formatDate(habilitation.dosimetrie_operationnelle_date)}
                   {item.id === 'formationRpTravailleur' && formatDate(habilitation.formation_rp_travailleurs_date)}
                   {item.id === 'formationRpPatient' && formatDate(habilitation.formation_rp_patients_date)}
                   {item.id === 'visiteMedicale' && formatDate(habilitation.visite_medicale_date)}
+                  {item.deadline && <> · échéance le {formatDateFr(item.deadline)}</>}
                 </div>
               </div>
               <div className="flex items-center gap-2">
                 <Badge variant={item.variant}>{item.label}</Badge>
+                <span className="text-xs text-accent opacity-0 group-hover:opacity-100 transition-opacity">
+                  {item.deadline ? 'Modifier' : 'Renseigner'}
+                </span>
+                <ChevronRight className="w-4 h-4 text-textSoft" aria-hidden="true" />
               </div>
             </div>
           ))}
@@ -376,56 +399,63 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
 
       {habilitation && (
         <>
-          <EditModalDosimetries
+          <EditModalDateItem
             isOpen={editingModal === 'dosimetries'}
-            habilitation={habilitation}
             effectiveDelay={passiveAlertDelay}
-            onClose={() => setEditingModal(null)}
+            onClose={closeModal}
             onSave={handleUpdateHabilitation}
             isLoading={isLoadingUpdate}
             travailleurId={travailleurId}
+            config={{
+              title: 'Dosimétrie passive', itemType: 'dosimetrie_passive', itemLabel: 'Dosimétrie passive',
+              renewalYears: 2, dateKey: 'dosimetriePassiveDate', delaiKey: 'delaiAlerteDosimetriePassive',
+              current: habilitation.dosimetrie_passive_date,
+            }}
           />
-          <EditModalDosimetriesOp
+          <EditModalDateItem
             isOpen={editingModal === 'dosimetries_op'}
-            habilitation={habilitation}
             effectiveDelay={operationnelleAlertDelay}
-            onClose={() => setEditingModal(null)}
+            onClose={closeModal}
             onSave={handleUpdateHabilitation}
             isLoading={isLoadingUpdate}
             travailleurId={travailleurId}
+            config={{
+              title: 'Dosimétrie opérationnelle', itemType: 'dosimetrie_operationnelle', itemLabel: 'Dosimétrie opérationnelle',
+              renewalYears: 2, dateKey: 'dosimetrieOperationnelleDate', delaiKey: 'delaiAlerteDosimetrieOp',
+              current: habilitation.dosimetrie_operationnelle_date,
+            }}
           />
-        </>
-      )}
-
-      {habilitation && (
-        <>
-          <EditModalFormationRp
+          <EditModalDateItem
             isOpen={editingModal === 'formationRpTravailleur'}
-            type="travailleur"
-            habilitation={habilitation}
             effectiveDelay={formRpTravAlertDelay}
-            onClose={() => setEditingModal(null)}
+            onClose={closeModal}
             onSave={handleUpdateHabilitation}
             isLoading={isLoadingUpdate}
             travailleurId={travailleurId}
+            config={{
+              title: 'Éditer Formation RP travailleurs', itemType: 'formation_rp_travailleur', itemLabel: 'Formation RP travailleurs',
+              renewalYears: 3, dateKey: 'formationRpTravailleursDate', delaiKey: 'delaiAlerteFormationRpTrav',
+              current: habilitation.formation_rp_travailleurs_date,
+            }}
           />
-
-          <EditModalFormationRp
+          <EditModalDateItem
             isOpen={editingModal === 'formationRpPatient'}
-            type="patient"
-            habilitation={habilitation}
             effectiveDelay={formRpPatAlertDelay}
-            onClose={() => setEditingModal(null)}
+            onClose={closeModal}
             onSave={handleUpdateHabilitation}
             isLoading={isLoadingUpdate}
             travailleurId={travailleurId}
+            config={{
+              title: 'Éditer Formation RP patients', itemType: 'formation_rp_patient', itemLabel: 'Formation RP patients',
+              renewalYears: 7, dateKey: 'formationRpPatientsDate', delaiKey: 'delaiAlerteFormationRpPat',
+              current: habilitation.formation_rp_patients_date,
+            }}
           />
-
           <EditModalVisiteMedicale
             isOpen={editingModal === 'visiteMedicale'}
             habilitation={habilitation}
             effectiveDelay={visitAlertDelay}
-            onClose={() => setEditingModal(null)}
+            onClose={closeModal}
             onSave={handleUpdateHabilitation}
             isLoading={isLoadingUpdate}
             travailleurId={travailleurId}
@@ -649,36 +679,36 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
               </button>
             </div>
             <p className="text-xs text-textMuted mb-4">{editingGeneralComp.libelle}</p>
-            <div className="space-y-4">
-              <Field>
-                <Label>Date de validation</Label>
-                <Input
-                  type="date"
+            <form noValidate onSubmit={handleSaveGeneralComp} className="space-y-4">
+              <FormField
+                label="Date de validation"
+                required
+                hint="Ex. 15/03/2025 — la date de péremption est calculée automatiquement."
+                error={generalDateTouched ? generalDateError : null}
+              >
+                <DateInput
                   value={editGeneralDate}
-                  onChange={(e) => setEditGeneralDate(e.target.value)}
+                  onChange={setEditGeneralDate}
+                  onBlur={() => setGeneralDateTouched(true)}
+                  max={todayIso()}
+                  autoFocus
                 />
-              </Field>
+              </FormField>
+              <FormError>{generalSaveError}</FormError>
               <div className="flex gap-2 justify-end mt-2">
                 {editingGeneralComp.isValidated && (
-                  <Button
-                    variant="dangerGhost"
-                    onClick={handleInvalidateGeneralComp}
-                  >
+                  <Button type="button" variant="dangerGhost" onClick={handleInvalidateGeneralComp} disabled={isSavingGeneral}>
                     Invalider
                   </Button>
                 )}
-                <Button variant="ghost" onClick={() => setEditingGeneralComp(null)}>
+                <Button type="button" variant="ghost" onClick={() => setEditingGeneralComp(null)} disabled={isSavingGeneral}>
                   Annuler
                 </Button>
-                <Button
-                  variant="primary"
-                  onClick={handleSaveGeneralComp}
-                  disabled={!editGeneralDate}
-                >
-                  {editingGeneralComp.isValidated ? 'Mettre à jour' : 'Valider'}
+                <Button type="submit" variant="primary" disabled={isSavingGeneral}>
+                  {isSavingGeneral ? 'Enregistrement…' : editingGeneralComp.isValidated ? 'Mettre à jour' : 'Valider'}
                 </Button>
               </div>
-            </div>
+            </form>
           </div>
         </div>
       )}
@@ -701,413 +731,336 @@ interface EditModalProps {
   effectiveDelay: number;
 }
 
-function EditModalDosimetries({ isOpen, habilitation, onClose, onSave, isLoading, travailleurId, effectiveDelay }: EditModalProps) {
-  const [passiveDate, setPassiveDate] = useState('');
-  const [delaiAlerte, setDelaiAlerte] = useState(effectiveDelay);
+// ── Validation des nombres de mois ──────────────────────────────────────────
 
+function validateMonths(raw: string, opts: { label: string; min: number; max: number; example: string }): string | null {
+  const s = raw.trim();
+  if (!s) return `${opts.label} est obligatoire. ${opts.example}`;
+  if (!/^\d+$/.test(s)) return `${opts.label} doit être un nombre entier de mois, sans virgule ni lettre. ${opts.example}`;
+  const n = Number(s);
+  if (n < opts.min || n > opts.max) return `${opts.label} doit être compris entre ${opts.min} et ${opts.max} mois. ${opts.example}`;
+  return null;
+}
+
+function validateDelaiAlerte(raw: string): string | null {
+  return validateMonths(raw, { label: 'Le délai d\'alerte', min: 1, max: 120, example: 'Ex. 3 (mois).' });
+}
+
+function validateDureeVisite(raw: string): string | null {
+  return validateMonths(raw, { label: 'La durée de validité', min: 1, max: 60, example: 'Ex. 12 (visite annuelle).' });
+}
+
+/** Durée de validité par défaut d'une visite médicale (mois), utilisée pour proposer la péremption. */
+const DEFAULT_VISITE_DUREE_MOIS = 12;
+
+const DATE_REALISATION_HINT = 'Ex. 15/03/2025. Laissez vide si non réalisée.';
+
+function useEscape(active: boolean, onClose: () => void) {
   useEffect(() => {
-    if (isOpen) {
-      setPassiveDate(habilitation?.dosimetrie_passive_date || '');
-      setDelaiAlerte(effectiveDelay);
-    }
-  }, [isOpen, habilitation?.dosimetrie_passive_date, effectiveDelay]);
-
-  const handleSave = async () => {
-    await onSave(
-      { travailleurId, dosimetriePassiveDate: passiveDate || null, delaiAlerteDosimetriePassive: delaiAlerte },
-      { itemType: 'dosimetrie_passive', itemLabel: 'Dosimétrie passive', oldDelai: effectiveDelay, newDelai: delaiAlerte },
-    );
-  };
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-      else if (e.key === 'Enter' && !isLoading) handleSave();
-    };
+    if (!active) return;
+    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, onClose, passiveDate, delaiAlerte, isLoading]);
+  }, [active, onClose]);
+}
 
-  if (!isOpen) return null;
-
+function TodayButton({ onClick }: { onClick: () => void }) {
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-      <div className="bg-surface rounded-lg shadow-lg w-96 p-6">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-semibold">Dosimétrie passive</h2>
-          <button onClick={onClose} className="text-textMuted hover:text-text">
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        <div className="space-y-4">
-          <Field>
-            <Label>Date de validation</Label>
-            <Input
-              type="date"
-              value={passiveDate}
-              onChange={(e) => setPassiveDate(e.target.value)}
-            />
-            <p className="text-xs text-textMuted mt-1">Renouvellement tous les 2 ans</p>
-          </Field>
-
-          <DelaiAlerteField value={delaiAlerte} onChange={setDelaiAlerte} />
-
-          <div className="flex gap-2 justify-end mt-6">
-            <Button variant="ghost" onClick={onClose} disabled={isLoading}>
-              Annuler
-            </Button>
-            <Button variant="primary" onClick={handleSave} disabled={isLoading}>
-              {isLoading ? 'Enregistrement...' : 'Enregistrer'}
-            </Button>
-          </div>
-        </div>
-      </div>
-    </div>
+    <button type="button" onClick={onClick} className="self-start text-[11px] font-medium text-accent hover:underline">
+      Utiliser la date du jour
+    </button>
   );
 }
 
-function EditModalDosimetriesOp({ isOpen, habilitation, onClose, onSave, isLoading, travailleurId, effectiveDelay }: EditModalProps) {
-  const [operationnelleDate, setOperationnelleDate] = useState('');
-  const [delaiAlerte, setDelaiAlerte] = useState(effectiveDelay);
+// ── Items datés à renouvellement fixe (dosimétries, formations RP) ──────────
 
-  useEffect(() => {
-    if (isOpen) {
-      setOperationnelleDate(habilitation?.dosimetrie_operationnelle_date || '');
-      setDelaiAlerte(effectiveDelay);
-    }
-  }, [isOpen, habilitation?.dosimetrie_operationnelle_date, effectiveDelay]);
+type DateItemKey =
+  | 'dosimetriePassiveDate'
+  | 'dosimetrieOperationnelleDate'
+  | 'formationRpTravailleursDate'
+  | 'formationRpPatientsDate';
+type DelaiItemKey =
+  | 'delaiAlerteDosimetriePassive'
+  | 'delaiAlerteDosimetrieOp'
+  | 'delaiAlerteFormationRpTrav'
+  | 'delaiAlerteFormationRpPat';
 
-  const handleSave = async () => {
-    await onSave(
-      { travailleurId, dosimetrieOperationnelleDate: operationnelleDate || null, delaiAlerteDosimetrieOp: delaiAlerte },
-      { itemType: 'dosimetrie_operationnelle', itemLabel: 'Dosimétrie opérationnelle', oldDelai: effectiveDelay, newDelai: delaiAlerte },
-    );
-  };
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-      else if (e.key === 'Enter' && !isLoading) handleSave();
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, onClose, operationnelleDate, delaiAlerte, isLoading]);
-
-  if (!isOpen) return null;
-
-  return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-      <div className="bg-surface rounded-lg shadow-lg w-96 p-6">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-semibold">Dosimétrie opérationnelle</h2>
-          <button onClick={onClose} className="text-textMuted hover:text-text">
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        <div className="space-y-4">
-          <Field>
-            <Label>Date de validation</Label>
-            <Input
-              type="date"
-              value={operationnelleDate}
-              onChange={(e) => setOperationnelleDate(e.target.value)}
-            />
-            <p className="text-xs text-textMuted mt-1">Renouvellement tous les 2 ans</p>
-          </Field>
-
-          <DelaiAlerteField value={delaiAlerte} onChange={setDelaiAlerte} />
-
-          <div className="flex gap-2 justify-end mt-6">
-            <Button variant="ghost" onClick={onClose} disabled={isLoading}>
-              Annuler
-            </Button>
-            <Button variant="primary" onClick={handleSave} disabled={isLoading}>
-              {isLoading ? 'Enregistrement...' : 'Enregistrer'}
-            </Button>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
+interface DateItemConfig {
+  title: string;
+  itemType: HabItemType;
+  itemLabel: string;
+  renewalYears: number;
+  dateKey: DateItemKey;
+  delaiKey: DelaiItemKey;
+  current: string | null | undefined;
 }
 
-function EditModalFormationRp({
+function EditModalDateItem({
   isOpen,
-  type,
-  habilitation,
   onClose,
   onSave,
   isLoading,
   travailleurId,
   effectiveDelay,
-}: {
-  isOpen: boolean;
-  type: 'travailleur' | 'patient';
-  habilitation: Habilitation;
-  onClose: () => void;
-  onSave: SaveWithAlerte;
-  isLoading: boolean;
-  travailleurId: number;
-  effectiveDelay: number;
-}) {
+  config,
+}: Omit<EditModalProps, 'habilitation'> & { config: DateItemConfig }) {
   const [date, setDate] = useState('');
-  const [delaiAlerte, setDelaiAlerte] = useState(effectiveDelay);
+  const [delai, setDelai] = useState(String(effectiveDelay));
+  const [attempted, setAttempted] = useState(false);
+  const [dateTouched, setDateTouched] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const current = config.current;
 
   useEffect(() => {
     if (isOpen) {
-      const currentDate = type === 'travailleur' ? habilitation?.formation_rp_travailleurs_date || '' : habilitation?.formation_rp_patients_date || '';
-      setDate(currentDate);
-      setDelaiAlerte(effectiveDelay);
+      setDate(current || '');
+      setDelai(String(effectiveDelay));
+      setAttempted(false);
+      setDateTouched(false);
+      setSaveError(null);
     }
-  }, [isOpen, type, habilitation?.formation_rp_travailleurs_date, habilitation?.formation_rp_patients_date, effectiveDelay]);
+  }, [isOpen, current, effectiveDelay]);
 
-  const handleSave = async () => {
-    const isTrav = type === 'travailleur';
-    const input: Parameters<typeof api.habilitation.update>[0] = {
-      travailleurId,
-      ...(isTrav
-        ? { formationRpTravailleursDate: date || null, delaiAlerteFormationRpTrav: delaiAlerte }
-        : { formationRpPatientsDate: date || null, delaiAlerteFormationRpPat: delaiAlerte }),
-    };
-    const itemType = isTrav ? 'formation_rp_travailleur' : 'formation_rp_patient';
-    const itemLabel = isTrav ? 'Formation RP travailleurs' : 'Formation RP patients';
-    await onSave(input, { itemType, itemLabel, oldDelai: effectiveDelay, newDelai: delaiAlerte });
-  };
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-      else if (e.key === 'Enter' && !isLoading) handleSave();
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, onClose, date, delaiAlerte, type, isLoading]);
+  useEscape(isOpen, onClose);
 
   if (!isOpen) return null;
 
-  const title = type === 'travailleur' ? 'Formation RP travailleurs' : 'Formation RP patients';
+  const dateError = validateDate(date, { label: 'La date de réalisation', notFuture: true });
+  const delaiError = validateDelaiAlerte(delai);
+  const deadline = date && !dateError ? addMonthsIso(date, config.renewalYears * 12) : null;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isLoading) return;
+    setAttempted(true);
+    if (dateError || delaiError) return;
+    const newDelai = Number(delai);
+    setSaveError(null);
+    try {
+      const input: Parameters<typeof api.habilitation.update>[0] = { travailleurId };
+      input[config.dateKey] = date || null;
+      input[config.delaiKey] = newDelai;
+      await onSave(
+        input,
+        { itemType: config.itemType, itemLabel: config.itemLabel, oldDelai: effectiveDelay, newDelai },
+      );
+    } catch (err) {
+      setSaveError(getErrorMessage(err, `Impossible d'enregistrer : ${config.itemLabel.toLowerCase()}`));
+    }
+  };
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
       <div className="bg-surface rounded-lg shadow-lg w-96 p-6">
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-semibold">Éditer {title}</h2>
-          <button onClick={onClose} className="text-textMuted hover:text-text">
+          <h2 className="text-lg font-semibold">{config.title}</h2>
+          <button type="button" onClick={onClose} className="text-textMuted hover:text-text" aria-label="Fermer">
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="space-y-4">
-          <Field>
-            <Label>Date de validation</Label>
-            <Input
-              type="date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-            />
-            <p className="text-xs text-textMuted mt-1">
-              Renouvellement tous les {type === 'travailleur' ? '3 ans' : '7 ans'}
+        <form noValidate onSubmit={handleSubmit} className="space-y-4">
+          <FormField
+            label="Date de réalisation"
+            hint={`${DATE_REALISATION_HINT} Renouvellement tous les ${config.renewalYears} ans.`}
+            error={attempted || dateTouched ? dateError : null}
+          >
+            <DateInput value={date} onChange={setDate} onBlur={() => setDateTouched(true)} max={todayIso()} autoFocus />
+          </FormField>
+          {!date && <TodayButton onClick={() => setDate(todayIso())} />}
+          {deadline && (
+            <p className="text-xs text-textMuted">
+              Prochaine échéance : <span className="font-medium text-text">{formatDateFr(deadline)}</span>
             </p>
-          </Field>
+          )}
 
-          <DelaiAlerteField value={delaiAlerte} onChange={setDelaiAlerte} />
+          <DelaiAlerteField value={delai} onChange={setDelai} error={attempted ? delaiError : null} />
+
+          <FormError>{saveError}</FormError>
 
           <div className="flex gap-2 justify-end mt-6">
-            <Button variant="ghost" onClick={onClose} disabled={isLoading}>
+            <Button type="button" variant="ghost" onClick={onClose} disabled={isLoading}>
               Annuler
             </Button>
-            <Button variant="primary" onClick={handleSave} disabled={isLoading}>
-              {isLoading ? 'Enregistrement...' : 'Enregistrer'}
+            <Button type="submit" variant="primary" disabled={isLoading}>
+              {isLoading ? 'Enregistrement…' : 'Enregistrer'}
             </Button>
           </div>
-        </div>
+        </form>
       </div>
     </div>
   );
 }
 
-function VisiteMedicaleModeduree({
-  habilitation,
-  onSave,
-  isLoading,
-  travailleurId,
-  effectiveDelay,
-}: {
+// ── Visite médicale ─────────────────────────────────────────────────────────
+
+interface VisiteModeProps {
   habilitation: Habilitation;
   onSave: SaveWithAlerte;
   isLoading: boolean;
   travailleurId: number;
   effectiveDelay: number;
-}) {
+}
+
+const visitDateRules = { label: 'La date de visite', required: true, notFuture: true } as const;
+
+function VisiteMedicaleModeduree({ habilitation, onSave, isLoading, travailleurId, effectiveDelay }: VisiteModeProps) {
   const [visitDate, setVisitDate] = useState('');
-  const [months, setMonths] = useState(12);
-  const [delaiAlerte, setDelaiAlerte] = useState(effectiveDelay);
+  const [months, setMonths] = useState(String(DEFAULT_VISITE_DUREE_MOIS));
+  const [delai, setDelai] = useState(String(effectiveDelay));
+  const [attempted, setAttempted] = useState(false);
+  const [visitTouched, setVisitTouched] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     setVisitDate(habilitation?.visite_medicale_date || '');
-    setMonths(habilitation?.visite_medicale_duree_mois || 12);
-    setDelaiAlerte(effectiveDelay);
+    setMonths(String(habilitation?.visite_medicale_duree_mois || DEFAULT_VISITE_DUREE_MOIS));
+    setDelai(String(effectiveDelay));
   }, [habilitation?.visite_medicale_date, habilitation?.visite_medicale_duree_mois, effectiveDelay]);
 
-  const calculateExpiration = (visitDate: string, months: number): string => {
-    const date = new Date(visitDate);
-    date.setMonth(date.getMonth() + months);
-    return date.toISOString().split('T')[0];
+  const visitError = validateDate(visitDate, visitDateRules);
+  const monthsError = validateDureeVisite(months);
+  const delaiError = validateDelaiAlerte(delai);
+  const expirationDate = !visitError && !monthsError ? addMonthsIso(visitDate, Number(months)) : '';
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isLoading) return;
+    setAttempted(true);
+    if (visitError || monthsError || delaiError) return;
+    const newDelai = Number(delai);
+    setSaveError(null);
+    try {
+      await onSave(
+        { travailleurId, visiteMedicaleDate: visitDate, visiteMedicaleDureeMois: Number(months), visiteMedicaleDatePeremption: null, delaiAlerteVisiteMed: newDelai },
+        { itemType: 'visite_medicale', itemLabel: 'Visite médicale', oldDelai: effectiveDelay, newDelai },
+      );
+    } catch (err) {
+      setSaveError(getErrorMessage(err, 'Impossible d\'enregistrer la visite médicale'));
+    }
   };
-
-  const expirationDate = visitDate ? calculateExpiration(visitDate, months) : '';
-
-  const handleSave = async () => {
-    await onSave(
-      { travailleurId, visiteMedicaleDate: visitDate || null, visiteMedicaleDureeMois: months, visiteMedicaleDatePeremption: null, delaiAlerteVisiteMed: delaiAlerte },
-      { itemType: 'visite_medicale', itemLabel: 'Visite médicale', oldDelai: effectiveDelay, newDelai: delaiAlerte },
-    );
-  };
-
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && !isLoading && visitDate) handleSave();
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visitDate, delaiAlerte, isLoading]);
 
   return (
-    <div className="space-y-4">
-      <Field>
-        <Label>Date de visite <span className="text-danger">*</span></Label>
-        <Input
-          type="date"
-          value={visitDate}
-          onChange={(e) => setVisitDate(e.target.value)}
-        />
-        {!visitDate && (
-          <p className="text-xs text-textMuted">La date de visite est requise pour enregistrer.</p>
-        )}
-      </Field>
+    <form noValidate onSubmit={handleSubmit} className="space-y-4">
+      <FormField label="Date de visite" required hint="Ex. 15/03/2025" error={attempted || visitTouched ? visitError : null}>
+        <DateInput value={visitDate} onChange={setVisitDate} onBlur={() => setVisitTouched(true)} max={todayIso()} autoFocus />
+      </FormField>
+      {!visitDate && <TodayButton onClick={() => setVisitDate(todayIso())} />}
 
-      <Field>
-        <Label>Durée (mois)</Label>
-        <Input
-          type="number"
-          value={months}
-          onChange={(e) => setMonths(parseInt(e.target.value) || 12)}
-          min="1"
-          max="60"
-        />
-      </Field>
+      <FormField label="Durée de validité (mois)" required hint="Ex. 12 pour une visite annuelle, 24 pour une visite tous les 2 ans" error={attempted ? monthsError : null}>
+        <Input type="text" inputMode="numeric" value={months} onChange={(e) => setMonths(e.target.value)} className="w-24" />
+      </FormField>
 
       {expirationDate && (
-        <Field>
-          <Label>Péremption calculée</Label>
-          <Input
-            type="text"
-            value={expirationDate}
-            disabled
-            className="bg-surfaceHover"
-          />
-        </Field>
+        <p className="text-xs text-textMuted">
+          Péremption calculée : <span className="font-medium text-text">{formatDateFr(expirationDate)}</span>
+        </p>
       )}
 
-      <DelaiAlerteField value={delaiAlerte} onChange={setDelaiAlerte} />
+      <DelaiAlerteField value={delai} onChange={setDelai} error={attempted ? delaiError : null} />
 
-      <Button
-        variant="primary"
-        onClick={handleSave}
-        disabled={isLoading || !visitDate}
-        className="w-full"
-      >
-        {isLoading ? 'Enregistrement...' : 'Enregistrer'}
+      <FormError>{saveError}</FormError>
+
+      <Button type="submit" variant="primary" disabled={isLoading} className="w-full">
+        {isLoading ? 'Enregistrement…' : 'Enregistrer'}
       </Button>
-    </div>
+    </form>
   );
 }
 
-function VisiteMedicaleModeDateDirecte({
-  habilitation,
-  onSave,
-  isLoading,
-  travailleurId,
-  effectiveDelay,
-}: {
-  habilitation: Habilitation;
-  onSave: SaveWithAlerte;
-  isLoading: boolean;
-  travailleurId: number;
-  effectiveDelay: number;
-}) {
+function VisiteMedicaleModeDateDirecte({ habilitation, onSave, isLoading, travailleurId, effectiveDelay }: VisiteModeProps) {
   const [visitDate, setVisitDate] = useState('');
   const [expirationDate, setExpirationDate] = useState('');
-  const [delaiAlerte, setDelaiAlerte] = useState(effectiveDelay);
+  /** Vrai tant que la péremption est la proposition automatique (visite + durée) et n'a pas été modifiée à la main. */
+  const [expirationAuto, setExpirationAuto] = useState(false);
+  const [delai, setDelai] = useState(String(effectiveDelay));
+  const [attempted, setAttempted] = useState(false);
+  const [touched, setTouched] = useState({ visit: false, expiration: false });
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const dureeProposee = habilitation?.visite_medicale_duree_mois || DEFAULT_VISITE_DUREE_MOIS;
 
   useEffect(() => {
     setVisitDate(habilitation?.visite_medicale_date || '');
-    setExpirationDate(habilitation?.visite_medicale_date_peremption || '');
-    setDelaiAlerte(effectiveDelay);
-  }, [habilitation?.visite_medicale_date, habilitation?.visite_medicale_date_peremption, effectiveDelay]);
+    const visit = habilitation?.visite_medicale_date || '';
+    const peremption = habilitation?.visite_medicale_date_peremption || '';
+    // Sans péremption enregistrée, on propose visite + durée connue.
+    const propose = !peremption && isValidIsoDate(visit);
+    setExpirationDate(propose ? addMonthsIso(visit, dureeProposee) : peremption);
+    setExpirationAuto(propose);
+    setDelai(String(effectiveDelay));
+  }, [habilitation?.visite_medicale_date, habilitation?.visite_medicale_date_peremption, effectiveDelay, dureeProposee]);
 
-  const handleSave = async () => {
-    await onSave(
-      { travailleurId, visiteMedicaleDate: visitDate || null, visiteMedicaleDureeMois: null, visiteMedicaleDatePeremption: expirationDate || null, delaiAlerteVisiteMed: delaiAlerte },
-      { itemType: 'visite_medicale', itemLabel: 'Visite médicale', oldDelai: effectiveDelay, newDelai: delaiAlerte },
-    );
+  const visitError = validateDate(visitDate, visitDateRules);
+  let expirationError = validateDate(expirationDate, { label: 'La date de péremption', required: true });
+  if (!expirationError && !visitError && expirationDate <= visitDate) {
+    expirationError = `La date de péremption doit être postérieure à la date de visite (${formatDateFr(visitDate)}).`;
+  }
+  const delaiError = validateDelaiAlerte(delai);
+
+  const handleVisitChange = (v: string) => {
+    setVisitDate(v);
+    // Propose une péremption = visite + durée connue, tant que l'utilisateur ne l'a pas saisie lui-même.
+    if (isValidIsoDate(v) && (!expirationDate || expirationAuto)) {
+      setExpirationDate(addMonthsIso(v, dureeProposee));
+      setExpirationAuto(true);
+    }
   };
 
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && !isLoading && visitDate && expirationDate) handleSave();
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visitDate, expirationDate, delaiAlerte, isLoading]);
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isLoading) return;
+    setAttempted(true);
+    if (visitError || expirationError || delaiError) return;
+    const newDelai = Number(delai);
+    setSaveError(null);
+    try {
+      await onSave(
+        { travailleurId, visiteMedicaleDate: visitDate, visiteMedicaleDureeMois: null, visiteMedicaleDatePeremption: expirationDate, delaiAlerteVisiteMed: newDelai },
+        { itemType: 'visite_medicale', itemLabel: 'Visite médicale', oldDelai: effectiveDelay, newDelai },
+      );
+    } catch (err) {
+      setSaveError(getErrorMessage(err, 'Impossible d\'enregistrer la visite médicale'));
+    }
+  };
 
   return (
-    <div className="space-y-4">
-      <Field>
-        <Label>Date de visite <span className="text-danger">*</span></Label>
-        <Input
-          type="date"
+    <form noValidate onSubmit={handleSubmit} className="space-y-4">
+      <FormField label="Date de visite" required hint="Ex. 15/03/2025" error={attempted || touched.visit ? visitError : null}>
+        <DateInput
           value={visitDate}
-          onChange={(e) => setVisitDate(e.target.value)}
+          onChange={handleVisitChange}
+          onBlur={() => setTouched(t => ({ ...t, visit: true }))}
+          max={todayIso()}
+          autoFocus
         />
-        {!visitDate && (
-          <p className="text-xs text-textMuted">La date de visite est requise.</p>
-        )}
-      </Field>
+      </FormField>
+      {!visitDate && <TodayButton onClick={() => handleVisitChange(todayIso())} />}
 
-      <Field>
-        <Label>Date de péremption <span className="text-danger">*</span></Label>
-        <Input
-          type="date"
-          value={expirationDate}
-          onChange={(e) => setExpirationDate(e.target.value)}
-        />
-        {!expirationDate && (
-          <p className="text-xs text-textMuted">La date de péremption est requise.</p>
-        )}
-      </Field>
-
-      <DelaiAlerteField value={delaiAlerte} onChange={setDelaiAlerte} />
-
-      <Button
-        variant="primary"
-        onClick={handleSave}
-        disabled={isLoading || !visitDate || !expirationDate}
-        className="w-full"
+      <FormField
+        label="Date de péremption"
+        required
+        hint={expirationAuto
+          ? `Proposée automatiquement : visite + ${dureeProposee} mois. Modifiable selon l'avis du médecin du travail.`
+          : 'Date indiquée par le médecin du travail, postérieure à la visite. Ex. 15/03/2026'}
+        error={attempted || touched.expiration ? expirationError : null}
       >
-        {isLoading ? 'Enregistrement...' : 'Enregistrer'}
+        <DateInput
+          value={expirationDate}
+          onChange={(v) => { setExpirationDate(v); setExpirationAuto(false); }}
+          onBlur={() => setTouched(t => ({ ...t, expiration: true }))}
+          min={isValidIsoDate(visitDate) ? visitDate : undefined}
+        />
+      </FormField>
+
+      <DelaiAlerteField value={delai} onChange={setDelai} error={attempted ? delaiError : null} />
+
+      <FormError>{saveError}</FormError>
+
+      <Button type="submit" variant="primary" disabled={isLoading} className="w-full">
+        {isLoading ? 'Enregistrement…' : 'Enregistrer'}
       </Button>
-    </div>
+    </form>
   );
 }
 
@@ -1122,12 +1075,7 @@ function EditModalVisiteMedicale({ isOpen, habilitation, onClose, onSave, isLoad
     }
   }, [isOpen, habilitation?.visite_medicale_date_peremption]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [isOpen, onClose]);
+  useEscape(isOpen, onClose);
 
   if (!isOpen) return null;
 
@@ -1136,7 +1084,7 @@ function EditModalVisiteMedicale({ isOpen, habilitation, onClose, onSave, isLoad
       <div className="bg-surface rounded-lg shadow-lg w-[480px] p-6">
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-lg font-semibold">Éditer Visite médicale</h2>
-          <button onClick={onClose} className="text-textMuted hover:text-text">
+          <button type="button" onClick={onClose} className="text-textMuted hover:text-text" aria-label="Fermer">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -1174,28 +1122,20 @@ function EditModalVisiteMedicale({ isOpen, habilitation, onClose, onSave, isLoad
   );
 }
 
-function DelaiAlerteField({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+function DelaiAlerteField({ value, onChange, error }: { value: string; onChange: (v: string) => void; error?: string | null }) {
+  const n = /^\d+$/.test(value.trim()) ? Number(value) : null;
   return (
     <div className="border-t border-border pt-4">
-      <Field>
-        <Label>Délai d'alerte "À prévoir" (mois)</Label>
-        <div className="flex items-center gap-2">
-          <Input
-            type="number"
-            value={value}
-            onChange={(e) => onChange(Math.max(1, Math.min(120, parseInt(e.target.value) || 1)))}
-            min="1"
-            max="120"
-            className="w-24"
-          />
-          <span className="text-xs text-textMuted">
-            mois avant expiration
-          </span>
-        </div>
-        <p className="text-xs text-textMuted mt-1">
-          L'item passera en orange «&nbsp;À prévoir&nbsp;» {value} mois avant sa date d'expiration.
-        </p>
-      </Field>
+      <FormField
+        label="Délai d'alerte « À prévoir » (mois)"
+        required
+        hint={n
+          ? `L'item passera en orange « À prévoir » ${n} mois avant sa date d'expiration.`
+          : 'Nombre de mois avant expiration (entre 1 et 120). Ex. 3.'}
+        error={error}
+      >
+        <Input type="text" inputMode="numeric" value={value} onChange={(e) => onChange(e.target.value)} className="w-24" />
+      </FormField>
     </div>
   );
 }

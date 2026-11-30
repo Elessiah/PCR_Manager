@@ -15,12 +15,17 @@ pub async fn competence_ref_create(
     state: tauri::State<'_, DbState>,
 ) -> Result<CompetenceRef, String> {
     auth_totp::ensure_authenticated(&session)?;
+    check_competence_ref_fields(&libelle, ordre, duree_validite_mois, duree_alerte_mois)?;
     let conn = state.get()?;
     conn.execute(
         "INSERT INTO competence_ref (libelle, ordre, description, propre_appareil, duree_validite_mois, duree_alerte_mois) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         rusqlite::params![libelle, ordre, description, propre_appareil, duree_validite_mois, duree_alerte_mois],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible de créer la compétence",
+        "une compétence porte déjà ce numéro d'ordre. Choisissez un autre numéro.",
+        "référence invalide.",
+    ))?;
     let id = conn.last_insert_rowid();
     Ok(CompetenceRef { id, libelle, ordre, description, propre_appareil, duree_validite_mois, duree_alerte_mois })
 }
@@ -38,12 +43,17 @@ pub async fn competence_ref_update(
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
+    check_competence_ref_fields(&libelle, ordre, duree_validite_mois, duree_alerte_mois)?;
     let conn = state.get()?;
     conn.execute(
         "UPDATE competence_ref SET libelle = ?1, ordre = ?2, description = ?3, propre_appareil = ?4, duree_validite_mois = ?5, duree_alerte_mois = ?6 WHERE id = ?7",
         rusqlite::params![libelle, ordre, description, propre_appareil, duree_validite_mois, duree_alerte_mois, id],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible d'enregistrer la compétence",
+        "une compétence porte déjà ce numéro d'ordre. Choisissez un autre numéro.",
+        "référence invalide.",
+    ))?;
     Ok(())
 }
 
@@ -56,7 +66,11 @@ pub async fn competence_ref_delete(
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
     conn.execute("DELETE FROM competence_ref WHERE id = ?1", rusqlite::params![id])
-        .map_err(|e| e.to_string())?;
+        .map_err(crate::validators::db_err(
+            "Impossible de supprimer la compétence",
+            "conflit de données.",
+            "elle est encore liée à des appareils ou à des validations de travailleurs.",
+        ))?;
     Ok(())
 }
 
@@ -99,14 +113,15 @@ pub async fn competence_set(
 ) -> Result<(), String> {
     eprintln!("[AUDIT] competence_set travailleur_id={} appareil_id={}", travailleur_id, appareil_id);
     auth_totp::ensure_authenticated(&session)?;
+    let date_validation = crate::validators::opt_date_field("Date de validation", date_validation)?;
     let conn = state.get()?;
 
     let date_peremption = if validated == 1 {
         match &date_validation {
-            Some(dv) => calc_date_peremption(&*conn, competence_ref_id, dv)?,
+            Some(dv) => calc_date_peremption(&conn, competence_ref_id, dv)?,
             None => {
                 let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-                calc_date_peremption(&*conn, competence_ref_id, &today)?
+                calc_date_peremption(&conn, competence_ref_id, &today)?
             }
         }
     } else {
@@ -120,7 +135,11 @@ pub async fn competence_set(
          date_validation = ?4, validated = ?5, date_peremption = ?6",
         rusqlite::params![travailleur_id, appareil_id, competence_ref_id, date_validation, validated, date_peremption],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible d'enregistrer la compétence",
+        "cette compétence est déjà enregistrée.",
+        "le travailleur, l'appareil ou la compétence n'existe plus. Rechargez la page.",
+    ))?;
 
     Ok(())
 }
@@ -156,9 +175,9 @@ pub async fn competence_get_for_travailleur(
     Ok(competences)
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// CompÃ©tences gÃ©nÃ©rales (table competence_travailleur_general, V6)
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─────────────────────────────────────────────────────────────────────────────
+// Compétences générales (table competence_travailleur_general, V6)
+// ─────────────────────────────────────────────────────────────────────────────
 
 #[tauri::command]
 pub async fn competence_general_set(
@@ -170,14 +189,15 @@ pub async fn competence_general_set(
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
+    let date_validation = crate::validators::opt_date_field("Date de validation", date_validation)?;
     let conn = state.get()?;
 
     let date_peremption = if validated == 1 {
         match &date_validation {
-            Some(dv) => calc_date_peremption(&*conn, competence_ref_id, dv)?,
+            Some(dv) => calc_date_peremption(&conn, competence_ref_id, dv)?,
             None => {
                 let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-                calc_date_peremption(&*conn, competence_ref_id, &today)?
+                calc_date_peremption(&conn, competence_ref_id, &today)?
             }
         }
     } else {
@@ -191,7 +211,11 @@ pub async fn competence_general_set(
          date_validation = ?3, validated = ?4, date_peremption = ?5",
         rusqlite::params![travailleur_id, competence_ref_id, date_validation, validated, date_peremption],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible d'enregistrer la compétence",
+        "cette compétence est déjà enregistrée.",
+        "le travailleur ou la compétence n'existe plus. Rechargez la page.",
+    ))?;
 
     Ok(())
 }
@@ -226,9 +250,9 @@ pub async fn competence_general_get_for_travailleur(
     Ok(competences)
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// CompÃ©tences requises par appareil (table appareil_competence_ref, V4)
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─────────────────────────────────────────────────────────────────────────────
+// Compétences requises par appareil (table appareil_competence_ref, V4)
+// ─────────────────────────────────────────────────────────────────────────────
 
 #[tauri::command]
 pub async fn appareil_competence_add(
@@ -243,7 +267,11 @@ pub async fn appareil_competence_add(
         "INSERT OR IGNORE INTO appareil_competence_ref (appareil_id, competence_ref_id) VALUES (?1, ?2)",
         rusqlite::params![appareil_id, competence_ref_id],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible d'ajouter la compétence à l'appareil",
+        "elle est déjà requise pour cet appareil.",
+        "l'appareil ou la compétence n'existe plus. Rechargez la page.",
+    ))?;
     Ok(())
 }
 
@@ -260,14 +288,22 @@ pub async fn appareil_competence_remove(
         "DELETE FROM appareil_competence_ref WHERE appareil_id = ?1 AND competence_ref_id = ?2",
         rusqlite::params![appareil_id, competence_ref_id],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible de retirer la compétence de l'appareil",
+        "conflit de données.",
+        "elle est encore liée à d'autres données.",
+    ))?;
     // Supprime les validations des travailleurs pour cet appareil+compétence
     // (la compétence n'étant plus requise, ces enregistrements n'ont plus de sens)
     conn.execute(
         "DELETE FROM competence_travailleur WHERE appareil_id = ?1 AND competence_ref_id = ?2",
         rusqlite::params![appareil_id, competence_ref_id],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(crate::validators::db_err(
+        "Impossible de retirer la compétence de l'appareil",
+        "conflit de données.",
+        "elle est encore liée à d'autres données.",
+    ))?;
     Ok(())
 }
 
@@ -295,6 +331,29 @@ pub async fn appareil_competence_list(
     Ok(ids)
 }
 
+/// Contrôles de saisie d'une compétence de référence.
+fn check_competence_ref_fields(
+    libelle: &str,
+    ordre: i64,
+    duree_validite_mois: Option<i64>,
+    duree_alerte_mois: i64,
+) -> Result<(), String> {
+    if libelle.trim().is_empty() {
+        return Err("Le libellé de la compétence est obligatoire. Ex. Mise sous tension de l'appareil.".to_string());
+    }
+    if ordre < 1 {
+        return Err(format!("Le numéro d'ordre doit être un entier positif (saisi : {ordre}). Ex. 10."));
+    }
+    if let Some(m) = duree_validite_mois
+        && !(1..=600).contains(&m) {
+            return Err(format!("La durée de validité doit être comprise entre 1 et 600 mois (saisi : {m}). Ex. 36. Laissez vide si la compétence n'expire pas."));
+        }
+    if !(0..=120).contains(&duree_alerte_mois) {
+        return Err(format!("Le délai d'alerte doit être compris entre 0 et 120 mois (saisi : {duree_alerte_mois}). Ex. 3."));
+    }
+    Ok(())
+}
+
 fn calc_date_peremption(conn: &rusqlite::Connection, competence_ref_id: i64, date_validation: &str) -> Result<Option<String>, String> {
     let mut stmt = conn
         .prepare("SELECT duree_validite_mois FROM competence_ref WHERE id = ?1")
@@ -302,15 +361,22 @@ fn calc_date_peremption(conn: &rusqlite::Connection, competence_ref_id: i64, dat
 
     let duree_validite_mois: Option<i64> = stmt
         .query_row([competence_ref_id], |row| row.get(0))
-        .map_err(|e| e.to_string())?;
+        .map_err(crate::validators::db_err(
+            "Impossible de calculer la date de péremption",
+            "",
+            "",
+        ))?;
 
     match duree_validite_mois {
         None => Ok(None),
         Some(months) => {
+            crate::validators::validate_date_field("Date de validation", date_validation)?;
             let base_date = NaiveDate::parse_from_str(date_validation, "%Y-%m-%d")
-                .map_err(|e| e.to_string())?;
-            let peremption_date = base_date.checked_add_months(Months::new(months as u32))
-                .ok_or_else(|| "Date calculation failed".to_string())?;
+                .map_err(|_| "Date de validation invalide. Saisissez-la au format JJ/MM/AAAA, ex. 15/03/2025.".to_string())?;
+            let peremption_date = u32::try_from(months)
+                .ok()
+                .and_then(|m| base_date.checked_add_months(Months::new(m)))
+                .ok_or_else(|| "Impossible de calculer la date de péremption : vérifiez la durée de validité de la compétence (en mois).".to_string())?;
             Ok(Some(peremption_date.to_string()))
         }
     }
@@ -433,5 +499,94 @@ mod tests {
             rusqlite::params![app_id, comp_id], |r| r.get(0),
         ).unwrap();
         assert_eq!(count, 0, "Le retrait d'une compétence d'un appareil doit supprimer les validations associées");
+    }
+
+    // ── check_competence_ref_fields ──
+
+    #[test]
+    fn test_competence_ref_fields_valides() {
+        assert!(check_competence_ref_fields("Mise sous tension", 1, None, 0).is_ok());
+        assert!(check_competence_ref_fields("X", 10, Some(1), 120).is_ok());
+        assert!(check_competence_ref_fields("X", 10, Some(600), 3).is_ok());
+    }
+
+    #[test]
+    fn test_competence_ref_fields_libelle_obligatoire() {
+        let err = check_competence_ref_fields("  ", 1, None, 3).unwrap_err();
+        assert!(err.contains("libellé"), "{err}");
+    }
+
+    #[test]
+    fn test_competence_ref_fields_ordre_positif() {
+        let err = check_competence_ref_fields("X", 0, None, 3).unwrap_err();
+        assert!(err.contains("saisi : 0"), "{err}");
+        assert!(check_competence_ref_fields("X", -3, None, 3).is_err());
+    }
+
+    #[test]
+    fn test_competence_ref_fields_bornes_validite() {
+        let err = check_competence_ref_fields("X", 1, Some(0), 3).unwrap_err();
+        assert!(err.contains("entre 1 et 600 mois"), "{err}");
+        assert!(check_competence_ref_fields("X", 1, Some(601), 3).is_err());
+        assert!(check_competence_ref_fields("X", 1, Some(-12), 3).is_err());
+    }
+
+    #[test]
+    fn test_competence_ref_fields_bornes_alerte() {
+        let err = check_competence_ref_fields("X", 1, None, -1).unwrap_err();
+        assert!(err.contains("entre 0 et 120 mois"), "{err}");
+        assert!(err.contains("saisi : -1"), "{err}");
+        assert!(check_competence_ref_fields("X", 1, None, 121).is_err());
+    }
+
+    // ── calc_date_peremption ──
+
+    #[test]
+    fn test_calc_date_peremption_fin_de_mois() {
+        let conn = setup_db();
+        conn.execute("UPDATE competence_ref SET duree_validite_mois = 1 WHERE id = 1", []).unwrap();
+        assert_eq!(calc_date_peremption(&conn, 1, "2024-01-31").unwrap().as_deref(), Some("2024-02-29"));
+    }
+
+    #[test]
+    fn test_calc_date_peremption_date_invalide_nomme_le_champ() {
+        let conn = setup_db();
+        conn.execute("UPDATE competence_ref SET duree_validite_mois = 12 WHERE id = 1", []).unwrap();
+        let err = calc_date_peremption(&conn, 1, "2024-02-30").unwrap_err();
+        assert!(err.starts_with("Date de validation :"), "{err}");
+        assert!(err.contains("30/02/2024"), "{err}");
+        assert!(calc_date_peremption(&conn, 1, "15/03/2024").unwrap_err().starts_with("Date de validation :"));
+    }
+
+    #[test]
+    fn test_calc_date_peremption_duree_negative_message_lisible() {
+        let conn = setup_db();
+        conn.execute("UPDATE competence_ref SET duree_validite_mois = -1 WHERE id = 1", []).unwrap();
+        let err = calc_date_peremption(&conn, 1, "2024-01-15").unwrap_err();
+        assert!(err.contains("durée de validité"), "{err}");
+    }
+
+    #[test]
+    fn test_calc_date_peremption_competence_inexistante() {
+        let conn = setup_db();
+        let err = calc_date_peremption(&conn, 9999, "2024-01-15").unwrap_err();
+        assert_eq!(
+            err,
+            "Impossible de calculer la date de péremption : l'élément n'existe plus (il a peut-être été supprimé). Rechargez la page."
+        );
+    }
+
+    #[test]
+    fn test_db_err_ordre_competence_deja_utilise() {
+        let conn = setup_db();
+        let err = conn
+            .execute("INSERT INTO competence_ref (libelle, ordre) VALUES ('Doublon', 1)", [])
+            .map_err(crate::validators::db_err(
+                "Impossible de créer la compétence",
+                "une compétence porte déjà ce numéro d'ordre. Choisissez un autre numéro.",
+                "référence invalide.",
+            ))
+            .unwrap_err();
+        assert_eq!(err, "Impossible de créer la compétence : une compétence porte déjà ce numéro d'ordre. Choisissez un autre numéro.");
     }
 }

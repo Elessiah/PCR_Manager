@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useRef } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../../lib/api';
@@ -8,7 +8,10 @@ import { PageHead } from '../../components/ui/PageHead';
 import { Table, THead, TBody, TR, TH, TD } from '../../components/ui/Table';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
-import { Field, Label, Input, Select } from '../../components/ui/FormField';
+import { FormError } from '../../components/ui/FormField';
+import { getErrorMessage } from '../../lib/errors';
+import TravailleurFormFields from './TravailleurFormFields';
+import { CREATE_FIELDS, emptyTravailleurValues, normalizeTravailleur, useTravailleurForm } from './travailleurForm';
 import { Plus, Search, ChevronRight } from 'lucide-react';
 
 type HabilitationFilter = 'tous' | 'validee' | 'partielle' | 'non_validee';
@@ -148,25 +151,8 @@ export default function TravailleursList() {
 
 function AddTravailleurModal({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient();
-  const [nom, setNom] = useState('');
-  const [prenom, setPrenom] = useState('');
-  const [sexe, setSexe] = useState('');
-  const [dateNaissance, setDateNaissance] = useState('');
-  const [fonction, setFonction] = useState('');
-  const [categorieReglementaire, setCategorieReglementaire] = useState('');
-  const [email, setEmail] = useState('');
-  const [telephone, setTelephone] = useState('');
+  const form = useTravailleurForm(emptyTravailleurValues(), CREATE_FIELDS);
   const [mutationError, setMutationError] = useState<string | null>(null);
-  const [attempted, setAttempted] = useState(false);
-
-  const formRef = useRef<HTMLFormElement>(null);
-  const prenomRef = useRef<HTMLInputElement>(null);
-  const sexeRef = useRef<HTMLSelectElement>(null);
-  const dateNaissanceRef = useRef<HTMLInputElement>(null);
-  const fonctionRef = useRef<HTMLSelectElement>(null);
-  const categorieRef = useRef<HTMLSelectElement>(null);
-  const emailRef = useRef<HTMLInputElement>(null);
-  const telephoneRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -175,187 +161,55 @@ function AddTravailleurModal({ onClose }: { onClose: () => void }) {
   }, [onClose]);
 
   const { mutate, isPending } = useMutation({
-    mutationFn: (input: {
-      nom: string;
-      prenom: string;
-      sexe?: string | null;
-      dateNaissance?: string | null;
-      fonction?: string | null;
-      categorieReglementaire?: string | null;
-      email?: string | null;
-      telephone?: string | null;
-    }) => api.travailleur.create({ etablissementId: 1, ...input }),
+    mutationFn: (input: ReturnType<typeof normalizeTravailleur>) =>
+      api.travailleur.create({ etablissementId: 1, ...input }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['travailleurs'] });
       onClose();
     },
     onError: (err: unknown) => {
-      setMutationError(err instanceof Error ? err.message : 'Erreur lors de la création');
+      setMutationError(getErrorMessage(err, 'Impossible de créer le travailleur'));
     },
   });
 
-  const canSubmit = nom.trim() && prenom.trim();
-
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setAttempted(true);
-    if (!canSubmit) return;
+    if (isPending || !form.checkBeforeSubmit()) return;
     setMutationError(null);
-    mutate({
-      nom: nom.trim(),
-      prenom: prenom.trim(),
-      sexe: sexe || null,
-      dateNaissance: dateNaissance || null,
-      fonction: fonction || null,
-      categorieReglementaire: categorieReglementaire || null,
-      email: email || null,
-      telephone: telephone || null,
-    });
+    mutate(normalizeTravailleur(form.values));
   };
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 overflow-y-auto py-8" onClick={onClose}>
       <div
-        className="bg-surface border border-border rounded-lg shadow-lg w-full max-w-md p-6"
+        className="bg-surface border border-border rounded-lg shadow-lg w-full max-w-md p-6 m-auto"
         onClick={(e) => e.stopPropagation()}
       >
-        <h2 className="text-lg font-semibold mb-4">Ajouter un travailleur</h2>
+        <h2 className="text-lg font-semibold mb-1">Ajouter un travailleur</h2>
+        <p className="text-xs text-textSoft mb-4">
+          Les champs marqués <span className="text-danger">*</span> sont obligatoires. Les autres informations
+          (n° de sécurité sociale, RPPS, dosimétrie…) pourront être complétées depuis la fiche.
+        </p>
 
-        <form ref={formRef} onSubmit={handleSubmit} className="space-y-4">
-          <Field>
-            <Label htmlFor="nom">Nom *</Label>
-            <Input
-              id="nom"
-              type="text"
-              value={nom}
-              onChange={(e) => setNom(e.target.value)}
-              placeholder="Dupont"
-              autoFocus
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); prenomRef.current?.focus(); } }}
-            />
-            {attempted && !nom.trim() && (
-              <p className="text-xs text-danger">Le nom est obligatoire.</p>
-            )}
-          </Field>
+        <form noValidate onSubmit={handleSubmit} className="space-y-4">
+          <TravailleurFormFields
+            values={form.values}
+            errors={form.errors}
+            setField={form.setField}
+            touch={form.touch}
+            fields={CREATE_FIELDS}
+            autoFocus
+          />
 
-          <Field>
-            <Label htmlFor="prenom">Prénom *</Label>
-            <Input
-              ref={prenomRef}
-              id="prenom"
-              type="text"
-              value={prenom}
-              onChange={(e) => setPrenom(e.target.value)}
-              placeholder="Jean"
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); sexeRef.current?.focus(); } }}
-            />
-            {attempted && !prenom.trim() && (
-              <p className="text-xs text-danger">Le prénom est obligatoire.</p>
-            )}
-          </Field>
-
-          <Field>
-            <Label htmlFor="sexe">Sexe</Label>
-            <Select
-              ref={sexeRef}
-              id="sexe"
-              value={sexe}
-              onChange={(e) => setSexe(e.target.value)}
-            >
-              <option value="">— Sélectionner —</option>
-              <option value="M">Masculin</option>
-              <option value="F">Féminin</option>
-              <option value="Autre">Autre</option>
-            </Select>
-          </Field>
-
-          <Field>
-            <Label htmlFor="dateNaissance">Date de naissance</Label>
-            <Input
-              ref={dateNaissanceRef}
-              id="dateNaissance"
-              type="date"
-              value={dateNaissance}
-              onChange={(e) => setDateNaissance(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); fonctionRef.current?.focus(); } }}
-            />
-          </Field>
-
-          <Field>
-            <Label htmlFor="fonction">Fonction</Label>
-            <Select
-              ref={fonctionRef}
-              id="fonction"
-              value={fonction}
-              onChange={(e) => setFonction(e.target.value)}
-            >
-              <option value="">— Sélectionner —</option>
-              <option value="Cardiologue">Cardiologue</option>
-              <option value="Cardiologue_liberal">Cardiologue libéral</option>
-              <option value="MERM">MERM</option>
-              <option value="Infirmier">Infirmier</option>
-            </Select>
-          </Field>
-
-          <Field>
-            <Label htmlFor="categorie">Catégorie réglementaire</Label>
-            <Select
-              ref={categorieRef}
-              id="categorie"
-              value={categorieReglementaire}
-              onChange={(e) => setCategorieReglementaire(e.target.value)}
-            >
-              <option value="">— Sélectionner —</option>
-              <option value="A">A</option>
-              <option value="B">B</option>
-            </Select>
-          </Field>
-
-          <Field>
-            <Label htmlFor="email">Email</Label>
-            <Input
-              ref={emailRef}
-              id="email"
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="jean.dupont@example.com"
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); telephoneRef.current?.focus(); } }}
-            />
-          </Field>
-
-          <Field>
-            <Label htmlFor="telephone">Téléphone</Label>
-            <Input
-              ref={telephoneRef}
-              id="telephone"
-              type="tel"
-              value={telephone}
-              onChange={(e) => setTelephone(e.target.value)}
-              placeholder="+33 6 12 34 56 78"
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); formRef.current?.requestSubmit(); } }}
-            />
-          </Field>
-
-          {mutationError && (
-            <div className="p-3 bg-red-50 border border-red-200 rounded text-xs text-red-700">
-              {mutationError}
-            </div>
-          )}
+          <FormError>{mutationError}</FormError>
 
           <div className="flex gap-3 justify-end pt-4">
             <Button variant="ghost" type="button" onClick={onClose}>
               Annuler
             </Button>
-            <div onClick={() => { if (!canSubmit) setAttempted(true); }}>
-              <Button
-                variant="primary"
-                type="submit"
-                disabled={isPending || !canSubmit}
-              >
-                {isPending ? 'Création...' : 'Ajouter'}
-              </Button>
-            </div>
+            <Button variant="primary" type="submit" disabled={isPending}>
+              {isPending ? 'Enregistrement…' : 'Ajouter'}
+            </Button>
           </div>
         </form>
       </div>

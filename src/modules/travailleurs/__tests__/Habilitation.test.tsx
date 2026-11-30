@@ -249,3 +249,71 @@ describe('HabilitationTab and Competences', () => {
     }
   })
 })
+
+describe('HabilitationTab — saisie des dates', () => {
+  async function openItem(title: string) {
+    const user = userEvent.setup()
+    renderWithProviders(<TravailleurFiche />, { route: '/travailleurs/1' })
+    await user.click(await screen.findByRole('button', { name: /Habilitation/ }))
+    await screen.findByText("Items d'habilitation")
+    await user.click(screen.getByText(title))
+    return user
+  }
+
+  it('affiche les dates au format JJ/MM/AAAA dans la liste des items', async () => {
+    await openItem('Formation RP travailleurs')
+    expect(screen.getAllByText('15/01/2024').length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('refuse une date de réalisation dans le futur (dosimétrie passive)', async () => {
+    const user = await openItem('Dosimétrie passive')
+    await screen.findByRole('heading', { name: 'Dosimétrie passive' })
+    const nextYear = new Date().getFullYear() + 1
+    await user.type(screen.getByLabelText(/Date de réalisation/), `0101${nextYear}`)
+    await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+
+    expect(await screen.findByText(/ne peut pas être dans le futur/)).toBeInTheDocument()
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('habilitation_update', expect.anything())
+  })
+
+  it('refuse un délai d\'alerte hors bornes avec un message explicite', async () => {
+    const user = await openItem('Dosimétrie passive')
+    const delai = screen.getByLabelText(/Délai d'alerte/)
+    await user.clear(delai)
+    await user.type(delai, '0')
+    await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+
+    expect(await screen.findByText(/compris entre 1 et 120 mois/)).toBeInTheDocument()
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('habilitation_update', expect.anything())
+  })
+
+  it('enregistre une date saisie en JJ/MM/AAAA au format ISO', async () => {
+    const user = await openItem('Dosimétrie passive')
+    await user.type(screen.getByLabelText(/Date de réalisation/), '10/02/2025')
+    await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+
+    await waitFor(() => {
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith(
+        'habilitation_update',
+        expect.objectContaining({ travailleurId: 1, dosimetriePassiveDate: '2025-02-10' })
+      )
+    })
+  })
+
+  it('visite médicale : propose une péremption et refuse une péremption antérieure à la visite', async () => {
+    const user = await openItem('Visite médicale')
+    await user.click(screen.getByLabelText(/Date de péremption directe/))
+
+    const peremption = screen.getByLabelText(/^Date de péremption\*?$/)
+    // visite 01/06/2024 + 12 mois (proposée après synchronisation du champ : on attend le rendu)
+    await waitFor(() => expect(peremption).toHaveValue('01/06/2025'))
+    expect(screen.getByText(/Proposée automatiquement/)).toBeInTheDocument()
+
+    await user.clear(peremption)
+    await user.type(peremption, '01/01/2024')
+    await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+
+    expect(await screen.findByText(/doit être postérieure à la date de visite \(01\/06\/2024\)/)).toBeInTheDocument()
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('habilitation_update', expect.anything())
+  })
+})
