@@ -6,6 +6,7 @@ Cocher `- [x]` un élément dans le commit qui le corrige. « décision requise 
 Décisions (2026-11-30) :
 - Dates affichées et saisies au format **JJ/MM/AAAA** partout ; stockage ISO `AAAA-MM-JJ` inchangé.
 - « Compétences requises » : gérées uniquement dans la page Compétences ; l'onglet Habilitation du travailleur affiche ses compétences et leur statut.
+- Fiche établissement (lot D) : trois sections comme le K-bis — K-bis (existant), numéro d'enregistrement (échéance, rappel 6 mois avant, document joint), inventaire IRSN (date d'envoi, échéance par défaut envoi + 1 an modifiable, rappel 1 mois avant, document joint) ; alertes dans le tableau de bord et la page Actions, import/export.
 
 ## Lot A — Correctifs bloquants (fix)
 
@@ -25,10 +26,14 @@ Décisions (2026-11-30) :
 - [ ] **C1 · Retirer « Compétences requises » de la fiche appareil** (`src/modules/appareils/AppareilFiche.tsx`).
 - [ ] **C2 · Afficher les compétences dans l'habilitation du travailleur** (onglet Habilitation) avec leur statut (valide / à renouveler / expirée). Gestion de la liste uniquement dans la page Compétences. Vérifier ce que deviennent les données existantes liées aux appareils (`travailleur_appareil`, `CompetencesAppareilSubsheet.tsx`) — aucune perte de données ; si une migration est nécessaire, « décision requise » avant de supprimer quoi que ce soit.
 
-## Lot D — Fiche établissement : numéro d'enregistrement (feat)
+## Lot D — Fiche établissement : K-bis, numéro d'enregistrement, inventaire IRSN (feat)
 
-- [ ] **D1 · Numéro d'enregistrement** + **date d'échéance** dans la fiche établissement (nouvelle migration, commande Rust, `api.ts`, mock `dev-data.ts`, import/export).
-- [ ] **D2 · Rappel 6 mois avant l'échéance** : alerte dans le tableau de bord et la page Actions à partir de J-6 mois, puis « échue » après la date (cohérent avec `src/lib/alertDelays*`).
+La fiche établissement comporte trois sections (« fenêtres ») sur le modèle de `KbisSection`.
+
+- [x] **D0 · Document K-bis** : déjà en place, à conserver tel quel.
+- [ ] **D1 · Numéro d'enregistrement** : numéro + date d'échéance + document joint (PDF) comme le K-bis. Rappel 6 mois avant l'échéance, puis « échu » après la date (nouvelle migration, commande Rust, `api.ts`, mock `dev-data.ts`).
+- [ ] **D2 · Inventaire IRSN** : date d'envoi + date d'échéance (saisie manuelle, par défaut date d'envoi + 1 an, modifiable) + document joint comme le K-bis. Rappel 1 mois avant l'échéance, puis « échu » après la date.
+- [ ] **D3 · Alertes et données** : alertes D1/D2 dans le tableau de bord et la page Actions (cohérentes avec `src/lib/alertDelays*`), import/export, migration, mock `dev-data.ts`.
 
 ## Hors lot
 
