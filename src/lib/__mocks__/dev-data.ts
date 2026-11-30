@@ -383,8 +383,9 @@ function checkEtablissement(a: Record<string, unknown> | undefined) {
 
 // ── Handler principal ─────────────────────────────────────────────────────────
 
-/** Miroir de verifier_controle (Rust) : « Réalisé » ⇔ date de réalisation, jamais dans le futur. */
-function verifierControleMock(type: string, statut: string, dateRealisation: string | null): void {
+/** Miroir de verifier_controle (Rust) : « Réalisé » ⇔ date de réalisation, jamais dans le futur,
+ *  « En retard » seulement si l'échéance est atteinte (échéance ≤ aujourd'hui, comme statusFromDate). */
+function verifierControleMock(type: string, statut: string, dateRealisation: string | null, dateEcheance: string): void {
   if (!['externe', 'partiel_interne', 'complet_interne'].includes(type)) {
     fail('Type de contrôle qualité inconnu : choisissez externe, partiel interne ou complet interne.');
   }
@@ -394,6 +395,9 @@ function verifierControleMock(type: string, statut: string, dateRealisation: str
   if (statut === 'realise' && !dateRealisation) fail('Un contrôle « Réalisé » doit avoir une date de réalisation (ex. 15/03/2025).');
   if (statut !== 'realise' && dateRealisation) fail('Une date de réalisation est saisie : le contrôle doit avoir le statut « Réalisé », ou effacez la date.');
   if (dateRealisation && dateRealisation > todayIso()) fail('La date de réalisation ne peut pas être dans le futur.');
+  if (statut === 'en_retard' && dateEcheance > todayIso()) {
+    fail("Un contrôle dont l'échéance n'est pas encore atteinte ne peut pas être « En retard » : choisissez « Planifié ».");
+  }
 }
 
 export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> {
@@ -849,7 +853,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         fail("Les contrôles qualité internes sont planifiés automatiquement après le contrôle externe (partiel à 3 mois, complet à 6 mois, partiel à 9 mois) : saisissez leur réalisation depuis la fiche de l'appareil.");
       }
       const dateEcheanceCreation = requiredDate("La date d'échéance", a?.dateEcheance);
-      verifierControleMock(a?.type as string, a?.statut as string, optDate('Date de réalisation', a?.dateRealisation));
+      verifierControleMock(a?.type as string, a?.statut as string, optDate('Date de réalisation', a?.dateRealisation), dateEcheanceCreation);
       const c: ControleQualite = {
         id: newId(),
         appareil_id: a?.appareilId as number,
@@ -899,17 +903,29 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'controle_qualite_update': {
       const dateEcheance = requiredDate('La date d\'échéance', a?.dateEcheance);
       const dateRealisation = optDate('Date de réalisation', a?.dateRealisation);
-      verifierControleMock(a?.type as string, a?.statut as string, dateRealisation);
+      verifierControleMock(a?.type as string, a?.statut as string, dateRealisation, dateEcheance);
       const idx = controles.findIndex(c => c.id === a?.id);
       if (idx < 0) fail("Ce contrôle qualité n'existe plus. Rechargez la page.");
       {
         const cur = controles[idx];
         // Miroir de verifier_modification (Rust) : type, appareil et rattachement figés.
         if (cur.type_ !== a?.type || cur.appareil_id !== a?.appareilId || (cur.controle_externe_id ?? null) !== ((a?.controleExterneId as number | null | undefined) ?? null)) {
-          fail("Le type, l'appareil et le rattachement d'un contrôle qualité ne se modifient pas : supprimez le contrôle externe et saisissez-le à nouveau si besoin.");
+          fail("Le type, l'appareil et le rattachement d'un contrôle qualité ne se modifient pas.");
         }
-        if (cur.type_ !== 'externe' && cur.date_echeance !== dateEcheance) {
-          fail("L'échéance d'un contrôle qualité interne est fixée par le cycle (3, 6 ou 9 mois après le contrôle externe) et ne se modifie pas.");
+        if (cur.type_ === 'externe') {
+          // Les jalons des internes (+3 / +6 / +9 mois) dépendent des dates de l'externe.
+          if (cur.date_echeance !== dateEcheance || (cur.date_realisation || null) !== dateRealisation) {
+            fail("Les dates d'un contrôle qualité externe ne se modifient pas : elles fixent les échéances des 3 contrôles internes du cycle.");
+          }
+        } else {
+          if (cur.date_echeance !== dateEcheance) {
+            fail("L'échéance d'un contrôle qualité interne est fixée par le cycle (3, 6 ou 9 mois après le contrôle externe) et ne se modifie pas.");
+          }
+          const externe = controles.find(c => c.id === cur.controle_externe_id);
+          const reference = externe ? (externe.date_realisation || externe.date_echeance) : null;
+          if (dateRealisation && reference && dateRealisation < reference) {
+            fail('Un contrôle qualité interne ne peut pas être réalisé avant le contrôle externe de son cycle.');
+          }
         }
         controles[idx] = { ...controles[idx], type_: a?.type as string, date_realisation: dateRealisation, date_echeance: dateEcheance, organisme: (a?.organisme as string | null) ?? null, realise_par: (a?.realisePar as string | null) ?? null, statut: (a?.statut as string), observations: (a?.observations as string | null) ?? null };
         saveStore();

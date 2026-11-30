@@ -630,6 +630,19 @@ describe('AppareilFiche', () => {
       });
     });
 
+    it("Entrée pendant la confirmation d'annulation n'enregistre pas la réalisation", async () => {
+      const user = userEvent.setup();
+      mockFiche({
+        controles: [externeOk, cq(12, 'complet_interne', '2026-07-10', 'realise', { date_realisation: '2026-02-15', realise_par: 'A. B.' })],
+      });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /^Modifier la réalisation/ }));
+      await user.click(screen.getByRole('button', { name: 'Annuler la réalisation' }));
+      await user.type(screen.getByLabelText(/Réalisé par/), '{Enter}');
+      expect(screen.getByRole('alert')).toHaveTextContent(/seront effacés/);
+      expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('controle_qualite_update', expect.anything());
+    });
+
     it('« Saisir la réalisation » : date antérieure au CQ externe refusée ; nom accessible avec échéance ; focus rendu', async () => {
       const user = userEvent.setup();
       mockFiche({ controles: [externeOk, cq(12, 'complet_interne', '2026-07-10', 'planifie')] });

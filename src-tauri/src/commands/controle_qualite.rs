@@ -70,9 +70,11 @@ fn est_interne(type_: &str) -> bool {
 }
 
 /// Règles communes à la création et à la modification d'un contrôle qualité :
-/// type et statut connus, « Réalisé » ⇔ date de réalisation, réalisation jamais dans le futur.
-/// `date_realisation` doit déjà être validée (format ISO).
-pub fn verifier_controle(type_: &str, statut: &str, date_realisation: Option<&str>, aujourd_hui: &str) -> Result<(), String> {
+/// type et statut connus, « Réalisé » ⇔ date de réalisation, réalisation jamais dans le futur, « En retard »
+/// seulement si l'échéance est atteinte (même règle que `statusFromDate` côté front :
+/// échéance ≤ aujourd'hui).
+/// `date_realisation` et `date_echeance` doivent déjà être validées (format ISO).
+pub fn verifier_controle(type_: &str, statut: &str, date_realisation: Option<&str>, date_echeance: &str, aujourd_hui: &str) -> Result<(), String> {
     if !TYPES.contains(&type_) {
         return Err("Type de contrôle qualité inconnu : choisissez externe, partiel interne ou complet interne.".into());
     }
@@ -85,6 +87,9 @@ pub fn verifier_controle(type_: &str, statut: &str, date_realisation: Option<&st
             "Une date de réalisation est saisie : le contrôle doit avoir le statut « Réalisé », ou effacez la date.".into(),
         ),
         (_, Some(d)) if d > aujourd_hui => Err("La date de réalisation ne peut pas être dans le futur.".into()),
+        ("en_retard", None) if date_echeance > aujourd_hui => Err(
+            "Un contrôle dont l'échéance n'est pas encore atteinte ne peut pas être « En retard » : choisissez « Planifié ».".into(),
+        ),
         _ => Ok(()),
     }
 }
@@ -99,7 +104,11 @@ pub fn verifier_creation(type_: &str, controle_externe_id: Option<i64>) -> Resul
 }
 
 /// Une modification ne change ni le type, ni l'appareil, ni le rattachement d'un contrôle
-/// (sinon un cycle n'aurait plus exactement ses 3 contrôles internes).
+/// (sinon un cycle n'aurait plus exactement ses 3 contrôles internes), ni les dates d'un
+/// externe (le trigger n'a calculé les jalons des internes qu'à l'insertion).
+/// Un interne n'est jamais réalisé avant le contrôle externe de son cycle, et la
+/// réalisation d'un interne en double (hérité de l'ancien formulaire) ne s'annule pas.
+#[allow(clippy::too_many_arguments)]
 pub fn verifier_modification(
     conn: &rusqlite::Connection,
     id: i64,
@@ -107,31 +116,80 @@ pub fn verifier_modification(
     type_: &str,
     controle_externe_id: Option<i64>,
     date_echeance: &str,
+    date_realisation: Option<&str>,
+    statut: &str,
 ) -> Result<(), String> {
-    let actuel: Option<(i64, String, Option<i64>, String)> = conn
+    let lecture_err = || crate::validators::db_err(
+        "Impossible d'enregistrer le contrôle qualité",
+        "conflit de données.",
+        "données liées introuvables. Rechargez la page.",
+    );
+    #[allow(clippy::type_complexity)]
+    let actuel: Option<(i64, String, Option<i64>, String, Option<String>, String)> = conn
         .query_row(
-            "SELECT appareil_id, type, controle_externe_id, date_echeance FROM controle_qualite WHERE id = ?1",
+            "SELECT appareil_id, type, controle_externe_id, date_echeance, date_realisation, statut FROM controle_qualite WHERE id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )
         .map(Some)
         .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
-        .map_err(crate::validators::db_err(
-            "Impossible d'enregistrer le contrôle qualité",
-            "conflit de données.",
-            "données liées introuvables. Rechargez la page.",
-        ))?;
-    let Some((app_actuel, type_actuel, externe_actuel, echeance_actuelle)) = actuel else {
+        .map_err(lecture_err())?;
+    let Some((app_actuel, type_actuel, externe_actuel, echeance_actuelle, realisation_actuelle, statut_actuel)) = actuel else {
         return Err("Ce contrôle qualité n'existe plus. Rechargez la page.".into());
     };
     if app_actuel != appareil_id || type_actuel != type_ || externe_actuel != controle_externe_id {
-        return Err("Le type, l'appareil et le rattachement d'un contrôle qualité ne se modifient pas : supprimez le contrôle externe et saisissez-le à nouveau si besoin.".into());
+        return Err("Le type, l'appareil et le rattachement d'un contrôle qualité ne se modifient pas.".into());
+    }
+    let realisation_actuelle = realisation_actuelle.filter(|d| !d.is_empty());
+    if !est_interne(type_) {
+        // Les jalons des internes (+3 / +6 / +9 mois) dépendent des dates de l'externe.
+        if echeance_actuelle != date_echeance || realisation_actuelle.as_deref() != date_realisation {
+            return Err("Les dates d'un contrôle qualité externe ne se modifient pas : elles fixent les échéances des 3 contrôles internes du cycle.".into());
+        }
+        return Ok(());
     }
     // Échéances des internes = jalons du cycle (+3 / +6 / +9 mois), fixées par le trigger.
-    if est_interne(type_) && echeance_actuelle != date_echeance {
+    if echeance_actuelle != date_echeance {
         return Err("L'échéance d'un contrôle qualité interne est fixée par le cycle (3, 6 ou 9 mois après le contrôle externe) et ne se modifie pas.".into());
     }
+    if let (Some(d), Some(externe)) = (date_realisation, controle_externe_id) {
+        let reference: Option<String> = conn
+            .query_row(
+                "SELECT COALESCE(NULLIF(date_realisation, ''), date_echeance) FROM controle_qualite WHERE id = ?1",
+                [externe],
+                |r| r.get(0),
+            )
+            .map(Some)
+            .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
+            .map_err(lecture_err())?;
+        if reference.is_some_and(|r| d < r.as_str()) {
+            return Err("Un contrôle qualité interne ne peut pas être réalisé avant le contrôle externe de son cycle.".into());
+        }
+    }
+    // Annulation de la réalisation : refusée si l'interne redevenu planifié serait
+    // un doublon supprimé par le nettoyage (sinon il resterait « en retard » à vie).
+    let etait_realise = statut_actuel == "realise" || realisation_actuelle.is_some();
+    if etait_realise && statut != "realise" && serait_un_doublon(conn, id).map_err(lecture_err())? {
+        return Err("Ce contrôle qualité interne est un doublon hérité d'une ancienne version : le cycle a déjà ses 3 contrôles internes, sa réalisation ne peut pas être annulée.".into());
+    }
     Ok(())
+}
+
+/// Simule l'annulation de la réalisation de `id` puis le nettoyage des doublons,
+/// et annule le tout : vrai si le contrôle aurait été supprimé.
+fn serait_un_doublon(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<bool> {
+    conn.execute_batch("SAVEPOINT simulation_doublon")?;
+    let resultat = (|| {
+        conn.execute(
+            "UPDATE controle_qualite SET statut = 'planifie', date_realisation = NULL WHERE id = ?1",
+            [id],
+        )?;
+        nettoyer_cq_internes_doublons(conn)?;
+        let reste: i64 = conn.query_row("SELECT COUNT(*) FROM controle_qualite WHERE id = ?1", [id], |r| r.get(0))?;
+        Ok(reste == 0)
+    })();
+    conn.execute_batch("ROLLBACK TO simulation_doublon; RELEASE simulation_doublon")?;
+    resultat
 }
 
 fn aujourd_hui() -> String {
@@ -156,7 +214,7 @@ pub async fn controle_qualite_create(
     let date_echeance = crate::validators::required_date_field("La date d'échéance", &date_echeance)?;
     let date_realisation = crate::validators::opt_date_field("Date de réalisation", date_realisation)?;
     verifier_creation(&type_, controle_externe_id)?;
-    verifier_controle(&type_, &statut, date_realisation.as_deref(), &aujourd_hui())?;
+    verifier_controle(&type_, &statut, date_realisation.as_deref(), &date_echeance, &aujourd_hui())?;
     let conn = state.get()?;
     conn.execute(
         "INSERT INTO controle_qualite (appareil_id, type, date_realisation, date_echeance, controle_externe_id, organisme, realise_par, statut, observations)
@@ -200,9 +258,9 @@ pub async fn controle_qualite_update(
     auth_totp::ensure_authenticated(&session)?;
     let date_echeance = crate::validators::required_date_field("La date d'échéance", &date_echeance)?;
     let date_realisation = crate::validators::opt_date_field("Date de réalisation", date_realisation)?;
-    verifier_controle(&type_, &statut, date_realisation.as_deref(), &aujourd_hui())?;
+    verifier_controle(&type_, &statut, date_realisation.as_deref(), &date_echeance, &aujourd_hui())?;
     let conn = state.get()?;
-    verifier_modification(&conn, id, appareil_id, &type_, controle_externe_id, &date_echeance)?;
+    verifier_modification(&conn, id, appareil_id, &type_, controle_externe_id, &date_echeance, date_realisation.as_deref(), &statut)?;
     conn.execute(
         "UPDATE controle_qualite SET appareil_id = ?1, type = ?2, date_realisation = ?3, date_echeance = ?4, controle_externe_id = ?5, organisme = ?6, realise_par = ?7, statut = ?8, observations = ?9 WHERE id = ?10",
         rusqlite::params![
@@ -625,14 +683,26 @@ mod tests {
     #[test]
     fn test_verifier_controle() {
         let j = "2026-11-30";
-        assert!(verifier_controle("partiel_interne", "realise", Some("2026-11-30"), j).is_ok());
-        assert!(verifier_controle("complet_interne", "planifie", None, j).is_ok());
-        assert!(verifier_controle("externe", "en_retard", None, j).is_ok());
-        assert!(verifier_controle("partiel_interne", "realise", None, j).unwrap_err().contains("date de réalisation"));
-        assert!(verifier_controle("partiel_interne", "planifie", Some("2026-11-01"), j).unwrap_err().contains("« Réalisé »"));
-        assert!(verifier_controle("partiel_interne", "realise", Some("2026-12-01"), j).unwrap_err().contains("futur"));
-        assert!(verifier_controle("autre", "realise", Some("2026-11-01"), j).is_err());
-        assert!(verifier_controle("externe", "effectue", None, j).is_err());
+        let ech = "2026-10-01";
+        assert!(verifier_controle("partiel_interne", "realise", Some("2026-11-30"), ech, j).is_ok());
+        assert!(verifier_controle("complet_interne", "planifie", None, "2027-01-01", j).is_ok());
+        assert!(verifier_controle("externe", "en_retard", None, ech, j).is_ok());
+        assert!(verifier_controle("partiel_interne", "realise", None, ech, j).unwrap_err().contains("date de réalisation"));
+        assert!(verifier_controle("partiel_interne", "planifie", Some("2026-11-01"), ech, j).unwrap_err().contains("« Réalisé »"));
+        assert!(verifier_controle("partiel_interne", "realise", Some("2026-12-01"), ech, j).unwrap_err().contains("futur"));
+        assert!(verifier_controle("autre", "realise", Some("2026-11-01"), ech, j).is_err());
+        assert!(verifier_controle("externe", "effectue", None, ech, j).is_err());
+    }
+
+    #[test]
+    fn test_en_retard_seulement_si_echeance_atteinte() {
+        let j = "2026-11-30";
+        // Même règle que statusFromDate (front) : échéance ≤ aujourd'hui = en retard.
+        assert!(verifier_controle("partiel_interne", "en_retard", None, "2026-11-30", j).is_ok());
+        assert!(verifier_controle("partiel_interne", "en_retard", None, "2026-11-29", j).is_ok());
+        assert!(verifier_controle("partiel_interne", "en_retard", None, "2026-12-01", j).unwrap_err().contains("« Planifié »"));
+        assert!(verifier_controle("externe", "en_retard", None, "2027-03-01", j).is_err());
+        assert!(verifier_controle("partiel_interne", "planifie", None, "2026-12-01", j).is_ok());
     }
 
     #[test]
@@ -652,14 +722,73 @@ mod tests {
             "SELECT MIN(id) FROM controle_qualite WHERE controle_externe_id = ?1", [e], |r| r.get(0),
         ).unwrap();
         let ech: String = conn.query_row("SELECT date_echeance FROM controle_qualite WHERE id = ?1", [interne], |r| r.get(0)).unwrap();
-        assert!(verifier_modification(&conn, interne, 1, "partiel_interne", Some(e), &ech).is_ok());
-        assert!(verifier_modification(&conn, e, 1, "externe", None, "2026-01-15").is_ok());
-        assert!(verifier_modification(&conn, interne, 1, "complet_interne", Some(e), &ech).is_err());
-        assert!(verifier_modification(&conn, interne, 1, "partiel_interne", None, &ech).is_err());
-        assert!(verifier_modification(&conn, interne, 2, "partiel_interne", Some(e), &ech).is_err());
-        assert!(verifier_modification(&conn, interne, 1, "partiel_interne", Some(e), "2026-12-31").unwrap_err().contains("fixée par le cycle"));
-        assert!(verifier_modification(&conn, 9999, 1, "externe", None, "2026-01-15").unwrap_err().contains("n'existe plus"));
+        let p = "planifie";
+        assert!(verifier_modification(&conn, interne, 1, "partiel_interne", Some(e), &ech, None, p).is_ok());
+        assert!(verifier_modification(&conn, e, 1, "externe", None, "2026-01-15", Some("2026-01-15"), "realise").is_ok());
+        assert!(verifier_modification(&conn, interne, 1, "complet_interne", Some(e), &ech, None, p).is_err());
+        assert!(verifier_modification(&conn, interne, 1, "partiel_interne", None, &ech, None, p).is_err());
+        assert!(verifier_modification(&conn, interne, 2, "partiel_interne", Some(e), &ech, None, p).is_err());
+        assert!(verifier_modification(&conn, interne, 1, "partiel_interne", Some(e), "2026-12-31", None, p).unwrap_err().contains("fixée par le cycle"));
+        assert!(verifier_modification(&conn, 9999, 1, "externe", None, "2026-01-15", None, p).unwrap_err().contains("n'existe plus"));
         // Toujours exactement 3 internes rattachés.
         assert_eq!(internes(&conn, e).len(), 3);
+    }
+
+    #[test]
+    fn test_dates_d_un_externe_figees() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let r = "realise";
+        assert!(verifier_modification(&conn, e, 1, "externe", None, "2026-06-15", Some("2026-01-15"), r).unwrap_err().contains("dates d'un contrôle qualité externe"));
+        assert!(verifier_modification(&conn, e, 1, "externe", None, "2026-01-15", Some("2026-01-15"), r).is_ok());
+        assert!(verifier_modification(&conn, e, 1, "externe", None, "2026-01-15", Some("2026-01-10"), r).is_err());
+        assert!(verifier_modification(&conn, e, 1, "externe", None, "2026-01-15", None, "planifie").is_err());
+    }
+
+    #[test]
+    fn test_interne_jamais_realise_avant_l_externe() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let (interne, ech): (i64, String) = conn.query_row(
+            "SELECT id, date_echeance FROM controle_qualite WHERE controle_externe_id = ?1 ORDER BY id LIMIT 1", [e],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap();
+        let r = "realise";
+        assert!(verifier_modification(&conn, interne, 1, "partiel_interne", Some(e), &ech, Some("2026-01-14"), r).unwrap_err().contains("avant le contrôle externe"));
+        assert!(verifier_modification(&conn, interne, 1, "partiel_interne", Some(e), &ech, Some("2026-01-15"), r).is_ok());
+        // La date de réalisation de l'externe prime sur son échéance.
+        conn.execute("UPDATE controle_qualite SET statut = 'realise', date_realisation = '2026-02-01' WHERE id = ?1", [e]).unwrap();
+        assert!(verifier_modification(&conn, interne, 1, "partiel_interne", Some(e), &ech, Some("2026-01-20"), r).is_err());
+        assert!(verifier_modification(&conn, interne, 1, "partiel_interne", Some(e), &ech, Some("2026-02-01"), r).is_ok());
+    }
+
+    #[test]
+    fn test_annulation_d_un_doublon_herite_refusee() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-06-01");
+        // Partiel de l'ancien formulaire (+180 j), réalisé par l'ancien « Marquer effectué ».
+        conn.execute(
+            "INSERT INTO controle_qualite (appareil_id, type, date_echeance, controle_externe_id, statut, date_realisation)
+             VALUES (1, 'partiel_interne', date('2026-06-01', '+180 days'), ?1, 'realise', '2026-09-10')",
+            [e],
+        ).unwrap();
+        let doublon = conn.last_insert_rowid();
+        let ech: String = conn.query_row("SELECT date_echeance FROM controle_qualite WHERE id = ?1", [doublon], |r| r.get(0)).unwrap();
+        let err = verifier_modification(&conn, doublon, 1, "partiel_interne", Some(e), &ech, None, "planifie").unwrap_err();
+        assert!(err.contains("doublon"), "{err}");
+        // La simulation est annulée : rien n'a changé.
+        assert_eq!(internes(&conn, e).len(), 4);
+        let statut: String = conn.query_row("SELECT statut FROM controle_qualite WHERE id = ?1", [doublon], |r| r.get(0)).unwrap();
+        assert_eq!(statut, "realise");
+        // Modifier sa réalisation reste possible.
+        assert!(verifier_modification(&conn, doublon, 1, "partiel_interne", Some(e), &ech, Some("2026-09-11"), "realise").is_ok());
+
+        // Un interne du trigger réalisé, lui, s'annule.
+        let (interne, ech3): (i64, String) = conn.query_row(
+            "SELECT id, date_echeance FROM controle_qualite WHERE controle_externe_id = ?1 ORDER BY id LIMIT 1", [e],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap();
+        conn.execute("UPDATE controle_qualite SET statut = 'realise', date_realisation = '2026-09-01' WHERE id = ?1", [interne]).unwrap();
+        assert!(verifier_modification(&conn, interne, 1, "partiel_interne", Some(e), &ech3, None, "planifie").is_ok());
     }
 }

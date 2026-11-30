@@ -554,6 +554,8 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    // Entrée pendant la confirmation d'annulation : ne pas enregistrer la réalisation.
+    if (confirmAnnulation) return;
     setAttempted(true);
     if (dateErr) {
       document.getElementById('cqint-dateRealisation')?.focus();

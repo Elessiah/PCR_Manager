@@ -16,7 +16,7 @@ import { addMonthsIso, formatDateFr, todayIso } from '../../lib/dates';
 import { verificationDeadline } from '../../lib/deadlines';
 import { habilitationItemStatuses, useAlertDelayConfig, type HabItemType } from '../../lib/alertDelays';
 import { relativeDayLabel } from '../../lib/relativeDays';
-import { currentCycleLabels, filterCurrentCycles } from '../../lib/cqCycles';
+import { currentCycleLabels, filterCurrentCycles, isRealise } from '../../lib/cqCycles';
 import { ALERT_MONTHS, appareilGlobalStatus } from '../../lib/appareilStatus';
 import { FieldError, FieldHint, FormError } from '../../components/ui/FormField';
 import {
@@ -260,7 +260,7 @@ export default function Dashboard() {
     // les internes des cycles précédents sont dans l'historique de la fiche appareil.
     const cqLabels = currentCycleLabels(controles);
     filterCurrentCycles(controles).forEach((cq) => {
-      if (cq.statut === 'realise') return;
+      if (isRealise(cq)) return;
       const appareil = appareilMap.get(cq.appareil_id);
       if (!appareil) return;
 

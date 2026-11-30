@@ -202,7 +202,9 @@ Règles de saisie (`verifier_creation`, `verifier_controle`, `verifier_modificat
 
 - **exactement 3 internes par cycle** : seul un CQ externe se crée à la main (« Saisir CQ externe ») ; `controle_qualite_create` refuse un type interne ou un `controle_externe_id` ;
 - **saisie d'un interne** : sur la fiche appareil, chaque interne du cycle courant a un bouton « Saisir la réalisation » (date de réalisation obligatoire, jamais future ; réalisé par ; résultat / observations). Un interne réalisé se corrige avec « Modifier » ou repasse en planifié avec « Annuler la réalisation » ;
-- `controle_qualite_update` garde le type, l'appareil et le rattachement du contrôle ; « Réalisé » ⇔ date de réalisation renseignée ;
+- `controle_qualite_update` garde le type, l'appareil et le rattachement du contrôle ; « Réalisé » ⇔ date de réalisation renseignée ; « En retard » seulement si l'échéance est atteinte (≤ aujourd'hui, comme `statusFromDate`) ; les dates d'un externe ne se modifient pas (elles fixent les jalons des internes) ; un interne n'est jamais réalisé avant l'externe de son cycle (date de réalisation, à défaut échéance) ; la réalisation d'un interne en double hérité de l'ancien formulaire ne s'annule pas (il serait supprimé par le nettoyage des doublons) ;
+- un contrôle est « réalisé » s'il a le statut `realise` **ou** une date de réalisation (front `isRealise` = backend `non_realise!`) ; le cycle courant est l'externe réalisé le plus récent (date de réalisation, à défaut échéance), un ancien externe « planifié » ne le masque pas ;
+- import : fusion par id ; si l'id d'un CQ externe du fichier existe déjà, ses internes ne sont pas importés (ils se rattacheraient à un autre externe) ;
 - tableau de bord et page Actions : libellé avec le jalon du cycle (« Contrôle qualité partiel interne (3 mois) », « … complet interne (6 mois) », « … partiel interne (9 mois) »), seuil « À prévoir » de 3 mois.
 
 ## Compétences appareils

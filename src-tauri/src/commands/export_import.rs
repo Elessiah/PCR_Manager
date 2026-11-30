@@ -811,14 +811,33 @@ pub async fn data_import_encrypted(
 /// `trg_generer_cq_internes` est suspendue le temps de la boucle, sinon chaque CQ
 /// externe importé recréerait 3 internes (doublons, et ids pris aux internes importés).
 /// Les doublons hérités de l'ancien formulaire sont ensuite nettoyés.
+///
+/// L'import fusionne par id (`INSERT OR IGNORE`) : si l'id d'un CQ externe du fichier
+/// existe déjà dans la base, cet externe n'est pas importé et ses internes ne le sont pas
+/// non plus (sinon ils se rattacheraient à l'externe déjà présent, qui aurait alors plus
+/// de 3 internes).
 fn importer_controles_qualite(
     conn: &rusqlite::Connection,
     controles: &[serde_json::Value],
 ) -> Result<usize, String> {
+    let fail = || crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL);
+    let mut externes_deja_presents = std::collections::HashSet::new();
+    for cq in controles.iter().filter(|c| c["type_"].as_str() == Some("externe")) {
+        let Some(id) = cq["id"].as_i64() else { continue };
+        let existe: bool = conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM controle_qualite WHERE id = ?1)", [id], |r| r.get(0))
+            .map_err(fail())?;
+        if existe {
+            externes_deja_presents.insert(id);
+        }
+    }
     conn.execute("INSERT OR IGNORE INTO cq_generation_suspendue (id) VALUES (1)", [])
-        .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
+        .map_err(fail())?;
     let mut added = 0;
     for cq in controles {
+        if cq["controle_externe_id"].as_i64().is_some_and(|e| externes_deja_presents.contains(&e)) {
+            continue;
+        }
         let rows = conn.execute(
             "INSERT OR IGNORE INTO controle_qualite \
              (id, appareil_id, type, date_realisation, date_echeance, \
@@ -1086,6 +1105,27 @@ mod tests {
         let lignes = lignes_cq(&dst);
         assert_eq!(lignes.len(), 5, "aucun interne généré en plus");
         assert_eq!(&lignes[..4], &lignes_cq(&src)[..]);
+    }
+
+    #[test]
+    fn test_import_internes_d_un_externe_deja_present_ignores() {
+        let src = source_avec_un_externe(); // externe id 1, internes 2..4
+        let mut payload = exporter_cq(&src);
+        // Les internes du fichier ont des ids libres dans la destination.
+        for cq in payload.iter_mut().filter(|c| c["type_"] != "externe") {
+            cq["id"] = json!(cq["id"].as_i64().unwrap() + 100);
+        }
+        let mut dst = db_avec_appareil();
+        // La destination a déjà un externe (sans rapport) d'id 1 et ses 3 internes.
+        dst.execute(
+            "INSERT INTO controle_qualite (id, appareil_id, type, date_realisation, date_echeance, statut)
+             VALUES (1, 1, 'externe', '2025-06-01', '2025-06-01', 'realise')",
+            [],
+        ).unwrap();
+        let avant = lignes_cq(&dst);
+        assert_eq!(avant.len(), 4);
+        assert_eq!(importer(&mut dst, &payload), 0);
+        assert_eq!(lignes_cq(&dst), avant, "l'externe existant garde exactement ses 3 internes");
     }
 
     #[test]

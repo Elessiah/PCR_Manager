@@ -15,7 +15,7 @@ import { verificationDeadline } from '../../lib/deadlines';
 import { ALERT_MONTHS } from '../../lib/appareilStatus';
 import { habilitationItemStatuses, useAlertDelayConfig } from '../../lib/alertDelays';
 import { relativeDayLabel } from '../../lib/relativeDays';
-import { currentCycleLabels, filterCurrentCycles } from '../../lib/cqCycles';
+import { currentCycleLabels, filterCurrentCycles, isRealise } from '../../lib/cqCycles';
 
 type FilterValue = 'tout' | 'en_retard' | 'a_venir' | 'non_renseigne' | 'formation' | 'controle' | 'visite_med' | 'dosimetrie' | 'competence';
 type ActionCategory = 'verification' | 'controle' | 'formation' | 'visite_med' | 'dosimetrie' | 'competence';
@@ -154,7 +154,7 @@ export default function Actions() {
     // les internes des cycles précédents sont dans l'historique de la fiche appareil.
     const cqLabels = currentCycleLabels(controleQualites);
     filterCurrentCycles(controleQualites).forEach((cq) => {
-      if (cq.statut === 'realise') return;
+      if (isRealise(cq)) return;
       const appareil = appareilMap.get(cq.appareil_id);
       if (!appareil) return;
 

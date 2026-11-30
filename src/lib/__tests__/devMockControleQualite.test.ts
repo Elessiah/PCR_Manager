@@ -70,4 +70,31 @@ describe('dev mock — contrôles qualité', () => {
     await expect(devMockInvoke('controle_qualite_create', { appareilId: 1, type: 'autre', dateEcheance: '2026-01-01', statut: 'planifie' })).rejects.toMatch(/Type de contrôle qualité inconnu/);
     expect((await list()).filter(c => c.controle_externe_id === id)).toHaveLength(3);
   });
+
+  it("refuse une réalisation d'interne antérieure au CQ externe du cycle (miroir Rust)", async () => {
+    const id = await creerExterne('2026-02-01');
+    const [p3] = (await list()).filter(c => c.controle_externe_id === id);
+    const base = { id: p3.id, appareilId: 1, type: p3.type_, controleExterneId: id, dateEcheance: p3.date_echeance, statut: 'realise' };
+    await expect(devMockInvoke('controle_qualite_update', { ...base, dateRealisation: '2026-01-31' })).rejects.toMatch(/avant le contrôle externe/);
+    await devMockInvoke('controle_qualite_update', { ...base, dateRealisation: '2026-02-01' });
+    expect((await list()).find(c => c.id === p3.id)).toMatchObject({ date_realisation: '2026-02-01' });
+  });
+
+  it('refuse « En retard » avec une échéance future (même règle que statusFromDate)', async () => {
+    const id = await creerExterne('2026-02-01');
+    const [, , p9] = (await list()).filter(c => c.controle_externe_id === id);
+    const base = { id: p9.id, appareilId: 1, type: p9.type_, controleExterneId: id, dateEcheance: p9.date_echeance };
+    await expect(devMockInvoke('controle_qualite_update', { ...base, statut: 'en_retard', dateEcheance: '2199-01-01' })).rejects.toMatch(/« Planifié »|fixée par le cycle/);
+    await expect(devMockInvoke('controle_qualite_create', { appareilId: 1, type: 'externe', dateEcheance: '2199-01-01', statut: 'en_retard' })).rejects.toMatch(/« Planifié »/);
+    await expect(devMockInvoke('controle_qualite_create', { appareilId: 1, type: 'externe', dateEcheance: '2020-01-01', statut: 'en_retard' })).resolves.toEqual(expect.any(Number));
+  });
+
+  it("fige les dates d'un CQ externe (les jalons des internes en dépendent)", async () => {
+    const id = await creerExterne('2026-02-01');
+    const base = { id, appareilId: 1, type: 'externe', controleExterneId: null, statut: 'realise' };
+    await expect(devMockInvoke('controle_qualite_update', { ...base, dateEcheance: '2026-06-01', dateRealisation: '2026-02-01' })).rejects.toMatch(/dates d'un contrôle qualité externe/);
+    await expect(devMockInvoke('controle_qualite_update', { ...base, dateEcheance: '2026-02-01', dateRealisation: '2026-01-15' })).rejects.toMatch(/dates d'un contrôle qualité externe/);
+    await devMockInvoke('controle_qualite_update', { ...base, dateEcheance: '2026-02-01', dateRealisation: '2026-02-01', organisme: 'Org' });
+    expect((await list()).find(c => c.id === id)).toMatchObject({ organisme: 'Org' });
+  });
 });

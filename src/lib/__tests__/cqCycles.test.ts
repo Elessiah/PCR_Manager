@@ -5,6 +5,7 @@ import {
   cycleOffsetMonths,
   filterCurrentCycles,
   interneLabel,
+  isRealise,
   latestExterne,
   splitCqCycles,
 } from '../cqCycles';
@@ -149,5 +150,23 @@ describe('libellés de cycle', () => {
     expect(cycleMilestoneMonths(p9, { externe: e, internes: [p9] })).toBe(9);
     expect(interneLabel(p9)).toBe('Contrôle qualité partiel interne');
     expect(cycleMilestoneMonths(p9, null)).toBeNull();
+  });
+});
+
+describe('données héritées (anciennes versions)', () => {
+  it('isRealise : statut « realise » ou date de réalisation saisie (comme le backend)', () => {
+    expect(isRealise({ statut: 'realise', date_realisation: null })).toBe(true);
+    expect(isRealise({ statut: 'en_retard', date_realisation: '2026-05-02' })).toBe(true);
+    expect(isRealise({ statut: 'planifie', date_realisation: '' })).toBe(false);
+    expect(isRealise({ statut: 'planifie' })).toBe(false);
+  });
+
+  it('cycle courant = externe réalisé le plus récent, pas un ancien externe planifié à échéance future', () => {
+    const ancienPlanifie: ControleQualite = { ...ext(1, '2026-12-15'), date_realisation: null, statut: 'planifie' };
+    const reel = ext(10, '2026-11-30');
+    const { current, history } = splitCqCycles([ancienPlanifie, reel, ...cycle(10, '2027-02-28', '2027-05-30', '2027-08-30')]);
+    expect(current?.externe.id).toBe(10);
+    expect(current?.internes).toHaveLength(3);
+    expect(history.map(h => h.externe.id)).toEqual([1]);
   });
 });

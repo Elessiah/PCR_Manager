@@ -2,7 +2,8 @@
 //
 // Un CQ externe ouvre un cycle de 3 CQ internes (partiel +3 mois, complet +6,
 // partiel +9) rattachés par `controle_externe_id`. Règles métier :
-//  - cycle courant = CQ externe le plus récent (date_echeance max, puis id max)
+//  - cycle courant = CQ externe réalisé le plus récent (date de réalisation, à
+//    défaut d'échéance, max, puis id max) ; à défaut, l'externe planifié le plus récent
 //    + les internes qui pointent vers lui. Seul ce cycle compte dans les statuts,
 //    compteurs et actions ;
 //  - les cycles plus anciens forment l'historique (du plus récent au plus ancien) :
@@ -44,18 +45,25 @@ export function isInterne(c: Pick<ControleQualite, 'type_'>): boolean {
   return c.type_ === 'partiel_interne' || c.type_ === 'complet_interne';
 }
 
-export function isRealise(c: Pick<ControleQualite, 'statut'>): boolean {
-  return c.statut === 'realise';
+/** Réalisé = statut « realise » OU date de réalisation saisie (même définition que le
+ *  backend, macro `non_realise!` : d'anciennes lignes ont une date sans le statut). */
+export function isRealise(c: Pick<ControleQualite, 'statut'> & { date_realisation?: string | null }): boolean {
+  return c.statut === 'realise' || !!c.date_realisation;
 }
 
 /** Date effective d'un CQ externe : réalisation, à défaut échéance. */
 export function externeDate(c: CqLike): string {
-  return (c.date_realisation ?? c.date_echeance).slice(0, 10);
+  return (c.date_realisation || c.date_echeance).slice(0, 10);
 }
 
-/** Ordre « plus récent d'abord » des CQ externes : date d'échéance décroissante, puis id décroissant. */
+/** Ordre « plus récent d'abord » des CQ externes : les réalisés d'abord (un externe se
+ *  saisit réalisé ; un externe « planifié » est un reste de l'ancien formulaire libre et ne
+ *  doit pas masquer l'externe réellement réalisé), puis date effective (réalisation, à
+ *  défaut échéance) décroissante, puis id décroissant. */
 function compareExterneDesc(a: CqLike, b: CqLike): number {
-  return b.date_echeance.localeCompare(a.date_echeance) || b.id - a.id;
+  return Number(isRealise(b)) - Number(isRealise(a))
+    || externeDate(b).localeCompare(externeDate(a))
+    || b.id - a.id;
 }
 
 function compareInterneAsc(a: CqLike, b: CqLike): number {
