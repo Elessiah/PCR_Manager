@@ -296,14 +296,23 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
 
     if user_version < 5 {
         // Migration 5 (lot D) : numéro d'enregistrement et inventaire IRSN de l'établissement.
-        // (La migration 4 appartient au lot A ; elle doit rester avant celle-ci.)
+        // La migration 4 (lot A, normalisation des CQ) doit s'exécuter avant : on ne passe
+        // user_version à 5 que si la base est déjà en version 4. Sinon (version 4 absente du
+        // binaire), les colonnes sont ajoutées mais la version reste inchangée, pour que la
+        // migration 4 s'applique quand elle sera livrée ; l'ajout des colonnes étant
+        // idempotent, la migration 5 se rejoue alors sans effet.
         let tx = conn.transaction().context("Migration 5 : begin")?;
         for col in ETABLISSEMENT_COLONNES_V5 {
             ajouter_colonne_si_absente(&tx, "etablissement", col, "TEXT")
                 .with_context(|| format!("Migration 5 : colonne etablissement.{col}"))?;
         }
-        tx.pragma_update(None, "user_version", 5i64)
-            .context("Migration 5 : user_version")?;
+        let version_courante: i64 = tx
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .context("Migration 5 : lecture de user_version")?;
+        if version_courante >= 4 {
+            tx.pragma_update(None, "user_version", 5i64)
+                .context("Migration 5 : user_version")?;
+        }
         tx.commit().context("Migration 5 : commit")?;
     }
 
@@ -478,7 +487,7 @@ mod tests {
 
         assert_eq!(count(&conn), 3, "doublons du formulaire supprimés");
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, VERSION_ATTENDUE);
         let sql: String = conn.query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'trg_generer_cq_internes'",
             [], |r| r.get(0),
@@ -489,6 +498,10 @@ mod tests {
         run_migrations(&mut conn).expect("Failed to re-run migrations");
         assert_eq!(count(&conn), 3);
     }
+
+    /// Version finale après `run_migrations` : 3 tant que la migration 4 (lot A) n'est pas
+    /// dans le binaire (la migration 5 ne doit pas la faire sauter), 5 une fois le lot A fusionné.
+    const VERSION_ATTENDUE: i64 = 3;
 
     /// Base antérieure au lot D : table `etablissement` sans les colonnes de la migration 5.
     fn base_v3_sans_colonnes_lot_d(conn: &mut Connection) {
@@ -535,7 +548,7 @@ mod tests {
             assert!(cols.contains(&col.to_string()), "colonne {col} ajoutée");
         }
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, VERSION_ATTENDUE);
         let (denom, num): (String, Option<String>) = conn
             .query_row("SELECT denomination, numero_enregistrement FROM etablissement WHERE id = 1", [], |r| {
                 Ok((r.get(0)?, r.get(1)?))
@@ -558,6 +571,36 @@ mod tests {
             .filter(|c| c.as_str() == "irsn_date_echeance")
             .count();
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn test_migration_5_passe_en_version_5_apres_la_migration_4() {
+        // Base déjà en version 4 (lot A appliqué) : la migration 5 s'exécute une fois et
+        // conserve les données ; les exécutions suivantes ne changent rien.
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        base_v3_sans_colonnes_lot_d(&mut conn);
+        conn.execute_batch("PRAGMA user_version = 4;").unwrap();
+        run_migrations(&mut conn).expect("migration 5");
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 5);
+        conn.execute(
+            "UPDATE etablissement SET numero_enregistrement = 'CODEP-1', irsn_date_envoi = '2026-01-15' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        run_migrations(&mut conn).expect("ré-exécution");
+        let (denom, num, envoi): (String, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT denomination, numero_enregistrement, irsn_date_envoi FROM etablissement WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(denom, "Clinique v3");
+        assert_eq!(num.as_deref(), Some("CODEP-1"));
+        assert_eq!(envoi.as_deref(), Some("2026-01-15"));
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 5);
     }
 
     #[test]

@@ -10,6 +10,7 @@ import { ALERT_MONTHS } from '../../lib/appareilStatus';
 import { HAB_ITEM_TYPES, habilitationItemStatuses, useAlertDelayConfig } from '../../lib/alertDelays';
 import type { StatusColor } from '../../lib/status';
 import { etablissementEcheances } from '../../lib/etablissementEcheances';
+import { useTodayIso } from '../../hooks/useMidnightRefresh';
 import type { Etablissement, Travailleur, Appareil, VerificationTechnique, ControleQualite, Habilitation, HabilitationStatus } from '../../types/domain';
 
 interface NavItem {
@@ -84,6 +85,8 @@ export default function Sidebar() {
   });
 
   const alertConfig = useAlertDelayConfig();
+  // Re-rendu à minuit : le compteur dépend de la date du jour (statusFromDate).
+  useTodayIso();
 
   const computeActionsCounter = (): { count: number; variant: 'danger' | 'warn' | 'neutral' } => {
     let retard = 0;

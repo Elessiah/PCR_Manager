@@ -88,7 +88,7 @@ export default function Dashboard() {
   const qc = useQueryClient();
   const dataMenuRef = useRef<HTMLDivElement>(null);
 
-  useMidnightRefresh();
+  const jour = useMidnightRefresh();
 
   // Data menu dropdown
   const [dataMenuOpen, setDataMenuOpen] = useState(false);
@@ -215,7 +215,8 @@ export default function Dashboard() {
   const alertConfig = useAlertDelayConfig();
   const etablissement = useEtablissement();
   // Numéro d'enregistrement (rappel 6 mois) et inventaire IRSN (rappel 1 mois), comme la page Actions.
-  const etabEcheances = useMemo(() => etablissementEcheances(etablissement), [etablissement]);
+  // `jour` : recalcule les statuts à minuit même si `etablissement` n'a pas changé.
+  const etabEcheances = useMemo(() => etablissementEcheances(etablissement), [etablissement, jour]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const isLoading = loadingTrav || loadingApp || loadingVerif || loadingControle || loadingCompRefs || habilitationQueries.some(q => q.isPending) || habilitationRawQueries.some(q => q.isPending) || competencesGeneralesQueries.some(q => q.isPending) || competencesAppareilQueries.some(q => q.isPending);
 
@@ -962,6 +963,9 @@ export default function Dashboard() {
                 </div>
                 <p className="text-xs text-textSoft mb-4">
                   Générez un code d'export chiffré avec les données de votre établissement. Vous pourrez utiliser ce code et le fichier généré pour restaurer vos données ailleurs.
+                </p>
+                <p className="text-xs text-textSoft mb-4" data-testid="export-documents-non-inclus">
+                  Les documents joints (PDF du K-bis, du numéro d'enregistrement, de l'inventaire IRSN…) ne sont pas inclus dans l'export : conservez-en une copie séparément.
                 </p>
                 <FormError className="mb-4">{exportError || null}</FormError>
                 <button

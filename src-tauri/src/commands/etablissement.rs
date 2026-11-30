@@ -162,10 +162,14 @@ pub struct EcheancesEtablissement {
 }
 
 /// Échéance IRSN proposée par défaut : date d'envoi + 12 mois (29/02 → 28/02, comme addMonthsIso).
+/// `None` si la date est invalide ou si l'échéance dépasserait `ANNEE_MAX` : elle serait
+/// ensuite refusée par `validate_date_field` (ré-enregistrement de la fiche, import).
 pub fn irsn_echeance_par_defaut(date_envoi: &str) -> Option<String> {
+    use chrono::Datelike;
     chrono::NaiveDate::parse_from_str(date_envoi, "%Y-%m-%d")
         .ok()?
         .checked_add_months(chrono::Months::new(IRSN_VALIDITE_MOIS))
+        .filter(|d| d.year() <= crate::validators::ANNEE_MAX)
         .map(|d| d.format("%Y-%m-%d").to_string())
 }
 
@@ -355,6 +359,16 @@ mod tests {
     fn test_irsn_echeance_par_defaut_date_invalide() {
         assert_eq!(irsn_echeance_par_defaut("pas une date"), None);
         assert_eq!(irsn_echeance_par_defaut("2026-12-31"), s("2027-12-31"));
+    }
+
+    #[test]
+    fn test_irsn_echeance_par_defaut_respecte_annee_max() {
+        // Envoi en 2200 : l'échéance par défaut (2201) serait refusée au ré-enregistrement.
+        assert_eq!(irsn_echeance_par_defaut("2199-12-31"), s("2200-12-31"));
+        assert_eq!(irsn_echeance_par_defaut("2200-06-01"), None);
+        let e = valider_echeances(None, None, s("2200-06-01"), None).unwrap();
+        assert_eq!(e.irsn_date_envoi, s("2200-06-01"));
+        assert_eq!(e.irsn_date_echeance, None, "pas d'échéance hors bornes enregistrée");
     }
 
     // ── enregistrer_echeances ────────────────────────────────────────────────

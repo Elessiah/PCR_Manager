@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import { renderWithProviders, screen, within, waitFor } from '../../test/test-utils';
+import { act, renderWithProviders, screen, within, waitFor } from '../../test/test-utils';
 import { invoke } from '@tauri-apps/api/core';
 import Actions from '../../modules/actions/Actions';
 import Dashboard from '../../modules/dashboard/Dashboard';
@@ -133,5 +133,31 @@ describe('Échéances établissement : Actions, tableau de bord, barre latérale
 
     await screen.findByText('Clinique du Parc');
     expect(screen.getByRole('button').textContent).toBe('');
+  });
+
+  it('Topbar_irsnDueTomorrow_afterMidnight_bellShowsEchu', async () => {
+    // Statuts recalculés à minuit même si l'établissement (cache React Query) n'a pas changé.
+    vi.setSystemTime(new Date('2026-05-27T23:59:00'));
+    setup(etab({ enregistrement_date_echeance: '2030-01-01', irsn_date_echeance: '2026-05-28' }));
+    renderWithProviders(<Topbar />, { route: '/' });
+    await screen.findByText('Clinique du Parc');
+    const bell = screen.getByRole('button');
+    expect(bell.textContent).toBe('');
+
+    await act(async () => { vi.advanceTimersByTime(2 * 60_000); });
+
+    await waitFor(() => expect(bell.textContent).toBe('1'));
+  });
+
+  it('Sidebar_irsnDueTomorrow_afterMidnight_badgeTurnsDanger', async () => {
+    vi.setSystemTime(new Date('2026-05-27T23:59:00'));
+    setup(etab({ enregistrement_date_echeance: '2030-01-01', irsn_date_echeance: '2026-05-28' }));
+    renderWithProviders(<Sidebar />, { route: '/' });
+    const link = await screen.findByRole('link', { name: /Actions/ });
+    await waitFor(() => expect(within(link).getByText('1').className).toContain('text-warn'));
+
+    await act(async () => { vi.advanceTimersByTime(2 * 60_000); });
+
+    await waitFor(() => expect(within(link).getByText('1').className).toContain('text-danger'));
   });
 });

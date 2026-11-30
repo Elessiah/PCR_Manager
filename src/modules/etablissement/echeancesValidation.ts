@@ -1,7 +1,7 @@
 // Saisie du numéro d'enregistrement et de l'inventaire IRSN (fiche établissement).
 // Mêmes règles que le backend (commands::etablissement::valider_echeances).
 import { isoToFr, isValidIsoDate, validateDate } from '../../lib/dates';
-import { irsnEcheanceParDefaut } from '../../lib/etablissementEcheances';
+import { ANNEE_MAX, ANNEE_MIN, irsnEcheanceParDefaut } from '../../lib/etablissementEcheances';
 import type { Etablissement } from '../../types/domain';
 
 export const NUMERO_ENREGISTREMENT_MAX = 100;
@@ -34,6 +34,21 @@ export function echeancesFromEtablissement(e: Etablissement | null | undefined):
   };
 }
 
+/**
+ * validateDate + bornes d'année du backend (ANNEE_MIN–ANNEE_MAX) : une date acceptée ici
+ * ne peut pas être refusée par `etablissement_update_echeances` après l'enregistrement
+ * des informations administratives.
+ */
+function validateDatePlausible(value: string, label: string): string | null {
+  const err = validateDate(value, { label });
+  if (err || !value) return err;
+  const annee = Number(value.slice(0, 4));
+  if (annee < ANNEE_MIN || annee > ANNEE_MAX) {
+    return `${label} n'est pas plausible : l'année ${annee} doit être comprise entre ${ANNEE_MIN} et ${ANNEE_MAX}. Vérifiez la saisie (JJ/MM/AAAA).`;
+  }
+  return null;
+}
+
 export function validateEcheanceField(field: EcheanceField, v: EcheancesFormValues): string | null {
   switch (field) {
     case 'numero_enregistrement':
@@ -41,11 +56,11 @@ export function validateEcheanceField(field: EcheanceField, v: EcheancesFormValu
         ? `Le numéro d'enregistrement est trop long (${NUMERO_ENREGISTREMENT_MAX} caractères maximum). Ex. CODEP-LYO-2024-012345.`
         : null;
     case 'enregistrement_date_echeance':
-      return validateDate(v.enregistrement_date_echeance, { label: "La date d'échéance du numéro d'enregistrement" });
+      return validateDatePlausible(v.enregistrement_date_echeance, "La date d'échéance du numéro d'enregistrement");
     case 'irsn_date_envoi':
-      return validateDate(v.irsn_date_envoi, { label: "La date d'envoi de l'inventaire IRSN" });
+      return validateDatePlausible(v.irsn_date_envoi, "La date d'envoi de l'inventaire IRSN");
     case 'irsn_date_echeance': {
-      const err = validateDate(v.irsn_date_echeance, { label: "La date d'échéance de l'inventaire IRSN" });
+      const err = validateDatePlausible(v.irsn_date_echeance, "La date d'échéance de l'inventaire IRSN");
       if (err) return err;
       if (isValidIsoDate(v.irsn_date_envoi) && v.irsn_date_echeance && v.irsn_date_echeance <= v.irsn_date_envoi) {
         return `La date d'échéance de l'inventaire IRSN doit être postérieure à sa date d'envoi (${isoToFr(v.irsn_date_envoi)}). Par défaut : date d'envoi + 1 an.`;

@@ -113,3 +113,13 @@ describe('etablissementLabel', () => {
     expect(etablissementLabel(null)).toBe('Établissement');
   });
 });
+
+describe("irsnEcheanceParDefaut — bornes d'année", () => {
+  it('irsnEcheanceParDefaut_envoi2199Dec31_returns2200Dec31', () => {
+    expect(irsnEcheanceParDefaut('2199-12-31')).toBe('2200-12-31');
+  });
+
+  it('irsnEcheanceParDefaut_envoi2200Jan01_returnsNull', () => {
+    expect(irsnEcheanceParDefaut('2200-01-01')).toBeNull();
+  });
+});

@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Button } from '../../components/ui/Button';
 import { api } from '../../lib/api';
-import { formatDateFr } from '../../lib/dates';
+import { formatDateFr, utcTimestampToLocalIso } from '../../lib/dates';
 import { getErrorMessage } from '../../lib/errors';
 import type { Document } from '../../types/domain';
 
@@ -79,7 +79,7 @@ export default function DocumentPdfRow({
       <div className="flex-1 min-w-0">
         <div className="font-semibold text-[13.5px] truncate">{doc ? doc.nom_fichier : 'Aucun document'}</div>
         <div className="text-textSoft text-[12px] mt-px">
-          {doc ? `Mis à jour le ${formatDateFr(doc.uploaded_at)}` : emptyHint}
+          {doc ? `Mis à jour le ${formatDateFr(utcTimestampToLocalIso(doc.uploaded_at))}` : emptyHint}
         </div>
       </div>
       {!doc && (

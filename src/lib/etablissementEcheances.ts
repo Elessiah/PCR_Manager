@@ -17,6 +17,10 @@ export const ALERTE_MOIS_IRSN = 1;
 /** Échéance IRSN proposée par défaut : date d'envoi + 12 mois (même règle que le backend). */
 export const IRSN_VALIDITE_MOIS = 12;
 
+/** Années plausibles d'une date saisie (mêmes bornes que `validators.rs` et le mock). */
+export const ANNEE_MIN = 1900;
+export const ANNEE_MAX = 2200;
+
 export type EtabEcheanceType = 'enregistrement' | 'inventaire_irsn';
 
 export interface EtabEcheance {
@@ -35,10 +39,14 @@ export const ETAB_STATUS_LABELS: Readonly<Record<StatusColor, string>> = {
   non_applicable: 'Non renseigné',
 };
 
-/** Échéance IRSN par défaut (date d'envoi + 1 an ; 29/02 → 28/02), ou null si la date est invalide. */
+/**
+ * Échéance IRSN par défaut (date d'envoi + 1 an ; 29/02 → 28/02), ou null si la date est
+ * invalide ou si l'échéance dépasserait l'année ANNEE_MAX (elle serait refusée à l'enregistrement).
+ */
 export function irsnEcheanceParDefaut(dateEnvoi: string | null | undefined): string | null {
   if (!dateEnvoi || !isValidIsoDate(dateEnvoi)) return null;
-  return addMonthsIso(dateEnvoi, IRSN_VALIDITE_MOIS);
+  const echeance = addMonthsIso(dateEnvoi, IRSN_VALIDITE_MOIS);
+  return Number(echeance.slice(0, 4)) > ANNEE_MAX ? null : echeance;
 }
 
 function echeance(type: EtabEcheanceType, libelle: string, deadline: string | null | undefined, alertMonths: number): EtabEcheance {

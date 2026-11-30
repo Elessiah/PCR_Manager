@@ -87,3 +87,32 @@ describe('normalizeEcheances / echeancesFromEtablissement', () => {
     expect(echeancesFromEtablissement(null)).toEqual(values());
   });
 });
+
+describe('validateEcheances — années plausibles (mêmes bornes que le backend)', () => {
+  it('validateEcheances_enregistrementYear2200_valid', () => {
+    expect(validateEcheances(values({ enregistrement_date_echeance: '2200-12-31' }))).toEqual({});
+  });
+
+  it('validateEcheances_enregistrementYear2201_errorPlausible', () => {
+    const errors = validateEcheances(values({ enregistrement_date_echeance: '2201-01-01' }));
+    expect(errors.enregistrement_date_echeance).toContain("l'année 2201 doit être comprise entre 1900 et 2200");
+  });
+
+  it('validateEcheances_envoiYear1899_errorPlausible', () => {
+    const errors = validateEcheances(values({ irsn_date_envoi: '1899-12-31' }));
+    expect(errors.irsn_date_envoi).toContain("l'année 1899");
+  });
+
+  it('validateEcheances_envoiYear1900_valid', () => {
+    expect(validateEcheances(values({ irsn_date_envoi: '1900-01-01' }))).toEqual({});
+  });
+
+  it('validateEcheances_irsnEcheanceYear2300_errorPlausible', () => {
+    const errors = validateEcheances(values({ irsn_date_envoi: '2026-01-15', irsn_date_echeance: '2300-01-15' }));
+    expect(errors.irsn_date_echeance).toContain("l'année 2300");
+  });
+
+  it('irsnEcheanceApresEnvoi_envoi2200_echeanceUnchanged', () => {
+    expect(irsnEcheanceApresEnvoi('', '2200-06-01', '')).toBe('');
+  });
+});

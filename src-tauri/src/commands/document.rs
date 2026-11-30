@@ -174,6 +174,7 @@ pub async fn document_upload(
     ))?;
 
     let id = conn.last_insert_rowid();
+    let uploaded_at = horodatage_document(&conn, id);
 
     Ok(Document {
         id,
@@ -182,7 +183,7 @@ pub async fn document_upload(
         type_document,
         nom_fichier,
         chemin_relatif,
-        uploaded_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        uploaded_at,
     })
 }
 
@@ -216,6 +217,13 @@ pub async fn document_delete(
     Ok(())
 }
 
+/// `uploaded_at` tel qu'enregistré par SQLite (`datetime('now')`, UTC) : la valeur renvoyée
+/// au front est la même que celle relue ensuite par `document_list_for_entity`.
+fn horodatage_document(conn: &rusqlite::Connection, id: i64) -> String {
+    conn.query_row("SELECT uploaded_at FROM document WHERE id = ?1", [id], |row| row.get(0))
+        .unwrap_or_else(|_| chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string())
+}
+
 #[tauri::command]
 pub async fn document_list_for_entity(
     entity_type: String,
@@ -225,10 +233,20 @@ pub async fn document_list_for_entity(
 ) -> Result<Vec<Document>, String> {
     crate::auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
-    let mut stmt = conn
-        .prepare("SELECT id, entity_type, entity_id, type_document, nom_fichier, chemin_relatif, uploaded_at FROM document WHERE entity_type = ?1 AND entity_id = ?2 ORDER BY uploaded_at DESC")
-        .map_err(|e| e.to_string())?;
+    lister_documents_entite(&conn, &entity_type, entity_id).map_err(|e| e.to_string())
+}
 
+/// Documents d'une entité, du plus récent au plus ancien. `uploaded_at` est à la seconde :
+/// à horodatage égal, le plus grand id (le dernier inséré) passe en premier, comme dans le
+/// mock `dev-data.ts` (la fiche affiche le premier document de chaque type).
+pub fn lister_documents_entite(
+    conn: &rusqlite::Connection,
+    entity_type: &str,
+    entity_id: i64,
+) -> rusqlite::Result<Vec<Document>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, entity_type, entity_id, type_document, nom_fichier, chemin_relatif, uploaded_at FROM document WHERE entity_type = ?1 AND entity_id = ?2 ORDER BY uploaded_at DESC, id DESC",
+    )?;
     let documents = stmt
         .query_map(rusqlite::params![entity_type, entity_id], |row| {
             Ok(Document {
@@ -240,11 +258,8 @@ pub async fn document_list_for_entity(
                 chemin_relatif: row.get(5)?,
                 uploaded_at: row.get(6)?,
             })
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(documents)
 }
 
@@ -315,6 +330,7 @@ pub async fn document_pick_and_upload(
     ))?;
 
     let id = conn.last_insert_rowid();
+    let uploaded_at = horodatage_document(&conn, id);
 
     if let Some(old_id) = replace_document_id {
         let old_chemin: Option<String> = conn
@@ -335,7 +351,7 @@ pub async fn document_pick_and_upload(
         type_document,
         nom_fichier,
         chemin_relatif,
-        uploaded_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        uploaded_at,
     }))
 }
 
@@ -444,6 +460,43 @@ mod tests {
             })
             .expect("Failed to count");
         assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn test_lister_documents_entite_departage_par_id() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE document(id INTEGER PRIMARY KEY, entity_type TEXT, entity_id INTEGER,
+                 type_document TEXT, nom_fichier TEXT, chemin_relatif TEXT, uploaded_at TEXT);
+             INSERT INTO document VALUES
+                 (1, 'etablissement', 1, 'kbis', 'ancien.pdf', 'a', '2026-11-30 10:00:00'),
+                 (2, 'etablissement', 1, 'kbis', 'nouveau.pdf', 'b', '2026-11-30 10:00:00'),
+                 (3, 'etablissement', 1, 'inventaire_irsn', 'irsn.pdf', 'c', '2026-11-29 09:00:00'),
+                 (4, 'etablissement', 2, 'kbis', 'autre.pdf', 'd', '2026-12-01 09:00:00');",
+        )
+        .unwrap();
+        let ids: Vec<i64> = lister_documents_entite(&conn, "etablissement", 1)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
+        assert_eq!(ids, vec![2, 1, 3], "même seconde : le dernier inséré d'abord ; autre entité exclue");
+    }
+
+    #[test]
+    fn test_horodatage_document_relit_la_valeur_utc_stockee() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE document(id INTEGER PRIMARY KEY, uploaded_at TEXT NOT NULL DEFAULT (datetime('now')));
+             INSERT INTO document(id, uploaded_at) VALUES (1, '2026-11-30 23:30:00');
+             INSERT INTO document(id) VALUES (2);",
+        )
+        .unwrap();
+        assert_eq!(horodatage_document(&conn, 1), "2026-11-30 23:30:00");
+        let stocke: String = conn
+            .query_row("SELECT uploaded_at FROM document WHERE id = 2", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(horodatage_document(&conn, 2), stocke, "même valeur (UTC) que la base");
     }
 
     #[test]

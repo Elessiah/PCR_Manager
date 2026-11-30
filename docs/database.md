@@ -16,7 +16,7 @@ Les évolutions de schéma suivantes sont appliquées par `run_migrations()` (db
 
 | Version | Contenu |
 |---------|---------|
-| 5 | `etablissement` : colonnes `numero_enregistrement`, `enregistrement_date_echeance`, `irsn_date_envoi`, `irsn_date_echeance` (ajoutées seulement si absentes : sans effet sur une base neuve créée par `schema.sql`, aucune perte de données). |
+| 5 | `etablissement` : colonnes `numero_enregistrement`, `enregistrement_date_echeance`, `irsn_date_envoi`, `irsn_date_echeance` (ajoutées seulement si absentes : sans effet sur une base neuve créée par `schema.sql`, aucune perte de données). `user_version` ne passe à 5 que si la base est déjà en version 4 (migration 4 du lot A) : tant que celle-ci n'est pas livrée, la version reste à 3 et la migration 5, idempotente, se rejoue sans effet. |
 
 ## Tables
 
@@ -198,7 +198,7 @@ Contrôle de qualité avec suivi de l'état. Insertion d'un contrôle `externe` 
 | type_document | TEXT | NOT NULL | Classification (ex: 'kbis', 'formation', 'controle') |
 | nom_fichier | TEXT | NOT NULL | Nom du fichier |
 | chemin_relatif | TEXT | NOT NULL | Chemin relatif dans AppData |
-| uploaded_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp d'ajout |
+| uploaded_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp d'ajout, en UTC (converti en date locale à l'affichage) |
 
 Indexe les documents téléchargés (PDFs, certifications, etc.) avec chemins relatifs au répertoire de l'application.
 

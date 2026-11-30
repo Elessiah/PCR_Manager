@@ -34,6 +34,14 @@ describe('devMockInvoke — etablissement_update_echeances', () => {
     expect(e.irsn_date_echeance).toBe('2027-01-15');
   });
 
+  it('etablissementUpdateEcheances_envoi2200WithoutEcheance_noOutOfBoundsDefault', async () => {
+    // Parité Rust : l'échéance par défaut (2201) serait refusée au ré-enregistrement.
+    await devMockInvoke('etablissement_update_echeances', { ...echeances, irsnDateEnvoi: '2200-06-01' });
+    const e = await devMockInvoke<Etablissement>('etablissement_get', { id: 1 });
+    expect(e.irsn_date_envoi).toBe('2200-06-01');
+    expect(e.irsn_date_echeance).toBeNull();
+  });
+
   it('etablissementUpdateEcheances_echeanceNotAfterEnvoi_rejectsString', async () => {
     const err = await devMockInvoke('etablissement_update_echeances', {
       ...echeances,

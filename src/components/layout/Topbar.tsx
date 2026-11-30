@@ -7,6 +7,7 @@ import { statusFromDate } from '../../lib/status';
 import { formatDateFr } from '../../lib/dates';
 import { habilitationDeadlines, verificationDeadline } from '../../lib/deadlines';
 import { etablissementEcheances } from '../../lib/etablissementEcheances';
+import { useTodayIso } from '../../hooks/useMidnightRefresh';
 import type { Etablissement, Travailleur, Appareil, VerificationTechnique, ControleQualite, Habilitation } from '../../types/domain';
 
 export default function Topbar() {
@@ -60,6 +61,8 @@ export default function Topbar() {
     staleTime: 60_000,
   });
 
+  // Date du jour : recalcule les échéances échues à minuit.
+  const jour = useTodayIso();
   const [panelOpen, setPanelOpen] = useState(false);
   const bellRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -132,7 +135,7 @@ export default function Topbar() {
     });
 
     return items;
-  }, [verifications, controleQualites, travailleurs, habilitationQueries, etablissement]);
+  }, [verifications, controleQualites, travailleurs, habilitationQueries, etablissement, jour]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const count = retardActions.length;
 
