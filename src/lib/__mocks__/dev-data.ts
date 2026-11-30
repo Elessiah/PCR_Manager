@@ -17,7 +17,7 @@ import type {
 } from '../../types/domain';
 import { normalizeNss, validateNss, normalizeSiret, validateSiret, validateEmail } from '../formats';
 import { addMonthsIso, todayIso } from '../dates';
-import { latestExterne } from '../cqCycles';
+import { aDesDonnees, latestExterne } from '../cqCycles';
 
 // ── Stores ────────────────────────────────────────────────────────────────────
 
@@ -403,6 +403,14 @@ function verifierControleMock(type: string, statut: string, dateRealisation: str
   }
 }
 
+/** Échéances qu'a pu générer le trigger pour le jalon +`mois` d'un externe : formule
+ * ancienne (`date(e, '+n months')`, sans bornage) et dernier jour du mois (bornage actuel). */
+export function jalonsTrigger(externeEcheance: string, mois: number): string[] {
+  const [y, m, d] = externeEcheance.slice(0, 10).split('-').map(Number);
+  const iso = (dt: Date) => dt.toISOString().slice(0, 10);
+  return [iso(new Date(Date.UTC(y, m - 1 + mois, d))), iso(new Date(Date.UTC(y, m - 1 + mois + 1, 0)))];
+}
+
 /** Miroir de serait_un_doublon (Rust) : l'interne, redevenu planifié, serait-il supprimé
  * par nettoyer_cq_internes_doublons (règle A : partiel du formulaire, règle B : doublon exact) ? */
 export function seraitUnDoublonMock(cur: ControleQualite, controles: ControleQualite[]): boolean {
@@ -412,10 +420,7 @@ export function seraitUnDoublonMock(cur: ControleQualite, controles: ControleQua
   const freres = controles.filter(c => c.controle_externe_id === ext.id);
   if (cur.type_ === 'partiel_interne' && freres.length > 3) {
     const [y, m, d] = ext.date_echeance.slice(0, 10).split('-').map(Number);
-    const iso = (dt: Date) => dt.toISOString().slice(0, 10);
-    const sansBornage = (n: number) => iso(new Date(Date.UTC(y, m - 1 + n, d)));
-    const finDeMois = (n: number) => iso(new Date(Date.UTC(y, m - 1 + n + 1, 0)));
-    const generes = [sansBornage(3), sansBornage(9), finDeMois(3), finDeMois(9)];
+    const generes = [...jalonsTrigger(ext.date_echeance, 3), ...jalonsTrigger(ext.date_echeance, 9)];
     const jours = (Date.parse(cur.date_echeance.slice(0, 10)) - Date.UTC(y, m - 1, d)) / 86_400_000;
     if (!generes.includes(cur.date_echeance.slice(0, 10)) && [90, 180, 270].some(j => Math.abs(jours - j) <= 1)) return true;
   }
@@ -424,9 +429,11 @@ export function seraitUnDoublonMock(cur: ControleQualite, controles: ControleQua
 
 /** Miroir de normaliser_statuts_cq (Rust, migration 4 et import) : aligne le statut des CQ
  * hérités sur leur date de réalisation. Date passée sans « Réalisé » → « Réalisé » ; « En retard »
- * avant l'échéance → « Planifié » ; « Réalisé » sans date d'un interne du cycle courant →
- * « Planifié ». Laissés tels quels : « Réalisé » sans date d'un externe, d'un interne hors cycle
- * courant ou dont le passage en planifié ferait supprimer un doublon ; date de réalisation future.
+ * avant l'échéance → « Planifié » ; « Réalisé » sans date d'un interne du cycle courant, sur un
+ * jalon du trigger qu'aucun autre interne réalisé daté n'occupe → « Planifié ». Laissés tels
+ * quels : « Réalisé » sans date d'un externe, d'un interne hors cycle courant, hors jalon, dont
+ * le jalon est déjà réalisé ou dont le passage en planifié ferait supprimer un doublon ; date
+ * de réalisation future.
  * Modifie `liste`. */
 export function normaliserStatutsCqMock(liste: ControleQualite[], today: string = todayIso()): { corriges: number; laisses: number[] } {
   let corriges = 0;
@@ -449,10 +456,15 @@ export function normaliserStatutsCqMock(liste: ControleQualite[], today: string 
     const interne = c.type_ === 'partiel_interne' || c.type_ === 'complet_interne';
     const reference = latestExterne(liste.filter(x => x.appareil_id === c.appareil_id));
     const duCycleCourant = interne && c.controle_externe_id != null && c.controle_externe_id === reference?.id;
+    const echeance = c.date_echeance.slice(0, 10);
+    const surUnJalon = !!reference && (c.type_ === 'complet_interne' ? [6] : [3, 9])
+      .some(n => jalonsTrigger(reference.date_echeance, n).includes(echeance));
+    const jalonDejaRealise = liste.some(k => k.id !== c.id && k.controle_externe_id === c.controle_externe_id
+      && k.type_ === c.type_ && k.date_echeance.slice(0, 10) === echeance && !!k.date_realisation);
     // Copie planifiée plus récente qui deviendrait un doublon exact (règle B) une fois `c` planifié.
     const feraitUnDoublon = liste.some(k => k.id > c.id && k.controle_externe_id === c.controle_externe_id
       && k.type_ === c.type_ && k.date_echeance === c.date_echeance && k.statut !== 'realise' && !k.date_realisation);
-    if (!duCycleCourant || feraitUnDoublon || seraitUnDoublonMock(c, liste)) {
+    if (!duCycleCourant || !surUnJalon || jalonDejaRealise || feraitUnDoublon || seraitUnDoublonMock(c, liste)) {
       laisses.push(id);
       continue;
     }
@@ -1007,12 +1019,12 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     }
     case 'controle_qualite_delete': {
       // Miroir de supprimer_controle_qualite (Rust) : les internes rattachés non
-      // réalisés sont supprimés, les internes réalisés sont détachés.
+      // réalisés et vierges sont supprimés, les internes réalisés ou renseignés sont détachés.
       const id = a?.id as number;
       const estRealise = (c: ControleQualite) => c.statut === 'realise' || !!c.date_realisation;
       for (let i = controles.length - 1; i >= 0; i--) {
         const c = controles[i];
-        if (c.id === id || (c.controle_externe_id === id && !estRealise(c))) {
+        if (c.id === id || (c.controle_externe_id === id && !estRealise(c) && !aDesDonnees(c))) {
           controles.splice(i, 1);
         } else if (c.controle_externe_id === id) {
           controles[i] = { ...c, controle_externe_id: null };

@@ -51,6 +51,13 @@ export function isRealise(c: Pick<ControleQualite, 'statut'> & { date_realisatio
   return c.statut === 'realise' || !!c.date_realisation;
 }
 
+/** Contrôle renseigné : « réalisé par », organisme ou observations saisis. Un interne non
+ *  réalisé mais renseigné (ligne héritée) est conservé, détaché, quand on supprime son CQ
+ *  externe (même règle que supprimer_controle_qualite, Rust). */
+export function aDesDonnees(c: { realise_par?: string | null; organisme?: string | null; observations?: string | null }): boolean {
+  return [c.realise_par, c.organisme, c.observations].some(v => (v ?? '').trim() !== '');
+}
+
 /** Date effective d'un CQ externe : réalisation, à défaut échéance. */
 export function externeDate(c: CqLike): string {
   return (c.date_realisation || c.date_echeance).slice(0, 10);

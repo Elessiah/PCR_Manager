@@ -507,7 +507,8 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
   controle: ControleQualite;
   /** Ex. « Contrôle qualité partiel interne (3 mois) ». */
   libelle: string;
-  /** Date (ISO) de réalisation du CQ externe du cycle : un interne ne peut pas la précéder. */
+  /** Date (ISO) du CQ externe du cycle (réalisation, à défaut échéance, comme le backend) :
+   *  un interne ne peut pas la précéder. */
   externeDate?: string | null;
   onClose: () => void;
 }) {
@@ -526,9 +527,12 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
   const [touched, setTouched] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
+  // Contrôlé seulement si la date change (comme verifier_modification) : une ligne héritée
+  // déjà datée avant son externe reste modifiable (réalisé par, observations).
+  const dateInchangee = dateRealisation === (snapshot.date_realisation?.slice(0, 10) || null);
   const dateErr = validateVerification({ dateRealisation }).dateRealisation
-    ?? (minDate && dateRealisation && dateRealisation < minDate
-      ? `Le contrôle ne peut pas précéder le contrôle externe du cycle (réalisé le ${formatDateFr(minDate)}).`
+    ?? (minDate && dateRealisation && !dateInchangee && dateRealisation < minDate
+      ? `Le contrôle ne peut pas précéder le contrôle externe du cycle (du ${formatDateFr(minDate)}).`
       : undefined);
   const shownErr = attempted || touched ? dateErr : undefined;
 

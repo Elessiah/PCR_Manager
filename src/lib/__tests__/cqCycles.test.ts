@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  aDesDonnees,
   currentCycleControles,
   cycleMilestoneMonths,
   cycleOffsetMonths,
@@ -170,5 +171,16 @@ describe('données héritées (anciennes versions)', () => {
     expect(current?.externe.id).toBe(10);
     expect(current?.internes).toHaveLength(3);
     expect(history.map(h => h.externe.id)).toEqual([1]);
+  });
+});
+
+describe('aDesDonnees', () => {
+  it('aucun champ, null ou blancs : faux', () => {
+    expect(aDesDonnees({})).toBe(false);
+    expect(aDesDonnees({ realise_par: null, organisme: '', observations: '   ' })).toBe(false);
+  });
+
+  it.each(['realise_par', 'organisme', 'observations'])('%s saisi : vrai', champ => {
+    expect(aDesDonnees({ [champ]: 'Dr X' })).toBe(true);
   });
 });

@@ -836,6 +836,7 @@ fn importer_controles_qualite(
     conn.execute("INSERT OR IGNORE INTO cq_generation_suspendue (id) VALUES (1)", [])
         .map_err(fail())?;
     let mut added = 0;
+    let mut importes = std::collections::HashSet::new();
     for cq in controles {
         let mut controle_externe_id = cq["controle_externe_id"].as_i64();
         if controle_externe_id.is_some_and(|e| externes_deja_presents.contains(&e)) {
@@ -864,17 +865,24 @@ fn importer_controles_qualite(
                 cq["observations"].as_str(),
             ],
         ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
+        if rows > 0 {
+            importes.insert(conn.last_insert_rowid());
+        }
         added += rows;
     }
     conn.execute("DELETE FROM cq_generation_suspendue", [])
         .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     crate::commands::controle_qualite::nettoyer_cq_internes_doublons(conn)
         .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
-    // Même normalisation statut ⇔ date que la migration 4 (fichier d'une ancienne version).
-    // Porte sur toute la table : les lignes déjà présentes ont été normalisées par la
-    // migration 4, seules les lignes importées peuvent encore changer.
-    let bilan = crate::commands::controle_qualite::normaliser_statuts_cq(conn, &crate::commands::controle_qualite::aujourd_hui())
-        .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
+    // Même normalisation statut ⇔ date que la migration 4 (fichier d'une ancienne version),
+    // limitée aux lignes importées : une ligne déjà en base (normalisée par la migration 4,
+    // ou laissée telle quelle) ne change pas à cause d'un import sans rapport.
+    let bilan = crate::commands::controle_qualite::normaliser_statuts_cq_portee(
+        conn,
+        &crate::commands::controle_qualite::aujourd_hui(),
+        Some(&importes),
+    )
+    .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     if !bilan.laisses.is_empty() {
         eprintln!("[import] contrôles qualité incohérents laissés tels quels : {:?}", bilan.laisses);
     }
@@ -1269,5 +1277,32 @@ mod tests {
         let lignes = lignes_cq(&dst);
         assert_eq!(lignes.len(), 8, "2 externes + 3 internes du trigger chacun");
         assert_eq!(&lignes[..], &lignes_cq(&src)[..8]);
+    }
+
+    #[test]
+    fn test_import_ligne_deja_en_base_realise_sans_date_inchangee() {
+        let mut dst = db_avec_appareil();
+        dst.execute(
+            "INSERT INTO controle_qualite (appareil_id, type, date_realisation, date_echeance, statut)
+             VALUES (1, 'externe', '2026-01-15', '2026-01-15', 'realise')",
+            [],
+        ).unwrap();
+        let existant: i64 = dst
+            .query_row("SELECT MIN(id) FROM controle_qualite WHERE type = 'partiel_interne'", [], |r| r.get(0))
+            .unwrap();
+        dst.execute("UPDATE controle_qualite SET statut = 'realise' WHERE id = ?1", [existant]).unwrap();
+        dst.execute("INSERT INTO appareil (id, etablissement_id, designation, utilisation_partagee) VALUES (2, 1, 'App 2', 0)", []).unwrap();
+        let payload = [json!({
+            "id": 500, "appareil_id": 2, "type_": "externe", "date_realisation": "2026-02-01",
+            "date_echeance": "2026-02-01", "controle_externe_id": null, "organisme": null,
+            "realise_par": null, "statut": "realise", "observations": null,
+        })];
+
+        importer(&mut dst, &payload);
+
+        let statut: String = dst
+            .query_row("SELECT statut FROM controle_qualite WHERE id = ?1", [existant], |r| r.get(0))
+            .unwrap();
+        assert_eq!(statut, "realise", "ligne déjà en base : hors portée de la normalisation d'import");
     }
 }

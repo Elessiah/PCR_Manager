@@ -97,6 +97,18 @@ describe('dev mock — contrôles qualité', () => {
     await devMockInvoke('controle_qualite_update', { ...base, dateEcheance: '2026-02-01', dateRealisation: '2026-02-01', organisme: 'Org' });
     expect((await list()).find(c => c.id === id)).toMatchObject({ organisme: 'Org' });
   });
+  it('supprime un CQ externe : interne non réalisé mais renseigné conservé, détaché', async () => {
+    const id = await creerExterne('2026-03-01');
+    const [renseigne, vierge] = (await list()).filter(c => c.controle_externe_id === id);
+    (await list()).find(c => c.id === renseigne.id)!.observations = 'Conforme';
+
+    await devMockInvoke('controle_qualite_delete', { id });
+
+    const apres = await list();
+    expect(apres.find(c => c.id === renseigne.id)).toMatchObject({ statut: 'planifie', controle_externe_id: null, observations: 'Conforme' });
+    expect(apres.find(c => c.id === vierge.id)).toBeUndefined();
+  });
+
   it("ligne héritée datée avant l'externe : modifiable tant que la date ne change pas", async () => {
     const id = await creerExterne('2026-02-01');
     const [p3] = (await list()).filter(c => c.controle_externe_id === id);

@@ -17,7 +17,7 @@ Les migrations sont gérées par `run_migrations()` (`src-tauri/src/db.rs`) : `s
 | 1 | `competence_travailleur.competence_ref_id` en `ON DELETE CASCADE` (recréation de la table) |
 | 2 | Colonnes `delai_alerte_*` de `habilitation` + table `habilitation_config` |
 | 3 | Nettoyage des CQ internes en double créés par l'ancien formulaire (jamais un contrôle réalisé) |
-| 4 | Statut ⇔ date des CQ hérités (`normaliser_statuts_cq`) : « Réalisé » sans date d'un interne du cycle courant → `planifie`, date passée sans statut → `realise`, `en_retard` avant l'échéance → `planifie`. Cas ambigus laissés tels quels et listés dans le journal (`[migration 4]`). Même normalisation en fin d'import. |
+| 4 | Statut ⇔ date des CQ hérités (`normaliser_statuts_cq`) : « Réalisé » sans date d'un interne du cycle courant, sur un jalon du trigger libre → `planifie`, date passée sans statut → `realise`, `en_retard` avant l'échéance → `planifie`. Cas ambigus laissés tels quels et listés dans le journal (`[migration 4]`). Même normalisation en fin d'import, limitée aux lignes importées. |
 
 ## Tables
 

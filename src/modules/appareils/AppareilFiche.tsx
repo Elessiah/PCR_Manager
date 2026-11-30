@@ -333,7 +333,7 @@ export default function AppareilFiche() {
         <ControleInterneRealisationModal
           controle={cqEnSaisie}
           libelle={interneLabel(cqEnSaisie, cqCycles.current)}
-          externeDate={cqCycles.current?.externe.date_realisation}
+          externeDate={cqCycles.current ? externeDate(cqCycles.current.externe) : null}
           onClose={() => {
             const id = cqEnSaisie.id;
             setCqEnSaisie(null);

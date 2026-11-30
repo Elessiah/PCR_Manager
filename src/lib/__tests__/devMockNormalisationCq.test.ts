@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normaliserStatutsCqMock } from '../__mocks__/dev-data';
+import { jalonsTrigger, normaliserStatutsCqMock } from '../__mocks__/dev-data';
 import type { ControleQualite } from '../../types/domain';
 
 const AUJ = '2026-11-30';
@@ -122,6 +122,49 @@ describe('normaliserStatutsCqMock (miroir de normaliser_statuts_cq)', () => {
     const bilan = normaliserStatutsCqMock(liste, AUJ);
 
     expect(bilan).toEqual({ corriges: 0, laisses: [2] });
+    expect(liste[1].statut).toBe('planifie');
+  });
+});
+
+describe('jalonsTrigger', () => {
+  it('fin de mois : formule ancienne non bornée et formule bornée', () => {
+    expect(jalonsTrigger('2025-11-30', 3)).toEqual(['2026-03-02', '2026-02-28']);
+  });
+
+  it('milieu de mois : la formule bornée retombe sur le même mois', () => {
+    expect(jalonsTrigger('2026-01-15', 6)).toEqual(['2026-07-15', '2026-07-31']);
+  });
+});
+
+describe('normaliserStatutsCqMock — jalons du trigger', () => {
+  it('« Réalisé » sans date hors jalon (créé à la main) : laissé', () => {
+    const liste = [...cycle(), cq(5, { type_: 'complet_interne', date_echeance: '2026-03-01', statut: 'realise' })];
+
+    const bilan = normaliserStatutsCqMock(liste, AUJ);
+
+    expect(bilan).toEqual({ corriges: 0, laisses: [5] });
+    expect(liste[4].statut).toBe('realise');
+  });
+
+  it('« Réalisé » sans date sur un jalon déjà réalisé avec une date : laissé', () => {
+    const liste = [...cycle(), cq(5, { date_echeance: '2026-04-15', statut: 'realise' })];
+    liste[1] = { ...liste[1], statut: 'realise', date_realisation: '2026-04-10' };
+
+    const bilan = normaliserStatutsCqMock(liste, AUJ);
+
+    expect(bilan).toEqual({ corriges: 0, laisses: [5] });
+    expect(liste[4].statut).toBe('realise');
+  });
+
+  it('« Réalisé » sans date sur le jalon ancienne formule (non borné) : planifié', () => {
+    const liste = [
+      cq(1, { type_: 'externe', controle_externe_id: null, date_echeance: '2025-11-30', date_realisation: '2025-11-30', statut: 'realise' }),
+      cq(2, { date_echeance: '2026-03-02', statut: 'realise' }),
+    ];
+
+    const bilan = normaliserStatutsCqMock(liste, AUJ);
+
+    expect(bilan).toEqual({ corriges: 1, laisses: [] });
     expect(liste[1].statut).toBe('planifie');
   });
 });

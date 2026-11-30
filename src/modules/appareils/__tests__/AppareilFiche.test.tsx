@@ -753,10 +753,59 @@ describe('AppareilFiche', () => {
       await user.clear(date);
       await user.type(date, '15012020');
       await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
-      expect(await screen.findByText(/ne peut pas précéder le contrôle externe du cycle \(réalisé le 10\/01\/2026\)/)).toBeInTheDocument();
+      expect(await screen.findByText(/ne peut pas précéder le contrôle externe du cycle \(du 10\/01\/2026\)/)).toBeInTheDocument();
       expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('controle_qualite_update', expect.anything());
       await user.click(screen.getByRole('button', { name: 'Annuler' }));
       await waitFor(() => expect(btn).toHaveFocus());
+    });
+
+    it('interne hérité daté avant son externe : « Modifier » enregistre sans changer la date', async () => {
+      const user = userEvent.setup();
+      mockFiche({
+        controles: [externeOk, cq(12, 'complet_interne', '2026-07-10', 'realise', { date_realisation: '2026-01-05' })],
+      });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /^Modifier la réalisation/ }));
+      await user.type(screen.getByLabelText(/Réalisé par/), 'Dr X');
+      await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+      await waitFor(() => {
+        expect(vi.mocked(invoke)).toHaveBeenCalledWith('controle_qualite_update', expect.objectContaining({
+          id: 12, statut: 'realise', dateRealisation: '2026-01-05', realisePar: 'Dr X',
+        }));
+      });
+    });
+
+    it('interne hérité daté avant son externe : une nouvelle date antérieure reste refusée', async () => {
+      const user = userEvent.setup();
+      mockFiche({
+        controles: [externeOk, cq(12, 'complet_interne', '2026-07-10', 'realise', { date_realisation: '2026-01-05' })],
+      });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /^Modifier la réalisation/ }));
+      const date = screen.getByLabelText(/Date de réalisation/);
+      await user.clear(date);
+      await user.type(date, '06012026');
+      await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+      expect(await screen.findByText(/ne peut pas précéder le contrôle externe du cycle \(du 10\/01\/2026\)/)).toBeInTheDocument();
+      expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('controle_qualite_update', expect.anything());
+    });
+
+    it('externe de référence non réalisé (ancienne saisie) : la date minimale est son échéance', async () => {
+      const user = userEvent.setup();
+      mockFiche({
+        controles: [
+          cq(10, 'externe', '2026-03-01', 'planifie'),
+          cq(12, 'complet_interne', '2026-09-01', 'planifie'),
+        ],
+      });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /^Saisir la réalisation/ }));
+      const date = screen.getByLabelText(/Date de réalisation/);
+      await user.clear(date);
+      await user.type(date, '10022026');
+      await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+      expect(await screen.findByText(/ne peut pas précéder le contrôle externe du cycle \(du 01\/03\/2026\)/)).toBeInTheDocument();
+      expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('controle_qualite_update', expect.anything());
     });
 
     it('suppression : erreur backend traduite dans la confirmation', async () => {

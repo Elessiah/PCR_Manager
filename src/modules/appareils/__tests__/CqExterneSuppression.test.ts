@@ -16,6 +16,27 @@ describe('consequencesSuppression', () => {
     ]);
   });
 
+  it('non réalisé mais renseigné : annoncé conservé, pas supprimé', () => {
+    expect(consequencesSuppression([
+      { ...interne(1, 'planifie'), realise_par: 'Dr X' },
+      interne(2, 'planifie'),
+    ])).toEqual([
+      'Son contrôle interne non réalisé sera supprimé.',
+      "Son contrôle interne non réalisé mais renseigné (réalisé par, organisme ou observations) sera conservé dans l'historique (« Contrôles détachés »).",
+      'Cette action est irréversible.',
+    ]);
+  });
+
+  it('plusieurs non réalisés renseignés : phrase au pluriel, aucun supprimé', () => {
+    expect(consequencesSuppression([
+      { ...interne(1, 'planifie'), observations: 'Conforme' },
+      { ...interne(2, 'en_retard'), organisme: 'Labo' },
+    ])).toEqual([
+      "Ses 2 contrôles internes non réalisés mais renseignés (réalisé par, organisme ou observations) seront conservés dans l'historique (« Contrôles détachés »).",
+      'Cette action est irréversible.',
+    ]);
+  });
+
   it('« En retard » compte comme non réalisé ; référence suivante annoncée', () => {
     expect(consequencesSuppression([interne(1, 'en_retard'), interne(2, 'planifie')], '2025-01-10')).toEqual([
       'Ses 2 contrôles internes non réalisés seront supprimés.',

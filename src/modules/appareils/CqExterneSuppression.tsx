@@ -1,7 +1,7 @@
 // Suppression d'un CQ externe depuis la fiche appareil, avec confirmation en ligne qui
 // annonce le sort de ses contrôles internes (même règle que supprimer_controle_qualite,
-// Rust) : les internes non réalisés sont supprimés, les internes réalisés sont conservés,
-// détachés, dans l'historique.
+// Rust) : les internes non réalisés et vierges sont supprimés, les internes réalisés ou
+// renseignés (réalisé par, organisme, observations) sont conservés, détachés, dans l'historique.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Trash2 } from 'lucide-react';
@@ -10,15 +10,21 @@ import { Button } from '../../components/ui/Button';
 import { FormError } from '../../components/ui/FormField';
 import { formatDateFr } from '../../lib/dates';
 import { getErrorMessage } from '../../lib/errors';
-import { isRealise } from '../../lib/cqCycles';
+import { aDesDonnees, isRealise } from '../../lib/cqCycles';
 import type { ControleQualite } from '../../types/domain';
 
-type Cq = Pick<ControleQualite, 'id' | 'statut' | 'date_echeance'> & { date_realisation?: string | null };
+type Cq = Pick<ControleQualite, 'id' | 'statut' | 'date_echeance'> & {
+  date_realisation?: string | null;
+  realise_par?: string | null;
+  organisme?: string | null;
+  observations?: string | null;
+};
 
 /** Phrases de la confirmation : conséquences de la suppression sur le cycle. */
 export function consequencesSuppression(internes: Cq[], referenceSuivanteDate?: string | null): string[] {
-  const nonRealises = internes.filter(c => !isRealise(c)).length;
-  const realises = internes.length - nonRealises;
+  const nonRealises = internes.filter(c => !isRealise(c) && !aDesDonnees(c)).length;
+  const renseignes = internes.filter(c => !isRealise(c) && aDesDonnees(c)).length;
+  const realises = internes.length - nonRealises - renseignes;
   const phrases: string[] = [];
   if (nonRealises > 0) {
     phrases.push(nonRealises > 1
@@ -29,6 +35,11 @@ export function consequencesSuppression(internes: Cq[], referenceSuivanteDate?: 
     phrases.push(realises > 1
       ? `Ses ${realises} contrôles internes réalisés seront conservés dans l'historique (« Contrôles détachés »).`
       : "Son contrôle interne réalisé sera conservé dans l'historique (« Contrôles détachés »).");
+  }
+  if (renseignes > 0) {
+    phrases.push(renseignes > 1
+      ? `Ses ${renseignes} contrôles internes non réalisés mais renseignés (réalisé par, organisme ou observations) seront conservés dans l'historique (« Contrôles détachés »).`
+      : "Son contrôle interne non réalisé mais renseigné (réalisé par, organisme ou observations) sera conservé dans l'historique (« Contrôles détachés »).");
   }
   if (internes.length === 0) phrases.push('Aucun contrôle interne ne lui est rattaché.');
   if (referenceSuivanteDate) {

@@ -1,7 +1,9 @@
 // Statut global d'un appareil — mêmes règles que la fiche appareil (AppareilFiche) :
 //  - pire statut parmi la dernière vérification annuelle (+12 mois), la dernière
-//    triennale (+36 mois) et les CQ internes non réalisés (date d'échéance) du
-//    CYCLE COURANT uniquement (cf. lib/cqCycles : anciens cycles et orphelins ignorés) ;
+//    triennale (+36 mois) et les CQ non réalisés (date d'échéance) du CYCLE COURANT
+//    uniquement (cf. lib/cqCycles : anciens cycles et orphelins ignorés) : ses internes,
+//    et son externe s'il n'est pas réalisé (ancienne saisie), comme les compteurs du
+//    tableau de bord, de la page Actions et de la barre latérale ;
 //  - seuil d'alerte « à prévoir » : 3 mois (identique à la page Actions) ;
 //  - « incomplet » si rien n'est en retard / à prévoir mais qu'une vérification
 //    annuelle, triennale ou le CQ externe n'a jamais été saisi (fiche : « À compléter »).
@@ -35,8 +37,8 @@ export function appareilGlobalStatus(
   const triennaleStatus = statusFromDate(triennale ? verificationDeadline(triennale) : null, ALERT_MONTHS);
 
   const { current } = splitCqCycles(controles);
-  const pendingInternes = (current?.internes ?? []).filter(c => !isRealise(c));
-  const statuses = [annuelleStatus, triennaleStatus, ...pendingInternes.map(c => statusFromDate(c.date_echeance, ALERT_MONTHS))];
+  const pending = (current ? [current.externe, ...current.internes] : []).filter(c => !isRealise(c));
+  const statuses = [annuelleStatus, triennaleStatus, ...pending.map(c => statusFromDate(c.date_echeance, ALERT_MONTHS))];
 
   if (statuses.includes('en_retard')) return 'en_retard';
   if (statuses.includes('a_prevoir')) return 'a_prevoir';
