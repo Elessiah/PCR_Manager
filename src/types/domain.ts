@@ -174,4 +174,8 @@ export interface ImportResultExtended {
   etablissements_added: number;
   verifications_added: number;
   controles_added: number;
+  /** Appareils du fichier dont le numéro est pris en base par un autre appareil (ou refusés). */
+  appareils_non_rattaches: string[];
+  /** Contrôles, vérifications et compétences de ces appareils, non importés. */
+  lignes_non_importees: number;
 }

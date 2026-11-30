@@ -1113,6 +1113,19 @@ export default function Dashboard() {
                   )}
                 </div>
 
+                {(importSuccess.appareils_non_rattaches?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                    <p className="font-semibold">
+                      Appareil(s) non rattaché(s) : {importSuccess.appareils_non_rattaches.join(', ')}
+                    </p>
+                    <p>
+                      Dans cette base, le même numéro interne désigne un autre appareil (numéro de série, désignation, marque et modèle différents), ou l'appareil du fichier est incomplet.
+                      {' '}{importSuccess.lignes_non_importees} contrôle(s), vérification(s) ou compétence(s) liés n'ont pas été importés, pour ne pas les rattacher au mauvais appareil.
+                      {' '}Si c'est le même appareil, harmonisez sa désignation ou son numéro de série sur les deux postes, puis refaites l'export et l'import.
+                    </p>
+                  </div>
+                )}
+
                 <button
                   onClick={() => {
                     setImportModalOpen(false);

@@ -241,3 +241,9 @@ describe('dates faites de blancs et consigne de la migration 4 (cycle 5)', () =>
     expect(observationsEnregistrees('realise', 'Conforme')).toBe('Conforme');
   });
 });
+
+describe('dates entourées de blancs (cycle 8)', () => {
+  it('externeDate : une date de réalisation entourée de blancs donne le jour', () => {
+    expect(externeDate({ ...ext(1, '2026-01-15'), date_realisation: ' 2026-01-14 ' })).toBe('2026-01-14');
+  });
+});

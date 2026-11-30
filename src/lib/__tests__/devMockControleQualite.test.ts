@@ -263,3 +263,25 @@ describe('dev mock — contrôles qualité', () => {
     expect((await list()).find(c => c.id === id)!.date_realisation).toBe('2026-03-10');
   });
 });
+
+describe('dev mock — échéance héritée avec une heure (cycle 8)', () => {
+  it('interne « Réalisé » sans date, échéance avec heure : la date se complète (échéance envoyée au jour)', async () => {
+    const id = await creerExterne('2026-01-15', 941);
+    const interne = (await list()).find(c => c.controle_externe_id === id)!;
+    Object.assign(interne, { date_echeance: '2026-04-15T00:00:00', statut: 'realise', date_realisation: null });
+    const base = { id: interne.id, appareilId: 941, type: 'partiel_interne', controleExterneId: id, statut: 'realise', dateRealisation: '2026-04-10' };
+
+    await devMockInvoke('controle_qualite_update', { ...base, dateEcheance: '2026-04-15' });
+
+    expect((await list()).find(c => c.id === interne.id)!.date_realisation).toBe('2026-04-10');
+  });
+
+  it('échéance avec heure : un autre jour reste refusé', async () => {
+    const id = await creerExterne('2026-01-15', 942);
+    const interne = (await list()).find(c => c.controle_externe_id === id)!;
+    interne.date_echeance = '2026-04-15T00:00:00';
+    const base = { id: interne.id, appareilId: 942, type: 'partiel_interne', controleExterneId: id, statut: 'realise', dateRealisation: '2026-04-10' };
+
+    await expect(devMockInvoke('controle_qualite_update', { ...base, dateEcheance: '2026-04-16' })).rejects.toMatch(/ne se modifie pas/);
+  });
+});

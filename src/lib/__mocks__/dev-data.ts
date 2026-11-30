@@ -450,10 +450,15 @@ export function seraitUnDoublonMock(cur: ControleQualite, controles: ControleQua
 export function normaliserStatutsCqMock(liste: ControleQualite[], today: string = todayIso()): { corriges: number; laisses: number[] } {
   let corriges = 0;
   const laisses: number[] = [];
-  const jour = (d: string | null | undefined) => (dateVide(d) ? null : d!.slice(0, 10));
+  const jour = dateSaisie;
   liste.forEach((ligne, i) => {
-    // Date faite de blancs = absente : enregistrée null (miroir de normaliser_statuts_cq).
-    const c = ligne.date_realisation != null && dateVide(ligne.date_realisation) ? { ...ligne, date_realisation: null } : ligne;
+    // Date faite de blancs = absente : enregistrée null ; blancs autour d'une date retirés
+    // (miroir de normaliser_statuts_cq).
+    const c = {
+      ...ligne,
+      date_realisation: dateVide(ligne.date_realisation) ? null : ligne.date_realisation!.trim(),
+      date_echeance: dateVide(ligne.date_echeance) ? ligne.date_echeance : ligne.date_echeance.trim(),
+    };
     liste[i] = c;
     const d = jour(c.date_realisation);
     if (c.statut !== 'realise' && d && d <= today) {
@@ -1016,6 +1021,8 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         if (cur.type_ !== a?.type || cur.appareil_id !== a?.appareilId || (cur.controle_externe_id ?? null) !== ((a?.controleExterneId as number | null | undefined) ?? null)) {
           fail("Le type, l'appareil et le rattachement d'un contrôle qualité ne se modifient pas.");
         }
+        // Échéance comparée au jour (miroir de verifier_modification).
+        const echeanceChangee = cur.date_echeance.trim().slice(0, 10) !== (dateEcheance ?? '').slice(0, 10);
         if (cur.type_ === 'externe') {
           // Les jalons des internes (+3 / +6 / +9 mois) dépendent des dates de l'externe.
           // Exception (miroir de verifier_modification) : une date absente (« Réalisé » hérité) ou
@@ -1026,7 +1033,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
           }
           const actuelle = dateSaisie(cur.date_realisation);
           const future = !!actuelle && actuelle > todayIso();
-          const completion = (future || (!actuelle && cur.statut === 'realise')) && !!dateRealisation && cur.date_echeance === dateEcheance;
+          const completion = (future || (!actuelle && cur.statut === 'realise')) && !!dateRealisation && !echeanceChangee;
           if (completion) {
             const nouvelle = dateRealisation!.slice(0, 10);
             const premier = controles.filter(c => c.controle_externe_id === cur.id && !dateVide(c.date_realisation)).map(c => dateSaisie(c.date_realisation)!).sort()[0];
@@ -1042,11 +1049,11 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
               fail("Cette date changerait l'ordre des contrôles externes de l'appareil (un autre cycle deviendrait le cycle courant) : saisissez une date comprise entre celles du contrôle externe précédent et du suivant. Si le contrôle a vraiment été réalisé à cette date, vérifiez d'abord les dates des autres contrôles externes de l'appareil.");
             }
           }
-          if (!completion && (cur.date_echeance !== dateEcheance || dateSaisie(cur.date_realisation) !== dateRealisation)) {
+          if (!completion && (echeanceChangee || dateSaisie(cur.date_realisation) !== dateRealisation)) {
             fail("Les dates d'un contrôle qualité externe ne se modifient pas : elles fixent les échéances des 3 contrôles internes du cycle.");
           }
         } else {
-          if (cur.date_echeance !== dateEcheance) {
+          if (echeanceChangee) {
             fail("L'échéance d'un contrôle qualité interne est fixée par le cycle (3, 6 ou 9 mois après le contrôle externe) et ne se modifie pas.");
           }
           const externe = controles.find(c => c.id === cur.controle_externe_id);
@@ -1102,7 +1109,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'data_export_encrypted':
       return { code: 'DEV-0000', file_b64: btoa('{}') } as T;
     case 'data_import_encrypted':
-      return { travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, etablissements_added: 0, verifications_added: 0, controles_added: 0 } as T;
+      return { travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, etablissements_added: 0, verifications_added: 0, controles_added: 0, appareils_non_rattaches: [], lignes_non_importees: 0 } as T;
 
     default:
       console.warn(`[dev-mock] commande non gérée : ${cmd}`, args);

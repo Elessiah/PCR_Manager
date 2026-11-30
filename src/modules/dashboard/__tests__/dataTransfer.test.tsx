@@ -92,4 +92,25 @@ describe('Dashboard — modale d\'import', () => {
     const call = vi.mocked(invoke).mock.calls.find(([cmd]) => cmd === 'data_import_encrypted');
     expect((call?.[1] as { code: string }).code).toBe('AB3KD7XQ2M');
   });
+
+  it("signale les appareils non rattachés et les lignes non importées", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_encrypted') {
+        return {
+          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
+          etablissements_added: 0, verifications_added: 0, controles_added: 0,
+          appareils_non_rattaches: ['Scanner B'], lignes_non_importees: 3,
+        };
+      }
+      return [];
+    });
+    const user = await openImport();
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+
+    const alerte = await screen.findByRole('alert');
+    expect(alerte).toHaveTextContent('Appareil(s) non rattaché(s) : Scanner B');
+    expect(alerte).toHaveTextContent("3 contrôle(s), vérification(s) ou compétence(s) liés n'ont pas été importés");
+  });
 });

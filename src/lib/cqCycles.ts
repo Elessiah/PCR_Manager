@@ -94,7 +94,7 @@ export function aDesDonnees(c: { realise_par?: string | null; organisme?: string
 
 /** Date effective d'un CQ externe : réalisation, à défaut échéance. */
 export function externeDate(c: CqLike): string {
-  return (dateVide(c.date_realisation) ? c.date_echeance : c.date_realisation!).slice(0, 10);
+  return dateSaisie(c.date_realisation) ?? c.date_echeance.trim().slice(0, 10);
 }
 
 /** Ordre « plus récent d'abord » des CQ externes : les réalisés d'abord (un externe se

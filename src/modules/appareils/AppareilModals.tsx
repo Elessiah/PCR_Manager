@@ -549,7 +549,8 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
       type: controle.type_,
       statut: realise ? 'realise' : 'planifie',
       dateRealisation: realise ? dateRealisation : null,
-      dateEcheance: controle.date_echeance,
+      // Jour seul (échéance héritée « AAAA-MM-JJTHH:MM:SS » : format refusé par le backend).
+      dateEcheance: controle.date_echeance.trim().slice(0, 10),
       controleExterneId: controle.controle_externe_id ?? null,
       organisme: controle.organisme ?? null,
       // Annuler la réalisation efface aussi « réalisé par » et le résultat.

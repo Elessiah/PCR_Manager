@@ -81,12 +81,12 @@ macro_rules! date_trim {
 }
 
 /// Date effective (AAAA-MM-JJ) d'un CQ en SQL, préfixe de table compris (`"e."` ou `""`) :
-/// réalisation, à défaut échéance (`externeDate` côté front).
+/// réalisation (blancs autour retirés), à défaut échéance (`externeDate` côté front).
 macro_rules! date_effective {
     ($t:literal) => {
         concat!(
             "substr(CASE WHEN trim(COALESCE(", $t, "date_realisation, ''), char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)) = '' THEN ",
-            $t, "date_echeance ELSE ", $t, "date_realisation END, 1, 10)"
+            $t, "date_echeance ELSE trim(", $t, "date_realisation, char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)) END, 1, 10)"
         )
     };
 }
@@ -197,6 +197,8 @@ pub fn verifier_modification(
     let Some((app_actuel, type_actuel, externe_actuel, echeance_actuelle, realisation_actuelle, statut_actuel)) = actuel else {
         return Err("Ce contrôle qualité n'existe plus. Rechargez la page.".into());
     };
+    // Échéance comparée au jour (une échéance héritée « AAAA-MM-JJTHH:MM:SS » est la même).
+    let echeance_changee = jour_de(echeance_actuelle.trim_matches(blanc)) != jour_de(date_echeance);
     if app_actuel != appareil_id || type_actuel != type_ || externe_actuel != controle_externe_id {
         return Err("Le type, l'appareil et le rattachement d'un contrôle qualité ne se modifient pas.".into());
     }
@@ -216,7 +218,7 @@ pub fn verifier_modification(
         }
         let future = realisation_actuelle.as_deref().is_some_and(|d| jour_de(d) > aujourd_hui().as_str());
         let absente_realise = realisation_actuelle.is_none() && statut_actuel == "realise";
-        let completion = (future || absente_realise) && date_realisation.is_some() && echeance_actuelle == date_echeance;
+        let completion = (future || absente_realise) && date_realisation.is_some() && !echeance_changee;
         if let (true, Some(d)) = (completion, date_realisation) {
             // La date de l'externe définit le cycle : elle ne peut pas suivre un interne déjà réalisé.
             let premier: Option<String> = conn
@@ -258,7 +260,7 @@ pub fn verifier_modification(
                 return Err("Cette date changerait l'ordre des contrôles externes de l'appareil (un autre cycle deviendrait le cycle courant) : saisissez une date comprise entre celles du contrôle externe précédent et du suivant. Si le contrôle a vraiment été réalisé à cette date, vérifiez d'abord les dates des autres contrôles externes de l'appareil.".into());
             }
         }
-        if !completion && (echeance_actuelle != date_echeance || realisation_actuelle.as_deref().map(jour_de) != date_realisation.map(jour_de)) {
+        if !completion && (echeance_changee || realisation_actuelle.as_deref().map(jour_de) != date_realisation.map(jour_de)) {
             return Err("Les dates d'un contrôle qualité externe ne se modifient pas : elles fixent les échéances des 3 contrôles internes du cycle.".into());
         }
         return Ok(());
@@ -268,7 +270,7 @@ pub fn verifier_modification(
         return Err("Ce contrôle qualité est « Réalisé » sans date de réalisation : complétez la date, sa réalisation ne s'annule pas.".into());
     }
     // Échéances des internes = jalons du cycle (+3 / +6 / +9 mois), fixées par le trigger.
-    if echeance_actuelle != date_echeance {
+    if echeance_changee {
         return Err("L'échéance d'un contrôle qualité interne est fixée par le cycle (3, 6 ou 9 mois après le contrôle externe) et ne se modifie pas.".into());
     }
     // Contrôlé seulement si la date change : une ligne héritée déjà datée avant son externe
@@ -648,8 +650,26 @@ pub fn normaliser_statuts_cq_portee(
         .prepare("SELECT id, date_realisation FROM controle_qualite WHERE date_realisation IS NOT NULL")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    for (id, _) in blanches.into_iter().filter(|(id, d)| dans_portee(id) && date_vide(Some(d))) {
+    for (id, _) in blanches.iter().filter(|(id, d)| dans_portee(id) && date_vide(Some(d))) {
         conn.execute("UPDATE controle_qualite SET date_realisation = NULL WHERE id = ?1", [id])?;
+    }
+    // Dates entourées de blancs (« 2042-01-01 ») : enregistrées sans eux, pour que les
+    // comparaisons SQL `substr(…, 1, 10)` ci-dessous et partout ailleurs portent sur le jour.
+    for (id, d) in blanches.iter().filter(|(id, d)| dans_portee(id) && !date_vide(Some(d))) {
+        let nette = d.trim_matches(blanc);
+        if nette != d {
+            conn.execute("UPDATE controle_qualite SET date_realisation = ?2 WHERE id = ?1", rusqlite::params![id, nette])?;
+        }
+    }
+    let echeances: Vec<(i64, String)> = conn
+        .prepare("SELECT id, date_echeance FROM controle_qualite WHERE date_echeance IS NOT NULL")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, d) in echeances.iter().filter(|(id, d)| dans_portee(id) && !date_vide(Some(d))) {
+        let nette = d.trim_matches(blanc);
+        if nette != d {
+            conn.execute("UPDATE controle_qualite SET date_echeance = ?2 WHERE id = ?1", rusqlite::params![id, nette])?;
+        }
     }
     for id in ids(
         "SELECT id FROM controle_qualite
@@ -1991,5 +2011,69 @@ mod tests {
         let err = verifier_modification(&conn, e, 1, "externe", None, "2026-03-05", Some("2026-03-04"), "realise").unwrap_err();
 
         assert!(err.contains("ne se modifient pas"));
+    }
+
+    // ── Cycle 8 data-integrity ───────────────────────────────────────────────
+
+    fn dates(conn: &Connection, id: i64) -> (Option<String>, String, String) {
+        conn.query_row("SELECT date_realisation, date_echeance, statut FROM controle_qualite WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+    }
+
+    #[test]
+    fn normaliser_date_entouree_de_blancs_enregistree_nette() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let i = premier_interne(&conn, e);
+        conn.execute("UPDATE controle_qualite SET date_realisation = ' 2042-01-01' WHERE id = ?1", [i]).unwrap();
+
+        let bilan = normaliser_statuts_cq(&conn, AUJ).unwrap();
+
+        assert_eq!(dates(&conn, i).0.as_deref(), Some("2042-01-01"));
+        assert_eq!(dates(&conn, i).2, "planifie", "date future : pas « Réalisé »");
+        assert!(bilan.laisses.contains(&i));
+    }
+
+    #[test]
+    fn normaliser_echeance_entouree_de_blancs_nette() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let i = inserer_interne(&conn, e, "partiel_interne", " 2027-04-15 ", "planifie");
+
+        normaliser_statuts_cq(&conn, AUJ).unwrap();
+
+        assert_eq!(dates(&conn, i).1, "2027-04-15");
+    }
+
+    #[test]
+    fn verifier_modification_echeance_heritee_avec_heure_completion_acceptee() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let i = inserer_interne(&conn, e, "partiel_interne", "2026-04-15T00:00:00", "realise");
+
+        let res = verifier_modification(&conn, i, 1, "partiel_interne", Some(e), "2026-04-15", Some("2026-04-10"), "realise");
+
+        assert!(res.is_ok(), "{:?}", res);
+    }
+
+    #[test]
+    fn verifier_modification_echeance_heritee_jour_different_refuse() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let i = inserer_interne(&conn, e, "partiel_interne", "2026-04-15T00:00:00", "realise");
+
+        let err = verifier_modification(&conn, i, 1, "partiel_interne", Some(e), "2026-04-16", Some("2026-04-10"), "realise").unwrap_err();
+
+        assert!(err.contains("ne se modifie pas"));
+    }
+
+    #[test]
+    fn verifier_modification_externe_echeance_avec_heure_completion_acceptee() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe_sans_date(&conn, "2026-01-15T00:00:00");
+
+        let res = verifier_modification(&conn, e, 1, "externe", None, "2026-01-15", Some("2026-01-10"), "realise");
+
+        assert!(res.is_ok(), "{:?}", res);
     }
 }

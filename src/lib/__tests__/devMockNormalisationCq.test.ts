@@ -234,3 +234,25 @@ describe('normaliserStatutsCqMock — jalons du trigger', () => {
     expect([liste[2].date_realisation, liste[2].statut]).toEqual([null, 'planifie']);
   });
 });
+
+describe('normaliserStatutsCqMock — dates entourées de blancs (cycle 8)', () => {
+  it('date future entourée de blancs : enregistrée nette, reste planifiée, laissée', () => {
+    const liste = cycle();
+    liste[1] = { ...liste[1], date_realisation: ' 2042-01-01' };
+
+    const bilan = normaliserStatutsCqMock(liste, AUJ);
+
+    expect(liste[1].date_realisation).toBe('2042-01-01');
+    expect(liste[1].statut).toBe('planifie');
+    expect(bilan.laisses).toContain(2);
+  });
+
+  it('échéance entourée de blancs : enregistrée nette', () => {
+    const liste = cycle();
+    liste[3] = { ...liste[3], date_echeance: ' 2026-10-15 ' };
+
+    normaliserStatutsCqMock(liste, AUJ);
+
+    expect(liste[3].date_echeance).toBe('2026-10-15');
+  });
+});
