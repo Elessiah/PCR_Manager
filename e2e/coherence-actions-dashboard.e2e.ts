@@ -21,9 +21,9 @@ import {
   clickNav,
   clickRow,
   fill,
+  fillDate,
   goto,
   isoToFr,
-  isoToKeys,
   openSession,
   pressEnterIn,
   todayIso,
@@ -102,7 +102,7 @@ async function ficheStatuses(page: Page): Promise<Record<string, string>> {
 async function renseignerDate(page: Page, item: string, label: string, iso: string, extra?: () => Promise<void>) {
   await clickButton(page, item);
   await waitForModalOpen(page);
-  await fill(page, label, isoToKeys(iso));
+  await fillDate(page, label, iso);
   if (extra) await extra();
   await pressEnterIn(page, label);
   await waitForModalClosed(page);
@@ -162,13 +162,13 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
 
     await clickButton(page, 'Saisir', { exact: true });
     await waitForModalOpen(page);
-    await fill(page, 'Date de réalisation', isoToKeys(addMonthsIso(TODAY, -13)));
+    await fillDate(page, 'Date de réalisation', addMonthsIso(TODAY, -13));
     await pressEnterIn(page, 'Date de réalisation');
     await waitForModalClosed(page);
 
     await clickButton(page, 'Saisir CQ externe');
     await waitForModalOpen(page);
-    await fill(page, 'Date de réalisation', isoToKeys(addMonthsIso(TODAY, -4)));
+    await fillDate(page, 'Date de réalisation', addMonthsIso(TODAY, -4));
     await pressEnterIn(page, 'Date de réalisation');
     await waitForModalClosed(page);
     await waitForText(page, 'Marquer effectué');
