@@ -9,6 +9,7 @@ import { verificationDeadline } from '../../lib/deadlines';
 import { ALERT_MONTHS } from '../../lib/appareilStatus';
 import { HAB_ITEM_TYPES, habilitationItemStatuses, useAlertDelayConfig } from '../../lib/alertDelays';
 import type { StatusColor } from '../../lib/status';
+import { etablissementEcheances } from '../../lib/etablissementEcheances';
 import type { Etablissement, Travailleur, Appareil, VerificationTechnique, ControleQualite, Habilitation, HabilitationStatus } from '../../types/domain';
 
 interface NavItem {
@@ -146,6 +147,9 @@ export default function Sidebar() {
       const status = habStatusMap.get(t.id);
       if (status?.details?.competences_ok === false) nonRenseigne++;
     });
+
+    // Établissement : numéro d'enregistrement (rappel 6 mois) et inventaire IRSN (1 mois).
+    etablissementEcheances(etablissement).forEach(e => tallyStatus(e.status));
 
     const count = retard + aPrevoir + nonRenseigne;
     const variant = retard > 0 ? 'danger' : aPrevoir > 0 ? 'warn' : 'neutral';

@@ -6,6 +6,7 @@ import { api } from '../../lib/api';
 import { statusFromDate } from '../../lib/status';
 import { formatDateFr } from '../../lib/dates';
 import { habilitationDeadlines, verificationDeadline } from '../../lib/deadlines';
+import { etablissementEcheances } from '../../lib/etablissementEcheances';
 import type { Etablissement, Travailleur, Appareil, VerificationTechnique, ControleQualite, Habilitation } from '../../types/domain';
 
 export default function Topbar() {
@@ -123,8 +124,15 @@ export default function Topbar() {
       });
     });
 
+    // Établissement : numéro d'enregistrement / inventaire IRSN échus.
+    etablissementEcheances(etablissement).forEach((e) => {
+      if (e.status === 'en_retard') {
+        items.push({ label: `${e.libelle} — établissement`, detail: `Échu le ${formatDateFr(e.deadline)}`, path: '/etablissement' });
+      }
+    });
+
     return items;
-  }, [verifications, controleQualites, travailleurs, habilitationQueries]);
+  }, [verifications, controleQualites, travailleurs, habilitationQueries, etablissement]);
 
   const count = retardActions.length;
 

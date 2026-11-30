@@ -114,6 +114,15 @@ Si aucune vérification d'un type donné n'existe pour un appareil, un item **No
 
 Tous les CQ dont `statut !== 'realise'` sont inclus directement avec leur `date_echeance`. Les CQ marqués `realise` sont ignorés.
 
+**Établissement** (via `api.etablissement.get(1)`, calcul dans `src/lib/etablissementEcheances.ts`) — 2 items, catégorie « Établissement » :
+
+| Item | Échéance | Rappel (`alertMonths`) |
+|------|----------|------------------------|
+| Numéro d'enregistrement | `enregistrement_date_echeance` (saisie) | 6 mois avant |
+| Inventaire IRSN | `irsn_date_echeance` (saisie ; pré-remplie et, si vide, enregistrée à `irsn_date_envoi` + 1 an) | 1 mois avant |
+
+Le jour de l'échéance compte déjà comme dépassé : statut **Échu** (libellé propre à l'établissement, même valeur `en_retard`). Une échéance absente donne **Non renseigné**. Les mêmes items et statuts alimentent le tableau de bord (source « Établissement », Échéances prioritaires), le compteur « Actions » de la barre latérale et la cloche (items échus seulement). Un clic mène à `/etablissement`.
+
 ### Statut des items
 
 Le statut de chaque item est calculé par `statusFromDate(deadline, alertMonths = 3)` avec un seuil d'alerte uniforme de **3 mois** pour tous les types (y compris la dosimétrie et les formations, même si leur onglet Habilitation utilise 1 mois).
@@ -147,6 +156,7 @@ Les items sont triés dans l'ordre suivant :
 | Contrôle | `categorie === 'controle'` |
 | Visite méd. | `categorie === 'visite_med'` |
 | Dosimétrie | `categorie === 'dosimetrie'` |
+| Établissement | `categorie === 'etablissement'` |
 
 Les filtres de catégorie incluent les items Non renseigné de la catégorie concernée.
 
@@ -155,6 +165,7 @@ Les filtres de catégorie incluent les items Non renseigné de la catégorie con
 Un clic sur une ligne navigue vers la fiche de l'entité correspondante :
 - `cible.type === 'travailleur'` → `/travailleurs/:id`
 - `cible.type === 'appareil'` → `/appareils/:id`
+- `cible.type === 'etablissement'` → `/etablissement`
 
 ### Badge récapitulatif dans TravailleurFiche
 

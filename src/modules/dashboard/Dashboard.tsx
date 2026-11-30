@@ -11,6 +11,8 @@ import { PageHead } from '../../components/ui/PageHead';
 import { Table, THead, TBody, TR, TH, TD } from '../../components/ui/Table';
 import { api } from '../../lib/api';
 import { statusFromDate, statusToBadgeVariant, type StatusColor } from '../../lib/status';
+import { ETAB_STATUS_LABELS, etablissementEcheances, etablissementLabel } from '../../lib/etablissementEcheances';
+import { useEtablissement } from '../../hooks/useEtablissement';
 import { useMidnightRefresh } from '../../hooks/useMidnightRefresh';
 import { addMonthsIso, formatDateFr, todayIso } from '../../lib/dates';
 import { verificationDeadline } from '../../lib/deadlines';
@@ -30,11 +32,11 @@ import {
   validateImportFile,
 } from './dataTransfer';
 import type { ControleQualite, Habilitation, VerificationTechnique,HabilitationStatus, CompetenceTravailleurGeneral, CompetenceTravailleur, ImportResultExtended } from '../../types/domain';
-import { RefreshCw, FileCheck, CheckCircle, ShieldCheck, Activity, Zap, Database, ChevronDown, GraduationCap, X } from 'lucide-react';
+import { RefreshCw, FileCheck, CheckCircle, ShieldCheck, Activity, Zap, Database, ChevronDown, GraduationCap, X, Building2 } from 'lucide-react';
 
 // Mêmes catégories / libellés / seuils que la page Actions (src/modules/actions/Actions.tsx) :
 // 3 mois pour les appareils, délai par item (travailleur > établissement > défaut) pour les habilitations.
-type ActionCategory = 'verification' | 'controle' | 'formation' | 'visite_med' | 'dosimetrie';
+type ActionCategory = 'verification' | 'controle' | 'formation' | 'visite_med' | 'dosimetrie' | 'etablissement';
 
 const TYPE_LABELS: Record<ActionCategory, string> = {
   verification: 'Vérification',
@@ -42,6 +44,7 @@ const TYPE_LABELS: Record<ActionCategory, string> = {
   formation: 'Formation',
   visite_med: 'Visite médicale',
   dosimetrie: 'Dosimétrie',
+  etablissement: 'Établissement',
 };
 
 const STATUS_LABELS = {
@@ -68,10 +71,16 @@ interface Action {
   /** Délai d'alerte « À prévoir » (mois). */
   alertMonths: number;
   cible: {
-    type: 'appareil' | 'travailleur';
+    type: 'appareil' | 'travailleur' | 'etablissement';
     id: number;
     label: string;
   };
+}
+
+/** Fiche cible d'une échéance prioritaire. */
+function actionUrl(cible: Action['cible']): string {
+  if (cible.type === 'etablissement') return '/etablissement';
+  return cible.type === 'travailleur' ? `/travailleurs/${cible.id}` : `/appareils/${cible.id}`;
 }
 
 export default function Dashboard() {
@@ -204,6 +213,9 @@ export default function Dashboard() {
   });
 
   const alertConfig = useAlertDelayConfig();
+  const etablissement = useEtablissement();
+  // Numéro d'enregistrement (rappel 6 mois) et inventaire IRSN (rappel 1 mois), comme la page Actions.
+  const etabEcheances = useMemo(() => etablissementEcheances(etablissement), [etablissement]);
 
   const isLoading = loadingTrav || loadingApp || loadingVerif || loadingControle || loadingCompRefs || habilitationQueries.some(q => q.isPending) || habilitationRawQueries.some(q => q.isPending) || competencesGeneralesQueries.some(q => q.isPending) || competencesAppareilQueries.some(q => q.isPending);
 
@@ -315,6 +327,17 @@ export default function Dashboard() {
       });
     });
 
+    etabEcheances.forEach((e) => {
+      actionsList.push({
+        id: `etablissement-${e.type}`,
+        categorie: 'etablissement',
+        libelle: e.libelle,
+        deadline: e.deadline,
+        alertMonths: e.alertMonths,
+        cible: { type: 'etablissement', id: etablissement?.id ?? 1, label: etablissementLabel(etablissement) },
+      });
+    });
+
     // Échéances prioritaires = en retard ou à prévoir (mêmes seuils que la page Actions).
     const filtered = actionsList.filter((a) => {
       const status = statusFromDate(a.deadline, a.alertMonths);
@@ -328,7 +351,7 @@ export default function Dashboard() {
       if (da !== db) return da.localeCompare(db);
       return a.cible.label.localeCompare(b.cible.label, 'fr');
     });
-  }, [appareils, verifications, controles, travailleurs, habilitationRawQueries, alertConfig]);
+  }, [appareils, verifications, controles, travailleurs, habilitationRawQueries, alertConfig, etabEcheances, etablissement]);
 
   const alertCategories = useMemo((): Record<string, AlertCount> => {
     const hasTravailleurs = travailleurs.length > 0;
@@ -407,6 +430,9 @@ export default function Dashboard() {
       tally(dosimetrie, st('dosimetrie_operationnelle'));
     });
 
+    const etablissementBucket = { danger: 0, warn: 0, missing: 0 };
+    etabEcheances.forEach(e => tally(etablissementBucket, e.status));
+
     // Compétences non validées (statut calculé par le backend), comme la page Actions.
     const competencesMissing = habilitationQueries.filter(
       q => (q.data as HabilitationStatus | undefined)?.details?.competences_ok === false,
@@ -419,8 +445,9 @@ export default function Dashboard() {
       controles: { ...countByStatus(actions.filter(a => a.categorie === 'controle')), missing: controlesMissing, hasData: hasAppareils },
       dosimetrie: { ...dosimetrie, hasData: hasTravailleurs },
       competences: { danger: competencesDanger, warn: competencesWarn, missing: competencesMissing, hasData: hasTravailleurs },
+      etablissement: { ...etablissementBucket, hasData: etabEcheances.length > 0 },
     };
-  }, [actions, travailleurs, appareils, verifications, controles, competencesGeneralesQueries, competencesAppareilQueries, competenceRefs, habilitationRawQueries, habilitationQueries, alertConfig]);
+  }, [etabEcheances, actions, travailleurs, appareils, verifications, controles, competencesGeneralesQueries, competencesAppareilQueries, competenceRefs, habilitationRawQueries, habilitationQueries, alertConfig]);
 
   const habilitationsStats = useMemo(() => {
     const stats = { validee: 0, partielle: 0, non_validee: 0 };
@@ -629,6 +656,7 @@ export default function Dashboard() {
     { key: 'verifications', label: 'Vérifications', icon: ShieldCheck, ...alertCategories.verifications },
     { key: 'controles', label: 'Contrôles qualité', icon: Activity, ...alertCategories.controles },
     { key: 'dosimetrie', label: 'Dosimétrie', icon: Zap, ...alertCategories.dosimetrie },
+    { key: 'etablissement', label: 'Établissement', icon: Building2, ...alertCategories.etablissement },
   ];
 
   return (
@@ -743,7 +771,7 @@ export default function Dashboard() {
                     <TR
                       key={action.id}
                       className="cursor-pointer"
-                      onClick={() => navigate(action.cible.type === 'travailleur' ? `/travailleurs/${action.cible.id}` : `/appareils/${action.cible.id}`)}
+                      onClick={() => navigate(actionUrl(action.cible))}
                     >
                       <TD>
                         <div className="font-semibold">{action.cible.label}</div>
@@ -758,7 +786,7 @@ export default function Dashboard() {
                       </TD>
                       <TD className="text-right">
                         <Badge variant={statusToBadgeVariant[status]}>
-                          {STATUS_LABELS[status]}
+                          {action.categorie === 'etablissement' ? ETAB_STATUS_LABELS[status] : STATUS_LABELS[status]}
                         </Badge>
                       </TD>
                     </TR>
@@ -786,7 +814,11 @@ export default function Dashboard() {
                     </div>
                     <div className="flex-1 text-sm font-medium">{src.label}</div>
                     <div className="flex gap-1.5 flex-wrap justify-end">
-                      {src.danger > 0 && <Badge variant="danger">{src.danger} retard</Badge>}
+                      {src.danger > 0 && (
+                        <Badge variant="danger">
+                          {src.danger} {src.key === 'etablissement' ? `échu${src.danger > 1 ? 's' : ''}` : 'retard'}
+                        </Badge>
+                      )}
                       {src.warn > 0 && <Badge variant="warn">{src.warn} à prévoir</Badge>}
                       {src.danger === 0 && src.warn === 0 && (
                         !src.hasData
