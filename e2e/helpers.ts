@@ -212,7 +212,15 @@ export async function goto(page: Page, path: string): Promise<void> {
   // L'écran de démarrage (#splash, index.html) recouvre l'application ~1,5 s et intercepte les clics.
   await page.waitForFunction(() => !document.getElementById('splash'), { timeout: NAV_TIMEOUT });
   // Modules chargés à la demande (le mock répond en mémoire, sans requête réseau).
-  await page.waitForNetworkIdle({ idleTime: 200, timeout: 3_000 }).catch(() => undefined);
+  await settle(page, 200);
+}
+
+/**
+ * Laisse l'UI se stabiliser (modules chargés à la demande, rendus différés). Borné : en CI le réseau
+ * peut ne jamais être totalement inactif (requêtes longues de Vite), ce qui n'est pas une erreur.
+ */
+export async function settle(page: Page, idleTime = 300): Promise<void> {
+  await page.waitForNetworkIdle({ idleTime, timeout: 3_000 }).catch(() => undefined);
 }
 
 /** Navigation interne (comme un clic dans la barre latérale), sans recharger l'application. */

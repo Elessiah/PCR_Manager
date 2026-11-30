@@ -15,6 +15,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { Page } from 'puppeteer';
 import {
+  settle,
   addMonthsIso,
   clickButton,
   clickNav,
@@ -181,7 +182,7 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
     await clickNav(page, 'Actions');
     await waitForText(page, 'Toutes les échéances réglementaires');
     await page.waitForFunction((t: string) => document.body.innerText.includes(t), {}, `${APPAREIL}`);
-    await page.waitForNetworkIdle({ idleTime: 300 });
+    await settle(page);
     ({ entries: actions, pills } = await actionsEntries(page));
 
     const retard = actions.filter(a => a.status === 'En retard');
@@ -204,7 +205,7 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
     await clickNav(page, 'Dashboard');
     await waitForText(page, 'Échéances prioritaires');
     await page.waitForFunction((t: string) => document.body.innerText.includes(t), {}, APPAREIL);
-    await page.waitForNetworkIdle({ idleTime: 300 });
+    await settle(page);
     const { entries: dash } = await dashboardEntries(page);
 
     const mismatches: string[] = [];
@@ -258,7 +259,7 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
     await clickNav(page, 'Dashboard');
     await waitForText(page, 'Échéances prioritaires');
     await page.waitForFunction((t: string) => document.body.innerText.includes(t), {}, APPAREIL);
-    await page.waitForNetworkIdle({ idleTime: 300 });
+    await settle(page);
     const { entries: dash } = await dashboardEntries(page);
     const surDashboard = dash.filter(d => d.label === TRAVAILLEUR_DELAI && d.date === echeance);
     const statutDashboard = surDashboard[0]?.status ?? 'À jour';

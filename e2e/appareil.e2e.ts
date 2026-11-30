@@ -9,6 +9,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { Page } from 'puppeteer';
 import {
+  settle,
   addDaysIso,
   addMonthsIso,
   clickButton,
@@ -169,7 +170,7 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
     await waitForText(page, 'Contrôle qualité externe — point de départ du cycle');
     await page.waitForFunction(() => document.body.innerText.includes('Marquer effectué'));
     // Laisse le temps à un éventuel doublon (trigger + front) d'apparaître.
-    await page.waitForNetworkIdle({ idleTime: 300 });
+    await settle(page);
 
     const internes = await internesAffiches(page);
     expect(internes, `contrôles internes affichés : ${JSON.stringify(internes)}`).toHaveLength(3);
@@ -196,7 +197,7 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
   it('les 3 contrôles internes persistent après rechargement', async () => {
     await page.reload({ waitUntil: 'load' });
     await waitForText(page, 'Contrôle qualité externe — point de départ du cycle');
-    await page.waitForNetworkIdle({ idleTime: 300 });
+    await settle(page);
     expect(await internesAffiches(page)).toHaveLength(3);
   });
 });
