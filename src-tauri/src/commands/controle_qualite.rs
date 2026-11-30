@@ -150,19 +150,94 @@ pub async fn controle_qualite_update(
 #[tauri::command]
 pub async fn controle_qualite_delete(id: i64, session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
-    let conn = state.get()?;
-    conn.execute("DELETE FROM controle_qualite WHERE id = ?1", [id])
-        .map_err(crate::validators::db_err(
-            "Impossible de supprimer le contrôle qualité",
-            "conflit de données.",
-            "des contrôles internes (partiels/complets) y sont encore rattachés. Supprimez-les d'abord.",
-        ))?;
+    let mut conn = state.get()?;
+    let err = || crate::validators::db_err(
+        "Impossible de supprimer le contrôle qualité",
+        "conflit de données.",
+        "des données liées empêchent la suppression. Rechargez la page.",
+    );
+    let tx = conn.transaction().map_err(err())?;
+    supprimer_controle_qualite(&tx, id).map_err(err())?;
+    tx.commit().map_err(err())?;
     Ok(())
+}
+
+/// Condition SQL « contrôle non réalisé » pour la table (ou l'alias) donné.
+macro_rules! non_realise {
+    ($t:literal) => {
+        concat!("(", $t, ".statut <> 'realise' AND (", $t, ".date_realisation IS NULL OR ", $t, ".date_realisation = ''))")
+    };
+}
+
+/// Supprime un contrôle qualité. Pour un CQ externe, les internes rattachés non
+/// réalisés sont supprimés et les internes réalisés sont détachés
+/// (`controle_externe_id = NULL`) pour conserver l'historique.
+/// À appeler dans une transaction.
+pub fn supprimer_controle_qualite(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        concat!("DELETE FROM controle_qualite WHERE controle_externe_id = ?1 AND ", non_realise!("controle_qualite")),
+        [id],
+    )?;
+    conn.execute(
+        "UPDATE controle_qualite SET controle_externe_id = NULL WHERE controle_externe_id = ?1",
+        [id],
+    )?;
+    conn.execute("DELETE FROM controle_qualite WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+/// Supprime les contrôles internes en double, sans jamais toucher un contrôle réalisé.
+/// Idempotent. Retourne le nombre de lignes supprimées.
+///
+/// Règle A — partiels créés par l'ancien formulaire (mai–nov. 2026) en plus du trigger :
+/// `partiel_interne` non réalisé, rattaché à un externe ayant plus de 3 internes, échéance
+/// à +90/+180/+270 jours (±1 j) de l'échéance de l'externe, et différente des dates
+/// générées par le trigger (+3 / +9 mois, avec ou sans bornage au dernier jour du mois).
+///
+/// Règle B — doublons exacts : entre deux internes non réalisés de même type, même
+/// externe et même échéance, on garde le plus ancien (id le plus petit).
+pub fn nettoyer_cq_internes_doublons(conn: &rusqlite::Connection) -> rusqlite::Result<usize> {
+    const REGLE_A: &str = concat!(
+        "SELECT i.id FROM controle_qualite i \
+         JOIN controle_qualite e ON e.id = i.controle_externe_id AND e.type = 'externe' \
+         WHERE i.type = 'partiel_interne' AND ", non_realise!("i"), " \
+           AND (SELECT COUNT(*) FROM controle_qualite x WHERE x.controle_externe_id = e.id) > 3 \
+           AND i.date_echeance NOT IN ( \
+                 date(e.date_echeance, '+3 months'), \
+                 date(e.date_echeance, '+9 months'), \
+                 date(e.date_echeance, 'start of month', '+4 months', '-1 day'), \
+                 date(e.date_echeance, 'start of month', '+10 months', '-1 day')) \
+           AND (abs(julianday(i.date_echeance) - julianday(e.date_echeance) - 90) <= 1 \
+             OR abs(julianday(i.date_echeance) - julianday(e.date_echeance) - 180) <= 1 \
+             OR abs(julianday(i.date_echeance) - julianday(e.date_echeance) - 270) <= 1)"
+    );
+    const REGLE_B: &str = concat!(
+        "SELECT i.id FROM controle_qualite i \
+         WHERE i.controle_externe_id IS NOT NULL \
+           AND i.type IN ('partiel_interne', 'complet_interne') AND ", non_realise!("i"), " \
+           AND EXISTS (SELECT 1 FROM controle_qualite k \
+                       WHERE k.controle_externe_id = i.controle_externe_id \
+                         AND k.type = i.type AND k.date_echeance = i.date_echeance \
+                         AND k.id < i.id AND ", non_realise!("k"), ")"
+    );
+
+    let mut total = 0;
+    for regle in [REGLE_A, REGLE_B] {
+        // Candidats calculés avant toute suppression (la règle A dépend du nombre d'internes).
+        let ids: Vec<i64> = conn
+            .prepare(regle)?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for id in ids {
+            total += conn.execute("DELETE FROM controle_qualite WHERE id = ?1", [id])?;
+        }
+    }
+    Ok(total)
 }
 
 #[cfg(test)]
 mod tests {
-    
+    use super::*;
     use rusqlite::Connection;
 
     fn init_test_db() -> Connection {
@@ -248,5 +323,221 @@ mod tests {
         for external_ref in external_refs {
             assert_eq!(external_ref, 1, "All internal CQ should reference external CQ id=1");
         }
+    }
+
+    // ── Helpers ──────────────────────────────────────────────────────────────
+
+    fn db_avec_appareil() -> Connection {
+        let conn = init_test_db();
+        conn.execute_batch(
+            "INSERT INTO etablissement (id, denomination) VALUES (1, 'Etab');
+             INSERT INTO appareil (id, etablissement_id, designation, utilisation_partagee) VALUES (1, 1, 'App', 0);",
+        ).unwrap();
+        conn
+    }
+
+    fn inserer_externe(conn: &Connection, date: &str) -> i64 {
+        conn.execute(
+            "INSERT INTO controle_qualite (appareil_id, type, date_realisation, date_echeance, statut)
+             VALUES (1, 'externe', ?1, ?1, 'realise')",
+            [date],
+        ).unwrap();
+        conn.last_insert_rowid()
+    }
+
+    /// Reproduit l'ancien formulaire : 3 partiels à +90/+180/+270 jours.
+    fn inserer_partiels_formulaire(conn: &Connection, externe_id: i64) {
+        for jours in [90, 180, 270] {
+            conn.execute(
+                "INSERT INTO controle_qualite (appareil_id, type, date_echeance, controle_externe_id, statut)
+                 SELECT 1, 'partiel_interne', date(date_echeance, ?1), id, 'planifie'
+                 FROM controle_qualite WHERE id = ?2",
+                rusqlite::params![format!("+{} days", jours), externe_id],
+            ).unwrap();
+        }
+    }
+
+    fn internes(conn: &Connection, externe_id: i64) -> Vec<(String, String)> {
+        conn.prepare(
+            "SELECT type, date_echeance FROM controle_qualite
+             WHERE controle_externe_id = ?1 ORDER BY date_echeance, type",
+        ).unwrap()
+        .query_map([externe_id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+        .collect::<Result<_, _>>().unwrap()
+    }
+
+    fn trigger_attendu(conn: &Connection, externe_id: i64) -> Vec<(String, String)> {
+        conn.query_row(
+            "SELECT min(date(date_echeance, '+3 months'), date(date_echeance, 'start of month', '+4 months', '-1 day')),
+                    min(date(date_echeance, '+6 months'), date(date_echeance, 'start of month', '+7 months', '-1 day')),
+                    min(date(date_echeance, '+9 months'), date(date_echeance, 'start of month', '+10 months', '-1 day'))
+             FROM controle_qualite WHERE id = ?1",
+            [externe_id],
+            |r| Ok(vec![
+                ("partiel_interne".to_string(), r.get(0)?),
+                ("complet_interne".to_string(), r.get(1)?),
+                ("partiel_interne".to_string(), r.get(2)?),
+            ]),
+        ).unwrap()
+    }
+
+    #[test]
+    fn test_trigger_borne_au_dernier_jour_du_mois() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2025-05-31");
+        assert_eq!(internes(&conn, e), vec![
+            ("partiel_interne".to_string(), "2025-08-31".to_string()),
+            ("complet_interne".to_string(), "2025-11-30".to_string()),
+            ("partiel_interne".to_string(), "2026-02-28".to_string()),
+        ]);
+        let e = inserer_externe(&conn, "2027-05-31"); // 2028 bissextile
+        assert_eq!(internes(&conn, e)[2].1, "2028-02-29");
+    }
+
+    // ── Trigger suspendu ─────────────────────────────────────────────────────
+
+    #[test]
+    fn test_trigger_suspendu_ne_genere_rien() {
+        let conn = db_avec_appareil();
+        conn.execute("INSERT INTO cq_generation_suspendue (id) VALUES (1)", []).unwrap();
+        let e = inserer_externe(&conn, "2026-01-15");
+        assert!(internes(&conn, e).is_empty());
+
+        conn.execute("DELETE FROM cq_generation_suspendue", []).unwrap();
+        let e2 = inserer_externe(&conn, "2026-02-15");
+        assert_eq!(internes(&conn, e2).len(), 3, "le trigger reprend une fois le drapeau retiré");
+    }
+
+    // ── Nettoyage ────────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_nettoyage_supprime_les_partiels_du_formulaire() {
+        let conn = db_avec_appareil();
+        let mut externes = vec![];
+        // Dates couvrant les cas limites : +3 mois = 89, 91 ou 92 jours.
+        for date in ["2026-05-10", "2026-04-15", "2026-02-01", "2026-08-31"] {
+            let e = inserer_externe(&conn, date);
+            inserer_partiels_formulaire(&conn, e);
+            assert_eq!(internes(&conn, e).len(), 6);
+            externes.push(e);
+        }
+
+        let n = nettoyer_cq_internes_doublons(&conn).unwrap();
+        assert_eq!(n, 12);
+        for e in &externes {
+            let mut attendu = trigger_attendu(&conn, *e);
+            attendu.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+            assert_eq!(internes(&conn, *e), attendu, "seuls les 3 internes du trigger restent (externe {})", e);
+        }
+
+        // Idempotent
+        assert_eq!(nettoyer_cq_internes_doublons(&conn).unwrap(), 0);
+    }
+
+    #[test]
+    fn test_nettoyage_tolere_un_jour_de_decalage() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-06-01");
+        for jours in [89, 181, 270] {
+            conn.execute(
+                "INSERT INTO controle_qualite (appareil_id, type, date_echeance, controle_externe_id, statut)
+                 VALUES (1, 'partiel_interne', date('2026-06-01', ?1), ?2, 'planifie')",
+                rusqlite::params![format!("+{} days", jours), e],
+            ).unwrap();
+        }
+        assert_eq!(nettoyer_cq_internes_doublons(&conn).unwrap(), 3);
+        assert_eq!(internes(&conn, e).len(), 3);
+    }
+
+    #[test]
+    fn test_nettoyage_ne_touche_jamais_un_controle_realise() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-05-10");
+        inserer_partiels_formulaire(&conn, e);
+        // L'utilisateur a réalisé le partiel +90 j créé par le formulaire.
+        conn.execute(
+            "UPDATE controle_qualite SET statut = 'realise', date_realisation = '2026-08-08'
+             WHERE controle_externe_id = ?1 AND date_echeance = date('2026-05-10', '+90 days')",
+            [e],
+        ).unwrap();
+        // Un autre a une date de réalisation sans statut à jour : considéré réalisé.
+        conn.execute(
+            "UPDATE controle_qualite SET date_realisation = '2026-11-01'
+             WHERE controle_externe_id = ?1 AND date_echeance = date('2026-05-10', '+180 days')",
+            [e],
+        ).unwrap();
+
+        assert_eq!(nettoyer_cq_internes_doublons(&conn).unwrap(), 1, "seul le +270 j non réalisé part");
+        assert_eq!(internes(&conn, e).len(), 5);
+    }
+
+    #[test]
+    fn test_nettoyage_sans_doublon_ne_supprime_rien() {
+        let conn = db_avec_appareil();
+        // +3 mois = 89 j (01/02) ou 91 j (15/04) : la ligne du trigger tombe dans la
+        // fenêtre +90 j ±1, mais l'externe n'a que 3 internes et la date est celle du trigger.
+        for date in ["2026-02-01", "2026-04-15"] {
+            let e = inserer_externe(&conn, date);
+            assert_eq!(nettoyer_cq_internes_doublons(&conn).unwrap(), 0);
+            assert_eq!(internes(&conn, e).len(), 3);
+        }
+    }
+
+    #[test]
+    fn test_nettoyage_doublons_exacts_garde_le_plus_ancien() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let ids = |conn: &Connection| -> Vec<i64> {
+            conn.prepare("SELECT id FROM controle_qualite WHERE controle_externe_id = ?1 ORDER BY id").unwrap()
+                .query_map([e], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+        };
+        let ids_trigger = ids(&conn);
+        // Copie exacte des 3 internes (ex. ancien import).
+        conn.execute(
+            "INSERT INTO controle_qualite (appareil_id, type, date_echeance, controle_externe_id, statut)
+             SELECT appareil_id, type, date_echeance, controle_externe_id, statut
+             FROM controle_qualite WHERE controle_externe_id = ?1",
+            [e],
+        ).unwrap();
+        assert_eq!(nettoyer_cq_internes_doublons(&conn).unwrap(), 3);
+        assert_eq!(ids(&conn), ids_trigger);
+    }
+
+    // ── Suppression d'un CQ externe ──────────────────────────────────────────
+
+    #[test]
+    fn test_suppression_externe_cascade_et_detache_les_realises() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        conn.execute(
+            "UPDATE controle_qualite SET statut = 'realise', date_realisation = '2026-04-14'
+             WHERE controle_externe_id = ?1 AND date_echeance = '2026-04-15'",
+            [e],
+        ).unwrap();
+        let realise_id: i64 = conn.query_row(
+            "SELECT id FROM controle_qualite WHERE date_echeance = '2026-04-15'", [], |r| r.get(0),
+        ).unwrap();
+
+        // Sans le correctif, la clé étrangère fait échouer la suppression.
+        assert!(conn.execute("DELETE FROM controle_qualite WHERE id = ?1", [e]).is_err());
+
+        supprimer_controle_qualite(&conn, e).unwrap();
+
+        let restants: Vec<(i64, Option<i64>)> = conn
+            .prepare("SELECT id, controle_externe_id FROM controle_qualite ORDER BY id").unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+            .collect::<Result<_, _>>().unwrap();
+        assert_eq!(restants, vec![(realise_id, None)], "seul l'interne réalisé reste, détaché");
+    }
+
+    #[test]
+    fn test_suppression_interne_simple() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let interne: i64 = conn.query_row(
+            "SELECT MIN(id) FROM controle_qualite WHERE controle_externe_id = ?1", [e], |r| r.get(0),
+        ).unwrap();
+        supprimer_controle_qualite(&conn, interne).unwrap();
+        assert_eq!(internes(&conn, e).len(), 2);
     }
 }

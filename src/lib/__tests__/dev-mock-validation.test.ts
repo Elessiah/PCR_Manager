@@ -90,12 +90,14 @@ describe('devMockInvoke — contrôle qualité externe (miroir du trigger trg_ge
     expect(all.filter(c => c.appareil_id === appareilId)).toHaveLength(1);
   });
 
-  it("refuse un CQ sans date d'échéance ; un externe lié à ses internes ne peut pas être supprimé", async () => {
+  it("refuse un CQ sans date d'échéance ; supprimer un externe supprime ses internes non réalisés", async () => {
     await expect(devMockInvoke('controle_qualite_create', { appareilId: 1, type: 'externe', statut: 'realise' }))
       .rejects.toMatch(/^La date d'échéance est obligatoire/);
     const appareilId = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'Arceau CQ 3', utilisationPartagee: 0 });
     const externeId = await devMockInvoke<number>('controle_qualite_create', { appareilId, type: 'externe', dateEcheance: '2025-01-15', statut: 'realise' });
-    await expect(devMockInvoke('controle_qualite_delete', { id: externeId })).rejects.toMatch(/contrôles internes .* rattachés/);
+    await devMockInvoke('controle_qualite_delete', { id: externeId });
+    const all = await devMockInvoke<ControleQualite[]>('controle_qualite_list');
+    expect(all.filter(c => c.appareil_id === appareilId)).toHaveLength(0);
   });
 });
 

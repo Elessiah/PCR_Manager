@@ -66,7 +66,7 @@ INSERT OR IGNORE INTO controle_qualite
     (id, appareil_id, type, date_realisation, date_echeance, organisme, statut)
 VALUES
     (1, 1, 'externe', '2025-11-20', '2025-11-20', 'APAVE',          'realise'),
-    (2, 2, 'externe', '2026-01-10', '2026-01-10', 'Bureau Veritas', 'realise');
+    (5, 2, 'externe', '2026-01-10', '2026-01-10', 'Bureau Veritas', 'realise');
 
 INSERT OR IGNORE INTO competence_travailleur
     (travailleur_id, appareil_id, competence_ref_id, date_validation, validated)

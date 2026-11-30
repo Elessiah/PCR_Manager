@@ -888,12 +888,18 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return undefined as T;
     }
     case 'controle_qualite_delete': {
-      // Miroir de la contrainte FK controle_externe_id (sans ON DELETE CASCADE).
-      if (controles.some(c => c.controle_externe_id === a?.id)) {
-        fail('Impossible de supprimer le contrôle qualité : des contrôles internes (partiels/complets) y sont encore rattachés. Supprimez-les d\'abord.');
+      // Miroir de supprimer_controle_qualite (Rust) : les internes rattachés non
+      // réalisés sont supprimés, les internes réalisés sont détachés.
+      const id = a?.id as number;
+      const estRealise = (c: ControleQualite) => c.statut === 'realise' || !!c.date_realisation;
+      for (let i = controles.length - 1; i >= 0; i--) {
+        const c = controles[i];
+        if (c.id === id || (c.controle_externe_id === id && !estRealise(c))) {
+          controles.splice(i, 1);
+        } else if (c.controle_externe_id === id) {
+          controles[i] = { ...c, controle_externe_id: null };
+        }
       }
-      const idx = controles.findIndex(c => c.id === a?.id);
-      if (idx >= 0) controles.splice(idx, 1);
       saveStore();
       return undefined as T;
     }
