@@ -442,4 +442,64 @@ mod tests {
         let state = DbState { conn: Mutex::new(None) };
         assert!(state.get().is_err());
     }
+
+    /// Compatibilité ascendante des bases clients : `tests/fixtures/pcr_v1_sqlcipher4.db` a été
+    /// créée par la version 1.0.0 (rusqlite 0.31, SQLCipher 4.5.3) avec le schéma, les migrations
+    /// et le jeu de démonstration, clé `fixture-key`. Toute montée de rusqlite / SQLCipher doit
+    /// continuer à l'ouvrir et à la migrer sans perte.
+    #[test]
+    fn test_opens_database_created_by_v1_sqlcipher_4_5() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pcr.db");
+        std::fs::copy(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pcr_v1_sqlcipher4.db"),
+            &path,
+        )
+        .unwrap();
+
+        // Mauvaise clé : la base reste illisible (le chiffrement est bien actif).
+        let wrong = Connection::open(&path).unwrap();
+        wrong.execute_batch("PRAGMA key = 'mauvaise-cle';").unwrap();
+        assert!(wrong.query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).is_err());
+        drop(wrong);
+
+        let mut conn = Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA key = 'fixture-key';").unwrap();
+        let integrity: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(integrity, "ok");
+        let cipher_integrity: Vec<String> = conn
+            .prepare("PRAGMA cipher_integrity_check")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(cipher_integrity.is_empty(), "cipher_integrity_check : {cipher_integrity:?}");
+
+        // Les migrations de la version courante s'appliquent sur la base existante sans perte.
+        run_migrations(&mut conn).expect("migrations sur base v1");
+        let expected = [
+            ("etablissement", 1),
+            ("travailleur", 4),
+            ("habilitation", 4),
+            ("appareil", 2),
+            ("verification_technique", 4),
+            ("controle_qualite", 4),
+            ("competence_travailleur", 12),
+        ];
+        for (table, n) in expected {
+            let count: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(count, n, "nombre de lignes dans {table}");
+        }
+        let fk: Vec<String> = conn
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(fk.is_empty(), "violations de clés étrangères : {fk:?}");
+    }
 }

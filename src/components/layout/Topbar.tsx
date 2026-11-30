@@ -1,6 +1,6 @@
 import { useRef, useEffect, useState, useMemo } from 'react';
 import { Bell } from 'lucide-react';
-import { useLocation, useParams, useNavigate } from 'react-router-dom';
+import { useLocation, useParams, useNavigate } from 'react-router';
 import { useQuery, useQueries } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import { statusFromDate } from '../../lib/status';

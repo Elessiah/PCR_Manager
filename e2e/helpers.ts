@@ -233,7 +233,11 @@ export async function clickNav(page: Page, label: string): Promise<void> {
     {},
     label,
   );
-  await (link.asElement() as ElementHandle<Element>).click();
+  const el = link.asElement() as ElementHandle<Element>;
+  await el.click();
+  // React Router 7 navigue dans une transition : l'ancienne page reste affichée jusqu'au rendu de la
+  // nouvelle. On attend que le lien devienne actif (aria-current posé par NavLink au commit).
+  await page.waitForFunction((a: Element) => a.getAttribute('aria-current') === 'page', {}, el);
 }
 
 // ── Attentes ─────────────────────────────────────────────────────────────────
@@ -306,6 +310,27 @@ export async function waitForFieldValue(page: Page, label: string, expected: str
     await new Promise(r => setTimeout(r, 50));
   }
   throw new Error(`Champ « ${label} » : attendu « ${expected} », obtenu « ${last} » après ${timeout} ms`);
+}
+
+/**
+ * Saisit une date (JJ/MM/AAAA) et s'assure qu'elle reste affichée. À l'ouverture d'une modale, le
+ * DateInput se resynchronise sur sa valeur initiale dans un effet différé : sur une machine chargée,
+ * ce reset peut survenir après la frappe et effacer la saisie (la modale enregistre alors une date
+ * vide). On vérifie donc que la valeur tient 300 ms, et on ressaisit sinon.
+ */
+export async function fillDate(page: Page, label: string, iso: string): Promise<void> {
+  const expected = isoToFr(iso);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    await fill(page, label, isoToKeys(iso));
+    const start = Date.now();
+    let ok = true;
+    while (Date.now() - start < 300) {
+      if ((await fieldValue(page, label).catch(() => '')) !== expected) { ok = false; break; }
+      await new Promise(r => setTimeout(r, 50));
+    }
+    if (ok) return;
+  }
+  await waitForFieldValue(page, label, expected);
 }
 
 /** Entrée dans le champ : soumet le formulaire. */
