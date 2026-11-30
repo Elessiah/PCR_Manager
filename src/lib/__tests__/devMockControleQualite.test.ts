@@ -1,12 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { devMockInvoke, seraitUnDoublonMock } from '../__mocks__/dev-data';
+import { devMockInvoke, seraitUnDoublonMock, NOTE_ANCIEN_REALISE } from '../__mocks__/dev-data';
 import type { ControleQualite } from '../../types/domain';
 
 const list = () => devMockInvoke<ControleQualite[]>('controle_qualite_list');
 
-async function creerExterne(dateEcheance: string): Promise<number> {
+async function creerExterne(dateEcheance: string, appareilId = 1): Promise<number> {
   return devMockInvoke<number>('controle_qualite_create', {
-    appareilId: 1,
+    appareilId,
     type: 'externe',
     dateRealisation: dateEcheance,
     dateEcheance,
@@ -147,15 +147,15 @@ describe('dev mock — contrôles qualité', () => {
     await expect(devMockInvoke('controle_qualite_update', { ...base, dateEcheance: '2026-04-10', statut: 'realise', dateRealisation: '2026-03-01' })).rejects.toMatch(/dates d'un contrôle qualité externe/);
   });
   it("externe dont la date complétée suivrait un interne déjà réalisé : refusé ; date future corrigeable même « planifié »", async () => {
-    const id = await creerExterne('2026-02-01');
+    const id = await creerExterne('2026-02-01', 901);
     const interne = (await list()).find(c => c.controle_externe_id === id)!;
     await devMockInvoke('controle_qualite_update', {
-      id: interne.id, appareilId: 1, type: interne.type_, controleExterneId: id,
+      id: interne.id, appareilId: 901, type: interne.type_, controleExterneId: id,
       dateRealisation: '2026-04-30', dateEcheance: interne.date_echeance, statut: 'realise',
     });
     const externe = (await list()).find(c => c.id === id)!;
     externe.date_realisation = null;
-    const base = { id, appareilId: 1, type: 'externe', controleExterneId: null, dateEcheance: '2026-02-01', statut: 'realise' };
+    const base = { id, appareilId: 901, type: 'externe', controleExterneId: null, dateEcheance: '2026-02-01', statut: 'realise' };
     await expect(devMockInvoke('controle_qualite_update', { ...base, dateRealisation: '2026-05-15' })).rejects.toMatch(/postérieur à un contrôle interne/);
     await devMockInvoke('controle_qualite_update', { ...base, dateRealisation: '2026-04-30' });
     const complete = (await list()).find(c => c.id === id)!;
@@ -163,5 +163,49 @@ describe('dev mock — contrôles qualité', () => {
     complete.statut = 'planifie';
     await devMockInvoke('controle_qualite_update', { ...base, dateRealisation: '2026-02-01' });
     expect((await list()).find(c => c.id === id)).toMatchObject({ statut: 'realise', date_realisation: '2026-02-01' });
+  });
+
+  it('externe « Réalisé » sans date : ne repasse pas planifié', async () => {
+    const id = await creerExterne('2026-02-01', 911);
+    (await list()).find(c => c.id === id)!.date_realisation = null;
+
+    const res = devMockInvoke('controle_qualite_update', { id, appareilId: 911, type: 'externe', controleExterneId: null, dateEcheance: '2026-02-01', dateRealisation: null, statut: 'planifie' });
+
+    await expect(res).rejects.toMatch(/ne repasse pas/);
+  });
+
+  it("date complétée d'un ancien externe qui deviendrait le cycle courant : refusée", async () => {
+    const ancien = await creerExterne('2024-01-15', 912);
+    (await list()).find(c => c.id === ancien)!.date_realisation = null;
+    await creerExterne('2025-01-10', 912);
+    const base = { id: ancien, appareilId: 912, type: 'externe', controleExterneId: null, dateEcheance: '2024-01-15', statut: 'realise' };
+
+    await expect(devMockInvoke('controle_qualite_update', { ...base, dateRealisation: '2025-06-01' })).rejects.toMatch(/changerait l'ordre/);
+    await devMockInvoke('controle_qualite_update', { ...base, dateRealisation: '2024-01-10' });
+  });
+
+  it("suppression d'un interne rattaché ou réalisé : refusée", async () => {
+    const id = await creerExterne('2026-02-01', 913);
+    const interne = (await list()).find(c => c.controle_externe_id === id)!;
+
+    await expect(devMockInvoke('controle_qualite_delete', { id: interne.id })).rejects.toMatch(/ne se supprime pas/);
+    interne.controle_externe_id = null;
+    interne.date_realisation = '2026-03-01';
+    await expect(devMockInvoke('controle_qualite_delete', { id: interne.id })).rejects.toMatch(/ne se supprime pas/);
+    interne.date_realisation = null;
+    await devMockInvoke('controle_qualite_delete', { id: interne.id });
+    expect((await list()).some(c => c.id === interne.id)).toBe(false);
+  });
+
+  it('réalisation saisie : la consigne de la migration 4 ne reste pas comme résultat', async () => {
+    const id = await creerExterne('2026-02-01', 914);
+    const interne = (await list()).find(c => c.controle_externe_id === id)!;
+
+    await devMockInvoke('controle_qualite_update', {
+      id: interne.id, appareilId: 914, type: interne.type_, controleExterneId: id,
+      dateRealisation: '2026-04-30', dateEcheance: interne.date_echeance, statut: 'realise', observations: NOTE_ANCIEN_REALISE,
+    });
+
+    expect((await list()).find(c => c.id === interne.id)!.observations).toBeNull();
   });
 });

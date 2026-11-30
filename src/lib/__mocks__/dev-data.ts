@@ -17,7 +17,7 @@ import type {
 } from '../../types/domain';
 import { normalizeNss, validateNss, normalizeSiret, validateSiret, validateEmail } from '../formats';
 import { addMonthsIso, todayIso } from '../dates';
-import { aDesDonnees, latestExterne } from '../cqCycles';
+import { aDesDonnees, dateVide, externeDate, isInterne, isRealise, latestExterne, NOTE_ANCIEN_REALISE, observationsEnregistrees } from '../cqCycles';
 
 // ── Stores ────────────────────────────────────────────────────────────────────
 
@@ -419,14 +419,14 @@ export function jalonsTriggerReels(externeEcheance: string, mois: number): strin
   return [ancienne < dernierJour ? ancienne : dernierJour, ancienne];
 }
 
-/** Observation posée sur un interne « Réalisé » sans date repassé planifié (miroir de
- * NOTE_ANCIEN_REALISE, Rust). */
-export const NOTE_ANCIEN_REALISE = 'Ancienne saisie « Réalisé » sans date de réalisation : saisir la date de réalisation.';
+/** Observation posée sur un interne « Réalisé » sans date repassé planifié (définie dans
+ * cqCycles.ts, miroir de NOTE_ANCIEN_REALISE, Rust). */
+export { NOTE_ANCIEN_REALISE };
 
 /** Miroir de serait_un_doublon (Rust) : l'interne, redevenu planifié, serait-il supprimé
  * par nettoyer_cq_internes_doublons (règle A : partiel du formulaire, règle B : doublon exact) ? */
 export function seraitUnDoublonMock(cur: ControleQualite, controles: ControleQualite[]): boolean {
-  const nonRealise = (c: ControleQualite) => c.statut !== 'realise' && !c.date_realisation;
+  const nonRealise = (c: ControleQualite) => !isRealise(c);
   const ext = controles.find(c => c.id === cur.controle_externe_id && c.type_ === 'externe');
   if (!ext) return false;
   const freres = controles.filter(c => c.controle_externe_id === ext.id);
@@ -450,7 +450,7 @@ export function seraitUnDoublonMock(cur: ControleQualite, controles: ControleQua
 export function normaliserStatutsCqMock(liste: ControleQualite[], today: string = todayIso()): { corriges: number; laisses: number[] } {
   let corriges = 0;
   const laisses: number[] = [];
-  const jour = (d: string | null | undefined) => (d ? d.slice(0, 10) : null);
+  const jour = (d: string | null | undefined) => (dateVide(d) ? null : d!.slice(0, 10));
   liste.forEach((c, i) => {
     const d = jour(c.date_realisation);
     if (c.statut !== 'realise' && d && d <= today) {
@@ -461,7 +461,7 @@ export function normaliserStatutsCqMock(liste: ControleQualite[], today: string 
       corriges++;
     }
   });
-  const sansDate = liste.filter(c => c.statut === 'realise' && !c.date_realisation).map(c => c.id).sort((a, b) => a - b);
+  const sansDate = liste.filter(c => c.statut === 'realise' && dateVide(c.date_realisation)).map(c => c.id).sort((a, b) => a - b);
   for (const id of sansDate) {
     const i = liste.findIndex(c => c.id === id);
     const c = liste[i];
@@ -477,10 +477,10 @@ export function normaliserStatutsCqMock(liste: ControleQualite[], today: string 
     // ou l'autre date du jalon ; les autres « Réalisé » sans date sont candidats eux aussi.
     const jalonDejaRealise = !!jalons && liste.some(k => k.id !== c.id && k.controle_externe_id === c.controle_externe_id
       && k.type_ === c.type_ && jalons.includes(k.date_echeance.slice(0, 10))
-      && !(k.statut === 'realise' && !k.date_realisation));
+      && !(k.statut === 'realise' && dateVide(k.date_realisation)));
     // Copie planifiée plus récente qui deviendrait un doublon exact (règle B) une fois `c` planifié.
     const feraitUnDoublon = liste.some(k => k.id > c.id && k.controle_externe_id === c.controle_externe_id
-      && k.type_ === c.type_ && k.date_echeance === c.date_echeance && k.statut !== 'realise' && !k.date_realisation);
+      && k.type_ === c.type_ && k.date_echeance === c.date_echeance && !isRealise(k));
     if (!duCycleCourant || !surUnJalon || jalonDejaRealise || feraitUnDoublon || seraitUnDoublonMock(c, liste)) {
       laisses.push(id);
       continue;
@@ -1017,13 +1017,25 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
           // Les jalons des internes (+3 / +6 / +9 mois) dépendent des dates de l'externe.
           // Exception (miroir de verifier_modification) : une date absente (« Réalisé » hérité) ou
           // future se complète / se corrige, l'échéance reste figée.
-          const actuelle = (cur.date_realisation ?? '').trim() ? cur.date_realisation!.slice(0, 10) : null;
+          // Un externe « Réalisé » (même sans date) ne repasse pas planifié / en retard.
+          if (cur.statut === 'realise' && a?.statut !== 'realise') {
+            fail('Un contrôle qualité externe réalisé ne repasse pas « Planifié » ou « En retard » : il fixe le cycle de ses 3 contrôles internes.');
+          }
+          const actuelle = dateVide(cur.date_realisation) ? null : cur.date_realisation!.slice(0, 10);
           const future = !!actuelle && actuelle > todayIso();
           const completion = (future || (!actuelle && cur.statut === 'realise')) && !!dateRealisation && cur.date_echeance === dateEcheance;
           if (completion) {
-            const premier = controles.filter(c => c.controle_externe_id === cur.id && (c.date_realisation ?? '').trim()).map(c => c.date_realisation!.slice(0, 10)).sort()[0];
-            if (premier && dateRealisation!.slice(0, 10) > premier) {
+            const nouvelle = dateRealisation!.slice(0, 10);
+            const premier = controles.filter(c => c.controle_externe_id === cur.id && !dateVide(c.date_realisation)).map(c => c.date_realisation!.slice(0, 10)).sort()[0];
+            if (premier && nouvelle > premier) {
               fail('Le contrôle externe ne peut pas être postérieur à un contrôle interne déjà réalisé de son cycle.');
+            }
+            // Ni changer sa place parmi les externes réalisés de l'appareil (date effective
+            // puis id, comme compareExterneDesc) : un autre cycle deviendrait le cycle courant.
+            const avant = (o: ControleQualite, date: string) => externeDate(o) < date || (externeDate(o) === date && o.id < cur.id);
+            const autres = controles.filter(o => o.appareil_id === cur.appareil_id && o.type_ === 'externe' && o.id !== cur.id && isRealise(o));
+            if (autres.some(o => avant(o, externeDate(cur)) !== avant(o, nouvelle))) {
+              fail("Cette date changerait l'ordre des contrôles externes de l'appareil (un autre cycle deviendrait le cycle courant) : saisissez une date comprise entre celles du contrôle externe précédent et du suivant.");
             }
           }
           if (!completion && (cur.date_echeance !== dateEcheance || (cur.date_realisation || null) !== dateRealisation)) {
@@ -1034,18 +1046,18 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
             fail("L'échéance d'un contrôle qualité interne est fixée par le cycle (3, 6 ou 9 mois après le contrôle externe) et ne se modifie pas.");
           }
           const externe = controles.find(c => c.id === cur.controle_externe_id);
-          const reference = externe ? (externe.date_realisation || externe.date_echeance).slice(0, 10) : null;
+          const reference = externe ? externeDate(externe) : null;
           // Contrôlé seulement si la date change (ligne héritée datée avant l'externe : modifiable).
           const dateChange = (dateRealisation?.slice(0, 10) ?? null) !== (cur.date_realisation ? cur.date_realisation.slice(0, 10) : null);
           if (dateChange && dateRealisation && reference && dateRealisation < reference) {
             fail('Un contrôle qualité interne ne peut pas être réalisé avant le contrôle externe de son cycle.');
           }
-          const etaitRealise = cur.statut === 'realise' || !!cur.date_realisation;
+          const etaitRealise = isRealise(cur);
           if (etaitRealise && a?.statut !== 'realise' && seraitUnDoublonMock(cur, controles)) {
             fail("Ce contrôle qualité interne est un doublon hérité d'une ancienne version : le cycle a déjà ses 3 contrôles internes, sa réalisation ne peut pas être annulée.");
           }
         }
-        controles[idx] = { ...controles[idx], type_: a?.type as string, date_realisation: dateRealisation, date_echeance: dateEcheance, organisme: (a?.organisme as string | null) ?? null, realise_par: (a?.realisePar as string | null) ?? null, statut: (a?.statut as string), observations: (a?.observations as string | null) ?? null };
+        controles[idx] = { ...controles[idx], type_: a?.type as string, date_realisation: dateRealisation, date_echeance: dateEcheance, organisme: (a?.organisme as string | null) ?? null, realise_par: (a?.realisePar as string | null) ?? null, statut: (a?.statut as string), observations: observationsEnregistrees(a?.statut as string, (a?.observations as string | null) ?? null) };
         saveStore();
       }
       return undefined as T;
@@ -1054,7 +1066,12 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       // Miroir de supprimer_controle_qualite (Rust) : les internes rattachés non
       // réalisés et vierges sont supprimés, les internes réalisés ou renseignés sont détachés.
       const id = a?.id as number;
-      const estRealise = (c: ControleQualite) => c.statut === 'realise' || !!c.date_realisation;
+      const estRealise = isRealise;
+      // Miroir de verifier_suppression : un interne d'un cycle ou réalisé ne se supprime pas.
+      const cible = controles.find(c => c.id === id);
+      if (cible && isInterne(cible) && (estRealise(cible) || controles.some(c => c.id === cible.controle_externe_id))) {
+        fail('Ce contrôle qualité interne ne se supprime pas : seul un contrôle interne détaché et non réalisé se supprime (un contrôle réalisé est une trace réglementaire, un cycle garde ses 3 contrôles internes).');
+      }
       for (let i = controles.length - 1; i >= 0; i--) {
         const c = controles[i];
         if (c.id === id || (c.controle_externe_id === id && !estRealise(c) && !aDesDonnees(c))) {

@@ -62,6 +62,36 @@ pub async fn controle_qualite_get(id: i64, session: tauri::State<'_, auth_totp::
     Ok(controle)
 }
 
+/// Expression SQL « date de réalisation vide » de la colonne donnée : NULL ou uniquement des
+/// blancs (espaces, tabulations, retours à la ligne), comme `.trim()` côté front
+/// (`isRealise`, `dateACompleter`) et `str::trim` côté Rust.
+macro_rules! date_vide {
+    ($c:literal) => {
+        concat!("(trim(COALESCE(", $c, ", ''), ' ' || char(9, 10, 13)) = '')")
+    };
+}
+
+/// Date effective (AAAA-MM-JJ) d'un CQ en SQL, préfixe de table compris (`"e."` ou `""`) :
+/// réalisation, à défaut échéance (`externeDate` côté front).
+macro_rules! date_effective {
+    ($t:literal) => {
+        concat!(
+            "substr(CASE WHEN trim(COALESCE(", $t, "date_realisation, ''), ' ' || char(9, 10, 13)) = '' THEN ",
+            $t, "date_echeance ELSE ", $t, "date_realisation END, 1, 10)"
+        )
+    };
+}
+
+/// Observations d'un contrôle enregistré « Réalisé » : la consigne [`NOTE_ANCIEN_REALISE`]
+/// (posée par la migration 4) n'est pas un résultat et ne reste pas une fois la date saisie.
+pub fn observations_enregistrees(statut: &str, observations: Option<String>) -> Option<String> {
+    if statut == "realise" && observations.as_deref().map(str::trim) == Some(NOTE_ANCIEN_REALISE) {
+        None
+    } else {
+        observations
+    }
+}
+
 const TYPES: [&str; 3] = ["externe", "partiel_interne", "complet_interne"];
 const STATUTS: [&str; 3] = ["planifie", "realise", "en_retard"];
 
@@ -150,20 +180,48 @@ pub fn verifier_modification(
         // Seule exception : une date de réalisation absente (« Réalisé » hérité sans date) ou
         // dans le futur se complète / se corrige ; l'échéance reste figée (les jalons des
         // internes ont été calculés sur elle) et une date valide ne se change plus.
+        // Un externe « Réalisé » (même sans date) ne repasse pas planifié / en retard : il
+        // cesserait d'être la référence de son cycle et ne pourrait plus être réalisé.
+        if statut_actuel == "realise" && statut != "realise" {
+            return Err("Un contrôle qualité externe réalisé ne repasse pas « Planifié » ou « En retard » : il fixe le cycle de ses 3 contrôles internes.".into());
+        }
         let future = realisation_actuelle.as_deref().is_some_and(|d| jour_de(d) > aujourd_hui().as_str());
         let absente_realise = realisation_actuelle.is_none() && statut_actuel == "realise";
         let completion = (future || absente_realise) && date_realisation.is_some() && echeance_actuelle == date_echeance;
-        if completion {
+        if let (true, Some(d)) = (completion, date_realisation) {
             // La date de l'externe définit le cycle : elle ne peut pas suivre un interne déjà réalisé.
             let premier: Option<String> = conn
                 .query_row(
-                    "SELECT MIN(substr(date_realisation, 1, 10)) FROM controle_qualite WHERE controle_externe_id = ?1 AND date_realisation IS NOT NULL AND trim(date_realisation) <> ''",
+                    concat!(
+                        "SELECT MIN(substr(date_realisation, 1, 10)) FROM controle_qualite WHERE controle_externe_id = ?1 AND NOT ",
+                        date_vide!("date_realisation")
+                    ),
                     [id],
                     |r| r.get(0),
                 )
                 .map_err(lecture_err())?;
-            if let (Some(d), Some(p)) = (date_realisation, premier.as_deref()) && jour_de(d) > p {
+            if premier.as_deref().is_some_and(|p| jour_de(d) > p) {
                 return Err("Le contrôle externe ne peut pas être postérieur à un contrôle interne déjà réalisé de son cycle.".into());
+            }
+            // Ni changer sa place parmi les externes réalisés de l'appareil (même ordre que
+            // `compareExterneDesc` côté front : date effective puis id) : un autre cycle
+            // deviendrait le cycle courant, ou un ancien cycle le redeviendrait, sans retour
+            // possible (la date complétée ne se modifie plus).
+            let autres: Vec<(String, i64)> = conn
+                .prepare(concat!(
+                    "SELECT ", date_effective!(""), ", id FROM controle_qualite \
+                     WHERE appareil_id = ?1 AND type = 'externe' AND id <> ?2 \
+                       AND (statut = 'realise' OR NOT ", date_vide!("date_realisation"), ")"
+                ))
+                .and_then(|mut s| {
+                    s.query_map(rusqlite::params![appareil_id, id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .map_err(lecture_err())?;
+            let cle_actuelle = (jour_de(realisation_actuelle.as_deref().unwrap_or(&echeance_actuelle)).to_string(), id);
+            let cle_nouvelle = (jour_de(d).to_string(), id);
+            if autres.iter().any(|autre| (*autre < cle_actuelle) != (*autre < cle_nouvelle)) {
+                return Err("Cette date changerait l'ordre des contrôles externes de l'appareil (un autre cycle deviendrait le cycle courant) : saisissez une date comprise entre celles du contrôle externe précédent et du suivant.".into());
             }
         }
         if !completion && (echeance_actuelle != date_echeance || realisation_actuelle.as_deref() != date_realisation) {
@@ -182,7 +240,7 @@ pub fn verifier_modification(
     if let (Some(d), Some(externe), true) = (date_realisation, controle_externe_id, date_change) {
         let reference: Option<String> = conn
             .query_row(
-                "SELECT substr(COALESCE(NULLIF(date_realisation, ''), date_echeance), 1, 10) FROM controle_qualite WHERE id = ?1",
+                concat!("SELECT ", date_effective!(""), " FROM controle_qualite WHERE id = ?1"),
                 [externe],
                 |r| r.get(0),
             )
@@ -304,6 +362,7 @@ pub async fn controle_qualite_update(
     verifier_controle(&type_, &statut, date_realisation.as_deref(), &date_echeance, &aujourd_hui())?;
     let conn = state.get()?;
     verifier_modification(&conn, id, appareil_id, &type_, controle_externe_id, &date_echeance, date_realisation.as_deref(), &statut)?;
+    let observations = observations_enregistrees(&statut, observations);
     conn.execute(
         "UPDATE controle_qualite SET appareil_id = ?1, type = ?2, date_realisation = ?3, date_echeance = ?4, controle_externe_id = ?5, organisme = ?6, realise_par = ?7, statut = ?8, observations = ?9 WHERE id = ?10",
         rusqlite::params![
@@ -338,16 +397,47 @@ pub async fn controle_qualite_delete(id: i64, session: tauri::State<'_, auth_tot
         "des données liées empêchent la suppression. Rechargez la page.",
     );
     let tx = conn.transaction().map_err(err())?;
+    verifier_suppression(&tx, id)?;
     supprimer_controle_qualite(&tx, id).map_err(err())?;
     tx.commit().map_err(err())?;
     Ok(())
 }
 
-/// Condition SQL « contrôle non réalisé » pour la table (ou l'alias) donné.
+/// Condition SQL « contrôle non réalisé » pour la table (ou l'alias) donné : ni statut
+/// « Réalisé », ni date de réalisation (blancs exclus, comme `isRealise` côté front).
 macro_rules! non_realise {
     ($t:literal) => {
-        concat!("(", $t, ".statut <> 'realise' AND (", $t, ".date_realisation IS NULL OR ", $t, ".date_realisation = ''))")
+        concat!(
+            "(", $t, ".statut <> 'realise' AND trim(COALESCE(", $t,
+            ".date_realisation, ''), ' ' || char(9, 10, 13)) = '')"
+        )
     };
+}
+
+/// Seuls se suppriment un CQ externe (ses internes vierges avec lui, les autres détachés) et
+/// un CQ interne détaché non réalisé (historique). Un interne d'un cycle ou réalisé (trace
+/// réglementaire) ne se supprime jamais : le cycle garde ses 3 internes.
+pub fn verifier_suppression(conn: &rusqlite::Connection, id: i64) -> Result<(), String> {
+    let refuse: bool = conn
+        .query_row(
+            concat!(
+                "SELECT c.type <> 'externe' AND (NOT ", non_realise!("c"), " OR EXISTS(\
+                   SELECT 1 FROM controle_qualite e WHERE e.id = c.controle_externe_id)) \
+                 FROM controle_qualite c WHERE c.id = ?1"
+            ),
+            [id],
+            |r| r.get(0),
+        )
+        .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(false) } else { Err(e) })
+        .map_err(crate::validators::db_err(
+            "Impossible de supprimer le contrôle qualité",
+            "conflit de données.",
+            "des données liées empêchent la suppression. Rechargez la page.",
+        ))?;
+    if refuse {
+        return Err("Ce contrôle qualité interne ne se supprime pas : seul un contrôle interne détaché et non réalisé se supprime (un contrôle réalisé est une trace réglementaire, un cycle garde ses 3 contrôles internes).".into());
+    }
+    Ok(())
 }
 
 /// Champ texte renseigné : non vide après retrait des blancs (espaces, tabulations, retours
@@ -514,14 +604,14 @@ pub fn normaliser_statuts_cq_portee(
     let mut bilan = NormalisationCq::default();
     for id in ids(
         "SELECT id FROM controle_qualite
-         WHERE statut <> 'realise' AND date_realisation IS NOT NULL AND date_realisation <> ''
+         WHERE statut <> 'realise' AND trim(COALESCE(date_realisation, ''), ' ' || char(9, 10, 13)) <> ''
            AND substr(date_realisation, 1, 10) <= ?1",
     )? {
         bilan.corriges += conn.execute("UPDATE controle_qualite SET statut = 'realise' WHERE id = ?1", [id])?;
     }
     for id in ids(
         "SELECT id FROM controle_qualite
-         WHERE statut = 'en_retard' AND (date_realisation IS NULL OR date_realisation = '')
+         WHERE statut = 'en_retard' AND trim(COALESCE(date_realisation, ''), ' ' || char(9, 10, 13)) = ''
            AND substr(date_echeance, 1, 10) > ?1",
     )? {
         bilan.corriges += conn.execute("UPDATE controle_qualite SET statut = 'planifie' WHERE id = ?1", [id])?;
@@ -542,14 +632,14 @@ pub fn normaliser_statuts_cq_portee(
             "SELECT i.id, i.type IN ('partiel_interne', 'complet_interne') AND i.controle_externe_id = (
                  SELECT e.id FROM controle_qualite e
                  WHERE e.appareil_id = i.appareil_id AND e.type = 'externe'
-                 ORDER BY (e.statut = 'realise' OR COALESCE(e.date_realisation, '') <> '') DESC,
-                          substr(COALESCE(NULLIF(e.date_realisation, ''), e.date_echeance), 1, 10) DESC,
+                 ORDER BY (e.statut = 'realise' OR trim(COALESCE(e.date_realisation, ''), ' ' || char(9, 10, 13)) <> '') DESC,
+                          substr(CASE WHEN trim(COALESCE(e.date_realisation, ''), ' ' || char(9, 10, 13)) = '' THEN e.date_echeance ELSE e.date_realisation END, 1, 10) DESC,
                           e.id DESC
                  LIMIT 1),
                  i.type, substr(i.date_echeance, 1, 10), i.controle_externe_id, x.date_echeance, i.observations
              FROM controle_qualite i
              LEFT JOIN controle_qualite x ON x.id = i.controle_externe_id
-             WHERE i.statut = 'realise' AND (i.date_realisation IS NULL OR i.date_realisation = '')
+             WHERE i.statut = 'realise' AND trim(COALESCE(i.date_realisation, ''), ' ' || char(9, 10, 13)) = ''
              ORDER BY i.id",
         )?
         .query_map([], |r| Ok(SansDate {
@@ -596,7 +686,7 @@ pub fn normaliser_statuts_cq_portee(
                 "SELECT EXISTS(SELECT 1 FROM controle_qualite k
                    WHERE k.controle_externe_id = ?1 AND k.id <> ?2 AND k.type = ?3
                      AND substr(k.date_echeance, 1, 10) IN (?4, ?5)
-                     AND NOT (k.statut = 'realise' AND COALESCE(k.date_realisation, '') = ''))",
+                     AND NOT (k.statut = 'realise' AND trim(COALESCE(k.date_realisation, ''), ' ' || char(9, 10, 13)) = ''))",
                 rusqlite::params![externe_id, c.id, c.type_, jalons[0], jalons[1]],
                 |r| r.get(0),
             )?;
@@ -1565,6 +1655,137 @@ mod tests {
         let e = inserer_externe(&conn, "2026-01-15");
         let i = premier_interne(&conn, e);
         conn.execute("UPDATE controle_qualite SET realise_par = '  ', observations = '' WHERE id = ?1", [i]).unwrap();
+
+        supprimer_controle_qualite(&conn, e).unwrap();
+
+        assert_eq!(rattachement(&conn, i), None);
+    }
+
+    // ── Cycle 5 data-integrity ───────────────────────────────────────────────
+
+    fn inserer_externe_sans_date(conn: &Connection, echeance: &str) -> i64 {
+        conn.execute(
+            "INSERT INTO controle_qualite (appareil_id, type, date_echeance, statut) VALUES (1, 'externe', ?1, 'realise')",
+            [echeance],
+        ).unwrap();
+        conn.last_insert_rowid()
+    }
+
+    #[test]
+    fn verifier_modification_externe_realise_sans_date_vers_planifie_refuse() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe_sans_date(&conn, "2026-01-15");
+
+        let planifie = verifier_modification(&conn, e, 1, "externe", None, "2026-01-15", None, "planifie");
+        let en_retard = verifier_modification(&conn, e, 1, "externe", None, "2026-01-15", None, "en_retard");
+
+        assert!(planifie.unwrap_err().contains("ne repasse pas"));
+        assert!(en_retard.unwrap_err().contains("ne repasse pas"));
+    }
+
+    #[test]
+    fn verifier_modification_completion_qui_change_l_ordre_des_externes_refusee() {
+        let conn = db_avec_appareil();
+        let ancien = inserer_externe_sans_date(&conn, "2024-01-15");
+        inserer_externe(&conn, "2025-01-10");
+
+        let err = verifier_modification(&conn, ancien, 1, "externe", None, "2024-01-15", Some("2025-06-01"), "realise").unwrap_err();
+
+        assert!(err.contains("changerait l'ordre"));
+    }
+
+    #[test]
+    fn verifier_modification_completion_dans_son_rang_acceptee() {
+        let conn = db_avec_appareil();
+        let ancien = inserer_externe_sans_date(&conn, "2024-01-15");
+        inserer_externe(&conn, "2025-01-10");
+
+        let res = verifier_modification(&conn, ancien, 1, "externe", None, "2024-01-15", Some("2024-01-10"), "realise");
+
+        assert!(res.is_ok());
+    }
+
+    #[test]
+    fn verifier_modification_date_future_corrigee_apres_l_externe_precedent_acceptee() {
+        let conn = db_avec_appareil();
+        inserer_externe(&conn, "2025-01-10");
+        let futur = inserer_externe(&conn, "2099-01-15");
+
+        let res = verifier_modification(&conn, futur, 1, "externe", None, "2099-01-15", Some("2026-01-15"), "realise");
+
+        assert!(res.is_ok());
+    }
+
+    #[test]
+    fn verifier_modification_interne_date_blanche_ne_borne_pas_la_completion() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe_sans_date(&conn, "2026-01-15");
+        conn.execute(
+            "UPDATE controle_qualite SET statut = 'realise', date_realisation = ?2 WHERE id = (SELECT MIN(id) FROM controle_qualite WHERE controle_externe_id = ?1)",
+            rusqlite::params![e, "\n"],
+        ).unwrap();
+
+        let res = verifier_modification(&conn, e, 1, "externe", None, "2026-01-15", Some("2026-01-20"), "realise");
+
+        assert!(res.is_ok());
+    }
+
+    #[test]
+    fn verifier_suppression_interne_detache_non_realise_acceptee() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let i = inserer_interne(&conn, e, "partiel_interne", "2026-04-15", "planifie");
+        conn.execute("UPDATE controle_qualite SET controle_externe_id = NULL WHERE id = ?1", [i]).unwrap();
+
+        assert!(verifier_suppression(&conn, i).is_ok());
+    }
+
+    #[test]
+    fn verifier_suppression_interne_rattache_refusee() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let i = premier_interne(&conn, e);
+
+        assert!(verifier_suppression(&conn, i).unwrap_err().contains("ne se supprime pas"));
+    }
+
+    #[test]
+    fn verifier_suppression_interne_detache_realise_refusee() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let par_date = inserer_interne(&conn, e, "partiel_interne", "2026-04-15", "planifie");
+        let par_statut = inserer_interne(&conn, e, "partiel_interne", "2026-04-15", "realise");
+        conn.execute("UPDATE controle_qualite SET date_realisation = '2026-04-10' WHERE id = ?1", [par_date]).unwrap();
+        conn.execute("UPDATE controle_qualite SET controle_externe_id = NULL WHERE id IN (?1, ?2)", [par_date, par_statut]).unwrap();
+
+        assert!(verifier_suppression(&conn, par_date).is_err());
+        assert!(verifier_suppression(&conn, par_statut).is_err());
+    }
+
+    #[test]
+    fn verifier_suppression_externe_ou_id_inconnu_acceptee() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+
+        assert!(verifier_suppression(&conn, e).is_ok());
+        assert!(verifier_suppression(&conn, 9999).is_ok());
+    }
+
+    #[test]
+    fn observations_enregistrees_note_retiree_seulement_si_realise() {
+        let note = Some(NOTE_ANCIEN_REALISE.to_string());
+
+        assert_eq!(observations_enregistrees("realise", note.clone()), None);
+        assert_eq!(observations_enregistrees("planifie", note.clone()), note);
+        assert_eq!(observations_enregistrees("realise", Some("Conforme".into())), Some("Conforme".to_string()));
+    }
+
+    #[test]
+    fn supprimer_externe_interne_date_blanche_non_realise_supprime() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let i = premier_interne(&conn, e);
+        conn.execute("UPDATE controle_qualite SET date_realisation = ' \t' WHERE id = ?1", [i]).unwrap();
 
         supprimer_controle_qualite(&conn, e).unwrap();
 

@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { X, Users } from 'lucide-react';
 import { api } from '../../lib/api';
 import { addMonthsIso, formatDateFr, todayIso, validateDate } from '../../lib/dates';
-import { dateACompleter, isRealise } from '../../lib/cqCycles';
+import { dateACompleter, isRealise, NOTE_ANCIEN_REALISE } from '../../lib/cqCycles';
 import { getErrorMessage } from '../../lib/errors';
 import type { Appareil, ControleQualite } from '../../types/domain';
 import { Button } from '../../components/ui/Button';
@@ -527,7 +527,8 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
   // « Réalisé » sans date : champ vide, pour que la PCR tape la vraie date (pas celle du jour).
   const [dateRealisation, setDateRealisation] = useState(snapshot.date_realisation?.slice(0, 10) || (aCompleter ? '' : todayIso()));
   const [realisePar, setRealisePar] = useState(snapshot.realise_par ?? '');
-  const [observations, setObservations] = useState(snapshot.observations ?? '');
+  // La consigne posée par la migration 4 (NOTE_ANCIEN_REALISE) n'est pas un résultat : champ vide.
+  const [observations, setObservations] = useState((snapshot.observations ?? '').trim() === NOTE_ANCIEN_REALISE ? '' : snapshot.observations ?? '');
   const [attempted, setAttempted] = useState(false);
   const [touched, setTouched] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -623,7 +624,8 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
           </div>
         )}
         <div className="flex gap-2 justify-between pt-2">
-          {dejaRealise && !estExterne && !confirmAnnulation ? (
+          {/* « Réalisé » sans date (H3) : la ligne reste réalisée, seule sa date se complète. */}
+          {dejaRealise && !estExterne && !aCompleter && !confirmAnnulation ? (
             <Button type="button" variant="dangerGhost" onClick={() => setConfirmAnnulation(true)} disabled={mutation.isPending}>
               Annuler la réalisation
             </Button>

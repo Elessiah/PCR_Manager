@@ -4,6 +4,9 @@ import {
   currentCycleControles,
   dateACompleter,
   dateAVerifier,
+  externeDate,
+  NOTE_ANCIEN_REALISE,
+  observationsEnregistrees,
   cycleMilestoneMonths,
   cycleOffsetMonths,
   filterCurrentCycles,
@@ -204,5 +207,21 @@ describe('dateACompleter / dateAVerifier (H3)', () => {
     expect(dateAVerifier({ date_realisation: '2026-11-30' }, '2026-11-30')).toBe(false);
     expect(dateAVerifier({ date_realisation: '2026-01-01T10:00:00' }, '2026-11-30')).toBe(false);
     expect(dateAVerifier({ date_realisation: null }, '2026-11-30')).toBe(false);
+  });
+});
+
+describe('dates faites de blancs et consigne de la migration 4 (cycle 5)', () => {
+  it('isRealise : un planifié dont la date est faite de blancs n\'est pas réalisé', () => {
+    expect(isRealise({ statut: 'planifie', date_realisation: ' \t' })).toBe(false);
+  });
+
+  it('externeDate : une date faite de blancs retombe sur l\'échéance', () => {
+    expect(externeDate({ ...ext(1, '2026-01-15'), date_realisation: '  ' })).toBe('2026-01-15');
+  });
+
+  it('observationsEnregistrees : la consigne disparaît seulement quand le contrôle est « Réalisé »', () => {
+    expect(observationsEnregistrees('realise', NOTE_ANCIEN_REALISE)).toBeNull();
+    expect(observationsEnregistrees('planifie', NOTE_ANCIEN_REALISE)).toBe(NOTE_ANCIEN_REALISE);
+    expect(observationsEnregistrees('realise', 'Conforme')).toBe('Conforme');
   });
 });

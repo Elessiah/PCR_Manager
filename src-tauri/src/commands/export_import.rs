@@ -820,7 +820,8 @@ pub async fn data_import_encrypted(
 /// tel quel par `normaliser_statuts_cq` : pas de perte de « réalisé par » / observations).
 /// Les externes sont importés en premier ; un interne d'un externe importé dont l'id est
 /// déjà pris par une autre ligne de la base est importé sous un nouvel id (le cycle importé
-/// garde ses 3 internes).
+/// garde ses 3 internes), une fois toutes les lignes du fichier insérées sous leur id : un
+/// nouvel id ne prend jamais celui d'une ligne du fichier pas encore importée.
 fn importer_controles_qualite(
     conn: &rusqlite::Connection,
     controles: &[serde_json::Value],
@@ -840,6 +841,25 @@ fn importer_controles_qualite(
         .map_err(fail())?;
     let mut added = 0;
     let mut importes = std::collections::HashSet::new();
+    let mut nouvel_id = Vec::new();
+    let inserer = |cq: &serde_json::Value, id: Option<i64>, controle_externe_id: Option<i64>| conn.execute(
+        "INSERT OR IGNORE INTO controle_qualite \
+         (id, appareil_id, type, date_realisation, date_echeance, \
+          controle_externe_id, organisme, realise_par, statut, observations) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+        rusqlite::params![
+            id,
+            cq["appareil_id"].as_i64(),
+            cq["type_"].as_str(),
+            cq["date_realisation"].as_str(),
+            cq["date_echeance"].as_str(),
+            controle_externe_id,
+            cq["organisme"].as_str(),
+            cq["realise_par"].as_str(),
+            cq["statut"].as_str(),
+            cq["observations"].as_str(),
+        ],
+    ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL));
     let est_externe = |c: &&serde_json::Value| c["type_"].as_str() == Some("externe");
     let externes_d_abord = controles.iter().filter(est_externe)
         .chain(controles.iter().filter(|c| !est_externe(c)));
@@ -853,30 +873,20 @@ fn importer_controles_qualite(
             }
             controle_externe_id = None;
         }
-        let inserer = |id: Option<i64>| conn.execute(
-            "INSERT OR IGNORE INTO controle_qualite \
-             (id, appareil_id, type, date_realisation, date_echeance, \
-              controle_externe_id, organisme, realise_par, statut, observations) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-            rusqlite::params![
-                id,
-                cq["appareil_id"].as_i64(),
-                cq["type_"].as_str(),
-                cq["date_realisation"].as_str(),
-                cq["date_echeance"].as_str(),
-                controle_externe_id,
-                cq["organisme"].as_str(),
-                cq["realise_par"].as_str(),
-                cq["statut"].as_str(),
-                cq["observations"].as_str(),
-            ],
-        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL));
-        let mut rows = inserer(cq["id"].as_i64())?;
+        let rows = inserer(cq, cq["id"].as_i64(), controle_externe_id)?;
         // Id déjà pris par une autre ligne alors que son externe vient d'être importé :
-        // nouvel id, sinon le cycle importé perdrait cet interne.
+        // nouvel id (après la boucle), sinon le cycle importé perdrait cet interne.
         if rows == 0 && controle_externe_id.is_some_and(|e| importes.contains(&e)) {
-            rows = inserer(None)?;
+            nouvel_id.push((cq, controle_externe_id));
+            continue;
         }
+        if rows > 0 {
+            importes.insert(conn.last_insert_rowid());
+        }
+        added += rows;
+    }
+    for (cq, controle_externe_id) in nouvel_id {
+        let rows = inserer(cq, None, controle_externe_id)?;
         if rows > 0 {
             importes.insert(conn.last_insert_rowid());
         }
@@ -1367,5 +1377,32 @@ mod tests {
             .query_row("SELECT statut FROM controle_qualite WHERE id = ?1", [existant], |r| r.get(0))
             .unwrap();
         assert_eq!(statut, "realise", "ligne déjà en base : hors portée de la normalisation d'import");
+    }
+
+    #[test]
+    fn import_id_reattribue_ne_prend_pas_l_id_d_une_ligne_du_fichier() {
+        let mut dst = db_avec_appareil();
+        dst.execute(
+            "INSERT INTO controle_qualite (id, appareil_id, type, date_echeance, statut) VALUES (702, 1, 'partiel_interne', '2025-01-01', 'planifie')",
+            [],
+        ).unwrap();
+        let payload = [
+            cq_json(700, "externe", "2026-01-15", None, "realise"),
+            cq_json(701, "partiel_interne", "2026-04-15", Some(700), "planifie"),
+            cq_json(702, "complet_interne", "2026-07-15", Some(700), "planifie"),
+            cq_json(703, "partiel_interne", "2026-10-15", Some(700), "planifie"),
+            cq_json(704, "externe", "2026-11-01", None, "realise"),
+            cq_json(705, "partiel_interne", "2027-02-01", Some(704), "planifie"),
+            cq_json(706, "partiel_interne", "2025-04-01", None, "realise"),
+        ];
+
+        let n = importer(&mut dst, &payload);
+
+        assert_eq!(n, 7, "toutes les lignes du fichier importées");
+        let detache: (String, Option<i64>) = dst
+            .query_row("SELECT date_echeance, controle_externe_id FROM controle_qualite WHERE id = 706", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(detache, ("2025-04-01".to_string(), None), "le réalisé détaché garde son id");
+        assert_eq!(nb_internes(&dst, 700), 3);
     }
 }

@@ -5,6 +5,7 @@ import { vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import AppareilFiche from '../AppareilFiche';
 import { renderWithProviders } from '../../../test/test-utils';
+import { NOTE_ANCIEN_REALISE } from '../../../lib/cqCycles';
 import type { Appareil, VerificationTechnique, ControleQualite, CompetenceRef } from '../../../types/domain';
 
 vi.mock('@tauri-apps/api/core');
@@ -682,6 +683,33 @@ describe('AppareilFiche', () => {
           await user.type(screen.getByLabelText(/Date de réalisation/), '05012025');
           await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
           await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ id: 5, dateRealisation: '2025-01-05', controleExterneId: null })));
+        });
+
+        it("interne « Réalisé » sans date : pas d'« Annuler la réalisation » (la ligne reste réalisée)", async () => {
+          const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+          mockFiche({
+            verifs: verifsOk,
+            controles: [cq(10, 'externe', '2025-09-01', 'realise'), cq(11, 'partiel_interne', '2025-12-01', 'realise', { ...sansDate, realise_par: 'J. Martin' }), cq(12, 'complet_interne', '2026-09-01', 'planifie'), cq(13, 'partiel_interne', '2026-12-01', 'planifie')],
+          });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+
+          await user.click(await screen.findByRole('button', { name: /^Compléter la date : Contrôle qualité partiel interne/ }));
+
+          expect(screen.getByLabelText(/Réalisé par/)).toHaveValue('J. Martin');
+          expect(screen.queryByRole('button', { name: 'Annuler la réalisation' })).not.toBeInTheDocument();
+        });
+
+        it('interne repassé planifié par la migration 4 : « Résultat / observations » vide, pas la consigne', async () => {
+          const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+          mockFiche({
+            verifs: verifsOk,
+            controles: [cq(10, 'externe', '2025-09-01', 'realise'), cq(11, 'partiel_interne', '2025-12-01', 'planifie', { observations: NOTE_ANCIEN_REALISE }), cq(12, 'complet_interne', '2026-09-01', 'planifie'), cq(13, 'partiel_interne', '2026-12-01', 'planifie')],
+          });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+
+          await user.click(await screen.findByRole('button', { name: /^Saisir la réalisation : Contrôle qualité partiel interne \(3 mois\)/ }));
+
+          expect(screen.getByLabelText(/Résultat \/ observations/)).toHaveValue('');
         });
 
         it("ne compte pas comme en retard : l'appareil reste « À jour » avec des dates à compléter", async () => {

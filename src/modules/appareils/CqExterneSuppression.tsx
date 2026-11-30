@@ -10,7 +10,7 @@ import { Button } from '../../components/ui/Button';
 import { FormError } from '../../components/ui/FormField';
 import { formatDateFr } from '../../lib/dates';
 import { getErrorMessage } from '../../lib/errors';
-import { aDesDonnees, isRealise } from '../../lib/cqCycles';
+import { aDesDonnees, dateVide, isRealise } from '../../lib/cqCycles';
 import type { ControleQualite } from '../../types/domain';
 
 type Cq = Pick<ControleQualite, 'id' | 'statut' | 'date_echeance'> & {
@@ -63,7 +63,7 @@ export default function CqExterneSuppression({ externe, internes, referenceSuiva
   const [confirmation, setConfirmation] = useState(false);
   const annulerRef = useRef<HTMLButtonElement>(null);
   const boutonRef = useRef<HTMLButtonElement>(null);
-  const date = formatDateFr((externe.date_realisation || externe.date_echeance).slice(0, 10));
+  const date = formatDateFr((dateVide(externe.date_realisation) ? externe.date_echeance : externe.date_realisation!).slice(0, 10));
 
   const mutation = useMutation({
     mutationFn: () => api.controleQualite.delete(externe.id),

@@ -48,7 +48,22 @@ export function isInterne(c: Pick<ControleQualite, 'type_'>): boolean {
 /** Réalisé = statut « realise » OU date de réalisation saisie (même définition que le
  *  backend, macro `non_realise!` : d'anciennes lignes ont une date sans le statut). */
 export function isRealise(c: Pick<ControleQualite, 'statut'> & { date_realisation?: string | null }): boolean {
-  return c.statut === 'realise' || !!c.date_realisation;
+  return c.statut === 'realise' || !dateVide(c.date_realisation);
+}
+
+/** Date de réalisation absente ou faite de blancs (même règle que le backend). */
+export function dateVide(d: string | null | undefined): boolean {
+  return !(d ?? '').trim();
+}
+
+/** Observation posée par la migration 4 sur un interne « Réalisé » sans date repassé
+ *  planifié (miroir de NOTE_ANCIEN_REALISE, Rust) : une consigne, pas un résultat. */
+export const NOTE_ANCIEN_REALISE = 'Ancienne saisie « Réalisé » sans date de réalisation : saisir la date de réalisation.';
+
+/** Observations enregistrées avec un statut : la consigne NOTE_ANCIEN_REALISE disparaît dès
+ *  que le contrôle est « Réalisé » (miroir de observations_enregistrees, Rust). */
+export function observationsEnregistrees(statut: string, observations: string | null): string | null {
+  return statut === 'realise' && (observations ?? '').trim() === NOTE_ANCIEN_REALISE ? null : observations;
 }
 
 /** « Réalisé » sans date de réalisation (ancienne saisie, laissée telle quelle par la
@@ -73,7 +88,7 @@ export function aDesDonnees(c: { realise_par?: string | null; organisme?: string
 
 /** Date effective d'un CQ externe : réalisation, à défaut échéance. */
 export function externeDate(c: CqLike): string {
-  return (c.date_realisation || c.date_echeance).slice(0, 10);
+  return (dateVide(c.date_realisation) ? c.date_echeance : c.date_realisation!).slice(0, 10);
 }
 
 /** Ordre « plus récent d'abord » des CQ externes : les réalisés d'abord (un externe se
@@ -159,7 +174,7 @@ type InterneDates = Pick<ControleQualite, 'type_' | 'date_echeance'>;
 
 /** Décalage brut en mois entre la date de l'externe et l'échéance d'un interne, ou null. */
 export function cycleOffsetMonths(externe: ExterneDates, interne: Pick<ControleQualite, 'date_echeance'>): number | null {
-  const [ey, em] = (externe.date_realisation || externe.date_echeance).slice(0, 7).split('-').map(Number);
+  const [ey, em] = (dateVide(externe.date_realisation) ? externe.date_echeance : externe.date_realisation!).slice(0, 7).split('-').map(Number);
   const [iy, im] = interne.date_echeance.slice(0, 7).split('-').map(Number);
   if ([ey, em, iy, im].some(n => !Number.isFinite(n))) return null;
   const diff = (iy - ey) * 12 + (im - em);
