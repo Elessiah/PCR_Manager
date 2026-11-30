@@ -351,6 +351,26 @@ describe('HabilitationTab — compétences générales', () => {
     })
   })
 
+  it('compétence expirée (désactivée à sa péremption) : « Expirée » et « Invalider » disponible', async () => {
+    const user = setup({ general: [{ id: 1, travailleur_id: 1, competence_ref_id: 10, date_validation: '2024-01-10', date_peremption: '2026-01-10', validated: 0 }] })
+    const card = await screen.findByRole('button', { name: /Radioprotection générale/ })
+    expect(card).toHaveTextContent('Expirée le 10/01/2026')
+    await user.click(card)
+    expect(screen.getByRole('heading', { name: 'Valider la compétence' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Invalider' }))
+    await waitFor(() => {
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith('competence_general_set', expect.objectContaining({
+        travailleurId: 1, competenceRefId: 10, validated: 0,
+      }))
+    })
+  })
+
+  it('jamais validée : pas de bouton « Invalider »', async () => {
+    const user = setup()
+    await user.click(await screen.findByRole('button', { name: /Radioprotection générale/ }))
+    expect(screen.queryByRole('button', { name: 'Invalider' })).not.toBeInTheDocument()
+  })
+
   it('erreur backend traduite et modale conservée', async () => {
     const user = setup({ overrides: { competence_general_set: () => Promise.reject('FOREIGN KEY constraint failed') } })
     await user.click(await screen.findByRole('button', { name: /Radioprotection générale/ }))
@@ -384,6 +404,17 @@ describe('HabilitationTab — compétences par appareil', () => {
     await user.click(screen.getByRole('button', { name: /^Valider$/ }))
     expect(await screen.findByText(/La date de validation est incomplète/)).toBeInTheDocument()
     expect(callsOf('competence_set')).toHaveLength(0)
+  })
+
+  it('compétence par appareil expirée : « Invalider » disponible', async () => {
+    const user = setup({
+      perAppareil: [{ id: 1, travailleur_id: 1, appareil_id: 5, competence_ref_id: 20, date_validation: '2024-01-10', validated: 0, date_peremption: '2026-01-10' }],
+    })
+    await user.click(await screen.findByRole('button', { name: /Manipulation du capteur/ }))
+    await user.click(screen.getByRole('button', { name: 'Invalider' }))
+    await waitFor(() => {
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith('competence_set', expect.objectContaining({ appareilId: 5, competenceRefId: 20, validated: 0 }))
+    })
   })
 
   it('invalider une compétence validée et traduire une erreur backend', async () => {

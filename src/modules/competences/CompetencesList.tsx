@@ -25,6 +25,13 @@ function useAppareilsEtLiens() {
   return { appareils: appareils ?? [], links: links ?? [], linksLoaded };
 }
 
+/** Caches à rafraîchir après une modification de compétence ou de ses appareils concernés. */
+function invalidateCompetenceQueries(qc: ReturnType<typeof useQueryClient>) {
+  for (const key of ['competences', 'competenceRefs', 'competence_list', 'appareilCompetenceLinks', 'appareilCompetences', 'competence', 'competenceGeneral', 'habilitation', 'habilitationRaw']) {
+    qc.invalidateQueries({ queryKey: [key] });
+  }
+}
+
 /** Identifiants des appareils qui exigent la compétence `competenceRefId`. */
 export function appareilsRequis(links: AppareilCompetenceLink[], competenceRefId: number): number[] {
   return links.filter(l => l.competence_ref_id === competenceRefId).map(l => l.appareil_id);
@@ -166,20 +173,17 @@ function CompetenceModal({
         id = ref.id;
       }
       if (!propreAppareil || !linksLoaded) return;
-      const { added, removed } = diffAppareils(initialAppareils, appareilsChoisis);
+      // Liens relus avant le diff : après un échec partiel, le cache peut ne pas être à jour.
+      const fresh = await qc.fetchQuery({
+        queryKey: ['appareilCompetenceLinks'],
+        queryFn: () => api.appareil.competenceLinks(),
+        staleTime: 0,
+      });
+      const { added, removed } = diffAppareils(appareilsRequis(fresh ?? [], id), appareilsChoisis);
       for (const appareilId of added) await api.appareil.competenceAdd(appareilId, id);
       for (const appareilId of removed) await api.appareil.competenceRemove(appareilId, id);
     },
-    onSettled: () => {
-      qc.invalidateQueries({ queryKey: ['competences'] });
-      qc.invalidateQueries({ queryKey: ['competenceRefs'] });
-      qc.invalidateQueries({ queryKey: ['competence_list'] });
-      qc.invalidateQueries({ queryKey: ['appareilCompetenceLinks'] });
-      qc.invalidateQueries({ queryKey: ['appareilCompetences'] });
-      qc.invalidateQueries({ queryKey: ['competence'] });
-      qc.invalidateQueries({ queryKey: ['habilitation'] });
-      qc.invalidateQueries({ queryKey: ['habilitationRaw'] });
-    },
+    onSettled: () => invalidateCompetenceQueries(qc),
     onSuccess: () => onClose(),
     onError: (err: unknown) => setMutError(getErrorMessage(
       err,
@@ -236,7 +240,11 @@ function CompetenceModal({
               <input
                 type="checkbox"
                 checked={propreAppareil}
-                onChange={e => setPropreAppareil(e.target.checked)}
+                onChange={e => {
+                  setPropreAppareil(e.target.checked);
+                  // Compétence générale : les liens existants sont conservés tels quels, la sélection est oubliée.
+                  if (!e.target.checked) setSelectedAppareils(null);
+                }}
                 className="w-4 h-4"
               />
               <span className="text-sm">Propre à l'appareil</span>
@@ -333,7 +341,7 @@ function DeleteConfirmModal({ competence, onClose }: { competence: CompetenceRef
   const qc = useQueryClient();
   const deleteMut = useMutation({
     mutationFn: () => api.competence.refDelete(competence.id),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['competences'] }); onClose(); },
+    onSuccess: () => { invalidateCompetenceQueries(qc); onClose(); },
   });
 
   useEffect(() => {

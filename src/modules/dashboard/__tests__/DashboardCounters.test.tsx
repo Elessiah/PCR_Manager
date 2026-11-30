@@ -269,6 +269,29 @@ describe('Dashboard — compteurs KPI basés sur les habilitations', () => {
     })
   })
 
+  describe('Validation générale d\'une compétence devenue « par appareil » → non comptée', () => {
+    beforeEach(() => {
+      setupMocks(
+        [makeTravailleur(1, 'Dupont')],
+        {},
+        {},
+        {
+          refs: [{ id: 5, libelle: 'Culture RP', ordre: 5, description: null, propre_appareil: 1, duree_validite_mois: 12, duree_alerte_mois: 3 }],
+          general: [{ id: 1, travailleur_id: 1, competence_ref_id: 5, date_validation: '2025-04-01', date_peremption: '2026-04-01', validated: 0 }],
+        },
+      )
+    })
+
+    it('competencesCounters_typeDeCompetenceChange_nonCompte', async () => {
+      renderWithProviders(<Dashboard />, { route: '/' })
+      await screen.findAllByText('Compétences')
+      await waitFor(() => {
+        expect(vi.mocked(invoke)).toHaveBeenCalledWith('competence_general_get_for_travailleur', { travailleurId: 1 })
+      })
+      expect(screen.queryByText('1 retard')).not.toBeInTheDocument()
+    })
+  })
+
   describe('Dates null ne contribuent pas aux compteurs', () => {
     beforeEach(() => {
       setupMocks(

@@ -138,6 +138,32 @@ describe('CompetencesList — appareils concernés', () => {
     expect(calls('competence_ref_update')).toEqual([expect.objectContaining({ id: 99 })]);
   });
 
+  it('modale_proprAppareilDecochePuisRecoche_oublieLaSelection', async () => {
+    setup([{ appareil_id: 11, competence_ref_id: 1 }]);
+    const user = await openEdit('Mise sous tension');
+    await waitFor(() => expect(appareilBox('Arceau')).toBeChecked());
+    await user.click(appareilBox('Arceau'));
+    await user.click(screen.getByLabelText(/Propre à l'appareil/));
+    await user.click(screen.getByLabelText(/Propre à l'appareil/));
+    expect(appareilBox('Arceau')).toBeChecked();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('modale_diff_calculeSurLesLiensRelus', async () => {
+    // Le cache initial ne connaît pas le lien Scanner, mais la relecture avant enregistrement le voit.
+    let lectures = 0;
+    setup([], {
+      appareil_competence_links: () => (lectures++ === 0 ? [] : [{ appareil_id: 10, competence_ref_id: 1 }]),
+    });
+    const user = await openEdit('Mise sous tension');
+    await waitFor(() => expect(appareilBox('Scanner')).toBeEnabled());
+    await user.click(appareilBox('Scanner'));
+    await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+    await waitFor(() => expect(calls('competence_ref_update')).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByText('Modifier la compétence')).not.toBeInTheDocument());
+    expect(calls('appareil_competence_add')).toEqual([]);
+  });
+
   it('modale_proprAppareilDecoche_neModifiePasLesLiens', async () => {
     setup([{ appareil_id: 11, competence_ref_id: 1 }]);
     const user = await openEdit('Mise sous tension');

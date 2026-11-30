@@ -361,10 +361,13 @@ export default function Dashboard() {
     let competencesWarn = 0;
 
     const checkCompetenceExpiry = (
-      comp: { validated: number; date_peremption: string | null; competence_ref_id: number }
+      comp: { validated: number; date_peremption: string | null; competence_ref_id: number },
+      propreAppareil: 0 | 1,
     ) => {
       const compRef = competenceRefs.find(r => r.id === comp.competence_ref_id);
-      if (!compRef) return;
+      // Une validation d'un type que la compétence n'a plus (générale ↔ par appareil) est conservée
+      // en base mais masquée dans l'Habilitation : elle n'est pas comptée non plus.
+      if (!compRef || compRef.propre_appareil !== propreAppareil) return;
       // Même statut que l'onglet Habilitation : une compétence désactivée à sa péremption reste « expirée ».
       const st = competenceStatus(comp.validated, comp.date_peremption, compRef.duree_alerte_mois);
       if (st === 'en_retard') {
@@ -375,11 +378,11 @@ export default function Dashboard() {
     };
 
     competencesGeneralesQueries.forEach((query) => {
-      (query.data || []).forEach((comp: CompetenceTravailleurGeneral) => checkCompetenceExpiry(comp));
+      (query.data || []).forEach((comp: CompetenceTravailleurGeneral) => checkCompetenceExpiry(comp, 0));
     });
 
     competencesAppareilQueries.forEach((query) => {
-      (query.data || []).forEach((comp: CompetenceTravailleur) => checkCompetenceExpiry(comp));
+      (query.data || []).forEach((comp: CompetenceTravailleur) => checkCompetenceExpiry(comp, 1));
     });
 
     // Habilitations : délai d'alerte par item, comme la page Actions et la fiche travailleur ;

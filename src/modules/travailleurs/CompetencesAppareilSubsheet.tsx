@@ -19,6 +19,8 @@ interface EditingState {
   competenceRefId: number;
   libelle: string;
   isValidated: boolean;
+  /** Validée ou expirée : « Invalider » la repasse à « Non validée ». */
+  canInvalidate: boolean;
 }
 
 export default function CompetencesAppareilSubsheet({
@@ -61,7 +63,8 @@ export default function CompetencesAppareilSubsheet({
       c => c.appareil_id === appareilId && c.competence_ref_id === competenceRefId
     );
     const isValidated = existing?.validated === 1;
-    setEditing({ competenceRefId, libelle, isValidated });
+    const canInvalidate = competenceStatus(existing?.validated, existing?.date_peremption, 0) !== null;
+    setEditing({ competenceRefId, libelle, isValidated, canInvalidate });
     // Préremplissage : date existante, sinon date du jour.
     setEditDate(isValidated ? (existing?.date_validation || todayIso()) : todayIso());
     setDateTouched(false);
@@ -186,7 +189,7 @@ export default function CompetencesAppareilSubsheet({
               </FormField>
               <FormError>{saveError}</FormError>
               <div className="flex gap-2 justify-end mt-2">
-                {editing.isValidated && (
+                {editing.canInvalidate && (
                   <Button
                     type="button"
                     variant="dangerGhost"

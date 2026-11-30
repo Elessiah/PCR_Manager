@@ -27,6 +27,8 @@ interface EditingGeneralComp {
   competenceRefId: number;
   libelle: string;
   isValidated: boolean;
+  /** Validée ou expirée : « Invalider » la repasse à « Non validée ». */
+  canInvalidate: boolean;
 }
 
 interface PendingAlerte {
@@ -175,7 +177,8 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
   const handleClickGeneralCompetence = (competenceRefId: number, libelle: string) => {
     const existing = generalCompetences.find(c => c.competence_ref_id === competenceRefId);
     const isValidated = existing?.validated === 1;
-    setEditingGeneralComp({ competenceRefId, libelle, isValidated });
+    const canInvalidate = competenceStatus(existing?.validated, existing?.date_peremption, 0) !== null;
+    setEditingGeneralComp({ competenceRefId, libelle, isValidated, canInvalidate });
     // Préremplissage : date existante, sinon date du jour.
     setEditGeneralDate(isValidated ? (existing?.date_validation || todayIso()) : todayIso());
     setGeneralDateTouched(false);
@@ -662,7 +665,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
               </FormField>
               <FormError>{generalSaveError}</FormError>
               <div className="flex gap-2 justify-end mt-2">
-                {editingGeneralComp.isValidated && (
+                {editingGeneralComp.canInvalidate && (
                   <Button type="button" variant="dangerGhost" onClick={handleInvalidateGeneralComp} disabled={isSavingGeneral}>
                     Invalider
                   </Button>
