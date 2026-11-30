@@ -64,7 +64,7 @@ fn get_or_create_db_key() -> Result<String> {
         }
         // Toute autre erreur (service indisponible, accès refusé…) est fatale :
         // générer une nouvelle clé écraserait silencieusement l'ancienne.
-        Err(e) => Err(anyhow::anyhow!("Impossible d'accéder au keyring: {e}")),
+        Err(e) => Err(anyhow::anyhow!("{} (détail : {e})", crate::auth_totp::KEYCHAIN_DENIED)),
     }
 }
 
@@ -95,8 +95,9 @@ pub fn open_db_keyring(app: &tauri::AppHandle) -> Result<Connection> {
 
 /// Ouvre la DB et exécute les migrations en attente.
 /// `key` = None → mode legacy (keyring), Some(k) → clé déballée par le Secure Enclave.
-/// En mode keyring uniquement : si la clé ne correspond plus à la DB (SQLITE_NOTADB),
-/// la DB est irrécouvrable (credential perdu/réinitialisé) → suppression et re-création.
+/// En mode keyring uniquement : si la clé ne correspond plus à la DB (SQLITE_NOTADB), la DB
+/// est mise de côté (renommée, jamais supprimée : elle reste récupérable si l'ancienne clé
+/// réapparaît) et une base vide est créée pour que l'application reste utilisable.
 /// En mode clé explicite, ne JAMAIS supprimer : la DB peut encore être déverrouillée
 /// par une autre clé (ex. activation SE interrompue, l'ancienne clé keyring existe encore).
 pub fn open_and_migrate(app: &tauri::AppHandle, key: Option<&str>) -> Result<Connection> {
@@ -118,10 +119,13 @@ pub fn open_and_migrate(app: &tauri::AppHandle, key: Option<&str>) -> Result<Con
                 ));
             }
             // La clé du keyring ne correspond plus à la DB (credential perdu/réinitialisé).
-            // La DB existante est irrécouvrable : on la supprime et on repart à zéro.
+            // On ne détruit jamais les données : la base est renommée et conservée.
             drop(conn);
-            let db_path = app_data_dir(app).join("pcr.db");
-            let _ = std::fs::remove_file(&db_path);
+            let kept = set_aside_unreadable_db(&app_data_dir(app))?;
+            eprintln!(
+                "PCR Manager : base illisible avec la clé du trousseau, conservée sous {}",
+                kept.display()
+            );
             let mut fresh_conn = open_db_keyring(app)?;
             run_migrations(&mut fresh_conn)?;
             return Ok(fresh_conn);
@@ -129,6 +133,22 @@ pub fn open_and_migrate(app: &tauri::AppHandle, key: Option<&str>) -> Result<Con
         return Err(e);
     }
     Ok(conn)
+}
+
+/// Renomme `pcr.db` (et ses fichiers -wal / -shm) en `pcr.db.illisible-<horodatage>` dans `dir`.
+/// Ne supprime rien ; échoue si le renommage est impossible (on n'ouvre alors pas de base vide).
+fn set_aside_unreadable_db(dir: &std::path::Path) -> Result<PathBuf> {
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let target = dir.join(format!("pcr.db.illisible-{stamp}"));
+    std::fs::rename(dir.join("pcr.db"), &target)
+        .with_context(|| format!("Impossible de mettre de côté la base illisible vers {}", target.display()))?;
+    for suffix in ["-wal", "-shm"] {
+        let side = dir.join(format!("pcr.db{suffix}"));
+        if side.exists() {
+            let _ = std::fs::rename(&side, dir.join(format!("pcr.db.illisible-{stamp}{suffix}")));
+        }
+    }
+    Ok(target)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -435,6 +455,27 @@ mod tests {
         // Ré-exécution : rien ne bouge.
         run_migrations(&mut conn).expect("Failed to re-run migrations");
         assert_eq!(count(&conn), 3);
+    }
+
+    #[test]
+    fn test_set_aside_unreadable_db_keeps_data() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pcr.db"), b"donnees chiffrees").unwrap();
+        std::fs::write(dir.path().join("pcr.db-wal"), b"wal").unwrap();
+
+        let kept = set_aside_unreadable_db(dir.path()).unwrap();
+
+        assert!(!dir.path().join("pcr.db").exists(), "pcr.db doit être libéré");
+        assert_eq!(std::fs::read(&kept).unwrap(), b"donnees chiffrees");
+        let name = kept.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("pcr.db.illisible-"), "{name}");
+        assert!(dir.path().join(format!("{name}-wal")).exists());
+    }
+
+    #[test]
+    fn test_set_aside_unreadable_db_fails_without_db() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(set_aside_unreadable_db(dir.path()).is_err());
     }
 
     #[test]

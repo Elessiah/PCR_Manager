@@ -148,11 +148,22 @@ pub fn totp_revoke(session: tauri::State<'_, SessionState>) -> Result<(), String
 // ── Fonctions internes ────────────────────────────────────────────────────────
 
 pub fn has_totp() -> bool {
-    Entry::new(KEYRING_SERVICE, KEYRING_TOTP_USER)
-        .ok()
-        .and_then(|e| e.get_password().ok())
-        .is_some()
+    match Entry::new(KEYRING_SERVICE, KEYRING_TOTP_USER) {
+        Ok(entry) => totp_configured(entry.get_password()),
+        // Trousseau inutilisable : on reste prudent, le code sera exigé.
+        Err(_) => true,
+    }
 }
+
+/// Seule l'absence d'entrée signifie « pas de TOTP ». Un refus d'accès au trousseau (nouvelle
+/// version de l'app non signée, clic sur « Refuser »…) ne doit pas faire sauter la demande de code :
+/// le TOTP reste exigé et la connexion expliquera comment autoriser l'accès.
+fn totp_configured(res: Result<String, keyring::Error>) -> bool {
+    !matches!(res, Err(keyring::Error::NoEntry))
+}
+
+/// Message d'erreur quand le trousseau refuse de livrer un secret de PCR Manager.
+pub(crate) const KEYCHAIN_DENIED: &str = "Accès au trousseau macOS refusé. Quittez PCR Manager, relancez-le et, quand macOS demande l'accès au trousseau, saisissez le mot de passe de la session puis cliquez « Toujours autoriser ».";
 
 fn generate_secret() -> String {
     let mut bytes = [0u8; 20];
@@ -183,7 +194,10 @@ fn verify_code(code: &str) -> Result<bool, String> {
     let secret_b32 = Entry::new(KEYRING_SERVICE, KEYRING_TOTP_USER)
         .map_err(|e| e.to_string())?
         .get_password()
-        .map_err(|_| "Secret TOTP non trouvé".to_string())?;
+        .map_err(|e| match e {
+            keyring::Error::NoEntry => "Secret TOTP non trouvé".to_string(),
+            _ => KEYCHAIN_DENIED.to_string(),
+        })?;
 
     let secret = BASE32
         .decode(secret_b32.to_uppercase().as_bytes())
@@ -231,6 +245,15 @@ pub fn ensure_authenticated(session: &SessionState) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_totp_configured_only_absent_entry_means_no_totp() {
+        assert!(!totp_configured(Err(keyring::Error::NoEntry)));
+        assert!(totp_configured(Ok("SECRET".into())));
+        // Accès refusé / trousseau verrouillé : le code reste exigé.
+        assert!(totp_configured(Err(keyring::Error::PlatformFailure("refus".into()))));
+        assert!(totp_configured(Err(keyring::Error::NoStorageAccess("verrouillé".into()))));
+    }
 
     #[test]
     fn test_ensure_authenticated_unauthenticated() {
