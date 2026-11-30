@@ -29,9 +29,9 @@ Décisions (2026-11-30) :
 La fiche établissement comporte trois sections (« fenêtres ») sur le modèle de `KbisSection`.
 
 - [x] **D0 · Document K-bis** : déjà en place, à conserver tel quel.
-- [ ] **D1 · Numéro d'enregistrement** : numéro + date d'échéance + document joint (PDF) comme le K-bis. Rappel 6 mois avant l'échéance, puis « échu » après la date (nouvelle migration, commande Rust, `api.ts`, mock `dev-data.ts`).
-- [ ] **D2 · Inventaire IRSN** : date d'envoi + date d'échéance (saisie manuelle, par défaut date d'envoi + 1 an, modifiable) + document joint comme le K-bis. Rappel 1 mois avant l'échéance, puis « échu » après la date.
-- [ ] **D3 · Alertes et données** : alertes D1/D2 dans le tableau de bord et la page Actions (cohérentes avec `src/lib/alertDelays*`), import/export, migration, mock `dev-data.ts`.
+- [x] **D1 · Numéro d'enregistrement** : numéro + date d'échéance + document joint (PDF) comme le K-bis. Rappel 6 mois avant l'échéance, puis « échu » après la date (nouvelle migration, commande Rust, `api.ts`, mock `dev-data.ts`).
+- [x] **D2 · Inventaire IRSN** : date d'envoi + date d'échéance (saisie manuelle, par défaut date d'envoi + 1 an, modifiable) + document joint comme le K-bis. Rappel 1 mois avant l'échéance, puis « échu » après la date.
+- [x] **D3 · Alertes et données** : alertes D1/D2 dans le tableau de bord et la page Actions (cohérentes avec `src/lib/alertDelays*`), import/export, migration, mock `dev-data.ts`.
 
 ## Hors lot
 
