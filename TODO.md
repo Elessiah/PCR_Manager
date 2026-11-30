@@ -36,3 +36,6 @@ La fiche établissement comporte trois sections (« fenêtres ») sur le modèle
 ## Hors lot
 
 <!-- Problèmes trouvés en dehors du périmètre d'un lot. -->
+
+- [ ] **Import · établissement existant** : à l'import d'une sauvegarde, `INSERT OR IGNORE` laisse intacte la ligne `etablissement` n°1 déjà créée au premier lancement : dénomination, SIRET, adresse… de la sauvegarde ne sont pas repris (seules les échéances vides du lot D sont complétées). Trouvé pendant le lot D.
+  - décision requise : écraser, compléter les champs vides, ou demander à l'utilisateur ?
