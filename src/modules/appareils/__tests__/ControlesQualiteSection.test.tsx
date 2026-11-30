@@ -102,6 +102,82 @@ describe('ControlesQualiteSection', () => {
   });
 });
 
+describe('ControlesQualiteSection — formulaire complet', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === 'controle_qualite_list') return Promise.resolve([]);
+      if (command === 'controle_qualite_create') return Promise.resolve(1);
+      return Promise.resolve(null);
+    });
+  });
+
+  async function open() {
+    const user = userEvent.setup();
+    renderWithProviders(<ControlesQualiteSection appareilId={1} />);
+    await user.click(await screen.findByRole('button', { name: /Saisir un contrôle/ }));
+    return user;
+  }
+
+  it('planifié : envoie l\'échéance ISO, réalisation nulle, champs texte nettoyés', async () => {
+    const user = await open();
+    await user.selectOptions(screen.getByLabelText(/Type de contrôle/), 'complet_interne');
+    const ech = screen.getByLabelText(/Date d'échéance/);
+    await user.clear(ech);
+    await user.type(ech, '15/06/2099');
+    await user.type(screen.getByLabelText(/Organisme/), '  Apave ');
+    await user.type(screen.getByLabelText(/Réalisé par/), '   ');
+    await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
+    await waitFor(() => {
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith('controle_qualite_create', expect.objectContaining({
+        appareilId: 1, type: 'complet_interne', statut: 'planifie', dateEcheance: '2099-06-15', dateRealisation: null,
+        organisme: 'Apave', realisePar: null, observations: null,
+      }));
+    });
+  });
+
+  it('échéance vide : message « obligatoire » et focus sur le champ', async () => {
+    const user = await open();
+    const ech = screen.getByLabelText(/Date d'échéance/);
+    await user.clear(ech);
+    await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
+    expect(await screen.findByText(/La date d'échéance est obligatoire/)).toBeInTheDocument();
+    expect(ech).toHaveFocus();
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('controle_qualite_create', expect.anything());
+  });
+
+  it('date de réalisation saisie avec statut « Planifié » : signalé sur le statut', async () => {
+    const user = await open();
+    await user.type(screen.getByLabelText(/Date de réalisation/), '01/01/2024');
+    await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
+    expect(await screen.findByText(/choisissez le statut « Réalisé »/)).toBeInTheDocument();
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('controle_qualite_create', expect.anything());
+  });
+
+  it('erreur backend traduite', async () => {
+    vi.mocked(invoke).mockImplementation((command: string) => {
+      if (command === 'controle_qualite_list') return Promise.resolve([]);
+      if (command === 'controle_qualite_create') return Promise.reject('NOT NULL constraint failed: controle_qualite.date_echeance');
+      return Promise.resolve(null);
+    });
+    const user = await open();
+    await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
+    expect(await screen.findByText(/Impossible d'enregistrer le contrôle qualité : le champ « date echeance » est obligatoire/)).toBeInTheDocument();
+  });
+
+  it('affiche le CQ externe le plus récent comme référence du cycle', async () => {
+    const mk = (id: number, date: string) => ({
+      id, appareil_id: 1, type_: 'externe', date_realisation: date, date_echeance: date, controle_externe_id: null,
+      organisme: null, realise_par: null, statut: 'realise', observations: null, created_at: '',
+    });
+    vi.mocked(invoke).mockImplementation((command: string) =>
+      Promise.resolve(command === 'controle_qualite_list' ? [mk(1, '2023-05-01'), mk(2, '2024-05-01')] : null));
+    renderWithProviders(<ControlesQualiteSection appareilId={1} />);
+    expect(await screen.findByText('01/05/2024')).toBeInTheDocument();
+    expect(screen.queryByText('01/05/2023')).not.toBeInTheDocument();
+  });
+});
+
 describe('VerificationsSection', () => {
   it('affiche les dates au format JJ/MM/AAAA et l\'échéance calculée', async () => {
     vi.mocked(invoke).mockImplementation((command: string) => {

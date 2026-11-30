@@ -10,11 +10,8 @@
  *  - Chaque travailleur contribue indépendamment aux compteurs.
  *  - Les dates null (non renseignées) ne contribuent à aucun compteur.
  *
- * Seuils dans Dashboard (alertCategories) :
- *   dosimétrie     → alertMonths = 1 (default), seulement danger
- *   formation_trav → alertMonths = 3, danger + warn
- *   formation_pat  → alertMonths = 1 (default), seulement danger
- *   visite méd     → alertMonths = 3, danger + warn
+ * Seuil dans Dashboard (alertCategories) : alertMonths = 3 pour toutes les rubriques,
+ * identique à la page Actions (danger + warn + non renseigné).
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -145,7 +142,7 @@ describe('Dashboard — compteurs KPI basés sur les habilitations', () => {
     it('la source Dosimétrie affiche "2 retard"', async () => {
       renderWithProviders(<Dashboard />, { route: '/' })
       await waitFor(() => {
-        expect(screen.getByText('Dosimétrie')).toBeInTheDocument()
+        expect(screen.getAllByText('Dosimétrie').length).toBeGreaterThan(0)
       })
       await waitFor(() => {
         expect(screen.getByText('2 retard')).toBeInTheDocument()
@@ -207,7 +204,7 @@ describe('Dashboard — compteurs KPI basés sur les habilitations', () => {
         [makeTravailleur(1, 'Dupont')],
         {
           1: {
-            // deadline 2026-06-01 ≤ 2026-08-27 (today + 3 mois) → a_prevoir (alertMonths=3)
+            // deadline 2026-06-01 ≤ 2026-06-27 (today + 1 mois, délai par défaut formation) → a_prevoir
             formation_rp_travailleurs_date: '2023-06-01',
           },
         }
@@ -257,10 +254,10 @@ describe('Dashboard — compteurs KPI basés sur les habilitations', () => {
       )
     })
 
-    it('toutes les sources affichent "À jour" (aucun danger ni warn)', async () => {
+    it('aucun danger ni warn (les dates vides sont « non renseignées », pas « à jour »)', async () => {
       renderWithProviders(<Dashboard />, { route: '/' })
       await waitFor(() => {
-        expect(screen.getByText('Dosimétrie')).toBeInTheDocument()
+        expect(screen.getAllByText('Dosimétrie').length).toBeGreaterThan(0)
       })
       await waitFor(() => {
         // Aucun badge "N retard" ou "N à prévoir" ne doit être présent
@@ -290,7 +287,7 @@ describe('Dashboard — compteurs KPI basés sur les habilitations', () => {
     it('la source Dosimétrie affiche "2 retard" (1 par travailleur)', async () => {
       renderWithProviders(<Dashboard />, { route: '/' })
       await waitFor(() => {
-        expect(screen.getByText('Dosimétrie')).toBeInTheDocument()
+        expect(screen.getAllByText('Dosimétrie').length).toBeGreaterThan(0)
       })
       await waitFor(() => {
         expect(screen.getByText('2 retard')).toBeInTheDocument()
@@ -318,7 +315,7 @@ describe('Dashboard — compteurs KPI basés sur les habilitations', () => {
     it('Dosimétrie affiche "1 retard", Formations affiche "1 à prévoir", Visites "1 retard"', async () => {
       renderWithProviders(<Dashboard />, { route: '/' })
       await waitFor(() => {
-        expect(screen.getByText('Dosimétrie')).toBeInTheDocument()
+        expect(screen.getAllByText('Dosimétrie').length).toBeGreaterThan(0)
       })
       await waitFor(() => {
         // Deux sources distinctes avec danger=1 → deux badges "1 retard"

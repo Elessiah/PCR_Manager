@@ -167,6 +167,47 @@ describe('Etablissement', () => {
       expect(document.activeElement).toBe(siret);
     });
 
+    it('SIRET à 11 chiffres : message « 14 chiffres … 11 saisis » + bandeau récapitulatif, exemple valide affiché', async () => {
+      setupMock();
+      const user = userEvent.setup();
+      renderWithProviders(<Etablissement />, { route: '/etablissement' });
+      await user.click(await screen.findByText('Modifier'));
+
+      expect(screen.getByText('14 chiffres, espaces acceptés. Ex. 732 829 320 00074')).toBeInTheDocument();
+
+      const siret = screen.getByLabelText('Numéro SIRET');
+      await user.clear(siret);
+      await user.type(siret, '732 829 320 0');
+      await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+
+      expect(await screen.findByText(/Le SIRET doit comporter exactement 14 chiffres .* — 10 saisis\./)).toBeInTheDocument();
+      await user.type(siret, '0');
+      expect(await screen.findByText(/14 chiffres .* — 11 saisis\./)).toBeInTheDocument();
+      expect(screen.getByText('Certains champs sont à corriger : voir les messages en rouge sous les champs.')).toBeInTheDocument();
+      expect(siret).toHaveAttribute('aria-invalid', 'true');
+      expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'etablissement_update')).toBe(false);
+    });
+
+    it('SIRET : clé de Luhn incorrecte expliquée, lettres ignorées, mise en forme à la sortie du champ', async () => {
+      setupMock();
+      const user = userEvent.setup();
+      renderWithProviders(<Etablissement />, { route: '/etablissement' });
+      await user.click(await screen.findByText('Modifier'));
+
+      const siret = screen.getByLabelText('Numéro SIRET');
+      await user.clear(siret);
+      await user.type(siret, '73282932000075');
+      await user.tab();
+      expect(await screen.findByText(/clé de contrôle incorrecte/)).toBeInTheDocument();
+
+      await user.clear(siret);
+      await user.type(siret, '7328a2932000074');
+      expect(siret).toHaveValue('73282932000074');
+      await user.tab();
+      expect(siret).toHaveValue('732 829 320 00074');
+      expect(screen.queryByText(/clé de contrôle incorrecte/)).not.toBeInTheDocument();
+    });
+
     it("exige la dénomination et efface l'erreur dès la correction", async () => {
       setupMock();
       const user = userEvent.setup();

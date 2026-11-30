@@ -10,6 +10,7 @@ import { Plus, Check } from 'lucide-react';
 import { formatDateFr, todayIso } from '../../lib/dates';
 import { getErrorMessage } from '../../lib/errors';
 import { ControleQualiteFormModal } from './AppareilModals';
+import { interneLabel, splitCqCycles } from '../../lib/cqCycles';
 
 function relativeDayLabel(iso: string): string {
   const toUtc = (d: string) => {
@@ -85,10 +86,10 @@ export default function ControlesQualiteSection({ appareilId }: ControlesQualite
 
   const appareilControles = controles.filter(c => c.appareil_id === appareilId);
 
-  const externe = appareilControles.find(c => c.type_ === 'externe');
-  const internes = appareilControles
-    .filter(c => c.type_ === 'partiel_interne' || c.type_ === 'complet_interne')
-    .sort((a, b) => a.date_echeance.localeCompare(b.date_echeance));
+  // Cycle courant : CQ externe le plus récent + ses internes (anciens cycles ignorés).
+  const cycle = splitCqCycles(appareilControles).current;
+  const externe = cycle?.externe;
+  const internes = cycle?.internes ?? [];
 
   return (
     <Card>
@@ -128,20 +129,8 @@ export default function ControlesQualiteSection({ appareilId }: ControlesQualite
             {internes.map((controle, idx) => {
               const status = statusFromDate(controle.date_echeance, 3);
               const isLast = idx === internes.length - 1;
-              let typeLabel = '';
-              let alertLabel = '';
-              if (controle.type_ === 'partiel_interne') {
-                if (idx === 0) {
-                  typeLabel = 'Contrôle qualité partiel interne (3 mois)';
-                  alertLabel = 'Alerte 1 mois avant échéance';
-                } else {
-                  typeLabel = 'Contrôle qualité partiel interne (9 mois)';
-                  alertLabel = 'Alerte 1 mois avant échéance';
-                }
-              } else {
-                typeLabel = 'Contrôle qualité complet interne (6 mois)';
-                alertLabel = 'Alerte 3 mois avant échéance';
-              }
+              const typeLabel = interneLabel(controle, cycle);
+              const alertLabel = controle.type_ === 'complet_interne' ? 'Alerte 3 mois avant échéance' : 'Alerte 1 mois avant échéance';
 
               return (
                 <div
@@ -165,7 +154,7 @@ export default function ControlesQualiteSection({ appareilId }: ControlesQualite
                       {status === 'valide' && 'Valide'}
                       {status === 'a_prevoir' && 'À prévoir'}
                       {status === 'en_retard' && 'En retard'}
-                      {status === 'non_applicable' && 'N/A'}
+                      {status === 'non_applicable' && 'Non saisi'}
                     </Badge>
                   )}
                   <button

@@ -118,10 +118,10 @@ pub async fn competence_set(
 
     let date_peremption = if validated == 1 {
         match &date_validation {
-            Some(dv) => calc_date_peremption(&*conn, competence_ref_id, dv)?,
+            Some(dv) => calc_date_peremption(&conn, competence_ref_id, dv)?,
             None => {
                 let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-                calc_date_peremption(&*conn, competence_ref_id, &today)?
+                calc_date_peremption(&conn, competence_ref_id, &today)?
             }
         }
     } else {
@@ -194,10 +194,10 @@ pub async fn competence_general_set(
 
     let date_peremption = if validated == 1 {
         match &date_validation {
-            Some(dv) => calc_date_peremption(&*conn, competence_ref_id, dv)?,
+            Some(dv) => calc_date_peremption(&conn, competence_ref_id, dv)?,
             None => {
                 let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-                calc_date_peremption(&*conn, competence_ref_id, &today)?
+                calc_date_peremption(&conn, competence_ref_id, &today)?
             }
         }
     } else {
@@ -344,11 +344,10 @@ fn check_competence_ref_fields(
     if ordre < 1 {
         return Err(format!("Le numéro d'ordre doit être un entier positif (saisi : {ordre}). Ex. 10."));
     }
-    if let Some(m) = duree_validite_mois {
-        if !(1..=600).contains(&m) {
+    if let Some(m) = duree_validite_mois
+        && !(1..=600).contains(&m) {
             return Err(format!("La durée de validité doit être comprise entre 1 et 600 mois (saisi : {m}). Ex. 36. Laissez vide si la compétence n'expire pas."));
         }
-    }
     if !(0..=120).contains(&duree_alerte_mois) {
         return Err(format!("Le délai d'alerte doit être compris entre 0 et 120 mois (saisi : {duree_alerte_mois}). Ex. 3."));
     }
@@ -500,5 +499,94 @@ mod tests {
             rusqlite::params![app_id, comp_id], |r| r.get(0),
         ).unwrap();
         assert_eq!(count, 0, "Le retrait d'une compétence d'un appareil doit supprimer les validations associées");
+    }
+
+    // ── check_competence_ref_fields ──
+
+    #[test]
+    fn test_competence_ref_fields_valides() {
+        assert!(check_competence_ref_fields("Mise sous tension", 1, None, 0).is_ok());
+        assert!(check_competence_ref_fields("X", 10, Some(1), 120).is_ok());
+        assert!(check_competence_ref_fields("X", 10, Some(600), 3).is_ok());
+    }
+
+    #[test]
+    fn test_competence_ref_fields_libelle_obligatoire() {
+        let err = check_competence_ref_fields("  ", 1, None, 3).unwrap_err();
+        assert!(err.contains("libellé"), "{err}");
+    }
+
+    #[test]
+    fn test_competence_ref_fields_ordre_positif() {
+        let err = check_competence_ref_fields("X", 0, None, 3).unwrap_err();
+        assert!(err.contains("saisi : 0"), "{err}");
+        assert!(check_competence_ref_fields("X", -3, None, 3).is_err());
+    }
+
+    #[test]
+    fn test_competence_ref_fields_bornes_validite() {
+        let err = check_competence_ref_fields("X", 1, Some(0), 3).unwrap_err();
+        assert!(err.contains("entre 1 et 600 mois"), "{err}");
+        assert!(check_competence_ref_fields("X", 1, Some(601), 3).is_err());
+        assert!(check_competence_ref_fields("X", 1, Some(-12), 3).is_err());
+    }
+
+    #[test]
+    fn test_competence_ref_fields_bornes_alerte() {
+        let err = check_competence_ref_fields("X", 1, None, -1).unwrap_err();
+        assert!(err.contains("entre 0 et 120 mois"), "{err}");
+        assert!(err.contains("saisi : -1"), "{err}");
+        assert!(check_competence_ref_fields("X", 1, None, 121).is_err());
+    }
+
+    // ── calc_date_peremption ──
+
+    #[test]
+    fn test_calc_date_peremption_fin_de_mois() {
+        let conn = setup_db();
+        conn.execute("UPDATE competence_ref SET duree_validite_mois = 1 WHERE id = 1", []).unwrap();
+        assert_eq!(calc_date_peremption(&conn, 1, "2024-01-31").unwrap().as_deref(), Some("2024-02-29"));
+    }
+
+    #[test]
+    fn test_calc_date_peremption_date_invalide_nomme_le_champ() {
+        let conn = setup_db();
+        conn.execute("UPDATE competence_ref SET duree_validite_mois = 12 WHERE id = 1", []).unwrap();
+        let err = calc_date_peremption(&conn, 1, "2024-02-30").unwrap_err();
+        assert!(err.starts_with("Date de validation :"), "{err}");
+        assert!(err.contains("30/02/2024"), "{err}");
+        assert!(calc_date_peremption(&conn, 1, "15/03/2024").unwrap_err().starts_with("Date de validation :"));
+    }
+
+    #[test]
+    fn test_calc_date_peremption_duree_negative_message_lisible() {
+        let conn = setup_db();
+        conn.execute("UPDATE competence_ref SET duree_validite_mois = -1 WHERE id = 1", []).unwrap();
+        let err = calc_date_peremption(&conn, 1, "2024-01-15").unwrap_err();
+        assert!(err.contains("durée de validité"), "{err}");
+    }
+
+    #[test]
+    fn test_calc_date_peremption_competence_inexistante() {
+        let conn = setup_db();
+        let err = calc_date_peremption(&conn, 9999, "2024-01-15").unwrap_err();
+        assert_eq!(
+            err,
+            "Impossible de calculer la date de péremption : l'élément n'existe plus (il a peut-être été supprimé). Rechargez la page."
+        );
+    }
+
+    #[test]
+    fn test_db_err_ordre_competence_deja_utilise() {
+        let conn = setup_db();
+        let err = conn
+            .execute("INSERT INTO competence_ref (libelle, ordre) VALUES ('Doublon', 1)", [])
+            .map_err(crate::validators::db_err(
+                "Impossible de créer la compétence",
+                "une compétence porte déjà ce numéro d'ordre. Choisissez un autre numéro.",
+                "référence invalide.",
+            ))
+            .unwrap_err();
+        assert_eq!(err, "Impossible de créer la compétence : une compétence porte déjà ce numéro d'ordre. Choisissez un autre numéro.");
     }
 }

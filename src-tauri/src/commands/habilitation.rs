@@ -15,6 +15,10 @@ pub fn desactiver_competences_perimees(conn: &rusqlite::Connection) -> rusqlite:
     Ok(())
 }
 
+/// (dosimétrie passive, dosimétrie opérationnelle, formation RP travailleurs,
+/// formation RP patients, visite médicale, péremption visite, durée visite en mois)
+type HabilitationDates = (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<i64>);
+
 #[tauri::command]
 pub async fn habilitation_compute(travailleur_id: i64, session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<HabilitationStatus, String> {
     auth_totp::ensure_authenticated(&session)?;
@@ -22,7 +26,7 @@ pub async fn habilitation_compute(travailleur_id: i64, session: tauri::State<'_,
 
     let _ = desactiver_competences_perimees(&conn);
 
-    let habilitation_result: (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<i64>) = match conn
+    let habilitation_result: HabilitationDates = match conn
         .query_row(
             "SELECT dosimetrie_passive_date, dosimetrie_operationnelle_date, formation_rp_travailleurs_date, formation_rp_patients_date, visite_medicale_date, visite_medicale_date_peremption, visite_medicale_duree_mois FROM habilitation WHERE travailleur_id = ?1",
             [travailleur_id],
@@ -132,29 +136,18 @@ pub async fn habilitation_update(
     let formation_rp_patients_date = opt_date_field("Date de formation RP patients", formation_rp_patients_date)?;
     let visite_medicale_date = opt_date_field("Date de visite médicale", visite_medicale_date)?;
     let visite_medicale_date_peremption = opt_date_field("Date de péremption de la visite médicale", visite_medicale_date_peremption)?;
-    if let (Some(v), Some(p)) = (&visite_medicale_date, &visite_medicale_date_peremption) {
-        if p < v {
-            return Err("La date de péremption de la visite médicale doit être postérieure à la date de la visite.".to_string());
-        }
-    }
-    if let Some(m) = visite_medicale_duree_mois {
-        if !(1..=120).contains(&m) {
-            return Err(format!("La durée de validité de la visite médicale doit être comprise entre 1 et 120 mois (saisi : {m}). Ex. 24."));
-        }
-    }
-    for (label, d) in [
-        ("dosimétrie passive", delai_alerte_dosimetrie_passive),
-        ("dosimétrie opérationnelle", delai_alerte_dosimetrie_op),
-        ("formation RP travailleurs", delai_alerte_formation_rp_trav),
-        ("formation RP patients", delai_alerte_formation_rp_pat),
-        ("visite médicale", delai_alerte_visite_med),
-    ] {
-        if let Some(m) = d {
-            if !(1..=120).contains(&m) {
-                return Err(format!("Délai d'alerte « {label} » : doit être compris entre 1 et 120 mois (saisi : {m}). Ex. 3."));
-            }
-        }
-    }
+    check_habilitation_bornes(
+        visite_medicale_date.as_deref(),
+        visite_medicale_date_peremption.as_deref(),
+        visite_medicale_duree_mois,
+        &[
+            ("dosimétrie passive", delai_alerte_dosimetrie_passive),
+            ("dosimétrie opérationnelle", delai_alerte_dosimetrie_op),
+            ("formation RP travailleurs", delai_alerte_formation_rp_trav),
+            ("formation RP patients", delai_alerte_formation_rp_pat),
+            ("visite médicale", delai_alerte_visite_med),
+        ],
+    )?;
     let conn = state.get()?;
 
     conn.execute(
@@ -273,7 +266,7 @@ pub async fn habilitation_alerte_propagate(
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
-    if delai_mois < 1 || delai_mois > 120 {
+    if !(1..=120).contains(&delai_mois) {
         return Err(format!("Délai d'alerte invalide : il doit être compris entre 1 et 120 mois (saisi : {delai_mois}). Ex. 3."));
     }
     let col = match item_type.as_str() {
@@ -305,6 +298,34 @@ pub async fn habilitation_alerte_propagate(
         .map_err(|e| e.to_string())?;
     }
 
+    Ok(())
+}
+
+/// Contrôles de cohérence d'une habilitation (après normalisation des dates ISO) :
+/// péremption de la visite ≥ date de visite, durée de visite et délais d'alerte entre 1 et 120 mois.
+fn check_habilitation_bornes(
+    visite_medicale_date: Option<&str>,
+    visite_medicale_date_peremption: Option<&str>,
+    visite_medicale_duree_mois: Option<i64>,
+    delais_alerte: &[(&str, Option<i64>)],
+) -> Result<(), String> {
+    if let (Some(v), Some(p)) = (visite_medicale_date, visite_medicale_date_peremption)
+        && p < v
+    {
+        return Err("La date de péremption de la visite médicale doit être postérieure à la date de la visite.".to_string());
+    }
+    if let Some(m) = visite_medicale_duree_mois
+        && !(1..=120).contains(&m)
+    {
+        return Err(format!("La durée de validité de la visite médicale doit être comprise entre 1 et 120 mois (saisi : {m}). Ex. 24."));
+    }
+    for &(label, d) in delais_alerte {
+        if let Some(m) = d
+            && !(1..=120).contains(&m)
+        {
+            return Err(format!("Délai d'alerte « {label} » : doit être compris entre 1 et 120 mois (saisi : {m}). Ex. 3."));
+        }
+    }
     Ok(())
 }
 
@@ -495,4 +516,58 @@ mod tests {
         assert!(!check_date_with_months(&future_date, 12));
     }
 
+    // ── check_habilitation_bornes ──
+
+    const DELAIS_OK: [(&str, Option<i64>); 5] = [
+        ("dosimétrie passive", Some(3)),
+        ("dosimétrie opérationnelle", None),
+        ("formation RP travailleurs", Some(1)),
+        ("formation RP patients", Some(120)),
+        ("visite médicale", None),
+    ];
+
+    #[test]
+    fn test_bornes_habilitation_valeurs_valides() {
+        assert!(check_habilitation_bornes(Some("2024-01-15"), Some("2026-01-15"), Some(24), &DELAIS_OK).is_ok());
+        assert!(check_habilitation_bornes(None, None, None, &[]).is_ok());
+    }
+
+    #[test]
+    fn test_bornes_habilitation_peremption_egale_visite_acceptee() {
+        assert!(check_habilitation_bornes(Some("2024-01-15"), Some("2024-01-15"), None, &[]).is_ok());
+    }
+
+    #[test]
+    fn test_bornes_habilitation_peremption_anterieure_refusee() {
+        let err = check_habilitation_bornes(Some("2024-01-15"), Some("2024-01-14"), None, &[]).unwrap_err();
+        assert_eq!(err, "La date de péremption de la visite médicale doit être postérieure à la date de la visite.");
+        // Comparaison chronologique (ISO), pas seulement sur le jour
+        assert!(check_habilitation_bornes(Some("2024-12-01"), Some("2023-12-31"), None, &[]).is_err());
+    }
+
+    #[test]
+    fn test_bornes_habilitation_une_seule_date_ne_bloque_pas() {
+        assert!(check_habilitation_bornes(Some("2024-01-15"), None, None, &[]).is_ok());
+        assert!(check_habilitation_bornes(None, Some("2000-01-01"), None, &[]).is_ok());
+    }
+
+    #[test]
+    fn test_bornes_habilitation_duree_visite() {
+        assert!(check_habilitation_bornes(None, None, Some(1), &[]).is_ok());
+        assert!(check_habilitation_bornes(None, None, Some(120), &[]).is_ok());
+        let err = check_habilitation_bornes(None, None, Some(0), &[]).unwrap_err();
+        assert!(err.contains("entre 1 et 120 mois"), "{err}");
+        assert!(err.contains("saisi : 0"), "{err}");
+        assert!(check_habilitation_bornes(None, None, Some(121), &[]).is_err());
+        assert!(check_habilitation_bornes(None, None, Some(-5), &[]).is_err());
+    }
+
+    #[test]
+    fn test_bornes_habilitation_delai_alerte_nomme_le_champ() {
+        let err = check_habilitation_bornes(None, None, None, &[("dosimétrie passive", Some(3)), ("visite médicale", Some(0))]).unwrap_err();
+        assert_eq!(err, "Délai d'alerte « visite médicale » : doit être compris entre 1 et 120 mois (saisi : 0). Ex. 3.");
+        let err = check_habilitation_bornes(None, None, None, &[("formation RP patients", Some(121))]).unwrap_err();
+        assert!(err.contains("« formation RP patients »"), "{err}");
+        assert!(err.contains("saisi : 121"), "{err}");
+    }
 }

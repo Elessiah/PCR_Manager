@@ -305,8 +305,8 @@ describe('HabilitationTab — saisie des dates', () => {
     await user.click(screen.getByLabelText(/Date de péremption directe/))
 
     const peremption = screen.getByLabelText(/^Date de péremption\*?$/)
-    // visite 01/06/2024 + 12 mois
-    expect(peremption).toHaveValue('01/06/2025')
+    // visite 01/06/2024 + 12 mois (proposée après synchronisation du champ : on attend le rendu)
+    await waitFor(() => expect(peremption).toHaveValue('01/06/2025'))
     expect(screen.getByText(/Proposée automatiquement/)).toBeInTheDocument()
 
     await user.clear(peremption)

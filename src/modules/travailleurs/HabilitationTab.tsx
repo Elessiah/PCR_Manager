@@ -10,7 +10,8 @@ import { Button } from '../../components/ui/Button';
 import { DateInput, FormError, FormField, Input } from '../../components/ui';
 import { addMonthsIso, formatDateFr, isValidIsoDate, todayIso, validateDate } from '../../lib/dates';
 import { getErrorMessage } from '../../lib/errors';
-import { Activity, ArrowUpRight, GraduationCap, X, Check, Monitor, Search, Users, Star } from 'lucide-react';
+import { effectiveAlertDelay, useAlertDelayConfig, type HabItemType } from '../../lib/alertDelays';
+import { Activity, ArrowUpRight, ChevronRight, GraduationCap, X, Check, Monitor, Search, Users, Star } from 'lucide-react';
 import type { Habilitation } from '../../types/domain';
 import CompetencesAppareilSubsheet from './CompetencesAppareilSubsheet';
 
@@ -34,13 +35,6 @@ interface PendingAlerte {
   newDelai: number;
 }
 
-const DEFAULT_DELAYS: Record<string, number> = {
-  dosimetrie_passive:        1,
-  dosimetrie_operationnelle: 1,
-  formation_rp_travailleur:  1,
-  formation_rp_patient:      1,
-  visite_medicale:           3,
-};
 export default function HabilitationTab({ travailleurId }: HabilitationTabProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -92,12 +86,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     queryFn: () => api.travailleurAppareil.list(travailleurId),
   });
 
-  const { data: habConfig = [] } = useQuery({
-    queryKey: ['habilitationConfig'],
-    queryFn: () => api.habilitation.getConfig(),
-  });
-
-  const configMap = Object.fromEntries((habConfig ?? []).map(c => [c.item_type, c.delai_alerte_mois]));
+  const alertConfig = useAlertDelayConfig();
 
   useEffect(() => {
     if (!editingGeneralComp) return;
@@ -105,11 +94,6 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [editingGeneralComp]);
-
-  const effectiveDelay = (itemType: string, perWorkerDelay: number | null | undefined): number => {
-    if (perWorkerDelay !== null && perWorkerDelay !== undefined) return perWorkerDelay;
-    return configMap[itemType] ?? DEFAULT_DELAYS[itemType] ?? 1;
-  };
 
   if (!habStatus || !travailleur || !habilitation) {
     return (
@@ -174,9 +158,11 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
         delaiMois: pendingAlerte.newDelai,
         scope,
       });
+      // Le délai est propagé à d'autres travailleurs : on invalide tous les caches d'habilitation
+      // (['habilitation', id], ['habilitation', 'raw', id] lus par Actions / Dashboard / Sidebar).
       queryClient.invalidateQueries({ queryKey: ['habilitationConfig'] });
-      queryClient.invalidateQueries({ queryKey: ['habilitationRaw', travailleurId] });
-      queryClient.invalidateQueries({ queryKey: ['habilitation', travailleurId] });
+      queryClient.invalidateQueries({ queryKey: ['habilitationRaw'] });
+      queryClient.invalidateQueries({ queryKey: ['habilitation'] });
       setPendingAlerte(null);
     } catch (err) {
       toast.error(getErrorMessage(err, 'Impossible de mettre à jour le délai d\'alerte'));
@@ -269,7 +255,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     }
   };
 
-  const formatDate = (dateStr: string | null | undefined) => formatDateFr(dateStr, 'Non validé');
+  const formatDate = (dateStr: string | null | undefined) => formatDateFr(dateStr, 'Non renseigné — cliquez pour saisir la date');
 
   const visitStatusLabels: Record<string, string> = {
     valide: 'À jour',
@@ -285,17 +271,17 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     }
     return null;
   })();
-  const visitAlertDelay = effectiveDelay('visite_medicale', habilitation.delai_alerte_visite_med);
+  const visitAlertDelay = effectiveAlertDelay('visite_medicale', habilitation, alertConfig);
   const visitStatus = statusFromDate(visitDeadline, visitAlertDelay);
 
   const addYears = (dateStr: string | null | undefined, years: number): string | null =>
     dateStr ? addMonthsIso(dateStr, years * 12) : null;
 
-  const passiveAlertDelay = effectiveDelay('dosimetrie_passive', habilitation.delai_alerte_dosimetrie_passive);
+  const passiveAlertDelay = effectiveAlertDelay('dosimetrie_passive', habilitation, alertConfig);
   const passiveDeadline = addYears(habilitation.dosimetrie_passive_date, 2);
   const passiveStatus = statusFromDate(passiveDeadline, passiveAlertDelay);
 
-  const operationnelleAlertDelay = effectiveDelay('dosimetrie_operationnelle', habilitation.delai_alerte_dosimetrie_op);
+  const operationnelleAlertDelay = effectiveAlertDelay('dosimetrie_operationnelle', habilitation, alertConfig);
   const operationnelleDeadline = addYears(habilitation.dosimetrie_operationnelle_date, 2);
   const operationnelleStatus = statusFromDate(operationnelleDeadline, operationnelleAlertDelay);
 
@@ -306,13 +292,13 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     non_applicable: 'Non renseigné',
   };
 
-  const formRpTravAlertDelay = effectiveDelay('formation_rp_travailleur', habilitation.delai_alerte_formation_rp_trav);
+  const formRpTravAlertDelay = effectiveAlertDelay('formation_rp_travailleur', habilitation, alertConfig);
   const formRpTravDeadline = habilitation.formation_rp_travailleurs_date
     ? addYears(habilitation.formation_rp_travailleurs_date, 3)
     : null;
   const formRpTravStatus = statusFromDate(formRpTravDeadline, formRpTravAlertDelay);
 
-  const formRpPatAlertDelay = effectiveDelay('formation_rp_patient', habilitation.delai_alerte_formation_rp_pat);
+  const formRpPatAlertDelay = effectiveAlertDelay('formation_rp_patient', habilitation, alertConfig);
   const formRpPatDeadline = habilitation.formation_rp_patients_date
     ? addYears(habilitation.formation_rp_patients_date, 7)
     : null;
@@ -330,6 +316,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
       id: 'dosimetries',
       icon: Activity,
       title: 'Dosimétrie passive',
+      deadline: passiveDeadline,
       variant: statusToBadgeVariant[passiveStatus],
       label: dosStatusLabels[passiveStatus],
     },
@@ -337,6 +324,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
       id: 'dosimetries_op',
       icon: Activity,
       title: 'Dosimétrie opérationnelle',
+      deadline: operationnelleDeadline,
       variant: statusToBadgeVariant[operationnelleStatus],
       label: dosStatusLabels[operationnelleStatus],
     },
@@ -344,6 +332,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
       id: 'formationRpTravailleur',
       icon: GraduationCap,
       title: 'Formation RP travailleurs',
+      deadline: formRpTravDeadline,
       variant: statusToBadgeVariant[formRpTravStatus],
       label: formStatusLabels[formRpTravStatus],
     },
@@ -351,6 +340,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
       id: 'formationRpPatient',
       icon: GraduationCap,
       title: 'Formation RP patients',
+      deadline: formRpPatDeadline,
       variant: statusToBadgeVariant[formRpPatStatus],
       label: formStatusLabels[formRpPatStatus],
     },
@@ -358,6 +348,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
       id: 'visiteMedicale',
       icon: Activity,
       title: 'Visite médicale',
+      deadline: visitDeadline,
       variant: statusToBadgeVariant[visitStatus],
       label: visitStatusLabels[visitStatus],
     },
@@ -372,8 +363,12 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
           {habItems.map((item, i) => (
             <div
               key={item.id}
+              role="button"
+              tabIndex={0}
+              title="Cliquez pour renseigner ou modifier"
               onClick={() => setEditingModal(item.id as EditModalType)}
-              className={`flex items-center gap-3.5 px-4 py-3.5 cursor-pointer hover:bg-surface2 transition-colors ${i < habItems.length - 1 ? 'border-b border-border' : ''}`}
+              onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setEditingModal(item.id as EditModalType); } }}
+              className={`group flex items-center gap-3.5 px-4 py-3.5 cursor-pointer hover:bg-surface2 transition-colors ${i < habItems.length - 1 ? 'border-b border-border' : ''}`}
             >
               <div className="w-8 h-8 flex items-center justify-center">
                 <item.icon className="w-5 h-5 text-textMuted" />
@@ -381,15 +376,21 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
               <div className="flex-1">
                 <div className="font-medium">{item.title}</div>
                 <div className="text-xs text-textMuted mt-0.5">
+                  {item.deadline ? 'Réalisé le ' : ''}
                   {item.id === 'dosimetries' && formatDate(habilitation.dosimetrie_passive_date)}
                   {item.id === 'dosimetries_op' && formatDate(habilitation.dosimetrie_operationnelle_date)}
                   {item.id === 'formationRpTravailleur' && formatDate(habilitation.formation_rp_travailleurs_date)}
                   {item.id === 'formationRpPatient' && formatDate(habilitation.formation_rp_patients_date)}
                   {item.id === 'visiteMedicale' && formatDate(habilitation.visite_medicale_date)}
+                  {item.deadline && <> · échéance le {formatDateFr(item.deadline)}</>}
                 </div>
               </div>
               <div className="flex items-center gap-2">
                 <Badge variant={item.variant}>{item.label}</Badge>
+                <span className="text-xs text-accent opacity-0 group-hover:opacity-100 transition-opacity">
+                  {item.deadline ? 'Modifier' : 'Renseigner'}
+                </span>
+                <ChevronRight className="w-4 h-4 text-textSoft" aria-hidden="true" />
               </div>
             </div>
           ))}
@@ -786,7 +787,7 @@ type DelaiItemKey =
 
 interface DateItemConfig {
   title: string;
-  itemType: string;
+  itemType: HabItemType;
   itemLabel: string;
   renewalYears: number;
   dateKey: DateItemKey;

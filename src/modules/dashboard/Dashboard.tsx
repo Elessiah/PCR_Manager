@@ -10,9 +10,14 @@ import { Dot } from '../../components/ui/Dot';
 import { PageHead } from '../../components/ui/PageHead';
 import { Table, THead, TBody, TR, TH, TD } from '../../components/ui/Table';
 import { api } from '../../lib/api';
-import { statusFromDate, statusToBadgeVariant } from '../../lib/status';
+import { statusFromDate, statusToBadgeVariant, type StatusColor } from '../../lib/status';
 import { useMidnightRefresh } from '../../hooks/useMidnightRefresh';
-import { formatDateFr, todayIso } from '../../lib/dates';
+import { addMonthsIso, formatDateFr, todayIso } from '../../lib/dates';
+import { verificationDeadline } from '../../lib/deadlines';
+import { habilitationItemStatuses, useAlertDelayConfig, type HabItemType } from '../../lib/alertDelays';
+import { relativeDayLabel } from '../../lib/relativeDays';
+import { filterCurrentCycles } from '../../lib/cqCycles';
+import { ALERT_MONTHS, appareilGlobalStatus } from '../../lib/appareilStatus';
 import { FieldError, FieldHint, FormError } from '../../components/ui/FormField';
 import {
   IMPORT_CODE_EXAMPLE,
@@ -24,14 +29,44 @@ import {
   validateImportCode,
   validateImportFile,
 } from './dataTransfer';
-import type { ControleQualite, Habilitation, HabilitationStatus, CompetenceTravailleurGeneral, CompetenceTravailleur, ImportResultExtended } from '../../types/domain';
+import type { ControleQualite, Habilitation, VerificationTechnique,HabilitationStatus, CompetenceTravailleurGeneral, CompetenceTravailleur, ImportResultExtended } from '../../types/domain';
 import { RefreshCw, FileCheck, CheckCircle, ShieldCheck, Activity, Zap, Database, ChevronDown, GraduationCap, X } from 'lucide-react';
+
+// Mêmes catégories / libellés / seuils que la page Actions (src/modules/actions/Actions.tsx) :
+// 3 mois pour les appareils, délai par item (travailleur > établissement > défaut) pour les habilitations.
+type ActionCategory = 'verification' | 'controle' | 'formation' | 'visite_med' | 'dosimetrie';
+
+const TYPE_LABELS: Record<ActionCategory, string> = {
+  verification: 'Vérification',
+  controle: 'Contrôle',
+  formation: 'Formation',
+  visite_med: 'Visite médicale',
+  dosimetrie: 'Dosimétrie',
+};
+
+const STATUS_LABELS = {
+  en_retard: 'En retard',
+  a_prevoir: 'À prévoir',
+  valide: 'À jour',
+  non_applicable: 'Non renseigné',
+} as const;
+
+interface AlertCount {
+  danger: number;
+  warn: number;
+  /** Éléments jamais saisis (pas de date) : ni en retard ni à jour. */
+  missing: number;
+  /** Faux si aucun travailleur / appareil n'est concerné. */
+  hasData: boolean;
+}
 
 interface Action {
   id: string;
-  categorie: 'verification' | 'controle';
+  categorie: ActionCategory;
   libelle: string;
   deadline: string | null;
+  /** Délai d'alerte « À prévoir » (mois). */
+  alertMonths: number;
   cible: {
     type: 'appareil' | 'travailleur';
     id: number;
@@ -168,6 +203,8 @@ export default function Dashboard() {
     retry: 1,
   });
 
+  const alertConfig = useAlertDelayConfig();
+
   const isLoading = loadingTrav || loadingApp || loadingVerif || loadingControle || loadingCompRefs || habilitationQueries.some(q => q.isPending) || habilitationRawQueries.some(q => q.isPending) || competencesGeneralesQueries.some(q => q.isPending) || competencesAppareilQueries.some(q => q.isPending);
 
   const habitationsData = useMemo(() => {
@@ -202,24 +239,15 @@ export default function Dashboard() {
       const appareil = appareilMap.get(v.appareil_id);
       if (!appareil) return;
 
-      const realisationDate = new Date(v.date_realisation);
-      let deadline: Date;
-
-      if (v.type_ === 'annuelle_interne') {
-        deadline = new Date(realisationDate);
-        deadline.setFullYear(deadline.getFullYear() + 1);
-      } else if (v.type_ === 'triennale_externe') {
-        deadline = new Date(realisationDate);
-        deadline.setFullYear(deadline.getFullYear() + 3);
-      } else {
-        return;
-      }
+      const deadline = verificationDeadline(v);
+      if (!deadline) return;
 
       actionsList.push({
         id: `verif-${v.id}`,
         categorie: 'verification',
         libelle: `Vérification ${v.type_ === 'annuelle_interne' ? 'annuelle' : 'triennale'}`,
-        deadline: deadline.toISOString().split('T')[0],
+        deadline,
+        alertMonths: ALERT_MONTHS,
         cible: {
           type: 'appareil',
           id: v.appareil_id,
@@ -228,7 +256,9 @@ export default function Dashboard() {
       });
     });
 
-    controles.forEach((cq) => {
+    // Seul le cycle courant (dernier CQ externe + ses internes) génère des actions :
+    // les internes des cycles précédents sont dans l'historique de la fiche appareil.
+    filterCurrentCycles(controles).forEach((cq) => {
       if (cq.statut === 'realise') return;
       const appareil = appareilMap.get(cq.appareil_id);
       if (!appareil) return;
@@ -247,6 +277,7 @@ export default function Dashboard() {
         categorie: 'controle',
         libelle,
         deadline: cq.date_echeance,
+        alertMonths: ALERT_MONTHS,
         cible: {
           type: 'appareil',
           id: cq.appareil_id,
@@ -268,118 +299,62 @@ export default function Dashboard() {
       const hab = habMap.get(t.id);
       if (!hab) return;
 
-      if (hab.dosimetrie_passive_date) {
-        const d = new Date(hab.dosimetrie_passive_date);
-        d.setFullYear(d.getFullYear() + 2);
-        actionsList.push({
-          id: `dosimetrie_passive-${t.id}`,
-          categorie: 'verification',
-          libelle: 'Dosimétrie passive',
-          deadline: d.toISOString().split('T')[0],
-          cible: {
-            type: 'travailleur',
-            id: t.id,
-            label: `${t.prenom} ${t.nom}`,
-          },
-        });
-      }
-
-      if (hab.dosimetrie_operationnelle_date) {
-        const d = new Date(hab.dosimetrie_operationnelle_date);
-        d.setFullYear(d.getFullYear() + 2);
-        actionsList.push({
-          id: `dosimetrie_op-${t.id}`,
-          categorie: 'verification',
-          libelle: 'Dosimétrie opérationnelle',
-          deadline: d.toISOString().split('T')[0],
-          cible: {
-            type: 'travailleur',
-            id: t.id,
-            label: `${t.prenom} ${t.nom}`,
-          },
-        });
-      }
-
-      if (hab.formation_rp_travailleurs_date) {
-        const d = new Date(hab.formation_rp_travailleurs_date);
-        d.setFullYear(d.getFullYear() + 3);
-        actionsList.push({
-          id: `formation-${t.id}`,
-          categorie: 'verification',
-          libelle: 'Formation RP travailleurs',
-          deadline: d.toISOString().split('T')[0],
-          cible: {
-            type: 'travailleur',
-            id: t.id,
-            label: `${t.prenom} ${t.nom}`,
-          },
-        });
-      }
-
-      if (hab.formation_rp_patients_date) {
-        const d = new Date(hab.formation_rp_patients_date);
-        d.setFullYear(d.getFullYear() + 7);
-        actionsList.push({
-          id: `formation_pat-${t.id}`,
-          categorie: 'verification',
-          libelle: 'Formation RP patients',
-          deadline: d.toISOString().split('T')[0],
-          cible: {
-            type: 'travailleur',
-            id: t.id,
-            label: `${t.prenom} ${t.nom}`,
-          },
-        });
-      }
-
-      let visitDeadline: string | null = null;
-      if (hab.visite_medicale_date_peremption) {
-        visitDeadline = hab.visite_medicale_date_peremption;
-      } else if (hab.visite_medicale_date) {
-        const d = new Date(hab.visite_medicale_date);
-        if (hab.visite_medicale_duree_mois) {
-          d.setMonth(d.getMonth() + hab.visite_medicale_duree_mois);
-        } else {
-          d.setFullYear(d.getFullYear() + 1);
-        }
-        visitDeadline = d.toISOString().split('T')[0];
-      }
-      if (visitDeadline) {
-        actionsList.push({
-          id: `visite_med-${t.id}`,
-          categorie: 'verification',
-          libelle: 'Visite médicale',
-          deadline: visitDeadline,
-          cible: {
-            type: 'travailleur',
-            id: t.id,
-            label: `${t.prenom} ${t.nom}`,
-          },
-        });
-      }
+      const it = habilitationItemStatuses(hab, alertConfig);
+      const cible = { type: 'travailleur' as const, id: t.id, label: `${t.prenom} ${t.nom}` };
+      const habItems: { id: string; categorie: ActionCategory; libelle: string; itemType: HabItemType }[] = [
+        { id: `dosimetrie_passive-${t.id}`, categorie: 'dosimetrie', libelle: 'Dosimétrie passive', itemType: 'dosimetrie_passive' },
+        { id: `dosimetrie_op-${t.id}`, categorie: 'dosimetrie', libelle: 'Dosimétrie opérationnelle', itemType: 'dosimetrie_operationnelle' },
+        { id: `formation-${t.id}`, categorie: 'formation', libelle: 'Formation RP travailleurs', itemType: 'formation_rp_travailleur' },
+        { id: `formation_pat-${t.id}`, categorie: 'formation', libelle: 'Formation RP patients', itemType: 'formation_rp_patient' },
+        { id: `visite_med-${t.id}`, categorie: 'visite_med', libelle: 'Visite médicale', itemType: 'visite_medicale' },
+      ];
+      habItems.forEach(({ id, categorie, libelle, itemType }) => {
+        const { deadline, alertMonths } = it[itemType];
+        if (!deadline) return;
+        actionsList.push({ id, categorie, libelle, deadline, alertMonths, cible });
+      });
     });
 
+    // Échéances prioritaires = en retard ou à prévoir (mêmes seuils que la page Actions).
     const filtered = actionsList.filter((a) => {
-      const status = statusFromDate(a.deadline, 3);
+      const status = statusFromDate(a.deadline, a.alertMonths);
       return status === 'en_retard' || status === 'a_prevoir';
     });
 
+    // Tri identique à la page Actions : en retard puis à prévoir, échéance croissante, puis libellé.
     return filtered.sort((a, b) => {
-      if (!a.deadline) return 1;
-      if (!b.deadline) return -1;
-      return a.deadline.localeCompare(b.deadline);
+      const da = a.deadline ?? '9999-99-99';
+      const db = b.deadline ?? '9999-99-99';
+      if (da !== db) return da.localeCompare(db);
+      return a.cible.label.localeCompare(b.cible.label, 'fr');
     });
-  }, [appareils, verifications, controles, travailleurs, habilitationRawQueries]);
+  }, [appareils, verifications, controles, travailleurs, habilitationRawQueries, alertConfig]);
 
-  const alertCategories = useMemo(() => {
-    const verificationsList = actions.filter(a => a.categorie === 'verification' && a.cible.type === 'appareil');
-    const controlesList = actions.filter(a => a.categorie === 'controle');
+  const alertCategories = useMemo((): Record<string, AlertCount> => {
+    const hasTravailleurs = travailleurs.length > 0;
+    const hasAppareils = appareils.length > 0;
 
     const countByStatus = (items: Action[]) => {
-      const danger = items.filter(a => statusFromDate(a.deadline, 1) === 'en_retard').length;
-      const warn = items.filter(a => statusFromDate(a.deadline, 3) === 'a_prevoir').length;
+      const danger = items.filter(a => statusFromDate(a.deadline, a.alertMonths) === 'en_retard').length;
+      const warn = items.filter(a => statusFromDate(a.deadline, a.alertMonths) === 'a_prevoir').length;
       return { danger, warn };
     };
+
+    // Vérifications non renseignées : appareil sans annuelle ou sans triennale (comme la page Actions).
+    const verifTypesByAppareil = new Map<number, Set<string>>();
+    verifications.forEach((v) => {
+      if (!verifTypesByAppareil.has(v.appareil_id)) verifTypesByAppareil.set(v.appareil_id, new Set());
+      verifTypesByAppareil.get(v.appareil_id)!.add(v.type_);
+    });
+    let verificationsMissing = 0;
+    let controlesMissing = 0;
+    appareils.forEach((app) => {
+      const types = verifTypesByAppareil.get(app.id);
+      if (!types?.has('annuelle_interne')) verificationsMissing++;
+      if (!types?.has('triennale_externe')) verificationsMissing++;
+      // CQ externe jamais saisi : la fiche appareil affiche « À compléter ».
+      if (!controles.some(c => c.appareil_id === app.id && c.type_ === 'externe')) controlesMissing++;
+    });
 
     let competencesDanger = 0;
     let competencesWarn = 0;
@@ -390,13 +365,13 @@ export default function Dashboard() {
       if (comp.validated !== 1 || !comp.date_peremption) return;
       const compRef = competenceRefs.find(r => r.id === comp.competence_ref_id);
       if (!compRef) return;
-      const peremptionDate = new Date(comp.date_peremption);
-      const alerteSeuilDate = new Date(peremptionDate);
-      alerteSeuilDate.setMonth(alerteSeuilDate.getMonth() - compRef.duree_alerte_mois);
-      const today = new Date();
-      if (today > peremptionDate) {
+      const peremption = comp.date_peremption.slice(0, 10);
+      const alerteSeuil = addMonthsIso(peremption, -compRef.duree_alerte_mois);
+      const today = todayIso();
+      // Le jour même de la péremption compte comme échu (cf. statusFromDate).
+      if (today >= peremption) {
         competencesDanger++;
-      } else if (today >= alerteSeuilDate) {
+      } else if (today >= alerteSeuil) {
         competencesWarn++;
       }
     };
@@ -409,70 +384,43 @@ export default function Dashboard() {
       (query.data || []).forEach((comp: CompetenceTravailleur) => checkCompetenceExpiry(comp));
     });
 
-    let formationsDanger = 0;
-    let visitesDanger = 0;
-    let dosimetrieDanger = 0;
-    let formationsWarn = 0;
-    let visitesWarn = 0;
+    // Habilitations : délai d'alerte par item, comme la page Actions et la fiche travailleur ;
+    // une date jamais saisie compte comme « non renseignée », jamais comme « à jour ».
+    const formations = { danger: 0, warn: 0, missing: 0 };
+    const visites = { danger: 0, warn: 0, missing: 0 };
+    const dosimetrie = { danger: 0, warn: 0, missing: 0 };
+    const tally = (bucket: { danger: number; warn: number; missing: number }, s: StatusColor) => {
+      if (s === 'en_retard') bucket.danger++;
+      else if (s === 'a_prevoir') bucket.warn++;
+      else if (s === 'non_applicable') bucket.missing++;
+    };
 
-    habilitationRawQueries.forEach((q) => {
-      const hab = q.data as Habilitation | undefined;
-      if (!hab) return;
-
-      if (hab.formation_rp_travailleurs_date) {
-        const d = new Date(hab.formation_rp_travailleurs_date);
-        d.setFullYear(d.getFullYear() + 3);
-        const s = statusFromDate(d.toISOString().split('T')[0], 3);
-        if (s === 'en_retard') formationsDanger++;
-        else if (s === 'a_prevoir') formationsWarn++;
-      }
-
-      if (hab.formation_rp_patients_date) {
-        const d = new Date(hab.formation_rp_patients_date);
-        d.setFullYear(d.getFullYear() + 7);
-        if (statusFromDate(d.toISOString().split('T')[0]) === 'en_retard') formationsDanger++;
-      }
-
-      let visitDeadline: string | null = null;
-      if (hab.visite_medicale_date_peremption) {
-        visitDeadline = hab.visite_medicale_date_peremption;
-      } else if (hab.visite_medicale_date) {
-        const d = new Date(hab.visite_medicale_date);
-        if (hab.visite_medicale_duree_mois) {
-          d.setMonth(d.getMonth() + hab.visite_medicale_duree_mois);
-        } else {
-          d.setFullYear(d.getFullYear() + 1);
-        }
-        visitDeadline = d.toISOString().split('T')[0];
-      }
-      if (visitDeadline) {
-        const s = statusFromDate(visitDeadline, 3);
-        if (s === 'en_retard') visitesDanger++;
-        else if (s === 'a_prevoir') visitesWarn++;
-      }
-
-      if (hab.dosimetrie_passive_date) {
-        const d = new Date(hab.dosimetrie_passive_date);
-        d.setFullYear(d.getFullYear() + 2);
-        if (statusFromDate(d.toISOString().split('T')[0]) === 'en_retard') dosimetrieDanger++;
-      }
-
-      if (hab.dosimetrie_operationnelle_date) {
-        const d = new Date(hab.dosimetrie_operationnelle_date);
-        d.setFullYear(d.getFullYear() + 2);
-        if (statusFromDate(d.toISOString().split('T')[0]) === 'en_retard') dosimetrieDanger++;
-      }
+    travailleurs.forEach((_, idx) => {
+      const hab = habilitationRawQueries[idx]?.data as Habilitation | undefined;
+      const it = hab ? habilitationItemStatuses(hab, alertConfig) : null;
+      // Habilitation absente : toutes les rubriques sont « non renseignées ».
+      const st = (k: HabItemType): StatusColor => it?.[k].status ?? 'non_applicable';
+      tally(formations, st('formation_rp_travailleur'));
+      tally(formations, st('formation_rp_patient'));
+      tally(visites, st('visite_medicale'));
+      tally(dosimetrie, st('dosimetrie_passive'));
+      tally(dosimetrie, st('dosimetrie_operationnelle'));
     });
 
+    // Compétences non validées (statut calculé par le backend), comme la page Actions.
+    const competencesMissing = habilitationQueries.filter(
+      q => (q.data as HabilitationStatus | undefined)?.details?.competences_ok === false,
+    ).length;
+
     return {
-      formations: { danger: formationsDanger, warn: formationsWarn },
-      visites: { danger: visitesDanger, warn: visitesWarn },
-      verifications: countByStatus(verificationsList),
-      controles: countByStatus(controlesList),
-      dosimetrie: { danger: dosimetrieDanger, warn: 0 },
-      competences: { danger: competencesDanger, warn: competencesWarn },
+      formations: { ...formations, hasData: hasTravailleurs },
+      visites: { ...visites, hasData: hasTravailleurs },
+      verifications: { ...countByStatus(actions.filter(a => a.categorie === 'verification')), missing: verificationsMissing, hasData: hasAppareils },
+      controles: { ...countByStatus(actions.filter(a => a.categorie === 'controle')), missing: controlesMissing, hasData: hasAppareils },
+      dosimetrie: { ...dosimetrie, hasData: hasTravailleurs },
+      competences: { danger: competencesDanger, warn: competencesWarn, missing: competencesMissing, hasData: hasTravailleurs },
     };
-  }, [actions, competencesGeneralesQueries, competencesAppareilQueries, competenceRefs, habilitationRawQueries]);
+  }, [actions, travailleurs, appareils, verifications, controles, competencesGeneralesQueries, competencesAppareilQueries, competenceRefs, habilitationRawQueries, habilitationQueries, alertConfig]);
 
   const habilitationsStats = useMemo(() => {
     const stats = { validee: 0, partielle: 0, non_validee: 0 };
@@ -485,39 +433,28 @@ export default function Dashboard() {
     return stats;
   }, [habitationsData]);
 
+  // Statut global de chaque appareil : mêmes règles que la fiche appareil (pire statut
+  // parmi vérifications annuelle / triennale et CQ internes non réalisés ; « incomplet »
+  // si une vérification ou le CQ externe n'a jamais été saisi).
   const appareilsStats = useMemo(() => {
-    const stats = { valide: 0, a_prevoir: 0, en_retard: 0 };
+    const stats = { valide: 0, a_prevoir: 0, en_retard: 0, incomplet: 0 };
+    const verifsByAppareil = new Map<number, VerificationTechnique[]>();
+    verifications.forEach(v => {
+      if (!verifsByAppareil.has(v.appareil_id)) verifsByAppareil.set(v.appareil_id, []);
+      verifsByAppareil.get(v.appareil_id)!.push(v);
+    });
     const controlesByAppareil = new Map<number, ControleQualite[]>();
-
     controles.forEach(cq => {
-      if (!controlesByAppareil.has(cq.appareil_id)) {
-        controlesByAppareil.set(cq.appareil_id, []);
-      }
+      if (!controlesByAppareil.has(cq.appareil_id)) controlesByAppareil.set(cq.appareil_id, []);
       controlesByAppareil.get(cq.appareil_id)!.push(cq);
     });
 
     appareils.forEach(app => {
-      const allControles = controlesByAppareil.get(app.id) || [];
-      const pendingControles = allControles.filter(c => c.statut !== 'realise');
-
-      if (allControles.length === 0) {
-        stats.en_retard++;
-        return;
-      }
-
-      if (pendingControles.length === 0) {
-        stats.valide++;
-        return;
-      }
-
-      const statuses = pendingControles.map(c => statusFromDate(c.date_echeance, 3));
-      if (statuses.includes('en_retard')) stats.en_retard++;
-      else if (statuses.includes('a_prevoir')) stats.a_prevoir++;
-      else stats.valide++;
+      stats[appareilGlobalStatus(verifsByAppareil.get(app.id) ?? [], controlesByAppareil.get(app.id) ?? [])]++;
     });
 
     return stats;
-  }, [appareils, controles]);
+  }, [appareils, verifications, controles]);
 
   const kpiInRetard = useMemo(() => {
     return Object.values(alertCategories).reduce((sum, cat) => sum + cat.danger, 0);
@@ -528,16 +465,6 @@ export default function Dashboard() {
   }, [alertCategories]);
 
   const todayFormatted = formatDateFr(todayIso());
-
-  const relDay = (dateStr: string | null) => {
-    if (!dateStr) return '';
-    const date = new Date(dateStr);
-    const now = new Date();
-    const diff = Math.floor((date.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
-    if (diff < 0) return `il y a ${-diff} jours`;
-    if (diff === 0) return 'aujourd\'hui';
-    return `dans ${diff} jours`;
-  };
 
   const handleGenerateExport = async () => {
     setExportLoading(true);
@@ -565,7 +492,7 @@ export default function Dashboard() {
 
   const handleDownloadExportFile = async () => {
     try {
-      const today = new Date().toISOString().split('T')[0].replace(/-/g, '');
+      const today = todayIso().replace(/-/g, '');
       const defaultName = `pcr-export-${today}.pcrexp`;
       const destPath = await invoke<string | null>('choose_save_path', { defaultName });
       if (!destPath) return;
@@ -683,15 +610,25 @@ export default function Dashboard() {
   }
 
   const topActions = actions.slice(0, 8);
-  const valideePartielle = habilitationsStats.validee + habilitationsStats.partielle;
+  // KPI « À jour » : « Conforme » seulement si TOUS les travailleurs ont une habilitation validée.
+  const nbTravailleurs = travailleurs.length;
+  const aRegulariser = nbTravailleurs - habilitationsStats.validee;
+  const kpiAJourChip = nbTravailleurs === 0
+    ? <Badge variant="neutral">Aucun travailleur</Badge>
+    : aRegulariser === 0
+    ? <Badge variant="ok">Conforme</Badge>
+    : <Badge variant={habilitationsStats.non_validee > 0 ? 'danger' : 'warn'}>{aRegulariser} à régulariser</Badge>;
+  const kpiAJourTone = nbTravailleurs > 0 && aRegulariser === 0
+    ? 'ok'
+    : habilitationsStats.non_validee > 0 ? 'danger' : nbTravailleurs > 0 ? 'warn' : undefined;
 
   const sources = [
-    { key: 'formations', label: 'Formations', icon: FileCheck, danger: alertCategories.formations.danger, warn: alertCategories.formations.warn },
-    { key: 'visites', label: 'Visites médicales', icon: CheckCircle, danger: alertCategories.visites.danger, warn: alertCategories.visites.warn },
-    { key: 'competences', label: 'Compétences', icon: GraduationCap, danger: alertCategories.competences.danger, warn: alertCategories.competences.warn },
-    { key: 'verifications', label: 'Vérifications', icon: ShieldCheck, danger: alertCategories.verifications.danger, warn: alertCategories.verifications.warn },
-    { key: 'controles', label: 'Contrôles qualité', icon: Activity, danger: alertCategories.controles.danger, warn: alertCategories.controles.warn },
-    { key: 'dosimetrie', label: 'Dosimétrie', icon: Zap, danger: alertCategories.dosimetrie.danger, warn: alertCategories.dosimetrie.warn },
+    { key: 'formations', label: 'Formations', icon: FileCheck, ...alertCategories.formations },
+    { key: 'visites', label: 'Visites médicales', icon: CheckCircle, ...alertCategories.visites },
+    { key: 'competences', label: 'Compétences', icon: GraduationCap, ...alertCategories.competences },
+    { key: 'verifications', label: 'Vérifications', icon: ShieldCheck, ...alertCategories.verifications },
+    { key: 'controles', label: 'Contrôles qualité', icon: Activity, ...alertCategories.controles },
+    { key: 'dosimetrie', label: 'Dosimétrie', icon: Zap, ...alertCategories.dosimetrie },
   ];
 
   return (
@@ -762,14 +699,14 @@ export default function Dashboard() {
           value={kpiAPrevoir}
           tone="warn"
           chip={<Badge variant="warn">{kpiAPrevoir} action{kpiAPrevoir !== 1 ? 's' : ''}</Badge>}
-          footer="Échéances dans les 3 mois"
+          footer="Échéances proches (délai d'alerte de chaque item)"
         />
         <KpiTile
           label="À jour"
-          value={`${valideePartielle} / ${travailleurs.length}`}
-          tone="ok"
-          chip={<Badge variant="ok">Conforme</Badge>}
-          footer="Travailleurs avec habilitation valide ou partielle"
+          value={`${habilitationsStats.validee} / ${nbTravailleurs}`}
+          tone={kpiAJourTone}
+          chip={kpiAJourChip}
+          footer="Travailleurs avec habilitation validée"
         />
       </div>
 
@@ -801,7 +738,7 @@ export default function Dashboard() {
               </THead>
               <TBody>
                 {topActions.map(action => {
-                  const status = statusFromDate(action.deadline, 1);
+                  const status = statusFromDate(action.deadline, action.alertMonths);
                   return (
                     <TR
                       key={action.id}
@@ -813,15 +750,15 @@ export default function Dashboard() {
                         <div className="text-textSoft text-xs mt-px">{action.libelle}</div>
                       </TD>
                       <TD className="text-textMuted text-sm">
-                        {action.categorie === 'verification' ? 'Vérification' : 'Contrôle'}
+                        {TYPE_LABELS[action.categorie]}
                       </TD>
                       <TD>
                         <div className="font-mono tabular-nums text-xs">{formatDateFr(action.deadline)}</div>
-                        <div className="text-textSoft text-xs mt-px">{relDay(action.deadline)}</div>
+                        <div className="text-textSoft text-xs mt-px">{relativeDayLabel(action.deadline)}</div>
                       </TD>
                       <TD className="text-right">
                         <Badge variant={statusToBadgeVariant[status]}>
-                          {status === 'en_retard' ? 'En retard' : status === 'a_prevoir' ? 'À prévoir' : 'À jour'}
+                          {STATUS_LABELS[status]}
                         </Badge>
                       </TD>
                     </TR>
@@ -851,7 +788,13 @@ export default function Dashboard() {
                     <div className="flex gap-1.5 flex-wrap justify-end">
                       {src.danger > 0 && <Badge variant="danger">{src.danger} retard</Badge>}
                       {src.warn > 0 && <Badge variant="warn">{src.warn} à prévoir</Badge>}
-                      {src.danger === 0 && src.warn === 0 && <Badge variant="ok">À jour</Badge>}
+                      {src.danger === 0 && src.warn === 0 && (
+                        !src.hasData
+                          ? <Badge variant="neutral" icon={null}>Aucune donnée</Badge>
+                          : src.missing > 0
+                          ? <Badge variant="neutral">{src.missing} non renseigné{src.missing > 1 ? 's' : ''}</Badge>
+                          : <Badge variant="ok">À jour</Badge>
+                      )}
                     </div>
                   </div>
                 );
@@ -914,7 +857,7 @@ export default function Dashboard() {
               <CardTitle>Parc d'appareils</CardTitle>
             </CardHead>
             <CardBody>
-              {appareilsStats.valide + appareilsStats.a_prevoir + appareilsStats.en_retard === 0 ? (
+              {appareils.length === 0 ? (
                 <div className="text-xs text-textMuted">Aucune donnée</div>
               ) : (
                 <>
@@ -924,6 +867,7 @@ export default function Dashboard() {
                       { count: appareilsStats.valide, color: 'ok' },
                       { count: appareilsStats.a_prevoir, color: 'warn' },
                       { count: appareilsStats.en_retard, color: 'danger' },
+                      { count: appareilsStats.incomplet, color: 'neutral' },
                     ].map((seg, i) => (
                       seg.count > 0 && (
                         <div
@@ -950,6 +894,11 @@ export default function Dashboard() {
                       <Dot variant="danger" />
                       <span className="flex-1">En retard</span>
                       <span className="font-mono tabular-nums text-textSoft">{appareilsStats.en_retard}</span>
+                    </div>
+                    <div className="flex items-center gap-2" title="Vérification annuelle, triennale ou CQ externe jamais saisi">
+                      <Dot variant="neutral" />
+                      <span className="flex-1">Incomplet / non renseigné</span>
+                      <span className="font-mono tabular-nums text-textSoft">{appareilsStats.incomplet}</span>
                     </div>
                   </div>
                 </>
@@ -1062,6 +1011,12 @@ export default function Dashboard() {
 
             {!importSuccess ? (
               <form noValidate onSubmit={handleImport} className="space-y-4">
+                {/* Sémantique réelle (export_import.rs) : INSERT OR IGNORE par identifiant, dans une transaction. */}
+                <p className="text-xs text-textSoft" data-testid="import-help">
+                  Les données du fichier s'ajoutent à celles déjà présentes sur ce poste. Un élément qui existe déjà
+                  (même identifiant) est conservé tel quel : il n'est ni remplacé ni mis à jour par l'import.
+                  Rien n'est supprimé.
+                </p>
                 <FormError>{importError || null}</FormError>
 
                 <div className="flex flex-col gap-1.5">

@@ -2,6 +2,7 @@
 // et petits utilitaires partagés par les formulaires du module.
 import { useEffect } from 'react';
 import { addMonthsIso } from '../../lib/dates';
+import { latestExterne as latestExterneCq } from '../../lib/cqCycles';
 
 export const APPAREIL_TYPES = [
   { value: 'Fixe', label: 'Fixe (installé dans une salle)' },
@@ -58,3 +59,9 @@ export function parseDecimalFr(raw: string): number | null {
   if (!/^\d+(\.\d+)?$/.test(s)) return NaN;
   return Number(s);
 }
+
+/**
+ * CQ externe le plus récent (= référence du cycle courant). Délègue à `lib/cqCycles`.
+ * La liste du backend est triée par id : un simple `find` renverrait le plus ancien.
+ */
+export const latestExterne = latestExterneCq;

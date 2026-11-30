@@ -218,6 +218,120 @@ describe('CompetencesList', () => {
   })
 })
 
+describe('CompetencesList — badges et formulaire', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === 'competence_list') return mockCompetences
+      return null
+    })
+  })
+
+  it('badge « Par appareil » / « Générale » avec une explication au survol (plus de « Propre »)', async () => {
+    renderWithProviders(<CompetencesList />, { route: '/competences' })
+    await waitFor(() => screen.getByText('Enregistrement patient'))
+
+    const parAppareil = screen.getAllByText('Par appareil')
+    expect(parAppareil).toHaveLength(2)
+    expect(parAppareil[0]).toHaveAttribute('title', 'Validée appareil par appareil pour chaque travailleur')
+    const generale = screen.getByText('Générale')
+    expect(generale.getAttribute('title')).toMatch(/une seule fois par travailleur/)
+    expect(screen.queryByText('Propre')).not.toBeInTheDocument()
+
+    const rowGenerale = screen.getByText('Enregistrement patient').closest('tr')!
+    expect(within(rowGenerale).getByText('Générale')).toBeInTheDocument()
+  })
+
+  it('création : envoie le libellé nettoyé, compétence générale, durée/alerte en nombres et ordre suivant', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<CompetencesList />, { route: '/competences' })
+    await waitFor(() => screen.getByText('Enregistrement patient'))
+
+    await user.click(screen.getByRole('button', { name: /ajouter une compétence/i }))
+    await user.type(screen.getByLabelText(/libellé/i), '  Contrôle des protections  ')
+    await user.click(screen.getByLabelText(/Propre à l'appareil/))
+    await user.type(screen.getByLabelText(/Durée de validité \(mois\)/), '3a6')
+    expect(screen.getByLabelText(/Durée de validité \(mois\)/)).toHaveValue('36')
+    await user.click(screen.getByRole('button', { name: /^ajouter$/i }))
+
+    await waitFor(() => {
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith('competence_ref_create', {
+        libelle: 'Contrôle des protections',
+        ordre: 3,
+        description: null,
+        propreAppareil: 0,
+        dureeValiditeMois: 36,
+        dureeAlerteMois: 3,
+      })
+    })
+  })
+
+  it('permanente : durée null et alerte 0', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<CompetencesList />, { route: '/competences' })
+    await waitFor(() => screen.getByText('Enregistrement patient'))
+
+    await user.click(screen.getByRole('button', { name: /ajouter une compétence/i }))
+    await user.type(screen.getByLabelText(/libellé/i), 'Permanente test')
+    await user.type(screen.getByLabelText(/Description/), ' Savoir arrêter ')
+    await user.click(screen.getByLabelText(/permanente/i))
+    expect(screen.queryByLabelText(/Durée de validité \(mois\)/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /^ajouter$/i }))
+
+    await waitFor(() => {
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith('competence_ref_create', expect.objectContaining({
+        libelle: 'Permanente test', description: 'Savoir arrêter', propreAppareil: 1, dureeValiditeMois: null, dureeAlerteMois: 0,
+      }))
+    })
+  })
+
+  it('libellé vide : message explicite et focus sur le champ', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<CompetencesList />, { route: '/competences' })
+    await waitFor(() => screen.getByText('Enregistrement patient'))
+    await user.click(screen.getByRole('button', { name: /ajouter une compétence/i }))
+    await user.type(screen.getByLabelText(/libellé/i), '   ')
+    await user.click(screen.getByLabelText(/permanente/i))
+    await user.click(screen.getByRole('button', { name: /^ajouter$/i }))
+    expect(await screen.findByText(/Le libellé est obligatoire/)).toBeInTheDocument()
+    expect(screen.getByLabelText(/libellé/i)).toHaveFocus()
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('competence_ref_create', expect.anything())
+  })
+
+  it('modification : garder son propre libellé n\'est pas un doublon, et l\'ordre est conservé', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<CompetencesList />, { route: '/competences' })
+    await waitFor(() => screen.getByText('Enregistrement patient'))
+    const row = screen.getByText('Mise sous tension de l\'appareil').closest('tr')!
+    await user.click(within(row).getByRole('button', { name: /éditer/i }))
+    expect(screen.getByLabelText(/libellé/i)).toHaveValue('Mise sous tension de l\'appareil')
+    expect(screen.getByLabelText(/Durée de validité \(mois\)/)).toHaveValue('12')
+    await user.click(screen.getByRole('button', { name: /enregistrer/i }))
+
+    await waitFor(() => {
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith('competence_ref_update', expect.objectContaining({
+        id: 1, ordre: 1, libelle: 'Mise sous tension de l\'appareil', propreAppareil: 1, dureeValiditeMois: 12, dureeAlerteMois: 3,
+      }))
+    })
+    expect(screen.queryByText(/Une compétence porte déjà ce libellé/)).not.toBeInTheDocument()
+  })
+
+  it('suppression : erreur backend traduite dans la modale de confirmation', async () => {
+    const user = userEvent.setup()
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === 'competence_list') return mockCompetences
+      if (cmd === 'competence_ref_delete') return Promise.reject('FOREIGN KEY constraint failed')
+      return null
+    })
+    renderWithProviders(<CompetencesList />, { route: '/competences' })
+    await waitFor(() => screen.getByText('Enregistrement patient'))
+    await user.click(screen.getAllByRole('button', { name: /supprimer/i })[0])
+    const modal = screen.getByText(/supprimée définitivement/i).closest('div[class*="max-w"]') as HTMLElement
+    await user.click(within(modal).getByRole('button', { name: /^supprimer$/i }))
+    expect(await within(modal).findByText(/Impossible de supprimer cette compétence : opération impossible/)).toBeInTheDocument()
+  })
+})
+
 describe('validateCompetence', () => {
   const base = { libelle: 'Test', permanente: false, dureeMois: '12', alerteMois: '3' }
   it('accepte une saisie correcte', () => {

@@ -7,37 +7,26 @@ import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { FormError } from '../../components/ui/FormField';
 import { toast } from 'sonner';
-import { addMonthsIso } from '../../lib/dates';
 import { getErrorMessage } from '../../lib/errors';
 import TravailleurFormFields from './TravailleurFormFields';
 import { normalizeTravailleur, travailleurToValues, useTravailleurForm } from './travailleurForm';
 import { ChevronLeft, Users, Shield, Pencil, Trash2 } from 'lucide-react';
-import { statusFromDate, statusToBadgeVariant } from '../../lib/status';
+import { statusToBadgeVariant } from '../../lib/status';
+import { HAB_ITEM_TYPES, habilitationItemStatuses, useAlertDelayConfig, type AlertDelayConfig } from '../../lib/alertDelays';
 import { fonctionLabel } from '../../lib/labels';
 import DonneesPersonnellesTab from './DonneesPersonnellesTab';
 import HabilitationTab from './HabilitationTab';
 import type { Travailleur, Habilitation, HabilitationStatus } from '../../types/domain';
 
 /** Calcule le statut global de l'habilitation à partir des données brutes,
- *  en utilisant les mêmes alertMonths que HabilitationTab.
+ *  avec les mêmes délais d'alerte par item que HabilitationTab (travailleur > établissement > défaut).
  *  competences_ok : résultat du calcul backend (inclut la vérification des compétences).
  *  Si les dates sont toutes à jour mais les compétences non validées → badge "Partielle". */
-function computeHabBadgeFromRaw(hab: Habilitation | undefined, competences_ok?: boolean) {
+function computeHabBadgeFromRaw(hab: Habilitation | undefined, alertConfig: AlertDelayConfig, competences_ok?: boolean) {
   if (!hab) return null;
 
-  const addYears = (d: string | null | undefined, y: number) => (d ? addMonthsIso(d, y * 12) : null);
-
-  const visitDeadline = hab.visite_medicale_date_peremption
-    ?? (hab.visite_medicale_date ? addMonthsIso(hab.visite_medicale_date, hab.visite_medicale_duree_mois || 12) : null);
-
-  // Mêmes alertMonths que HabilitationTab (dosimétrie=1, formation=1, visite=3)
-  const statuses = [
-    statusFromDate(addYears(hab.dosimetrie_passive_date, 2), 1),
-    statusFromDate(addYears(hab.dosimetrie_operationnelle_date, 2), 1),
-    statusFromDate(addYears(hab.formation_rp_travailleurs_date, 3), 1),
-    statusFromDate(addYears(hab.formation_rp_patients_date, 7), 1),
-    statusFromDate(visitDeadline, 3),
-  ];
+  const items = habilitationItemStatuses(hab, alertConfig);
+  const statuses = HAB_ITEM_TYPES.map(k => items[k].status);
 
   let worst: 'en_retard' | 'a_prevoir' | 'valide' | 'non_applicable' = 'non_applicable';
   if (statuses.includes('en_retard')) worst = 'en_retard';
@@ -90,6 +79,8 @@ export default function TravailleurFiche() {
     enabled: !!id,
   });
 
+  const alertConfig = useAlertDelayConfig();
+
   const deleteMutation = useMutation({
     mutationFn: () => api.travailleur.delete(Number(id!)),
     onSuccess: () => {
@@ -103,7 +94,7 @@ export default function TravailleurFiche() {
 
   if (!travailleur) return null;
 
-  const habBadge = computeHabBadgeFromRaw(habRaw, habStatus?.details.competences_ok);
+  const habBadge = computeHabBadgeFromRaw(habRaw, alertConfig, habStatus?.details.competences_ok);
 
   return (
     <div className="space-y-4">

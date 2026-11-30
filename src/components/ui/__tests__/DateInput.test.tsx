@@ -4,6 +4,7 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { DateInput } from '../DateInput';
 import { FormField } from '../FormField';
+import { validateDate } from '../../../lib/dates';
 
 function Harness({ initial = '', onValue }: { initial?: string; onValue?: (v: string) => void }) {
   const [v, setV] = useState(initial);
@@ -54,6 +55,116 @@ describe('DateInput', () => {
     render(<Harness initial="2024-01-01" onValue={onValue} />);
     await userEvent.clear(screen.getByLabelText('date'));
     expect(onValue).toHaveBeenLastCalledWith('');
+  });
+});
+
+/** Champ date + message de validateDate, comme dans les formulaires de l'app. */
+function ValidatedHarness() {
+  const [v, setV] = useState('');
+  const err = validateDate(v, { label: 'La date' });
+  return (
+    <FormField label="Date" error={err}>
+      <DateInput value={v} onChange={setV} />
+    </FormField>
+  );
+}
+
+describe('DateInput + validateDate : messages explicites', () => {
+  it('« 03251985 » (format US) → jour et mois semblent inversés, propose 25/03/1985', async () => {
+    render(<ValidatedHarness />);
+    await userEvent.type(screen.getByLabelText('Date'), '03251985');
+    expect(screen.getByLabelText('Date')).toHaveValue('03/25/1985');
+    expect(screen.getByRole('alert')).toHaveTextContent('Jour et mois semblent inversés — saisissez 25/03/1985');
+  });
+
+  it('« 31/04/2024 » → n\'existe pas dans le calendrier', async () => {
+    render(<ValidatedHarness />);
+    await userEvent.type(screen.getByLabelText('Date'), '31/04/2024');
+    expect(screen.getByRole('alert')).toHaveTextContent("n'existe pas");
+  });
+
+  it('« 15/03 » → incomplète', async () => {
+    render(<ValidatedHarness />);
+    await userEvent.type(screen.getByLabelText('Date'), '1503');
+    expect(screen.getByRole('alert')).toHaveTextContent('incomplète');
+  });
+
+  it('date valide → aucun message', async () => {
+    render(<ValidatedHarness />);
+    await userEvent.type(screen.getByLabelText('Date'), '29022024');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+});
+
+describe('DateInput — calendrier et synchronisation', () => {
+  it('le calendrier (input date caché) émet l\'ISO et affiche JJ/MM/AAAA', () => {
+    const onValue = vi.fn();
+    const { container } = render(<Harness onValue={onValue} />);
+    const picker = container.querySelector('input[type="date"]') as HTMLInputElement;
+    expect(picker).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getByRole('button', { name: 'Choisir dans le calendrier' })).toBeInTheDocument();
+
+    fireEvent.change(picker, { target: { value: '2024-05-20' } });
+    expect(onValue).toHaveBeenLastCalledWith('2024-05-20');
+    expect(screen.getByLabelText('date')).toHaveValue('20/05/2024');
+    expect(screen.getByTestId('value')).toHaveTextContent('2024-05-20');
+  });
+
+  it('le bouton calendrier ouvre le sélecteur natif sans modifier la valeur', async () => {
+    const onValue = vi.fn();
+    const { container } = render(<Harness initial="2024-01-01" onValue={onValue} />);
+    const picker = container.querySelector('input[type="date"]') as HTMLInputElement & { showPicker?: () => void };
+    picker.showPicker = vi.fn();
+    await userEvent.click(screen.getByRole('button', { name: 'Choisir dans le calendrier' }));
+    expect(picker.showPicker).toHaveBeenCalled();
+    expect(picker).toHaveValue('2024-01-01');
+    expect(onValue).not.toHaveBeenCalled();
+  });
+
+  it('pas de bouton calendrier si showPicker=false ou désactivé', () => {
+    const { rerender } = render(<DateInput aria-label="d" value="" onChange={() => {}} showPicker={false} />);
+    expect(screen.queryByRole('button', { name: 'Choisir dans le calendrier' })).not.toBeInTheDocument();
+    rerender(<DateInput aria-label="d" value="" onChange={() => {}} disabled />);
+    expect(screen.queryByRole('button', { name: 'Choisir dans le calendrier' })).not.toBeInTheDocument();
+  });
+
+  it('se resynchronise quand la valeur change de l\'extérieur (reset / préremplissage)', async () => {
+    function ResetHarness() {
+      const [v, setV] = useState('2024-03-15');
+      return (
+        <>
+          <DateInput aria-label="date" value={v} onChange={setV} />
+          <button type="button" onClick={() => setV('')}>reset</button>
+          <button type="button" onClick={() => setV('2025-12-31')}>prefill</button>
+        </>
+      );
+    }
+    render(<ResetHarness />);
+    const input = screen.getByLabelText('date');
+    expect(input).toHaveValue('15/03/2024');
+
+    await userEvent.click(screen.getByRole('button', { name: 'reset' }));
+    expect(input).toHaveValue('');
+
+    await userEvent.click(screen.getByRole('button', { name: 'prefill' }));
+    expect(input).toHaveValue('31/12/2025');
+
+    // Une saisie partielle en cours puis un reset externe vide bien le champ.
+    await userEvent.clear(input);
+    await userEvent.type(input, '1503');
+    expect(input).toHaveValue('15/03');
+    await userEvent.click(screen.getByRole('button', { name: 'reset' }));
+    expect(input).toHaveValue('');
+  });
+
+  it('ne remplace pas la saisie de l\'utilisateur quand la valeur émise est identique (15/3/2024 reste lisible)', async () => {
+    render(<Harness />);
+    const input = screen.getByLabelText('date');
+    await userEvent.type(input, '15/3/2024');
+    expect(screen.getByTestId('value')).toHaveTextContent('2024-03-15');
+    expect(input).toHaveValue('15/3/2024');
+    fireEvent.blur(input);
+    expect(input).toHaveValue('15/03/2024');
   });
 });
 

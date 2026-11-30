@@ -272,6 +272,36 @@ describe('TravailleurFiche', () => {
       })
     })
 
+    it('date de naissance jour/mois inversés : message explicite, focus sur le champ', async () => {
+      const user = await openEdit()
+      await user.clear(screen.getByLabelText(/N° sécurité sociale/))
+      const naissance = screen.getByLabelText(/Date de naissance/)
+      await user.clear(naissance)
+      await user.type(naissance, '03251985')
+      await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+
+      expect(await screen.findByText(/Jour et mois semblent inversés — saisissez 25\/03\/1985/)).toBeInTheDocument()
+      expect(naissance).toHaveFocus()
+      expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('travailleur_update', expect.anything())
+    })
+
+    it('affiche le message backend traduit et garde la modale ouverte', async () => {
+      const base = vi.mocked(invoke).getMockImplementation()!
+      vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
+        cmd === 'travailleur_update' ? Promise.reject("CHECK constraint failed: fonction IN ('Radiologue')") : base(cmd, args as never))
+      try {
+        const user = await openEdit()
+        // Données de test héritées invalides (NSS à 16 chiffres, ADELI à 8) : on les efface.
+        await user.clear(screen.getByLabelText(/N° sécurité sociale/))
+        await user.clear(screen.getByLabelText(/ADELI \/ RPPS/))
+        await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+        expect(await screen.findByText(/Impossible d'enregistrer les modifications : valeur non autorisée pour la fonction/)).toBeInTheDocument()
+        expect(screen.getByRole('heading', { name: /Modifier le travailleur/ })).toBeInTheDocument()
+      } finally {
+        vi.mocked(invoke).mockImplementation(base)
+      }
+    })
+
     it("refuse une date de début d'activité antérieure aux 14 ans du travailleur", async () => {
       const user = await openEdit()
       const nss = screen.getByLabelText(/N° sécurité sociale/)

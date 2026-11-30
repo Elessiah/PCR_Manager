@@ -18,14 +18,11 @@ pub fn run() {
             // Mode Mac Keychain (mac_wrapped_db_key.bin) : DB ouverte après mot de passe macOS.
             // Mode TOTP (secret dans le Keychain) : DB ouverte après code Google Authenticator.
             // Mode legacy (première installation) : DB ouverte immédiatement pour permettre l'activation.
-            let conn_opt = if db::has_mac_wrapped_key(app.handle()) {
-                None
-            } else if auth_totp::has_totp() {
+            let conn_opt = if db::has_mac_wrapped_key(app.handle()) || auth_totp::has_totp() {
                 None
             } else {
                 let conn = db::open_and_migrate(app.handle(), None)
-                    .map_err(|e| tauri::Error::Io(std::io::Error::new(
-                        std::io::ErrorKind::Other,
+                    .map_err(|e| tauri::Error::Io(std::io::Error::other(
                         e.to_string(),
                     )))?;
                 Some(conn)

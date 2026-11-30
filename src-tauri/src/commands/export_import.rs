@@ -122,7 +122,7 @@ fn encrypt_payload(payload: &ExportPayload, code: &str) -> Result<(String, Strin
 #[cfg(test)]
 fn decrypt_payload(file_b64: &str, code: &str) -> Result<ExportPayload, String> {
     let file_bytes = general_purpose::STANDARD
-        .decode(&file_b64)
+        .decode(file_b64)
         .map_err(|e| { eprintln!("[import] base64: {}", e); "Ce fichier n'est pas un export PCR Manager valide (encodage incorrect). Choisissez le fichier .pcrexp produit par « Exporter les données ».".to_string() })?;
 
     if file_bytes.len() < 8 || &file_bytes[..8] != MAGIC {

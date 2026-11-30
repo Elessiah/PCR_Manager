@@ -4,73 +4,207 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches-ignore:
-      - 'dependabot/**'
+  workflow_dispatch:
+  # Audit hebdomadaire des dépendances, même sans activité sur le dépôt.
+  schedule:
+    - cron: '0 6 * * 1'
+
+permissions:
+  contents: read
+
+# Une nouvelle poussée sur une PR annule l'exécution précédente (inutile de la finir).
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NODE_VERSION: '20'
+  CARGO_TERM_COLOR: always
+  # Les échéances réglementaires dépendent du fuseau : on teste dans celui des utilisateurs.
+  TZ: Europe/Paris
 
 jobs:
-  lint-typecheck:
+  # ── Front : qualité statique + build ───────────────────────────────────────
+  frontend-quality:
+    name: Front · typecheck, lint, build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          cache: 'npm'
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
       - run: npm ci
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: 'true'
       - run: npm run typecheck
+      - name: Typecheck des scénarios E2E
+        run: npx tsc --noEmit -p e2e/tsconfig.json
       - run: npm run lint
+      - name: Build de production (Vite)
+        run: npm run build
 
-  test-frontend:
+  # ── Front : tests unitaires dans plusieurs fuseaux horaires ────────────────
+  # Les bugs de dates (décalage d'un jour, passage à l'heure d'été) ne se voient
+  # que dans certains fuseaux : on exécute la suite dans quatre d'entre eux (en avance et en retard sur UTC).
+  frontend-tests:
+    name: Front · tests (${{ matrix.tz }})
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        tz: [Europe/Paris, UTC, America/New_York, Asia/Tokyo]
+    env:
+      TZ: ${{ matrix.tz }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          cache: 'npm'
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
       - run: npm ci
-      - run: npm run test:run
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: 'true'
+      - name: Tests (avec couverture dans le fuseau de référence)
+        run: |
+          if [ "$TZ" = "Europe/Paris" ]; then
+            npm run test:coverage -- --coverage.reporter=text-summary --coverage.reporter=html
+          else
+            npm run test:run
+          fi
+      - uses: actions/upload-artifact@v4
+        if: matrix.tz == 'Europe/Paris' && always()
+        with:
+          name: coverage-frontend
+          path: coverage/
+          if-no-files-found: ignore
+          retention-days: 14
 
-  test-rust:
+  # ── Front : scénarios E2E dans un vrai navigateur ──────────────────────────
+  # `npm run dev` sert le front avec le mock in-memory (pas de backend Rust).
+  e2e:
+    name: Front · scénarios E2E (Puppeteer)
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/puppeteer
+          key: puppeteer-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: npm ci
+      - name: Installer Chrome pour Puppeteer
+        run: npx puppeteer browsers install chrome
+      - name: Démarrer le serveur de dev
+        run: |
+          nohup npm run dev -- --port 1420 --strictPort > vite.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:1420 > /dev/null && exit 0
+            sleep 1
+          done
+          echo "Le serveur Vite n'a pas démarré"; cat vite.log; exit 1
+      - run: npm run test:e2e
+      - name: Journal Vite
+        if: failure()
+        run: cat vite.log
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: e2e-artifacts
+          path: |
+            e2e/__screenshots__/
+            vite.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # ── Rust : lint ────────────────────────────────────────────────────────────
+  rust-lint:
+    name: Rust · clippy
+    runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/cache@v4
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src-tauri/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
-      - name: Install Linux system dependencies
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: macos-debug
+      # build.rs de Tauri exige que le dossier du front existe.
+      - run: mkdir -p dist
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
+
+  # ── Rust : tests (macOS = plateforme cible, Linux = garde-fou portable) ────
+  rust-tests:
+    name: Rust · tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: ${{ matrix.os == 'macos-latest' && 'macos-debug' || 'linux-debug' }}
+      - name: Dépendances système Linux (WebKitGTK…)
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf
-      - run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+      - run: mkdir -p dist
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
 
-  build-macos:
-    runs-on: macos-latest
+  # ── Sécurité : vulnérabilités connues des dépendances ──────────────────────
+  audit:
+    name: Sécurité · audit des dépendances
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          cache: 'npm'
+          node-version: ${{ env.NODE_VERSION }}
+      - name: npm audit (dépendances embarquées, sévérité haute et plus)
+        run: npm audit --omit=dev --audit-level=high
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: cargo audit (vulnérabilités ; exceptions justifiées dans src-tauri/.cargo/audit.toml)
+        working-directory: src-tauri
+        run: cargo audit
+
+  # ── Build macOS signé (si les secrets sont configurés) ─────────────────────
+  build-macos:
+    name: Build · macOS universel
+    runs-on: macos-latest
+    timeout-minutes: 60
+    # On ne construit l'app que si tout le reste est vert.
+    needs: [frontend-quality, frontend-tests, e2e, rust-lint, rust-tests]
+    if: github.event_name != 'schedule'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: actions/cache@v4
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src-tauri/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
+          workspaces: src-tauri
+          shared-key: macos-release
 
       - name: Import Apple Developer certificate
         # Skipped if APPLE_CERTIFICATE secret is not configured.
@@ -100,8 +234,10 @@ jobs:
           echo "APPLE_TEAM_ID=${{ secrets.APPLE_TEAM_ID }}" >> "$GITHUB_ENV"
 
       - run: npm ci
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: 'true'
       - name: Build universal (with signing if configured)
-        run: npm run tauri:build -- --target universal-apple-darwin
+        run: npm run tauri:build -- --target universal-apple-darwin --bundles dmg
 
       - name: Cleanup keychain
         if: always()
@@ -113,3 +249,17 @@ jobs:
           name: pcr-manager-macos-installer
           path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
+
+  # ── Point de contrôle unique pour la protection de branche ─────────────────
+  # À déclarer comme « required status check » sur main : il échoue si un seul
+  # job requis a échoué ou a été annulé.
+  ci-ok:
+    name: CI OK
+    runs-on: ubuntu-latest
+    if: always() && github.event_name != 'schedule'
+    needs: [frontend-quality, frontend-tests, e2e, rust-lint, rust-tests, audit, build-macos]
+    steps:
+      - name: Vérifier le résultat de tous les jobs
+        run: |
+          echo '${{ toJSON(needs) }}' | jq -e 'to_entries | all(.value.result == "success")' > /dev/null \
+            || { echo '${{ toJSON(needs) }}' | jq 'map_values(.result)'; exit 1; }

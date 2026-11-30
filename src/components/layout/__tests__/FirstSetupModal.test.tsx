@@ -66,6 +66,17 @@ describe('FirstSetupModal', () => {
     expect(document.activeElement).toBe(screen.getByLabelText('Numéro SIRET'));
   });
 
+  it('SIRET à 11 chiffres : nombre de chiffres saisis indiqué, aucun envoi', async () => {
+    mockBackend();
+    const user = userEvent.setup();
+    renderWithProviders(<FirstSetupModal />);
+    await user.type(await screen.findByLabelText(/Dénomination/), 'Clinique du Parc');
+    await user.type(screen.getByLabelText('Numéro SIRET'), '732 829 320 00');
+    await user.click(screen.getByRole('button', { name: 'Enregistrer et continuer' }));
+    expect(await screen.findByText(/exactement 14 chiffres .* — 11 saisis\./)).toBeInTheDocument();
+    expect(updateCalls()).toHaveLength(0);
+  });
+
   it('normalise les valeurs avant envoi', async () => {
     mockBackend();
     const user = userEvent.setup();

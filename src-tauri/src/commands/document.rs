@@ -24,12 +24,11 @@ fn resolve_safe_document_path(base: &Path, chemin_relatif: &str) -> Result<PathB
     }
     let mut found_documents = false;
     for component in path.components() {
-        if let std::path::Component::Normal(name) = component {
-            if name.to_string_lossy() == "documents" {
+        if let std::path::Component::Normal(name) = component
+            && name.to_string_lossy() == "documents" {
                 found_documents = true;
                 break;
             }
-        }
     }
     if !found_documents {
         return Err("Chemin de document invalide".to_string());
@@ -47,11 +46,10 @@ fn validate_source_path(p: &str) -> Result<PathBuf, String> {
     #[cfg(target_os = "windows")]
     {
         use std::path::Prefix;
-        if let Some(std::path::Component::Prefix(p)) = canonical.components().next() {
-            if matches!(p.kind(), Prefix::UNC(_, _) | Prefix::DeviceNS(_)) {
+        if let Some(std::path::Component::Prefix(p)) = canonical.components().next()
+            && matches!(p.kind(), Prefix::UNC(_, _) | Prefix::DeviceNS(_)) {
                 return Err("Chemin réseau non autorisé".to_string());
             }
-        }
     }
     if std::fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0) > 50 * 1024 * 1024 {
         return Err("Le fichier dépasse la taille maximale de 50 Mo. Réduisez-le (ex. PDF compressé ou scan en plus basse résolution) avant de l'ajouter.".to_string());

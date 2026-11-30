@@ -16,6 +16,7 @@ import type {
   CompetenceTravailleurGeneral,
 } from '../../types/domain';
 import { normalizeNss, validateNss, normalizeSiret, validateSiret, validateEmail } from '../formats';
+import { addMonthsIso } from '../dates';
 
 // ── Stores ────────────────────────────────────────────────────────────────────
 
@@ -848,15 +849,9 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       // When an external CQ is created, auto-generate 3 internal CQs
       // at +3 months (partiel), +6 months (complet), +9 months (partiel)
       if (c.type_ === 'externe') {
-        const addMonths = (dateStr: string, months: number): string => {
-          // Use local-time arithmetic to avoid UTC/timezone offset issues
-          const [y, m, d] = dateStr.split('-').map(Number);
-          const dt = new Date(y, m - 1 + months, d);
-          const yy = dt.getFullYear();
-          const mm = String(dt.getMonth() + 1).padStart(2, '0');
-          const dd = String(dt.getDate()).padStart(2, '0');
-          return `${yy}-${mm}-${dd}`;
-        };
+        // Borné au dernier jour du mois (30/11 + 3 mois = 28/02), comme addMonthsIso
+        // et le trigger SQL corrigé (pas de débordement au 02/03).
+        const addMonths = addMonthsIso;
         const base = c.date_echeance;
         const internalTypes: Array<{ type_: string; offset: number }> = [
           { type_: 'partiel_interne', offset: 3 },

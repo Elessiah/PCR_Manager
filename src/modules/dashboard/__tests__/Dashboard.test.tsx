@@ -193,8 +193,8 @@ describe('Dashboard', () => {
       expect(screen.getByText('Échéances réglementaires dépassées')).toBeInTheDocument();
     });
 
-    expect(screen.getByText('Échéances dans les 3 mois')).toBeInTheDocument();
-    expect(screen.getByText('Travailleurs avec habilitation valide ou partielle')).toBeInTheDocument();
+    expect(screen.getByText("Échéances proches (délai d'alerte de chaque item)")).toBeInTheDocument();
+    expect(screen.getByText('Travailleurs avec habilitation validée')).toBeInTheDocument();
   });
 
   it('should display Écheances prioritaires card with "Voir toutes les actions" button', async () => {

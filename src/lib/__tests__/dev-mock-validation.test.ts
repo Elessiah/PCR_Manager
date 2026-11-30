@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { devMockInvoke } from '../__mocks__/dev-data';
-import type { Travailleur } from '../../types/domain';
+import type { ControleQualite, Etablissement, Travailleur } from '../../types/domain';
 
 // Le mock navigateur doit rejeter comme Tauri : avec une CHAÎNE, et les mêmes messages que le Rust.
 
@@ -50,5 +50,122 @@ describe('devMockInvoke — validations miroir du backend', () => {
     await devMockInvoke('appareil_create', { etablissementId: 1, designation: 'Salle 1', numeroSerie: 'SN-42', utilisationPartagee: 0 });
     await expect(devMockInvoke('appareil_create', { etablissementId: 1, designation: 'Salle 2', numeroSerie: ' sn-42 ', utilisationPartagee: 0 }))
       .rejects.toMatch(/^Un appareil avec ce numéro de série existe déjà/);
+  });
+});
+
+describe('devMockInvoke — contrôle qualité externe (miroir du trigger trg_generer_cq_internes)', () => {
+  it('créer un CQ externe produit exactement 3 internes : partiel (+3), complet (+6), partiel (+9)', async () => {
+    const appareilId = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'Arceau CQ', utilisationPartagee: 0 });
+    const externeId = await devMockInvoke<number>('controle_qualite_create', {
+      appareilId, type: 'externe', dateRealisation: '2025-01-15', dateEcheance: '2025-01-15', statut: 'realise',
+    });
+    const all = await devMockInvoke<ControleQualite[]>('controle_qualite_list');
+    const mine = all.filter(c => c.appareil_id === appareilId);
+    expect(mine).toHaveLength(4);
+    const internes = mine.filter(c => c.type_ !== 'externe').sort((a, b) => a.date_echeance.localeCompare(b.date_echeance));
+    expect(internes.map(c => [c.type_, c.date_echeance, c.statut, c.controle_externe_id])).toEqual([
+      ['partiel_interne', '2025-04-15', 'planifie', externeId],
+      ['complet_interne', '2025-07-15', 'planifie', externeId],
+      ['partiel_interne', '2025-10-15', 'planifie', externeId],
+    ]);
+  });
+
+  it('fin de mois : échéances bornées au dernier jour du mois (30/11 → 28/02, 30/05, 30/08)', async () => {
+    const appareilId = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'Arceau fin de mois', utilisationPartagee: 0 });
+    await devMockInvoke('controle_qualite_create', {
+      appareilId, type: 'externe', dateRealisation: '2026-11-30', dateEcheance: '2026-11-30', statut: 'realise',
+    });
+    const all = await devMockInvoke<ControleQualite[]>('controle_qualite_list');
+    const echeances = all
+      .filter(c => c.appareil_id === appareilId && c.type_ !== 'externe')
+      .map(c => c.date_echeance)
+      .sort();
+    expect(echeances).toEqual(['2027-02-28', '2027-05-30', '2027-08-30']);
+  });
+
+  it('un CQ interne créé à la main ne génère rien', async () => {
+    const appareilId = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'Arceau CQ 2', utilisationPartagee: 0 });
+    await devMockInvoke('controle_qualite_create', { appareilId, type: 'partiel_interne', dateEcheance: '2025-04-15', statut: 'planifie' });
+    const all = await devMockInvoke<ControleQualite[]>('controle_qualite_list');
+    expect(all.filter(c => c.appareil_id === appareilId)).toHaveLength(1);
+  });
+
+  it("refuse un CQ sans date d'échéance ; un externe lié à ses internes ne peut pas être supprimé", async () => {
+    await expect(devMockInvoke('controle_qualite_create', { appareilId: 1, type: 'externe', statut: 'realise' }))
+      .rejects.toMatch(/^La date d'échéance est obligatoire/);
+    const appareilId = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'Arceau CQ 3', utilisationPartagee: 0 });
+    const externeId = await devMockInvoke<number>('controle_qualite_create', { appareilId, type: 'externe', dateEcheance: '2025-01-15', statut: 'realise' });
+    await expect(devMockInvoke('controle_qualite_delete', { id: externeId })).rejects.toMatch(/contrôles internes .* rattachés/);
+  });
+});
+
+describe('devMockInvoke — rejets en chaîne (comme Tauri)', () => {
+  const rejected = (p: Promise<unknown>) => p.then(() => { throw new Error('aurait dû être rejeté'); }, (e: unknown) => e);
+
+  it('chaque rejet de validation est une chaîne, jamais une Error', async () => {
+    const errs = await Promise.all([
+      rejected(devMockInvoke('travailleur_create', { ...base, numeroSecuriteSociale: '12345' })),
+      rejected(devMockInvoke('etablissement_create', { denomination: 'Clinique', siret: '732 829 320' })),
+      rejected(devMockInvoke('etablissement_create', { denomination: 'Clinique', email: 'contact.clinique.fr' })),
+      rejected(devMockInvoke('habilitation_update', { travailleurId: 1, visiteMedicaleDate: '2025-02-30' })),
+      rejected(devMockInvoke('verification_create', { appareilId: 1, type: 'annuelle_interne' })),
+    ]);
+    for (const e of errs) expect(typeof e).toBe('string');
+    expect(errs[0]).toMatch(/15 chiffres/);
+    expect(errs[1]).toMatch(/14 chiffres/);
+    expect(errs[2]).toMatch(/@/);
+    expect(errs[3]).toMatch(/^Date de visite médicale : le 30\/02\/2025 n'existe pas/);
+    expect(errs[4]).toMatch(/^La date de réalisation est obligatoire/);
+  });
+
+  it('travailleur : nom/prénom obligatoires, mise à jour soumise aux mêmes règles', async () => {
+    await expect(devMockInvoke('travailleur_create', { ...base, nom: '   ' })).rejects.toMatch(/^Le nom est obligatoire/);
+    await expect(devMockInvoke('travailleur_create', { ...base, prenom: '' })).rejects.toMatch(/^Le prénom est obligatoire/);
+    const id = await devMockInvoke<number>('travailleur_create', { ...base });
+    await expect(devMockInvoke('travailleur_update', { id, ...base, email: 'marie@clinique' })).rejects.toMatch(/domaine/);
+    await expect(devMockInvoke('travailleur_update', { id, ...base, dateDebutActivite: '2024-13-01' }))
+      .rejects.toMatch(/^Date de début d'activité : /);
+  });
+
+  it('établissement : dénomination obligatoire, SIRET normalisé (sans espaces)', async () => {
+    await expect(devMockInvoke('etablissement_create', { denomination: ' ' })).rejects.toMatch(/dénomination .* obligatoire/);
+    const id = await devMockInvoke<number>('etablissement_create', { denomination: 'Clinique', siret: '732 829 320 00074' });
+    const etabs = await devMockInvoke<Etablissement[]>('etablissement_list');
+    expect(etabs.find(e => e.id === id)?.siret).toBe('73282932000074');
+    await expect(devMockInvoke('etablissement_update', { id, denomination: 'Clinique', siret: '73282932000075' }))
+      .rejects.toMatch(/clé de contrôle incorrecte/);
+  });
+
+  it('habilitation : péremption antérieure à la visite, durée et délai hors bornes', async () => {
+    await expect(devMockInvoke('habilitation_update', { travailleurId: 1, visiteMedicaleDate: '2025-06-01', visiteMedicaleDatePeremption: '2025-01-01' }))
+      .rejects.toMatch(/péremption .* postérieure à la date de la visite/);
+    await expect(devMockInvoke('habilitation_update', { travailleurId: 1, visiteMedicaleDureeMois: 0 }))
+      .rejects.toMatch(/entre 1 et 120 mois \(saisi : 0\)/);
+    await expect(devMockInvoke('habilitation_update', { travailleurId: 1, delaiAlerteVisiteMed: 121 }))
+      .rejects.toMatch(/Délai d'alerte « visite médicale » .*saisi : 121/);
+  });
+
+  it('appareil : désignation obligatoire, année et tension invalides, doublon de n° de série en modification', async () => {
+    await expect(devMockInvoke('appareil_create', { etablissementId: 1, designation: '', utilisationPartagee: 0 }))
+      .rejects.toMatch(/désignation .* obligatoire/);
+    await expect(devMockInvoke('appareil_create', { etablissementId: 1, designation: 'X', anneeMiseEnService: 1949, utilisationPartagee: 0 }))
+      .rejects.toMatch(/saisi : 1949/);
+    await expect(devMockInvoke('appareil_create', { etablissementId: 1, designation: 'X', tensionNominaleKv: 0, utilisationPartagee: 0 }))
+      .rejects.toMatch(/tension nominale doit être un nombre positif/);
+
+    const a = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'A', numeroSerie: 'SN-UPD-1', utilisationPartagee: 0 });
+    const b = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'B', numeroSerie: 'SN-UPD-2', utilisationPartagee: 0 });
+    // Garder son propre numéro est autorisé.
+    await expect(devMockInvoke('appareil_update', { id: a, etablissementId: 1, designation: 'A', numeroSerie: 'SN-UPD-1', utilisationPartagee: 0 })).resolves.toBeUndefined();
+    await expect(devMockInvoke('appareil_update', { id: b, etablissementId: 1, designation: 'B', numeroSerie: 'sn-upd-1', utilisationPartagee: 0 }))
+      .rejects.toMatch(/^Un appareil avec ce numéro de série existe déjà .*: A\)/);
+  });
+
+  it("compétence : libellé obligatoire, numéro d'ordre déjà pris", async () => {
+    await expect(devMockInvoke('competence_ref_create', { libelle: ' ', ordre: 500, propreAppareil: 1, dureeAlerteMois: 3 }))
+      .rejects.toMatch(/libellé .* obligatoire/);
+    await devMockInvoke('competence_ref_create', { libelle: 'Nouvelle', ordre: 501, propreAppareil: 0, dureeAlerteMois: 3 });
+    await expect(devMockInvoke('competence_ref_create', { libelle: 'Autre', ordre: 501, propreAppareil: 0, dureeAlerteMois: 3 }))
+      .rejects.toMatch(/^Impossible de créer la compétence : une compétence porte déjà ce numéro d'ordre/);
   });
 });

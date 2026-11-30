@@ -9,6 +9,9 @@ export default defineConfig(({ mode }) => ({
   server: {
     port: 1420,
     strictPort: true,
+    // Ne pas surveiller le backend : un `cargo build` verrouille des .exe dans
+    // src-tauri/target et fait planter le watcher (EBUSY), ce qui coupe le serveur.
+    watch: { ignored: ['**/src-tauri/**'] },
   },
   resolve: {
     // Dev bypass : en mode non-production, @tauri-apps/api/core est remplacé

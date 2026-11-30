@@ -23,7 +23,7 @@ pub async fn mac_auth_start(
 ) -> Result<(), String> {
 	#[cfg(not(target_os = "macos"))]
 	{
-		return Err("Authentification Keychain non disponible sur cette plateforme".into());
+		Err("Authentification Keychain non disponible sur cette plateforme".into())
 	}
 
 	#[cfg(target_os = "macos")]
@@ -61,7 +61,7 @@ pub async fn mac_se_activate(
 
 	#[cfg(not(target_os = "macos"))]
 	{
-		return Err("Authentification Keychain non disponible sur cette plateforme".into());
+		Err("Authentification Keychain non disponible sur cette plateforme".into())
 	}
 
 	#[cfg(target_os = "macos")]

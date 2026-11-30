@@ -76,6 +76,55 @@ describe('LoginPage (TOTP)', () => {
   });
 });
 
+describe('LoginPage — autres cas', () => {
+  it('TOTP : trop de tentatives → message actionnable', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'mac_auth_available') return false;
+      if (cmd === 'totp_available') return true;
+      if (cmd === 'totp_login') throw 'Trop de tentatives, réessayez plus tard';
+      return undefined;
+    });
+    renderWithProviders(<LoginPage />, { route: '/login' });
+    fireEvent.change(await screen.findByLabelText('Code à 6 chiffres'), { target: { value: '111111' } });
+    expect(await screen.findByText(/Patientez environ une minute/)).toBeInTheDocument();
+  });
+
+  it('TOTP : Entrée pendant la vérification automatique ne relance pas une 2e tentative', async () => {
+    let release: () => void = () => {};
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'mac_auth_available') return false;
+      if (cmd === 'totp_available') return true;
+      if (cmd === 'totp_login') return new Promise<void>(r => { release = r; });
+      if (cmd === 'session_check') return { authenticated: true };
+      return undefined;
+    });
+    renderWithProviders(<LoginPage />, { route: '/login' });
+    const input = await screen.findByLabelText('Code à 6 chiffres');
+    fireEvent.change(input, { target: { value: '482913' } });
+    // Entrée immédiatement après le 6e chiffre, avant que le champ ne soit désactivé.
+    fireEvent.keyDown(input, { key: 'Enter' });
+    const logins = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'totp_login');
+    expect(logins()).toEqual([['totp_login', { code: '482913' }]]);
+    release();
+    await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith('session_check'));
+    expect(logins()).toHaveLength(1);
+  });
+
+  it('Keychain : déverrouillage annulé → message expliquant quoi faire, bouton à nouveau disponible', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'mac_auth_available') return true;
+      if (cmd === 'totp_available') return false;
+      if (cmd === 'mac_auth_start') throw 'User canceled the operation';
+      return undefined;
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<LoginPage />, { route: '/login' });
+    await user.click(await screen.findByRole('button', { name: /Déverrouiller PCR Manager/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Déverrouillage annulé ou refusé/);
+    expect(screen.getByRole('button', { name: /Déverrouiller PCR Manager/ })).toBeInTheDocument();
+  });
+});
+
 describe('TotpSetupPage', () => {
   it('reformule une erreur de confirmation', async () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {

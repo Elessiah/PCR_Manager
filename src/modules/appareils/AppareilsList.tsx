@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../../lib/api';
 import { statusFromDate, statusToBadgeVariant } from '../../lib/status';
+import { isRealise, splitCqCycles } from '../../lib/cqCycles';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
 import { PageHead } from '../../components/ui/PageHead';
@@ -68,11 +69,16 @@ export default function AppareilsList() {
     const annual = getNextVerificationDue(appareilId, 'annuelle_interne');
     const triennial = getNextVerificationDue(appareilId, 'triennale_externe');
     const earliest = [annual, triennial].filter(Boolean).sort()[0];
-    return statusFromDate(earliest, 3);
+    const status = statusFromDate(earliest, 3);
+    // Même règle que la fiche : une vérification jamais saisie empêche d'afficher « À jour ».
+    if (status === 'valide' && (!annual || !triennial)) return 'incomplet';
+    return status;
   };
 
   const getNextControleQualite = (appareilId: number) => {
-    const internes = controles.filter(c => c.appareil_id === appareilId && c.type_ !== 'externe' && c.statut !== 'realise');
+    // Cycle courant uniquement : les internes des anciens cycles et les orphelins sont ignorés.
+    const cycle = splitCqCycles(controles.filter(c => c.appareil_id === appareilId)).current;
+    const internes = (cycle?.internes ?? []).filter(c => !isRealise(c));
     const pending = internes.filter(c => c.date_echeance >= todayIso());
     if (pending.length > 0) {
       return pending.sort((a, b) => a.date_echeance.localeCompare(b.date_echeance))[0].date_echeance;
@@ -94,7 +100,9 @@ export default function AppareilsList() {
       case 'en_retard':
         return 'En retard';
       case 'non_applicable':
-        return 'N/A';
+        return 'Non saisi';
+      case 'incomplet':
+        return 'À compléter';
       default:
         return status;
     }
@@ -148,7 +156,7 @@ export default function AppareilsList() {
             {filtered.map(a => {
               const verifStatus = getVerificationStatus(a.id);
               const cqStatus = getControleQualiteStatus(a.id);
-              const verifVariant = statusToBadgeVariant[verifStatus];
+              const verifVariant = verifStatus === 'incomplet' ? 'neutral' : statusToBadgeVariant[verifStatus];
               const cqVariant = statusToBadgeVariant[cqStatus];
               const nextVerifDate = getNextVerificationDue(a.id, 'annuelle_interne') || getNextVerificationDue(a.id, 'triennale_externe');
               const nextCqDate = getNextControleQualite(a.id);
@@ -162,7 +170,7 @@ export default function AppareilsList() {
                   <TD>
                     <div className="font-semibold">{a.designation}</div>
                     <div className="text-textSoft text-[12px] mt-px">
-                      {a.marque} · {a.modele}
+                      {[a.marque, a.modele].filter(Boolean).join(' · ')}
                     </div>
                   </TD>
                   <TD>

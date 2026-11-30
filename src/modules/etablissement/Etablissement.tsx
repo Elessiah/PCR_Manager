@@ -234,7 +234,7 @@ export default function Etablissement() {
 
       {isEditing && formError && <FormError>{formError}</FormError>}
 
-      <form id="etablissement-form" noValidate onSubmit={handleSave} className="grid grid-cols-2 gap-3.5">
+      <form id="etablissement-form" noValidate onSubmit={handleSave} className="grid grid-cols-1 xl:grid-cols-2 gap-3.5">
         {/* Identification */}
         <Card>
           <CardHead>
@@ -383,7 +383,7 @@ export default function Etablissement() {
         </Card>
 
         {/* Adresse */}
-        <Card className="col-span-2">
+        <Card className="xl:col-span-2">
           <CardHead>
             <CardTitle>Adresse</CardTitle>
           </CardHead>
@@ -449,7 +449,7 @@ export default function Etablissement() {
         <button type="submit" hidden aria-hidden="true" tabIndex={-1} />
 
         {/* K-Bis */}
-        <Card className="col-span-2">
+        <Card className="xl:col-span-2">
           <CardHead>
             <CardTitle>Document K-Bis</CardTitle>
           </CardHead>

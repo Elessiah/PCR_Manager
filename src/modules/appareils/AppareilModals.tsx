@@ -405,8 +405,16 @@ export function VerificationFormModal({ appareilId, onClose }: { appareilId: num
 // Contrôle qualité externe (point de départ du cycle) — fiche appareil
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Échéances des contrôles partiels internes générés après un CQ externe : + 3, 6 et 9 mois. */
-export const CYCLE_INTERNE_MOIS = [3, 6, 9] as const;
+/**
+ * Cycle des contrôles internes générés par le trigger SQL `trg_generer_cq_internes`
+ * à l'insertion d'un CQ externe. Le front ne crée PAS ces contrôles lui-même
+ * (sinon ils seraient en double) : cette constante ne sert qu'à l'affichage.
+ */
+export const CYCLE_INTERNE = [
+  { mois: 3, libelle: 'partiel' },
+  { mois: 6, libelle: 'complet' },
+  { mois: 9, libelle: 'partiel' },
+] as const;
 
 export function ControleExterneModal({ appareilId, onClose }: { appareilId: number; onClose: () => void }) {
   const qc = useQueryClient();
@@ -421,29 +429,19 @@ export function ControleExterneModal({ appareilId, onClose }: { appareilId: numb
   const shownErr = attempted || touched ? dateErr : undefined;
   const hint = dateErr
     ? 'Date à laquelle l\'organisme a réalisé le contrôle. Ex. 15/03/2025.'
-    : `Contrôles internes planifiés automatiquement au ${CYCLE_INTERNE_MOIS.map(m => formatDateFr(addMonthsIso(dateRealisation, m))).join(', ')}.`;
+    : `Contrôles internes planifiés automatiquement : ${CYCLE_INTERNE.map(c => `${c.libelle} vers le ${formatDateFr(addMonthsIso(dateRealisation, c.mois))}`).join(', ')}.`;
 
   const mutation = useMutation({
-    mutationFn: async () => {
-      const externeId = await api.controleQualite.create({
-        appareilId,
-        type: 'externe',
-        dateRealisation,
-        dateEcheance: dateRealisation,
-        statut: 'realise',
-        organisme: organisme.trim() || null,
-        observations: observations.trim() || null,
-      });
-      for (const m of CYCLE_INTERNE_MOIS) {
-        await api.controleQualite.create({
-          appareilId,
-          type: 'partiel_interne',
-          dateEcheance: addMonthsIso(dateRealisation, m),
-          statut: 'planifie',
-          controleExterneId: externeId as number,
-        });
-      }
-    },
+    // Les 3 contrôles internes sont créés par le trigger SQL trg_generer_cq_internes.
+    mutationFn: () => api.controleQualite.create({
+      appareilId,
+      type: 'externe',
+      dateRealisation,
+      dateEcheance: dateRealisation,
+      statut: 'realise',
+      organisme: organisme.trim() || null,
+      observations: observations.trim() || null,
+    }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['controles'] });
       onClose();

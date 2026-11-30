@@ -162,7 +162,7 @@ pub async fn controle_qualite_delete(id: i64, session: tauri::State<'_, auth_tot
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    
     use rusqlite::Connection;
 
     fn init_test_db() -> Connection {

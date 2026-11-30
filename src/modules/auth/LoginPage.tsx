@@ -21,6 +21,9 @@ export default function LoginPage() {
   const [totpCode, setTotpCode]       = useState('');
   const [totpLoading, setTotpLoading] = useState(false);
   const totpInputRef = useRef<HTMLInputElement>(null);
+  // Vérification en cours : empêche une 2e tentative (ex. Entrée juste après le 6e chiffre,
+  // qui a déjà lancé la vérification automatique) avant que le champ ne soit désactivé.
+  const totpInFlightRef = useRef(false);
 
   // First-time setup
   const [activating, setActivating] = useState(false);
@@ -56,7 +59,8 @@ export default function LoginPage() {
   // ── TOTP auth ──────────────────────────────────────────────────────────────
 
   const submitTotpCode = useCallback(async (code: string) => {
-    if (code.length !== 6) return;
+    if (code.length !== 6 || totpInFlightRef.current) return;
+    totpInFlightRef.current = true;
     setTotpLoading(true);
     setError(null);
     try {
@@ -67,6 +71,7 @@ export default function LoginPage() {
       setError(totpErrorMessage(e, 'login'));
       setTotpCode('');
     } finally {
+      totpInFlightRef.current = false;
       setTotpLoading(false);
     }
   }, [confirmAuth, navigate]);

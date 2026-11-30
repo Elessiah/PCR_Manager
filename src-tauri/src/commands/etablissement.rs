@@ -177,7 +177,7 @@ pub async fn etablissement_delete(id: i64, session: tauri::State<'_, auth_totp::
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    
     use rusqlite::Connection;
 
     fn init_test_db() -> Connection {

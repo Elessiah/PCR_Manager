@@ -1,0 +1,167 @@
+// Cycles de contrôles qualité (CQ) d'un appareil.
+//
+// Un CQ externe ouvre un cycle de 3 CQ internes (partiel +3 mois, complet +6,
+// partiel +9) rattachés par `controle_externe_id`. Règles métier :
+//  - cycle courant = CQ externe le plus récent (date_echeance max, puis id max)
+//    + les internes qui pointent vers lui. Seul ce cycle compte dans les statuts,
+//    compteurs et actions ;
+//  - les cycles plus anciens forment l'historique (du plus récent au plus ancien) :
+//    leurs internes non réalisés sont « clos », ou « manqués » si leur échéance était
+//    déjà passée à la date du CQ externe suivant ;
+//  - internes orphelins (`controle_externe_id` NULL ou externe disparu) : historique
+//    seulement, jamais dans le statut.
+// Pur calcul côté front : rien ne change dans le schéma ni le backend.
+
+import type { ControleQualite } from '../types/domain';
+
+export type CqLike = Pick<ControleQualite, 'id' | 'type_' | 'statut' | 'date_echeance' | 'controle_externe_id'> & {
+  date_realisation?: string | null;
+};
+
+export type CqEtatHistorique = 'realise' | 'manque' | 'clos';
+
+export interface CqCycle<T extends CqLike> {
+  externe: T;
+  internes: T[];
+}
+
+export type CqInterneHistorique<T extends CqLike> = T & { etat: CqEtatHistorique };
+
+export interface CqCycleHistorique<T extends CqLike> {
+  externe: T;
+  /** Date (ISO) du CQ externe qui a clos ce cycle. */
+  closDate: string;
+  internes: Array<CqInterneHistorique<T>>;
+}
+
+export interface CqCycles<T extends CqLike> {
+  current: CqCycle<T> | null;
+  history: Array<CqCycleHistorique<T>>;
+  orphans: Array<CqInterneHistorique<T>>;
+}
+
+export function isInterne(c: Pick<ControleQualite, 'type_'>): boolean {
+  return c.type_ === 'partiel_interne' || c.type_ === 'complet_interne';
+}
+
+export function isRealise(c: Pick<ControleQualite, 'statut'>): boolean {
+  return c.statut === 'realise';
+}
+
+/** Date effective d'un CQ externe : réalisation, à défaut échéance. */
+export function externeDate(c: CqLike): string {
+  return (c.date_realisation ?? c.date_echeance).slice(0, 10);
+}
+
+/** Ordre « plus récent d'abord » des CQ externes : date d'échéance décroissante, puis id décroissant. */
+function compareExterneDesc(a: CqLike, b: CqLike): number {
+  return b.date_echeance.localeCompare(a.date_echeance) || b.id - a.id;
+}
+
+function compareInterneAsc(a: CqLike, b: CqLike): number {
+  return a.date_echeance.localeCompare(b.date_echeance) || a.id - b.id;
+}
+
+/**
+ * Découpe les CQ d'UN appareil en cycle courant, historique et orphelins.
+ * L'ordre d'entrée est indifférent (le backend trie par id).
+ */
+export function splitCqCycles<T extends CqLike>(controles: T[]): CqCycles<T> {
+  const externes = controles.filter(c => c.type_ === 'externe').sort(compareExterneDesc);
+  const externeIds = new Set(externes.map(e => e.id));
+  const internes = controles.filter(isInterne).sort(compareInterneAsc);
+
+  const internesOf = (externeId: number) => internes.filter(i => i.controle_externe_id === externeId);
+
+  const [latest, ...older] = externes;
+  const current: CqCycle<T> | null = latest ? { externe: latest, internes: internesOf(latest.id) } : null;
+
+  const history = older.map((externe, idx): CqCycleHistorique<T> => {
+    // externes[idx] est le CQ externe immédiatement plus récent (celui qui a clos ce cycle).
+    const closDate = externeDate(externes[idx]);
+    return {
+      externe,
+      closDate,
+      internes: internesOf(externe.id).map(i => ({
+        ...i,
+        etat: isRealise(i) ? 'realise' : i.date_echeance.slice(0, 10) < closDate ? 'manque' : 'clos',
+      })),
+    };
+  });
+
+  const orphans = internes
+    .filter(i => i.controle_externe_id == null || !externeIds.has(i.controle_externe_id))
+    .map(i => ({ ...i, etat: (isRealise(i) ? 'realise' : 'clos') as CqEtatHistorique }));
+
+  return { current, history, orphans };
+}
+
+/**
+ * CQ d'UN appareil qui comptent pour les statuts / actions : l'externe du cycle courant
+ * et ses internes. Les anciens cycles et les orphelins sont ignorés.
+ */
+export function currentCycleControles<T extends CqLike>(controlesDeLAppareil: T[]): T[] {
+  const { current } = splitCqCycles(controlesDeLAppareil);
+  return current ? [current.externe, ...current.internes] : [];
+}
+
+/**
+ * Variante multi-appareils de `currentCycleControles` : filtre une liste contenant les CQ
+ * de plusieurs appareils, en conservant l'ordre d'origine.
+ */
+export function filterCurrentCycles<T extends CqLike & Pick<ControleQualite, 'appareil_id'>>(controles: T[]): T[] {
+  const byAppareil = new Map<number, T[]>();
+  for (const c of controles) {
+    const list = byAppareil.get(c.appareil_id);
+    if (list) list.push(c);
+    else byAppareil.set(c.appareil_id, [c]);
+  }
+  const kept = new Set<T>();
+  for (const list of byAppareil.values()) currentCycleControles(list).forEach(c => kept.add(c));
+  return controles.filter(c => kept.has(c));
+}
+
+/** CQ externe le plus récent (date d'échéance, puis id). */
+export function latestExterne<T extends CqLike>(controles: T[]): T | undefined {
+  return controles.filter(c => c.type_ === 'externe').sort(compareExterneDesc)[0];
+}
+
+type ExterneDates = Pick<ControleQualite, 'date_echeance'> & { date_realisation?: string | null };
+type InterneDates = Pick<ControleQualite, 'type_' | 'date_echeance'>;
+
+/** Décalage brut en mois entre la date de l'externe et l'échéance d'un interne, ou null. */
+export function cycleOffsetMonths(externe: ExterneDates, interne: Pick<ControleQualite, 'date_echeance'>): number | null {
+  const [ey, em] = (externe.date_realisation ?? externe.date_echeance).slice(0, 7).split('-').map(Number);
+  const [iy, im] = interne.date_echeance.slice(0, 7).split('-').map(Number);
+  if ([ey, em, iy, im].some(n => !Number.isFinite(n))) return null;
+  const diff = (iy - ey) * 12 + (im - em);
+  return diff > 0 ? diff : null;
+}
+
+/**
+ * Jalon (3, 6 ou 9 mois) d'un interne DANS son cycle : complet = 6 mois ; partiel = 3 mois
+ * s'il précède le complet du cycle, 9 mois sinon. Sans complet dans le cycle, on se repère
+ * sur l'écart avec l'externe. null hors cycle (orphelin).
+ */
+export function cycleMilestoneMonths(
+  interne: InterneDates,
+  cycle: { externe?: ExterneDates | null; internes: InterneDates[] } | null | undefined,
+): 3 | 6 | 9 | null {
+  if (!cycle) return null;
+  if (interne.type_ === 'complet_interne') return 6;
+  const complet = cycle.internes.find(c => c.type_ === 'complet_interne');
+  if (complet) return interne.date_echeance <= complet.date_echeance ? 3 : 9;
+  const offset = cycle.externe ? cycleOffsetMonths(cycle.externe, interne) : null;
+  if (offset == null) return null;
+  return offset <= 6 ? 3 : 9;
+}
+
+/** Libellé d'un interne, ex. « Contrôle qualité partiel interne (9 mois) ». */
+export function interneLabel(
+  interne: InterneDates,
+  cycle?: { externe?: ExterneDates | null; internes: InterneDates[] } | null,
+): string {
+  const base = interne.type_ === 'complet_interne' ? 'Contrôle qualité complet interne' : 'Contrôle qualité partiel interne';
+  const months = cycleMilestoneMonths(interne, cycle);
+  return months ? `${base} (${months} mois)` : base;
+}

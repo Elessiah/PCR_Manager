@@ -15,6 +15,8 @@ import { formatDateFr, todayIso } from '../../lib/dates';
 import { getErrorMessage } from '../../lib/errors';
 import { AppareilFormModal, ControleExterneModal, VerificationFormModal } from './AppareilModals';
 import { appareilTypeLabel, nextVerificationDue, useEscapeKey } from './labels';
+import { cycleMilestoneMonths, interneLabel, isRealise, splitCqCycles } from '../../lib/cqCycles';
+import CqHistorique from './CqHistorique';
 
 /** Nombre de jours entre aujourd'hui et une date ISO (négatif si passée), sans effet de fuseau horaire. */
 function daysFromToday(iso: string): number {
@@ -48,7 +50,7 @@ function VerifRow({ label, sub, last, dateLast, dateDeadline, status }: {
         {status === 'valide' && 'Valide'}
         {status === 'a_prevoir' && 'À prévoir'}
         {status === 'en_retard' && 'En retard'}
-        {status === 'non_applicable' && 'N/A'}
+        {status === 'non_applicable' && 'Non saisie'}
       </Badge>
     </div>
   );
@@ -142,17 +144,25 @@ export default function AppareilFiche() {
   const triennaleNext = getNextDue('triennale_externe');
   const triennaleStatus = statusFromDate(triennaleNext, 3);
 
-  const externe = appareilControles.find(c => c.type_ === 'externe');
-  const internes = appareilControles
-    .filter(c => c.type_ === 'partiel_interne' || c.type_ === 'complet_interne')
-    .sort((a, b) => a.date_echeance.localeCompare(b.date_echeance));
+  // Cycle courant = CQ externe le plus récent + ses internes : seul ce cycle compte dans le statut.
+  // Les anciens cycles et les internes détachés vont dans l'historique (replié).
+  const cqCycles = splitCqCycles(appareilControles);
+  const externe = cqCycles.current?.externe;
+  const internes = cqCycles.current?.internes ?? [];
 
-  const pendingInternes = internes.filter(c => c.statut !== 'realise');
+  const pendingInternes = internes.filter(c => !isRealise(c));
   const statutGlobalStatus = [annuelleStatus, triennaleStatus, ...pendingInternes.map(c => statusFromDate(c.date_echeance, 3))].includes('en_retard')
     ? 'en_retard'
     : [annuelleStatus, triennaleStatus, ...pendingInternes.map(c => statusFromDate(c.date_echeance, 3))].includes('a_prevoir')
     ? 'a_prevoir'
     : 'valide';
+  // Tant qu'une vérification ou le CQ externe n'a jamais été saisi, l'appareil n'est pas « à jour ».
+  const donneesManquantes = [
+    annuelleStatus === 'non_applicable' && 'vérification annuelle',
+    triennaleStatus === 'non_applicable' && 'vérification triennale',
+    !externe && 'contrôle qualité externe',
+  ].filter(Boolean) as string[];
+  const incomplet = statutGlobalStatus === 'valide' && donneesManquantes.length > 0;
 
   return (
     <div className="space-y-4">
@@ -162,11 +172,15 @@ export default function AppareilFiche() {
 
       <PageHead
         title={appareil.designation}
-        sub={<span className="font-mono text-[13px]">{appareil.marque} · {appareil.modele} · {appareil.numero_serie}</span>}
+        sub={<span className="font-mono text-[13px]">{[appareil.marque, appareil.modele, appareil.numero_serie].filter(Boolean).join(' · ') || 'Marque, modèle et n° de série non renseignés'}</span>}
         actions={
           <>
-            <Badge variant={statusToBadgeVariant[statutGlobalStatus]}>
-              {statutGlobalStatus === 'valide' && 'Valide'}
+            <Badge
+              variant={incomplet ? 'neutral' : statusToBadgeVariant[statutGlobalStatus]}
+              title={incomplet ? `Jamais saisi : ${donneesManquantes.join(', ')}` : undefined}
+            >
+              {incomplet && 'À compléter'}
+              {!incomplet && statutGlobalStatus === 'valide' && 'À jour'}
               {statutGlobalStatus === 'a_prevoir' && 'À prévoir'}
               {statutGlobalStatus === 'en_retard' && 'En retard'}
             </Badge>
@@ -232,6 +246,13 @@ export default function AppareilFiche() {
           </CardHead>
           <CardBody className="space-y-3.5">
             <FormError>{cqActionError}</FormError>
+            {!externe && cqCycles.orphans.length === 0 && (
+              <p className="text-[13px] text-textSoft leading-relaxed">
+                Aucun contrôle qualité enregistré. Cliquez sur « Saisir CQ externe » et indiquez la date du dernier
+                contrôle réalisé par l'organisme agréé : les contrôles internes (partiel à 3 mois, complet à 6 mois,
+                partiel à 9 mois) seront planifiés automatiquement.
+              </p>
+            )}
             {externe && (
               <div className="flex items-center gap-3.5 px-3.5 py-3 bg-accentSoft border border-accentSoftBorder rounded-lg">
                 <div className="w-9 h-9 rounded bg-white border border-accentSoftBorder grid place-items-center text-accent">
@@ -252,25 +273,12 @@ export default function AppareilFiche() {
             {internes.length > 0 && (
               <div className="space-y-2">
                 {internes.map((controle, idx) => {
+                  const realise = controle.statut === 'realise';
                   const status = statusFromDate(controle.date_echeance, 3);
                   const isLast = idx === internes.length - 1;
-                  let typeLabel = '';
-                  let alertLabel = '';
-                  if (controle.type_ === 'partiel_interne') {
-                    if (idx === 0) {
-                      typeLabel = 'Contrôle qualité partiel interne (3 mois)';
-                      alertLabel = 'À effectuer 3 mois après l\'externe';
-                    } else if (idx === 1) {
-                      typeLabel = 'Contrôle qualité partiel interne (6 mois)';
-                      alertLabel = 'À effectuer 6 mois après l\'externe';
-                    } else {
-                      typeLabel = 'Contrôle qualité partiel interne (9 mois)';
-                      alertLabel = 'À effectuer 9 mois après l\'externe';
-                    }
-                  } else {
-                    typeLabel = 'Contrôle qualité complet interne (6 mois)';
-                    alertLabel = 'À effectuer 6 mois après l\'externe';
-                  }
+                  const typeLabel = interneLabel(controle, cqCycles.current);
+                  const months = cycleMilestoneMonths(controle, cqCycles.current);
+                  const alertLabel = months ? `À effectuer ${months} mois après l'externe` : 'Contrôle interne du cycle';
 
                   return (
                     <div key={controle.id} className={`py-3 px-4 flex items-center gap-6 ${isLast ? '' : 'border-b border-border'}`}>
@@ -281,7 +289,7 @@ export default function AppareilFiche() {
                       <div className="min-w-32 text-right">
                         <div className="text-sm font-mono">{formatDateFr(controle.date_echeance)}</div>
                         <div className="text-xs text-textMuted mt-0.5">
-                          {(() => {
+                          {realise ? `Réalisé le ${formatDateFr(controle.date_realisation)}` : (() => {
                             const diff = daysFromToday(controle.date_echeance);
                             if (diff < 0) return `${Math.abs(diff)} jour(s) passé(s)`;
                             if (diff === 0) return 'Aujourd\'hui';
@@ -290,12 +298,16 @@ export default function AppareilFiche() {
                           })()}
                         </div>
                       </div>
-                      <Badge variant={statusToBadgeVariant[status]}>
-                        {status === 'valide' && 'Valide'}
-                        {status === 'a_prevoir' && 'À prévoir'}
-                        {status === 'en_retard' && 'En retard'}
-                        {status === 'non_applicable' && 'N/A'}
-                      </Badge>
+                      {realise ? (
+                        <Badge variant="ok">Réalisé</Badge>
+                      ) : (
+                        <Badge variant={statusToBadgeVariant[status]}>
+                          {status === 'valide' && 'Valide'}
+                          {status === 'a_prevoir' && 'À prévoir'}
+                          {status === 'en_retard' && 'En retard'}
+                          {status === 'non_applicable' && 'Non saisi'}
+                        </Badge>
+                      )}
                       {controle.statut === 'planifie' && (
                         <Button
                           variant="ghost"
@@ -311,6 +323,7 @@ export default function AppareilFiche() {
                 })}
               </div>
             )}
+            <CqHistorique history={cqCycles.history} orphans={cqCycles.orphans} />
           </CardBody>
         </Card>
 
@@ -414,6 +427,10 @@ function CompetencesRequises({ appareilId }: { appareilId: number }) {
         )}
       </CardHead>
       <CardBody className="p-3">
+        <p className="text-[12.5px] text-textSoft px-1 pb-2.5 leading-relaxed">
+          Cochez les compétences qu'un travailleur doit avoir validées pour utiliser cet appareil. Elles
+          apparaîtront dans l'onglet « Habilitation » de chaque travailleur assigné à l'appareil.
+        </p>
         <div className="grid gap-2">
           {allCompetences.map(c => {
             const linked = linkedSet.has(c.id);

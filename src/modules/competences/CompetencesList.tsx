@@ -378,12 +378,17 @@ export default function CompetencesList() {
                         <div>
                           <div className="flex items-center gap-2">
                             <span className="font-semibold text-[14px]">{c.libelle}</span>
-                            <span className={`inline-block px-2 py-1 text-xs font-medium rounded border ${
-                              c.propre_appareil === 1
-                                ? 'border-primary text-primary'
-                                : 'border-border text-textSoft'
-                            }`}>
-                              {c.propre_appareil === 1 ? 'Propre' : 'Générale'}
+                            <span
+                              className={`inline-block px-2 py-1 text-xs font-medium rounded border ${
+                                c.propre_appareil === 1
+                                  ? 'border-accentSoftBorder bg-accentSoft text-accent'
+                                  : 'border-border text-textSoft'
+                              }`}
+                              title={c.propre_appareil === 1
+                                ? 'Validée appareil par appareil pour chaque travailleur'
+                                : 'Validée une seule fois par travailleur, quel que soit l’appareil'}
+                            >
+                              {c.propre_appareil === 1 ? 'Par appareil' : 'Générale'}
                             </span>
                           </div>
                           {c.description && (
