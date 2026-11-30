@@ -10,7 +10,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { Page } from 'puppeteer';
 import {
   clickButton,
-  fieldValue,
+  waitForFieldValue,
   fill,
   goto,
   openSession,
@@ -58,7 +58,7 @@ describe('Import chiffré — validation du formulaire (E2E)', { timeout: 180_00
   it('code avec un « O » → message sur les caractères interdits', async () => {
     await fill(page, CODE_LABEL, 'ab3ko7xq2m');
     // Majuscules + tiret automatiques.
-    expect(await fieldValue(page, CODE_LABEL)).toBe('AB3KO-7XQ2M');
+    await waitForFieldValue(page, CODE_LABEL, 'AB3KO-7XQ2M');
     const err = await waitForFieldError(page, CODE_LABEL, 'ne contient jamais les caractères 0, O, 1, I ni L');
     expect(err).not.toContain('Saisissez');
   });

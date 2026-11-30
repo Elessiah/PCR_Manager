@@ -12,7 +12,7 @@ import type { Page } from 'puppeteer';
 import {
   clickButton,
   clickRow,
-  fieldValue,
+  waitForFieldValue,
   fill,
   fillAndBlur,
   goto,
@@ -59,7 +59,7 @@ describe('Travailleur — formulaires et erreurs (E2E)', { timeout: 180_000 }, (
 
     // Date tapée au format américain MMJJAAAA : le composant insère les « / ».
     await fill(page, 'Date de naissance', '03251985');
-    expect(await fieldValue(page, 'Date de naissance')).toBe('03/25/1985');
+    await waitForFieldValue(page, 'Date de naissance', '03/25/1985');
     const dateErr = await waitForFieldError(page, 'Date de naissance', 'Jour et mois semblent inversés');
     expect(dateErr).toContain('25/03/1985');
 
@@ -85,7 +85,7 @@ describe('Travailleur — formulaires et erreurs (E2E)', { timeout: 180_000 }, (
     await waitForNoFieldError(page, 'Email');
     await fillAndBlur(page, 'Téléphone', '0612345678');
     await waitForNoFieldError(page, 'Téléphone');
-    expect(await fieldValue(page, 'Téléphone')).toBe('06 12 34 56 78');
+    await waitForFieldValue(page, 'Téléphone', '06 12 34 56 78');
 
     await pressEnterIn(page, 'Prénom');
     await waitForModalClosed(page);
@@ -102,7 +102,7 @@ describe('Travailleur — formulaires et erreurs (E2E)', { timeout: 180_000 }, (
     await clickButton(page, 'Modifier', { exact: true });
     await waitForText(page, 'Modifier le travailleur');
     // Préremplissage : la date est réaffichée en JJ/MM/AAAA.
-    expect(await fieldValue(page, 'Date de naissance')).toBe('25/03/1985');
+    await waitForFieldValue(page, 'Date de naissance', '25/03/1985');
 
     await fill(page, 'N° sécurité sociale', `${NSS_BODY}${WRONG_KEY}`);
     await pressEnterIn(page, 'N° sécurité sociale');

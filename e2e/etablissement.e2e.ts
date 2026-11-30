@@ -10,7 +10,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { Page } from 'puppeteer';
 import {
   clickButton,
-  fieldValue,
+  waitForFieldValue,
   fill,
   fillAndBlur,
   goto,
@@ -65,7 +65,7 @@ describe('Établissement — SIRET et code postal (E2E)', { timeout: 180_000 }, 
     await fillAndBlur(page, 'Numéro SIRET', '73282932000074');
     await waitForNoFieldError(page, 'Numéro SIRET');
     // Mise en forme à la sortie du champ.
-    expect(await fieldValue(page, 'Numéro SIRET')).toBe('732 829 320 00074');
+    await waitForFieldValue(page, 'Numéro SIRET', '732 829 320 00074');
     await fill(page, 'Code postal', '75015');
     await waitForNoFieldError(page, 'Code postal');
     await pressEnterIn(page, 'Code postal');

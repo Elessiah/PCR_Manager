@@ -80,7 +80,12 @@ pub(crate) fn activate_mac_key_wrapping(
 
 // macOS-specific implementation
 
+// Édition 2024 : `unsafe_op_in_unsafe_fn` exige un bloc `unsafe {}` autour de chaque appel
+// FFI, même dans une `unsafe fn`. Ce module n'est QUE de la FFI CoreFoundation/Security
+// (Secure Enclave) et n'est compilable que sur macOS ; on garde son code tel quel, validé
+// sur la plateforme, plutôt que de le remanier sans pouvoir le tester ailleurs.
 #[cfg(target_os = "macos")]
+#[allow(unsafe_op_in_unsafe_fn)]
 mod macos {
 	use super::*;
 	use core_foundation_sys::base::{CFRelease, kCFAllocatorDefault};

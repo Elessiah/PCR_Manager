@@ -284,6 +284,22 @@ export async function fieldValue(page: Page, label: string): Promise<string> {
   return el.evaluate(e => (e as HTMLInputElement).value);
 }
 
+/**
+ * Attend qu'un champ ait la valeur attendue (préremplissage, mise en forme au blur…).
+ * Lire la valeur une seule fois juste après l'ouverture d'une modale est fragile :
+ * le champ se synchronise un rendu plus tard, ce qui échoue sur un runner CI lent.
+ */
+export async function waitForFieldValue(page: Page, label: string, expected: string, timeout = WAIT_TIMEOUT): Promise<void> {
+  const deadline = Date.now() + timeout;
+  let last = '';
+  while (Date.now() < deadline) {
+    last = await fieldValue(page, label).catch(() => '');
+    if (last === expected) return;
+    await new Promise(r => setTimeout(r, 50));
+  }
+  throw new Error(`Champ « ${label} » : attendu « ${expected} », obtenu « ${last} » après ${timeout} ms`);
+}
+
 /** Entrée dans le champ : soumet le formulaire. */
 export async function pressEnterIn(page: Page, label: string): Promise<void> {
   const el = await field(page, label);

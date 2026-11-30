@@ -16,7 +16,7 @@ import {
   clickButton,
   clickRow,
   expectedStatus,
-  fieldValue,
+  waitForFieldValue,
   fill,
   goto,
   isoToFr,
@@ -180,7 +180,7 @@ describe('Habilitation — items, échéances et badges (E2E)', { timeout: 180_0
     );
     await (radio.asElement() as ElementHandle<Element>).click();
     await waitForText(page, 'Date de péremption');
-    expect(await fieldValue(page, 'Date de visite')).toBe('15/01/2026');
+    await waitForFieldValue(page, 'Date de visite', '15/01/2026');
 
     await fill(page, 'Date de péremption', '01012026');
     await pressEnterIn(page, 'Date de péremption');
