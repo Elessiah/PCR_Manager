@@ -1061,8 +1061,9 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
     //    corrigée sur un poste : aucun horodatage de modification ne dit laquelle est la
     //    bonne ; la plus ancienne des deux dates valides est retenue (l'échéance suivante
     //    n'est jamais repoussée par une faute de frappe, sur aucun des deux postes) ; type ou
-    //    textes contradictoires : ceux de la base sont gardés. Dans ces cas la vérification
-    //    est signalée dans la fenêtre d'import (« Vérification(s) à vérifier ») ;
+    //    textes contradictoires : ceux de la base sont gardés (l'import ne change jamais le
+    //    type, donc jamais l'échéance d'un autre type). Dans ces cas la vérification est
+    //    signalée dans la fenêtre d'import (« Vérification(s) à vérifier ») ;
     // 2. sinon, seulement par une ligne du même jour dont les textes (réalisé par, organisme,
     //    observations) ne la contredisent pas (égaux, absents d'un côté, ou l'un prolonge
     //    l'autre), par un appariement de poids maximal : le plus de lignes reconnues, puis le
@@ -1471,28 +1472,48 @@ const APPARIEMENT_MAX: usize = 200;
 /// nombre de paires, puis celles de mêmes textes, puis celles de même id (une paire préférée
 /// n'est jamais défaite au profit d'une préférence moindre). Rend les paires (k, j).
 /// Coût en O(n³) : au-delà de `APPARIEMENT_MAX` lignes d'un même jour (base encombrée de
-/// doublons d'anciens imports), appariement glouton par préférence décroissante, en O(n²).
+/// doublons d'anciens imports), appariement glouton par préférence décroissante, puis chemins
+/// augmentants : toujours le plus grand nombre de paires (aucune ligne privée de sa seule
+/// vérification compatible), les préférences au mieux.
 fn apparier_au_mieux(scores: &[Vec<Option<(bool, bool)>>]) -> Vec<(usize, usize)> {
     let n = scores.len().max(scores.first().map_or(0, Vec::len));
     if n == 0 {
         return Vec::new();
     }
     if n > APPARIEMENT_MAX {
-        let mut paires = Vec::new();
-        let mut prise = vec![false; n];
+        // ligne_de[j] : ligne du fichier appariée à la ligne j de la base.
+        let mut ligne_de: Vec<Option<usize>> = vec![None; n];
         let mut appariee = vec![false; scores.len()];
         for niveau in [(true, true), (true, false), (false, true), (false, false)] {
             for (k, ligne) in scores.iter().enumerate() {
                 if appariee[k] {
                     continue;
                 }
-                if let Some(j) = (0..ligne.len()).find(|&j| !prise[j] && ligne[j] == Some(niveau)) {
-                    prise[j] = true;
+                if let Some(j) = (0..ligne.len()).find(|&j| ligne_de[j].is_none() && ligne[j] == Some(niveau)) {
+                    ligne_de[j] = Some(k);
                     appariee[k] = true;
-                    paires.push((k, j));
                 }
             }
         }
+        // Chemin augmentant (Kuhn) : une ligne appariée le reste, seule sa paire peut changer.
+        fn augmenter(k: usize, scores: &[Vec<Option<(bool, bool)>>], vue: &mut [bool], ligne_de: &mut [Option<usize>]) -> bool {
+            for (j, score) in scores[k].iter().enumerate() {
+                if score.is_some() && !vue[j] {
+                    vue[j] = true;
+                    if ligne_de[j].is_none_or(|autre| augmenter(autre, scores, vue, ligne_de)) {
+                        ligne_de[j] = Some(k);
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        for k in (0..scores.len()).filter(|&k| !appariee[k]) {
+            let mut vue = vec![false; n];
+            augmenter(k, scores, &mut vue, &mut ligne_de);
+        }
+        let mut paires: Vec<(usize, usize)> = ligne_de.iter().enumerate().filter_map(|(j, k)| k.map(|k| (k, j))).collect();
+        paires.sort_unstable();
         return paires;
     }
     let n_i = n as i64;
@@ -5669,5 +5690,47 @@ mod tests {
         assert_eq!(resultat_ba.verifications_added, 1);
         assert_eq!(texte_verification(&dst_ab, "organisme", 5), Some("Apave".to_string()));
         assert_eq!(texte_verification(&dst_ba, "organisme", 5), Some("Apave".to_string()));
+    }
+
+    // ── Cycle 23 : chemins augmentants au-delà de 200 lignes, type corrigé et date antérieure ──
+
+    #[test]
+    fn apparier_au_mieux_au_dela_du_maximum_chemin_augmentant_libere_la_seule_compatible() {
+        let n = APPARIEMENT_MAX + 1;
+        let mut scores: Vec<Vec<Option<(bool, bool)>>> =
+            (0..n).map(|k| (0..n).map(|j| (j == k).then_some((false, false))).collect()).collect();
+        scores[0][0] = Some((true, true));
+        scores[0][1] = Some((false, false));
+        scores[1][1] = None;
+        scores[1][0] = Some((false, false));
+        let mut attendu: Vec<(usize, usize)> = vec![(0, 1), (1, 0)];
+        attendu.extend((2..n).map(|k| (k, k)));
+
+        assert_eq!(apparier_au_mieux(&scores), attendu);
+    }
+
+    #[test]
+    fn apparier_au_mieux_au_dela_du_maximum_ligne_sans_compatible_non_appariee() {
+        let n = APPARIEMENT_MAX + 1;
+        let mut scores: Vec<Vec<Option<(bool, bool)>>> =
+            (0..n).map(|k| (0..n).map(|j| (j == k).then_some((false, false))).collect()).collect();
+        scores[0][0] = None;
+        let attendu: Vec<(usize, usize)> = (1..n).map(|k| (k, k)).collect();
+
+        assert_eq!(apparier_au_mieux(&scores), attendu);
+    }
+
+    #[test]
+    fn importer_payload_verification_meme_horodatage_type_corrige_date_anterieure_type_base_date_ancienne() {
+        let mut dst = base_verification_datee("2025-11-20");
+        let mut payload = fichier_verification_datee("2025-10-20");
+        payload.verifications[0]["type_"] = json!("triennale_externe");
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert_eq!(resultat.verifications_added, 0);
+        assert_eq!(texte_verification(&dst, "type", 12), Some("annuelle_interne".to_string()));
+        assert_eq!(texte_verification(&dst, "date_realisation", 12), Some("2025-10-20".to_string()));
+        assert_eq!(resultat.verifications_a_verifier.len(), 1);
     }
 }

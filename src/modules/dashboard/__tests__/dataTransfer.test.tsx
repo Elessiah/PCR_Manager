@@ -227,8 +227,9 @@ describe('Dashboard — modale d\'import', () => {
     const alerte = await screen.findByRole('alert');
     expect(alerte).toHaveTextContent('Vérification(s) à vérifier : Scanner A — vérification annuelle interne — 20/11/2026');
     expect(alerte).toHaveTextContent('Cette vérification a été modifiée');
-    expect(alerte).toHaveTextContent('La plus ancienne des deux dates a été retenue');
-    expect(alerte).toHaveTextContent('les textes absents ont été complétés');
+    expect(alerte).toHaveTextContent('La plus ancienne date valide a été retenue');
+    expect(alerte).toHaveTextContent("l'import ne change jamais le type");
+    expect(alerte).toHaveTextContent('les textes absents ont été complétés, sauf si un texte est contradictoire');
     expect(alerte).toHaveTextContent('sur les deux postes');
   });
 
