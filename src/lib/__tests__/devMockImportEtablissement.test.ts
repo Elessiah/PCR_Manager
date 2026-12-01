@@ -154,3 +154,47 @@ describe('devMockInvoke — data_import_encrypted (établissement)', () => {
     expect(r.etablissement_champs_modifies).toBe(0);
   });
 });
+
+describe('devMockInvoke — import établissement (revue data-integrity 2)', () => {
+  it('importer_conflitsVusDifferents_refuseSansEcrire', async () => {
+    const f = fichier([{ id: 1, denomination: 'Clinique Importée', siret: '12345678900015', site_internet: 'www.a.fr' }]);
+    const vus = [{ champ: 'denomination', valeurActuelle: 'Ancien nom', valeurImportee: 'Clinique Importée' }];
+    await expect(importer(f, [{ etablissementId: 1, champsImportes: ['denomination'], conflitsVus: vus }]))
+      .rejects.toThrow(mock.ETABLISSEMENT_MODIFIE);
+    const e = await etab();
+    expect(e.denomination).toBe('Clinique Saint-Exupéry [DEV]');
+    expect(e.site_internet).toBeNull();
+  });
+
+  it('importer_conflitsVusIdentiques_choixApplique', async () => {
+    const f = fichier([{ id: 1, denomination: 'Clinique Importée', siret: '12345678900015' }]);
+    const vus = [{ champ: 'denomination', valeurActuelle: 'Clinique Saint-Exupéry [DEV]', valeurImportee: 'Clinique Importée' }];
+    await importer(f, [{ etablissementId: 1, champsImportes: ['denomination'], conflitsVus: vus }]);
+    expect((await etab()).denomination).toBe('Clinique Importée');
+  });
+
+  it('analyser_statutHorsListe_nonPropose', async () => {
+    const r = await analyser(fichier([{ id: 1, siret: '12345678900015', statut_juridique: 'SNC' }]));
+    expect(r.conflits_etablissement).toEqual([]);
+  });
+
+  it('analyser_telephoneEtEmailAutreForme_aucunConflit', async () => {
+    const r = await analyser(fichier([{ id: 1, siret: '12345678900015', telephone: '0123456789', email: 'Contact@Clinique-Dev.FR' }]));
+    expect(r.conflits_etablissement).toEqual([]);
+  });
+
+  it('importer_nouveauNomVide_creeSousNomParDefautSansKbis', async () => {
+    const f = fichier([{ id: 7, denomination: ' ', siret: SIRET_B, kbis_chemin: 'documents/kbis.pdf', telephone: '+33 4 72 12 34 56' }]);
+    const r = await importer(f);
+    expect(r.etablissements_added).toBe(1);
+    const e = await mock.devMockInvoke<Etablissement>('etablissement_get', { id: 7 });
+    expect(e.denomination).toBe(mock.DENOMINATION_PAR_DEFAUT);
+    expect(e.kbis_chemin).toBeNull();
+    expect(e.telephone).toBe('04 72 12 34 56');
+  });
+
+  it('importer_nouveauSansDenomination_refuse', async () => {
+    const r = await importer(fichier([{ id: 7, siret: SIRET_B }]));
+    expect(r.etablissements_added).toBe(0);
+  });
+});

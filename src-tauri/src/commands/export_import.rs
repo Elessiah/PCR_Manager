@@ -6323,6 +6323,20 @@ mod tests {
     }
 
     #[test]
+    fn importer_payload_etablissement_sans_nom_travailleurs_importes() {
+        let mut dst = db_avec_appareil();
+        dst.execute("INSERT INTO etablissement (id, denomination) VALUES (2, 'Cabinet Voisin')", []).unwrap();
+        let mut payload = payload_vide();
+        payload.etablissements = vec![json!({"id": 1, "denomination": ""})];
+        payload.travailleurs = vec![json!({"id": 50, "etablissement_id": 1, "nom": "Durand", "prenom": "Léa"})];
+
+        let resultat = importer_resultat(&mut dst, &payload).unwrap();
+
+        assert_eq!(resultat.etablissements_added, 1);
+        assert_eq!(resultat.travailleurs_added, 1);
+    }
+
+    #[test]
     fn importer_payload_id_au_maximum_accepte() {
         let mut dst = db_avec_appareil();
         let mut payload = payload_vide();

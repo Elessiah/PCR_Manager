@@ -234,4 +234,13 @@ export interface AnalyseImport {
 export interface ChoixEtablissement {
   etablissementId: number;
   champsImportes: string[];
+  /** Différences affichées : si l'établissement a changé depuis l'analyse, l'import est refusé. */
+  conflitsVus?: ChampVuEtablissement[];
+}
+
+/** Une différence telle qu'affichée à l'étape des conflits. */
+export interface ChampVuEtablissement {
+  champ: string;
+  valeurActuelle: string | null;
+  valeurImportee: string | null;
 }

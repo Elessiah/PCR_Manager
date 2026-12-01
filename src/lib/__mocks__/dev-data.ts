@@ -16,8 +16,8 @@ import type {
   CompetenceTravailleurGeneral,
   Document,
 } from '../../types/domain';
-import { normalizeNss, validateNss, normalizeSiret, validateSiret, validateEmail, validateCodePostal, validatePhone } from '../formats';
-import { validateSiteInternet } from '../../modules/etablissement/validation';
+import { normalizeNss, validateNss, normalizeSiret, validateSiret, validateEmail, validateCodePostal, validatePhone, normalizePhone } from '../formats';
+import { STATUTS_JURIDIQUES, validateSiteInternet } from '../../modules/etablissement/validation';
 import { addMonthsIso, isValidIsoDate, todayIso } from '../dates';
 import { irsnEcheanceParDefaut } from '../etablissementEcheances';
 import { aDesDonnees, dateSaisie, dateVide, externeDate, isInterne, isRealise, latestExterne, NOTE_ANCIEN_REALISE, observationsEnregistrees } from '../cqCycles';
@@ -430,11 +430,11 @@ function checkEtablissement(a: Record<string, unknown> | undefined) {
 // ── Import : établissement existant (miroir de commands::import_etablissement) ─
 
 type GroupeImport = 'identite' | 'enregistrement' | 'irsn';
-type FormatImport = 'texte' | 'siret' | 'email' | 'code_postal' | 'telephone' | 'site' | 'numero' | 'date';
+type FormatImport = 'texte' | 'statut' | 'siret' | 'email' | 'code_postal' | 'telephone' | 'site' | 'numero' | 'date';
 
 const CHAMPS_IMPORT_ETAB: ReadonlyArray<{ champ: string; libelle: string; groupe: GroupeImport; format: FormatImport }> = [
   { champ: 'denomination', libelle: 'Dénomination', groupe: 'identite', format: 'texte' },
-  { champ: 'statut_juridique', libelle: 'Statut juridique', groupe: 'identite', format: 'texte' },
+  { champ: 'statut_juridique', libelle: 'Statut juridique', groupe: 'identite', format: 'statut' },
   { champ: 'siret', libelle: 'SIRET', groupe: 'identite', format: 'siret' },
   { champ: 'adresse', libelle: 'Adresse', groupe: 'identite', format: 'texte' },
   { champ: 'code_postal', libelle: 'Code postal', groupe: 'identite', format: 'code_postal' },
@@ -478,16 +478,17 @@ function sansErreur<T>(f: () => T): T | null {
   }
 }
 
-/** Valeur importée normalisée, `null` si absente ou refusée par les validateurs de la fiche. */
+/** Valeur importée normalisée comme la fiche, `null` si absente ou refusée par ses validateurs. */
 function valeurImportee(c: (typeof CHAMPS_IMPORT_ETAB)[number], brute: unknown): string | null {
   const v = nonVide(brute);
   if (v === null) return null;
   switch (c.format) {
     case 'texte': return v;
+    case 'statut': return STATUTS_JURIDIQUES.includes(v) ? v : null;
     case 'siret': return sansErreur(() => optSiret(v));
-    case 'email': return sansErreur(() => optEmail(v));
+    case 'email': return sansErreur(() => optEmail(v))?.toLowerCase() ?? null;
     case 'code_postal': return validateCodePostal(v) ? null : v.replace(/\s/g, '');
-    case 'telephone': return validatePhone(v) ? null : v;
+    case 'telephone': return validatePhone(v) ? null : normalizePhone(v);
     case 'site': return validateSiteInternet(v) ? null : v;
     case 'numero': return [...v].length > 100 ? null : v;
     case 'date': return sansErreur(() => optDate(c.libelle, v));
@@ -523,7 +524,7 @@ function apport(act: ValeursImport, e: EtabFichier): { automatiques: ApportChamp
     const v = valeurImportee(c, e[c.champ]);
     if (v === null) return;
     if (act[i] === null) automatiques.push([i, v]);
-    else if (act[i] !== v) conflits.push([i, v]);
+    else if (act[i] !== v && valeurImportee(c, act[i]) !== v) conflits.push([i, v]);
   });
   for (const g of GROUPES_ECHEANCES) {
     const groupe = groupeImporte(e, g);
@@ -598,7 +599,7 @@ export function apparierEtablissementsMock(fichier: EtabFichier[]): Array<{ e: E
         ? { type: 'existant', id: correspondant.id }
         : { type: 'rattache', id: correspondant.id };
       if (cible.type === 'existant') fusionnes.add(correspondant.id);
-    } else if (valeurImportee(CHAMPS_IMPORT_ETAB[0], e.denomination) === null) {
+    } else if (typeof e.denomination !== 'string') {
       cible = { type: 'refuse' };
     } else {
       const id = typeof e.id === 'number' && !base.some(b => b.id === e.id) ? e.id : prochain++;
@@ -609,6 +610,23 @@ export function apparierEtablissementsMock(fichier: EtabFichier[]): Array<{ e: E
   });
 }
 
+/** Différences entre une ligne du fichier et l'établissement `id` de la base. */
+function analyserUn(e: EtabFichier, id: number) {
+  const existant = etablissements.find(x => x.id === id);
+  if (!existant) return [];
+  const act = valeursActuelles(existant);
+  return apport(act, e).conflits
+    .sort(([a], [b]) => a - b)
+    .map(([i, v]) => ({
+      champ: CHAMPS_IMPORT_ETAB[i].champ,
+      libelle: CHAMPS_IMPORT_ETAB[i].libelle,
+      est_date: CHAMPS_IMPORT_ETAB[i].format === 'date',
+      groupe: CHAMPS_IMPORT_ETAB[i].groupe === 'identite' ? null : CHAMPS_IMPORT_ETAB[i].groupe,
+      valeur_actuelle: act[i],
+      valeur_importee: v,
+    }));
+}
+
 /** data_import_analyser : conflits avec les établissements existants (rien n'est écrit). */
 export function analyserImportEtablissements(fichier: EtabFichier[]) {
   const conflits: Array<{ etablissement_id: number; denomination: string; champs: unknown[] }> = [];
@@ -616,41 +634,50 @@ export function analyserImportEtablissements(fichier: EtabFichier[]) {
     if (cible.type !== 'existant') continue;
     const existant = etablissements.find(x => x.id === cible.id);
     if (!existant) continue;
-    const act = valeursActuelles(existant);
-    const champs = apport(act, e).conflits
-      .sort(([a], [b]) => a - b)
-      .map(([i, v]) => ({
-        champ: CHAMPS_IMPORT_ETAB[i].champ,
-        libelle: CHAMPS_IMPORT_ETAB[i].libelle,
-        est_date: CHAMPS_IMPORT_ETAB[i].format === 'date',
-        groupe: CHAMPS_IMPORT_ETAB[i].groupe === 'identite' ? null : CHAMPS_IMPORT_ETAB[i].groupe,
-        valeur_actuelle: act[i],
-        valeur_importee: v,
-      }));
-    if (champs.length > 0) conflits.push({ etablissement_id: existant.id, denomination: act[0] ?? '', champs });
+    const champs = analyserUn(e, cible.id);
+    if (champs.length > 0) conflits.push({ etablissement_id: existant.id, denomination: valeursActuelles(existant)[0] ?? '', champs });
   }
   return conflits;
 }
 
 /** Partie « établissements » de data_import_encrypted. */
+/** Miroir de DENOMINATION_PAR_DEFAUT (Rust) : établissement du fichier au nom vide. */
+export const DENOMINATION_PAR_DEFAUT = 'Établissement importé (sans dénomination)';
+/** Miroir de ETABLISSEMENT_MODIFIE (Rust). */
+export const ETABLISSEMENT_MODIFIE = "Import interrompu, aucune donnée n'a été modifiée : l'établissement a été modifié depuis l'affichage des différences. Relancez l'import pour voir les valeurs à jour.";
+
+type ChoixImportMock = {
+  etablissementId: number;
+  champsImportes: string[];
+  conflitsVus?: Array<{ champ: string; valeurActuelle: string | null; valeurImportee: string | null }>;
+};
+
 export function importerEtablissementsMock(
   fichier: EtabFichier[],
-  choix: Array<{ etablissementId: number; champsImportes: string[] }>,
+  choix: ChoixImportMock[],
 ): { ajoutes: number; champsModifies: number } {
+  // Vérification avant toute écriture (une transaction en Rust).
+  const appariement = apparierEtablissementsMock(fichier);
+  for (const { e, cible } of appariement) {
+    if (cible.type !== 'existant') continue;
+    const vus = choix.find(c => c.etablissementId === cible.id)?.conflitsVus;
+    if (!vus) continue;
+    const actuels = analyserUn(e, cible.id).map(c => ({ champ: c.champ, valeurActuelle: c.valeur_actuelle, valeurImportee: c.valeur_importee }));
+    if (JSON.stringify(actuels) !== JSON.stringify(vus.map(v => ({ champ: v.champ, valeurActuelle: v.valeurActuelle, valeurImportee: v.valeurImportee })))) {
+      fail(ETABLISSEMENT_MODIFIE);
+    }
+  }
   let ajoutes = 0;
   let champsModifies = 0;
   const maintenant = new Date().toISOString();
-  for (const { e, cible } of apparierEtablissementsMock(fichier)) {
+  for (const { e, cible } of appariement) {
     if (cible.type === 'refuse' || cible.type === 'rattache') continue;
     if (cible.type === 'nouveau') {
-      const etab: Record<string, unknown> = {
-        id: cible.id,
-        created_at: maintenant,
-        updated_at: maintenant,
-        kbis_chemin: typeof e.kbis_chemin === 'string' ? e.kbis_chemin : null,
-      };
+      // Aucun document : le K-bis de l'autre poste n'est pas repris.
+      const etab: Record<string, unknown> = { id: cible.id, created_at: maintenant, updated_at: maintenant, kbis_chemin: null };
       CHAMPS_IMPORT_ETAB.forEach(c => { etab[c.champ] = c.groupe === 'identite' ? valeurImportee(c, e[c.champ]) : null; });
       for (const g of GROUPES_ECHEANCES) for (const [i, v] of groupeImporte(e, g) ?? []) etab[CHAMPS_IMPORT_ETAB[i].champ] = v;
+      if (etab.denomination === null) etab.denomination = DENOMINATION_PAR_DEFAUT;
       etablissements.push(etab as unknown as Etablissement);
       ajoutes += 1;
       continue;
@@ -1464,7 +1491,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     }
     case 'data_import_encrypted': {
       const fichier = lireFichierImportMock(a?.fileB64);
-      const choix = (a?.choixEtablissement as Array<{ etablissementId: number; champsImportes: string[] }> | undefined) ?? [];
+      const choix = (a?.choixEtablissement as ChoixImportMock[] | undefined) ?? [];
       const bilan = fichier ? importerEtablissementsMock(fichier, choix) : { ajoutes: 0, champsModifies: 0 };
       return {
         travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,

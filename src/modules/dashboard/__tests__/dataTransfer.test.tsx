@@ -160,7 +160,10 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
     expect(screen.getByText("1 champ(s) de l'établissement mis à jour")).toBeInTheDocument();
     expect((importCalls()[0][1] as { choixEtablissement: unknown[] }).choixEtablissement)
-      .toEqual([{ etablissementId: 1, champsImportes: ['denomination'] }]);
+      .toEqual([{
+        etablissementId: 1, champsImportes: ['denomination'],
+        conflitsVus: [{ champ: 'denomination', valeurActuelle: 'Clinique Locale', valeurImportee: 'Clinique Importée' }],
+      }]);
   });
 
   it('import_annulerLesConflits_rienImporteEtMessage', async () => {

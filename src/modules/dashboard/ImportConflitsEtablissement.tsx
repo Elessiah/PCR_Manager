@@ -22,7 +22,8 @@ export function clesLiees(conflit: ConflitEtablissement, champ: ChampConflitEtab
   return champs.map(c => cle(conflit.etablissement_id, c.champ));
 }
 
-/** Choix envoyés au backend : seuls les champs où la valeur importée est retenue. */
+/** Choix envoyés au backend : champs où la valeur importée est retenue, et différences
+ *  affichées (l'import est refusé si l'établissement a changé depuis l'analyse). */
 export function choixEtablissement(
   conflits: ConflitEtablissement[],
   importes: ReadonlySet<string>,
@@ -30,6 +31,7 @@ export function choixEtablissement(
   return conflits.map(c => ({
     etablissementId: c.etablissement_id,
     champsImportes: c.champs.filter(ch => importes.has(cle(c.etablissement_id, ch.champ))).map(ch => ch.champ),
+    conflitsVus: c.champs.map(ch => ({ champ: ch.champ, valeurActuelle: ch.valeur_actuelle, valeurImportee: ch.valeur_importee })),
   }));
 }
 
