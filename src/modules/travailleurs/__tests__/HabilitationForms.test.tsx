@@ -222,6 +222,40 @@ describe('HabilitationTab — item daté (dosimétrie / formations)', () => {
 })
 
 describe('HabilitationTab — visite médicale', () => {
+  // A1 (retour client v1.0.2) : « plantage dès qu'on tape plus de 4 caractères ».
+  // Chaque frappe produit une date partielle (15/0, 15/01/2…) : elle ne doit jamais
+  // atteindre le calcul d'échéance ni faire disparaître la modale.
+  const FRAPPES = ['1', '5', '0', '1', '2', '0', '2', '6']
+  const ATTENDU = ['1', '15', '15/0', '15/01', '15/01/2', '15/01/20', '15/01/202', '15/01/2026']
+
+  it.each<[string, Partial<Habilitation> | null, 'directe' | null]>([
+    ['mode durée', null, null],
+    ['mode date directe', null, 'directe'],
+    ['visite déjà saisie (durée)', { visite_medicale_date: '2025-09-01', visite_medicale_duree_mois: 12 }, null],
+    ['visite déjà saisie (péremption)', { visite_medicale_date: '2025-09-01', visite_medicale_date_peremption: '2026-09-01' }, null],
+  ])('saisie caractère par caractère sans plantage — %s', async (_nom, existant, mode) => {
+    const user = setup({ habilitation: hab(existant ?? {}) })
+    await screen.findByText("Items d'habilitation")
+    await user.click(itemRow('Visite médicale'))
+    if (mode === 'directe') await user.click(screen.getByLabelText(/Date de péremption directe/))
+    const date = screen.getByLabelText(/^Date de visite/)
+    await user.clear(date)
+    for (let i = 0; i < FRAPPES.length; i++) {
+      await user.type(date, FRAPPES[i])
+      expect(screen.getByLabelText(/^Date de visite/)).toHaveValue(ATTENDU[i])
+      expect(screen.getByText('Éditer Visite médicale')).toBeInTheDocument()
+      // Aucune échéance calculée sur une date partielle.
+      if (i < FRAPPES.length - 1) expect(screen.queryByText(/Péremption calculée/)).not.toBeInTheDocument()
+    }
+    if (mode === 'directe' || existant?.visite_medicale_date_peremption) {
+      expect(screen.getByLabelText(/^Date de péremption\*?$/)).toBeInTheDocument()
+    } else {
+      expect(screen.getByText('Péremption calculée :')).toBeInTheDocument()
+      expect(screen.getByText(/15\/01\/202[67]/)).toBeInTheDocument()
+    }
+    expect(callsOf('habilitation_update')).toHaveLength(0)
+  })
+
   it('mode durée : péremption calculée sans décalage (15/01/2026 + 6 mois = 15/07/2026), péremption directe effacée', async () => {
     const user = setup()
     await screen.findByText("Items d'habilitation")

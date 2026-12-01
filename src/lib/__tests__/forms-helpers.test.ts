@@ -95,6 +95,14 @@ describe('formats', () => {
     expect(validatePhone('0612')).toMatch(/10 chiffres/);
   });
 
+  it('validatePhone_30caracteres_accepte', () => {
+    expect(validatePhone('+1 202 555 0100' + ' '.repeat(14) + '9')).toBeNull();
+  });
+
+  it('validatePhone_31caracteres_tropLong', () => {
+    expect(validatePhone('+1 202 555 0100' + ' '.repeat(15) + '9')).toMatch(/trop long/);
+  });
+
   it('email et ADELI/RPPS', () => {
     expect(validateEmail('jean.dupont@clinique.fr')).toBeNull();
     expect(validateEmail('jean.dupont')).toMatch(/@/);

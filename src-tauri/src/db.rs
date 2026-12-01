@@ -182,6 +182,26 @@ const SCHEMA: &str = include_str!("schema.sql");
 #[cfg(debug_assertions)]
 const SEED_DEMO: &str = include_str!("seed_demo.sql");
 
+/// Colonnes ajoutées à `etablissement` par la migration 5 (aussi déclarées dans schema.sql).
+const ETABLISSEMENT_COLONNES_V5: &[&str] = &[
+    "numero_enregistrement",
+    "enregistrement_date_echeance",
+    "irsn_date_envoi",
+    "irsn_date_echeance",
+];
+
+/// `ALTER TABLE … ADD COLUMN` seulement si la colonne manque (une base neuve l'a déjà via
+/// schema.sql) : les autres erreurs SQL remontent au lieu d'être ignorées.
+fn ajouter_colonne_si_absente(conn: &Connection, table: &str, colonne: &str, type_sql: &str) -> Result<()> {
+    let existe: bool = conn
+        .prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"))?
+        .exists([colonne])?;
+    if !existe {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {colonne} {type_sql}"))?;
+    }
+    Ok(())
+}
+
 pub fn run_migrations(conn: &mut Connection) -> Result<()> {
     // Les triggers sont déclarés en `CREATE TRIGGER IF NOT EXISTS` : on les supprime
     // d'abord pour que schema.sql reste la seule source de vérité de leur définition
@@ -272,6 +292,47 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
         tx.pragma_update(None, "user_version", 3i64)
             .context("Migration 3 : user_version")?;
         tx.commit().context("Migration 3 : commit")?;
+    }
+
+    if user_version < 4 {
+        // Migration 4 : statut ⇔ date des CQ hérités (ancien formulaire libre, imports).
+        // Un CQ « Réalisé » sans date de réalisation repasse « Planifié » (re-saisissable),
+        // une date sans le statut devient « Réalisé », un « En retard » avant l'échéance
+        // redevient « Planifié ». Les cas ambigus restent tels quels (voir la fonction).
+        let tx = conn.transaction().context("Migration 4 : begin")?;
+        let bilan = crate::commands::controle_qualite::normaliser_statuts_cq(
+            &tx,
+            &crate::commands::controle_qualite::aujourd_hui(),
+        )
+        .context("Migration 4 : normalisation statut / date des contrôles qualité")?;
+        if bilan.corriges > 0 || !bilan.laisses.is_empty() {
+            eprintln!(
+                "[migration 4] {} contrôle(s) qualité corrigé(s), incohérents laissés tels quels : {:?}",
+                bilan.corriges, bilan.laisses
+            );
+        }
+        tx.pragma_update(None, "user_version", 4i64)
+            .context("Migration 4 : user_version")?;
+        tx.commit().context("Migration 4 : commit")?;
+    }
+
+    if user_version < 5 {
+        // Migration 5 (lot D) : numéro d'enregistrement et inventaire IRSN de l'établissement.
+        // Exécutée après la migration 4 (bloc ci-dessus) : user_version ne passe à 5 que si la
+        // base est en version 4 (garde conservée ; l'ajout des colonnes est idempotent).
+        let tx = conn.transaction().context("Migration 5 : begin")?;
+        for col in ETABLISSEMENT_COLONNES_V5 {
+            ajouter_colonne_si_absente(&tx, "etablissement", col, "TEXT")
+                .with_context(|| format!("Migration 5 : colonne etablissement.{col}"))?;
+        }
+        let version_courante: i64 = tx
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .context("Migration 5 : lecture de user_version")?;
+        if version_courante >= 4 {
+            tx.pragma_update(None, "user_version", 5i64)
+                .context("Migration 5 : user_version")?;
+        }
+        tx.commit().context("Migration 5 : commit")?;
     }
 
     // Production : garantit qu'une ligne établissement id=1 existe (requise par FirstSetupModal).
@@ -445,7 +506,7 @@ mod tests {
 
         assert_eq!(count(&conn), 3, "doublons du formulaire supprimés");
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, VERSION_ATTENDUE);
         let sql: String = conn.query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'trg_generer_cq_internes'",
             [], |r| r.get(0),
@@ -455,6 +516,151 @@ mod tests {
         // Ré-exécution : rien ne bouge.
         run_migrations(&mut conn).expect("Failed to re-run migrations");
         assert_eq!(count(&conn), 3);
+    }
+
+    /// Version finale après `run_migrations` : migration 4 (lot A) puis migration 5 (lot D).
+    const VERSION_ATTENDUE: i64 = 5;
+
+    /// Base antérieure au lot D : table `etablissement` sans les colonnes de la migration 5.
+    fn base_v3_sans_colonnes_lot_d(conn: &mut Connection) {
+        run_migrations(conn).expect("Failed to run migrations");
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             CREATE TABLE etablissement_v3 (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT, denomination TEXT NOT NULL,
+                 statut_juridique TEXT, siret TEXT CHECK(siret IS NULL OR length(siret) = 14),
+                 adresse TEXT, code_postal TEXT, ville TEXT, telephone TEXT, email TEXT,
+                 site_internet TEXT, kbis_chemin TEXT,
+                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                 updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+             INSERT INTO etablissement_v3 (id, denomination, siret, kbis_chemin)
+                 SELECT id, denomination, siret, kbis_chemin FROM etablissement;
+             DROP TABLE etablissement;
+             ALTER TABLE etablissement_v3 RENAME TO etablissement;
+             UPDATE etablissement SET denomination = 'Clinique v3' WHERE id = 1;
+             PRAGMA foreign_keys = ON;
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+    }
+
+    fn colonnes(conn: &Connection, table: &str) -> Vec<String> {
+        conn.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn test_migration_5_ajoute_les_colonnes_sans_perte() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        base_v3_sans_colonnes_lot_d(&mut conn);
+        assert!(!colonnes(&conn, "etablissement").contains(&"irsn_date_envoi".to_string()));
+
+        run_migrations(&mut conn).expect("migration 5");
+
+        let cols = colonnes(&conn, "etablissement");
+        for col in ETABLISSEMENT_COLONNES_V5 {
+            assert!(cols.contains(&col.to_string()), "colonne {col} ajoutée");
+        }
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, VERSION_ATTENDUE);
+        let (denom, num): (String, Option<String>) = conn
+            .query_row("SELECT denomination, numero_enregistrement FROM etablissement WHERE id = 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(denom, "Clinique v3", "données existantes conservées");
+        assert_eq!(num, None, "nouvelles colonnes vides");
+    }
+
+    #[test]
+    fn test_migration_5_idempotente_sur_base_neuve() {
+        // Base neuve : schema.sql crée déjà les colonnes, la migration ne doit pas échouer.
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("première exécution");
+        conn.execute_batch("PRAGMA user_version = 3;").unwrap();
+        run_migrations(&mut conn).expect("migration 5 sur colonnes déjà présentes");
+        run_migrations(&mut conn).expect("ré-exécution");
+        let n = colonnes(&conn, "etablissement")
+            .iter()
+            .filter(|c| c.as_str() == "irsn_date_echeance")
+            .count();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn test_migration_5_passe_en_version_5_apres_la_migration_4() {
+        // Base déjà en version 4 (lot A appliqué) : la migration 5 s'exécute une fois et
+        // conserve les données ; les exécutions suivantes ne changent rien.
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        base_v3_sans_colonnes_lot_d(&mut conn);
+        conn.execute_batch("PRAGMA user_version = 4;").unwrap();
+        run_migrations(&mut conn).expect("migration 5");
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 5);
+        conn.execute(
+            "UPDATE etablissement SET numero_enregistrement = 'CODEP-1', irsn_date_envoi = '2026-01-15' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        run_migrations(&mut conn).expect("ré-exécution");
+        let (denom, num, envoi): (String, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT denomination, numero_enregistrement, irsn_date_envoi FROM etablissement WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(denom, "Clinique v3");
+        assert_eq!(num.as_deref(), Some("CODEP-1"));
+        assert_eq!(envoi.as_deref(), Some("2026-01-15"));
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 5);
+    }
+
+    #[test]
+    fn test_ajouter_colonne_si_absente_remonte_les_erreurs() {
+        let (conn, _dir) = create_test_db().expect("Failed to create test DB");
+        assert!(ajouter_colonne_si_absente(&conn, "table_inexistante", "x", "TEXT").is_err());
+    }
+
+    #[test]
+    fn test_migration_4_aligne_statut_et_date_des_cq() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("Failed to run migrations");
+        // Base v1.0.2 (user_version 3) avec des CQ hérités incohérents.
+        conn.execute_batch(
+            "PRAGMA user_version = 3;
+             INSERT OR IGNORE INTO etablissement (id, denomination) VALUES (1, 'Etab');
+             INSERT OR IGNORE INTO appareil (id, etablissement_id, designation, utilisation_partagee) VALUES (900, 1, 'App', 0);
+             INSERT INTO controle_qualite (id, appareil_id, type, date_realisation, date_echeance, statut)
+                 VALUES (900, 900, 'externe', '2020-01-15', '2020-01-15', 'realise');
+             UPDATE controle_qualite SET statut = 'realise' WHERE controle_externe_id = 900 AND date_echeance = '2020-04-15';
+             UPDATE controle_qualite SET date_realisation = '2020-07-10' WHERE controle_externe_id = 900 AND date_echeance = '2020-07-15';
+             INSERT INTO controle_qualite (id, appareil_id, type, date_echeance, statut)
+                 VALUES (950, 900, 'externe', '2099-01-01', 'en_retard');",
+        ).unwrap();
+        let statut = |conn: &Connection, sql: &str| -> (String, Option<String>) {
+            conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+        };
+
+        run_migrations(&mut conn).expect("Failed to re-run migrations");
+
+        assert_eq!(
+            statut(&conn, "SELECT statut, date_realisation FROM controle_qualite WHERE controle_externe_id = 900 AND date_echeance = '2020-04-15'"),
+            ("planifie".to_string(), None),
+            "« Réalisé » sans date : re-saisissable",
+        );
+        assert_eq!(
+            statut(&conn, "SELECT statut, date_realisation FROM controle_qualite WHERE controle_externe_id = 900 AND date_echeance = '2020-07-15'"),
+            ("realise".to_string(), Some("2020-07-10".to_string())),
+        );
+        assert_eq!(statut(&conn, "SELECT statut, date_realisation FROM controle_qualite WHERE id = 950").0, "planifie");
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, VERSION_ATTENDUE);
     }
 
     #[test]

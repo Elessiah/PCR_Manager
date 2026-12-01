@@ -5,6 +5,7 @@ import { vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import AppareilFiche from '../AppareilFiche';
 import { renderWithProviders } from '../../../test/test-utils';
+import { NOTE_ANCIEN_REALISE } from '../../../lib/cqCycles';
 import type { Appareil, VerificationTechnique, ControleQualite, CompetenceRef } from '../../../types/domain';
 
 vi.mock('@tauri-apps/api/core');
@@ -223,11 +224,11 @@ describe('AppareilFiche', () => {
     });
   });
 
-  it('should display "Marquer effectué" button for planned controls', async () => {
+  it('affiche « Saisir la réalisation » pour les contrôles internes planifiés', async () => {
     renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
 
     await waitFor(() => {
-      const marquerButtons = screen.queryAllByText('Marquer effectué');
+      const marquerButtons = screen.queryAllByText('Saisir la réalisation');
       expect(marquerButtons.length).toBeGreaterThan(0);
     });
   });
@@ -440,7 +441,8 @@ describe('AppareilFiche', () => {
       expect(within(row).getByText('Réalisé le 05/12/2025')).toBeInTheDocument();
       expect(within(row).queryByText('En retard')).not.toBeInTheDocument();
       expect(within(row).queryByText(/jour\(s\) passé\(s\)/)).not.toBeInTheDocument();
-      expect(within(row).queryByRole('button', { name: 'Marquer effectué' })).not.toBeInTheDocument();
+      expect(within(row).queryByRole('button', { name: /^Saisir la réalisation/ })).not.toBeInTheDocument();
+      expect(within(row).getByRole('button', { name: /^Modifier la réalisation/ })).toBeInTheDocument();
     });
 
     it('plusieurs CQ externes : « Dernier contrôle externe » affiche le plus récent', async () => {
@@ -501,7 +503,7 @@ describe('AppareilFiche', () => {
         expect(manque).toHaveClass('bg-dangerBg', 'opacity-70');
         expect(manque).toHaveAttribute('title', 'Échéance du 10/07/2025 dépassée avant le contrôle externe suivant du 01/09/2025');
         expect(within(section).getByText('Non réalisé (cycle clos)')).toBeInTheDocument();
-        expect(within(section).queryByRole('button', { name: 'Marquer effectué' })).not.toBeInTheDocument();
+        expect(within(section).queryByRole('button', { name: /réalisation/ })).not.toBeInTheDocument();
         // Toujours aucune alerte globale.
         expect(await headerBadge('À jour')).toBeInTheDocument();
 
@@ -523,6 +525,218 @@ describe('AppareilFiche', () => {
         expect(within(group).getByText('Non réalisé (cycle clos)')).toBeInTheDocument();
       });
 
+      it('statut : seul CQ externe, non réalisé (ancienne saisie) et échu → « En retard »', async () => {
+        mockFiche({ verifs: verifsOk, controles: [cq(30, 'externe', '2025-06-01', 'planifie')] });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+
+        expect(await headerBadge('En retard')).toHaveClass('bg-dangerBg');
+      });
+
+      it('contrôle détaché non réalisé : « Supprimer » avec confirmation, focus rendu à l\'historique', async () => {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        const supprimer = vi.fn(() => undefined);
+        mockFiche({
+          verifs: verifsOk,
+          controles: [...cycleCourant, cq(5, 'partiel_interne', '2025-01-01', 'planifie', { controle_externe_id: null, observations: 'Note' })],
+          extra: { controle_qualite_delete: supprimer },
+        });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+        await user.click(await screen.findByRole('button', { name: /Historique \(1 contrôle détaché\)/ }));
+        const group = screen.getByRole('region', { name: 'Contrôles détachés' });
+
+        await user.click(within(group).getByRole('button', { name: /^Supprimer le contrôle détaché/ }));
+        const confirmation = within(group).getByRole('group', { name: /Confirmer la suppression du contrôle détaché/ });
+        expect(within(confirmation).getByText(/seront perdues/)).toBeInTheDocument();
+        expect(confirmation).toContainElement(document.activeElement as HTMLElement);
+        await user.click(within(confirmation).getByRole('button', { name: 'Confirmer la suppression' }));
+
+        await waitFor(() => expect(supprimer).toHaveBeenCalledWith({ id: 5 }));
+        await waitFor(() => expect(screen.getByRole('button', { name: /Historique/ })).toHaveFocus());
+      });
+
+      it('contrôle détaché non réalisé : « Annuler » ne supprime rien', async () => {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        const supprimer = vi.fn(() => undefined);
+        mockFiche({
+          verifs: verifsOk,
+          controles: [...cycleCourant, cq(5, 'partiel_interne', '2025-01-01', 'planifie', { controle_externe_id: null })],
+          extra: { controle_qualite_delete: supprimer },
+        });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+        await user.click(await screen.findByRole('button', { name: /Historique \(1 contrôle détaché\)/ }));
+        const group = screen.getByRole('region', { name: 'Contrôles détachés' });
+        await user.click(within(group).getByRole('button', { name: /^Supprimer le contrôle détaché/ }));
+
+        await user.click(within(group).getByRole('button', { name: 'Annuler' }));
+
+        expect(within(group).queryByRole('group', { name: /Confirmer la suppression/ })).not.toBeInTheDocument();
+        expect(supprimer).not.toHaveBeenCalled();
+      });
+
+      it('contrôle détaché réalisé : aucun bouton « Supprimer » (trace conservée)', async () => {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        mockFiche({
+          verifs: verifsOk,
+          controles: [...cycleCourant, cq(5, 'partiel_interne', '2025-01-01', 'realise', { controle_externe_id: null })],
+        });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+        await user.click(await screen.findByRole('button', { name: /Historique \(1 contrôle détaché\)/ }));
+        const group = screen.getByRole('region', { name: 'Contrôles détachés' });
+
+        expect(within(group).queryByRole('button', { name: /Supprimer/ })).not.toBeInTheDocument();
+      });
+
+      describe('dates à compléter / à vérifier (H3)', () => {
+        const sansDate = { date_realisation: null };
+
+        it('interne « Réalisé » sans date : pastille, « Compléter la date », champ vide, enregistrement', async () => {
+          const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+          const update = vi.fn(() => undefined);
+          mockFiche({
+            verifs: verifsOk,
+            controles: [cq(10, 'externe', '2025-09-01', 'realise'), cq(11, 'partiel_interne', '2025-12-01', 'realise', sansDate), cq(12, 'complet_interne', '2026-09-01', 'planifie'), cq(13, 'partiel_interne', '2026-12-01', 'planifie')],
+            extra: { controle_qualite_update: update },
+          });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+          expect(await screen.findByText('Date à compléter')).toBeInTheDocument();
+          expect(screen.getByText('Date de réalisation non saisie')).toBeInTheDocument();
+          await headerBadge('À jour');
+          await user.click(screen.getByRole('button', { name: /^Compléter la date : Contrôle qualité partiel interne/ }));
+          const date = screen.getByLabelText(/Date de réalisation/);
+          expect(date).toHaveValue('');
+          await user.type(date, '28112025');
+          await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+          await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({
+            id: 11, statut: 'realise', dateRealisation: '2025-11-28', dateEcheance: '2025-12-01', controleExterneId: 10,
+          })));
+        });
+
+        it("externe « Réalisé » sans date : seule la date se saisit, le reste est conservé, pas d'annulation", async () => {
+          const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+          const update = vi.fn(() => undefined);
+          mockFiche({
+            verifs: verifsOk,
+            controles: [cq(10, 'externe', '2025-09-01', 'realise', { date_realisation: null, organisme: 'Apave', observations: 'RAS' })],
+            extra: { controle_qualite_update: update },
+          });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+          expect(await screen.findByText(/Contrôle externe réalisé, date non saisie \(échéance le 01\/09\/2025\)/)).toBeInTheDocument();
+          await user.click(screen.getByRole('button', { name: /^Compléter la date : contrôle qualité externe/ }));
+          expect(screen.getByRole('heading', { name: 'Compléter la date du contrôle externe' })).toBeInTheDocument();
+          expect(screen.queryByLabelText(/Réalisé par/)).not.toBeInTheDocument();
+          expect(screen.queryByRole('button', { name: 'Annuler la réalisation' })).not.toBeInTheDocument();
+          await user.type(screen.getByLabelText(/Date de réalisation/), '20082025');
+          await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+          await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({
+            id: 10, type: 'externe', statut: 'realise', dateRealisation: '2025-08-20', dateEcheance: '2025-09-01',
+            organisme: 'Apave', observations: 'RAS',
+          })));
+        });
+
+        it('date de réalisation dans le futur : « Date à vérifier » et « Corriger la date »', async () => {
+          mockFiche({
+            verifs: verifsOk,
+            controles: [cq(10, 'externe', '2025-09-01', 'realise'), cq(11, 'partiel_interne', '2025-12-01', 'realise', { date_realisation: '2099-01-01' })],
+          });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+          expect(await screen.findByText('Date à vérifier')).toBeInTheDocument();
+          expect(screen.queryByText('Date à compléter')).not.toBeInTheDocument();
+          expect(screen.getByRole('button', { name: /^Corriger la date : Contrôle qualité partiel interne/ })).toBeInTheDocument();
+        });
+
+        it("historique : le résumé compte les dates à compléter, la ligne de l'ancien cycle ouvre la modale avec le minimum de son externe", async () => {
+          const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+          const update = vi.fn(() => undefined);
+          mockFiche({
+            verifs: verifsOk,
+            controles: [cq(1, 'externe', '2025-01-10', 'realise'), cq(2, 'partiel_interne', '2025-04-10', 'realise', { controle_externe_id: 1, ...sansDate }), ...cycleCourant],
+            extra: { controle_qualite_update: update },
+          });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+          await user.click(await screen.findByRole('button', { name: /Historique \(1 cycle précédent, 1 date à compléter ou vérifier\)/ }));
+          const section = screen.getByRole('region', { name: 'Cycle du 10/01/2025' });
+          expect(within(section).getByText('Date à compléter')).toBeInTheDocument();
+          await user.click(within(section).getByRole('button', { name: /^Compléter la date/ }));
+          const date = screen.getByLabelText(/Date de réalisation/);
+          await user.type(date, '01012025');
+          await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+          expect(await screen.findByText(/ne peut pas précéder le contrôle externe du cycle \(du 10\/01\/2025\)/)).toBeInTheDocument();
+          expect(update).not.toHaveBeenCalled();
+          await user.clear(date);
+          await user.type(date, '15042025');
+          await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+          await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ id: 2, dateRealisation: '2025-04-15' })));
+        });
+
+        it('interne détaché « Réalisé » sans date : « Compléter la date » sans minimum', async () => {
+          const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+          const update = vi.fn(() => undefined);
+          mockFiche({
+            verifs: verifsOk,
+            controles: [...cycleCourant, cq(5, 'partiel_interne', '2025-01-01', 'realise', { controle_externe_id: null, ...sansDate })],
+            extra: { controle_qualite_update: update },
+          });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+          await user.click(await screen.findByRole('button', { name: /Historique \(1 contrôle détaché, 1 date à compléter ou vérifier\)/ }));
+          const group = screen.getByRole('region', { name: 'Contrôles détachés' });
+          await user.click(within(group).getByRole('button', { name: /^Compléter la date/ }));
+          await user.type(screen.getByLabelText(/Date de réalisation/), '05012025');
+          await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+          await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ id: 5, dateRealisation: '2025-01-05', controleExterneId: null })));
+        });
+
+        it("interne « Réalisé » sans date : pas d'« Annuler la réalisation » (la ligne reste réalisée)", async () => {
+          const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+          mockFiche({
+            verifs: verifsOk,
+            controles: [cq(10, 'externe', '2025-09-01', 'realise'), cq(11, 'partiel_interne', '2025-12-01', 'realise', { ...sansDate, realise_par: 'J. Martin' }), cq(12, 'complet_interne', '2026-09-01', 'planifie'), cq(13, 'partiel_interne', '2026-12-01', 'planifie')],
+          });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+
+          await user.click(await screen.findByRole('button', { name: /^Compléter la date : Contrôle qualité partiel interne/ }));
+
+          expect(screen.getByLabelText(/Réalisé par/)).toHaveValue('J. Martin');
+          expect(screen.queryByRole('button', { name: 'Annuler la réalisation' })).not.toBeInTheDocument();
+        });
+
+        it('interne repassé planifié par la migration 4 : « Résultat / observations » vide, pas la consigne', async () => {
+          const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+          mockFiche({
+            verifs: verifsOk,
+            controles: [cq(10, 'externe', '2025-09-01', 'realise'), cq(11, 'partiel_interne', '2025-12-01', 'planifie', { observations: NOTE_ANCIEN_REALISE }), cq(12, 'complet_interne', '2026-09-01', 'planifie'), cq(13, 'partiel_interne', '2026-12-01', 'planifie')],
+          });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+
+          await user.click(await screen.findByRole('button', { name: /^Saisir la réalisation : Contrôle qualité partiel interne \(3 mois\)/ }));
+
+          expect(screen.getByLabelText(/Résultat \/ observations/)).toHaveValue('');
+        });
+
+        it('interne « Réalisé » dont la date est faite de blancs : champ de date vide', async () => {
+          const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+          mockFiche({
+            verifs: verifsOk,
+            controles: [cq(10, 'externe', '2025-09-01', 'realise'), cq(11, 'partiel_interne', '2025-12-01', 'realise', { date_realisation: ' \t' }), cq(12, 'complet_interne', '2026-09-01', 'planifie'), cq(13, 'partiel_interne', '2026-12-01', 'planifie')],
+          });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+          expect(await screen.findByText('Date de réalisation non saisie')).toBeInTheDocument();
+
+          await user.click(screen.getByRole('button', { name: /^Compléter la date : Contrôle qualité partiel interne/ }));
+
+          expect(screen.getByLabelText(/Date de réalisation/)).toHaveValue('');
+        });
+
+        it("ne compte pas comme en retard : l'appareil reste « À jour » avec des dates à compléter", async () => {
+          mockFiche({
+            verifs: verifsOk,
+            controles: [cq(10, 'externe', '2025-09-01', 'realise', sansDate), cq(11, 'partiel_interne', '2025-12-01', 'realise', sansDate)],
+          });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+          expect(await headerBadge('À jour')).toBeInTheDocument();
+          expect(screen.getAllByText('Date à compléter')).toHaveLength(2);
+        });
+      });
+
       it("sans ancien cycle ni orphelin : pas de section Historique", async () => {
         mockFiche({ verifs: verifsOk, controles: cycleCourant });
         renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
@@ -536,6 +750,92 @@ describe('AppareilFiche', () => {
         expect(await headerBadge('En retard')).toHaveClass('bg-dangerBg');
         expect(screen.getByText(/Dernier contrôle externe : 10\/01\/2025/)).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /Historique/ })).not.toBeInTheDocument();
+      });
+
+      describe('suppression d\'un CQ externe', () => {
+        const nomBouton = (date: string) => ({ name: `Supprimer le contrôle qualité externe du ${date}` });
+
+        it('cycle courant : la confirmation annonce le sort des internes, puis controle_qualite_delete', async () => {
+          const user = userEvent.setup();
+          const supprimer = vi.fn(() => undefined);
+          mockFiche({ verifs: verifsOk, controles: [...ancienCycle, ...cycleCourant], extra: { controle_qualite_delete: supprimer } });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+
+          await user.click(await screen.findByRole('button', nomBouton('01/09/2025')));
+
+          const confirmation = screen.getByRole('group', { name: 'Confirmer la suppression du contrôle qualité externe du 01/09/2025' });
+          expect(within(confirmation).getByText('Ses 2 contrôles internes non réalisés seront supprimés.')).toBeInTheDocument();
+          expect(within(confirmation).getByText("Son contrôle interne réalisé sera conservé dans l'historique (« Contrôles détachés »).")).toBeInTheDocument();
+          expect(within(confirmation).getByText(/Le contrôle externe du 10\/01\/2025 redevient la référence du cycle/)).toBeInTheDocument();
+          expect(within(confirmation).getByText('Cette action est irréversible.')).toBeInTheDocument();
+          expect(within(confirmation).getByRole('button', { name: 'Annuler' })).toHaveFocus();
+          expect(supprimer).not.toHaveBeenCalled();
+
+          await user.click(within(confirmation).getByRole('button', { name: 'Confirmer la suppression' }));
+
+          await waitFor(() => expect(supprimer).toHaveBeenCalledWith({ id: 10 }));
+          await waitFor(() => expect(screen.getByRole('button', { name: /Saisir CQ externe/ })).toHaveFocus());
+          const listes = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'controle_qualite_list');
+          expect(listes.length).toBeGreaterThan(1);
+        });
+
+        it('« Annuler » ou Échap : aucune suppression, focus rendu au bouton', async () => {
+          const user = userEvent.setup();
+          const supprimer = vi.fn(() => undefined);
+          mockFiche({ verifs: verifsOk, controles: [cycleCourant[0]], extra: { controle_qualite_delete: supprimer } });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+          const bouton = await screen.findByRole('button', nomBouton('01/09/2025'));
+
+          await user.click(bouton);
+          expect(screen.getByText('Aucun contrôle interne ne lui est rattaché.')).toBeInTheDocument();
+          await user.click(screen.getByRole('button', { name: 'Annuler' }));
+          await waitFor(() => expect(bouton).toHaveFocus());
+          await user.click(bouton);
+          await user.keyboard('{Escape}');
+
+          expect(screen.queryByRole('group', { name: /Confirmer la suppression/ })).not.toBeInTheDocument();
+          expect(supprimer).not.toHaveBeenCalled();
+        });
+
+        it('erreur backend affichée dans la confirmation', async () => {
+          const user = userEvent.setup();
+          mockFiche({
+            verifs: verifsOk,
+            controles: cycleCourant,
+            extra: { controle_qualite_delete: () => Promise.reject('Impossible de supprimer le contrôle qualité : conflit de données.') },
+          });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+          await user.click(await screen.findByRole('button', nomBouton('01/09/2025')));
+
+          await user.click(screen.getByRole('button', { name: 'Confirmer la suppression' }));
+
+          expect(await screen.findByText(/conflit de données/)).toBeInTheDocument();
+        });
+
+        it("ancien cycle de l'historique : supprimable, sans changer la référence", async () => {
+          const user = userEvent.setup();
+          const supprimer = vi.fn(() => undefined);
+          mockFiche({ verifs: verifsOk, controles: [...ancienCycle, ...cycleCourant], extra: { controle_qualite_delete: supprimer } });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+          await user.click(await screen.findByRole('button', { name: /Historique/ }));
+          const section = screen.getByRole('region', { name: 'Cycle du 10/01/2025' });
+
+          await user.click(within(section).getByRole('button', nomBouton('10/01/2025')));
+
+          expect(within(section).getByText('Ses 2 contrôles internes non réalisés seront supprimés.')).toBeInTheDocument();
+          expect(within(section).queryByText(/redevient la référence/)).not.toBeInTheDocument();
+          await user.click(within(section).getByRole('button', { name: 'Confirmer la suppression' }));
+          await waitFor(() => expect(supprimer).toHaveBeenCalledWith({ id: 1 }));
+          // Le focus reste dans l'historique.
+          await waitFor(() => expect(screen.getByRole('button', { name: /Historique/ })).toHaveFocus());
+        });
+
+        it('ancien CQ externe non réalisé (seul) : bannière explicite et supprimable', async () => {
+          mockFiche({ verifs: verifsOk, controles: [cq(30, 'externe', '2025-06-01', 'planifie')] });
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+          expect(await screen.findByText(/Contrôle externe non réalisé \(ancienne saisie\), échéance le 01\/06\/2025/)).toBeInTheDocument();
+          expect(screen.getByRole('button', nomBouton('01/06/2025'))).toBeInTheDocument();
+        });
       });
     });
 
@@ -565,27 +865,167 @@ describe('AppareilFiche', () => {
       expect(commands).not.toContain('appareil_competence_list');
     });
 
-    it('« Marquer effectué » : envoie la date du jour et conserve les champs ; erreur backend traduite', async () => {
+    it('« Saisir la réalisation » : date choisie, réalisé par, résultat ; champs du cycle conservés', async () => {
+      const user = userEvent.setup();
+      mockFiche({ controles: [externeOk, cq(12, 'complet_interne', '2026-07-10', 'planifie', { organisme: 'PCR' })] });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /^Saisir la réalisation : Contrôle qualité complet interne/ }));
+      const date = screen.getByLabelText(/Date de réalisation/);
+      expect(date).toHaveValue('01/03/2026');
+      await user.clear(date);
+      await user.type(date, '20022026');
+      await user.type(screen.getByLabelText(/Réalisé par/), ' J. Martin ');
+      await user.type(screen.getByLabelText(/Résultat/), 'Conforme');
+      await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+      await waitFor(() => {
+        expect(vi.mocked(invoke)).toHaveBeenCalledWith('controle_qualite_update', expect.objectContaining({
+          id: 12, appareilId: 1, type: 'complet_interne', statut: 'realise', dateRealisation: '2026-02-20', dateEcheance: '2026-07-10',
+          controleExterneId: 10, organisme: 'PCR', realisePar: 'J. Martin', observations: 'Conforme',
+        }));
+      });
+    });
+
+    it('« Saisir la réalisation » : date future refusée sans appel ; erreur backend traduite', async () => {
       const user = userEvent.setup();
       mockFiche({
-        controles: [externeOk, cq(12, 'complet_interne', '2026-07-10', 'planifie', { organisme: 'PCR' })],
+        controles: [externeOk, cq(12, 'complet_interne', '2026-07-10', 'planifie')],
         extra: { controle_qualite_update: () => Promise.reject('database is locked') },
       });
       renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
-      await user.click(await screen.findByRole('button', { name: 'Marquer effectué' }));
+      await user.click(await screen.findByRole('button', { name: /^Saisir la réalisation/ }));
+      const date = screen.getByLabelText(/Date de réalisation/);
+      await user.clear(date);
+      await user.type(date, '01012099');
+      await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+      expect(await screen.findByText(/ne peut pas être dans le futur/)).toBeInTheDocument();
+      expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('controle_qualite_update', expect.anything());
+      await user.clear(date);
+      await user.type(date, '20022026');
+      await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+      expect(await screen.findByText(/Impossible d'enregistrer la réalisation du contrôle : la base de données est occupée/)).toBeInTheDocument();
+    });
+
+    it('interne réalisé : « Modifier » préremplit, « Annuler la réalisation » repasse en planifié', async () => {
+      const user = userEvent.setup();
+      mockFiche({
+        controles: [externeOk, cq(12, 'complet_interne', '2026-07-10', 'realise', { date_realisation: '2026-02-15', realise_par: 'A. B.', observations: 'Conforme' })],
+      });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /^Modifier la réalisation/ }));
+      expect(screen.getByLabelText(/Date de réalisation/)).toHaveValue('15/02/2026');
+      expect(screen.getByLabelText(/Réalisé par/)).toHaveValue('A. B.');
+      await user.click(screen.getByRole('button', { name: 'Annuler la réalisation' }));
+      // Confirmation avant d'effacer : aucun appel tant qu'on n'a pas confirmé.
+      expect(screen.getByRole('alert')).toHaveTextContent(/seront effacés/);
+      expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('controle_qualite_update', expect.anything());
+      await user.click(screen.getByRole('button', { name: 'Non, conserver' }));
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Annuler la réalisation' }));
+      await user.click(screen.getByRole('button', { name: 'Oui, annuler la réalisation' }));
       await waitFor(() => {
         expect(vi.mocked(invoke)).toHaveBeenCalledWith('controle_qualite_update', expect.objectContaining({
-          id: 12, type: 'complet_interne', statut: 'realise', dateRealisation: '2026-03-01', dateEcheance: '2026-07-10', controleExterneId: 10, organisme: 'PCR',
+          id: 12, statut: 'planifie', dateRealisation: null, controleExterneId: 10, realisePar: null, observations: null,
         }));
       });
-      expect(await screen.findByText(/Impossible de marquer le contrôle comme effectué : la base de données est occupée/)).toBeInTheDocument();
+    });
+
+    it("interne hérité « en retard » mais daté : traité comme réalisé ; « Enregistrer » désactivé pendant la confirmation", async () => {
+      const user = userEvent.setup();
+      mockFiche({
+        controles: [externeOk, cq(12, 'complet_interne', '2026-07-10', 'en_retard', { date_realisation: '2026-02-15' })],
+      });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /^Modifier la réalisation/ }));
+      expect(screen.getByRole('button', { name: 'Enregistrer' })).toBeEnabled();
+      await user.click(screen.getByRole('button', { name: 'Annuler la réalisation' }));
+      expect(screen.getByRole('button', { name: 'Enregistrer' })).toBeDisabled();
+      await user.click(screen.getByRole('button', { name: 'Non, conserver' }));
+      expect(screen.getByRole('button', { name: 'Enregistrer' })).toBeEnabled();
+    });
+
+    it("Entrée pendant la confirmation d'annulation n'enregistre pas la réalisation", async () => {
+      const user = userEvent.setup();
+      mockFiche({
+        controles: [externeOk, cq(12, 'complet_interne', '2026-07-10', 'realise', { date_realisation: '2026-02-15', realise_par: 'A. B.' })],
+      });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /^Modifier la réalisation/ }));
+      await user.click(screen.getByRole('button', { name: 'Annuler la réalisation' }));
+      await user.type(screen.getByLabelText(/Réalisé par/), '{Enter}');
+      expect(screen.getByRole('alert')).toHaveTextContent(/seront effacés/);
+      expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('controle_qualite_update', expect.anything());
+    });
+
+    it('« Saisir la réalisation » : date antérieure au CQ externe refusée ; nom accessible avec échéance ; focus rendu', async () => {
+      const user = userEvent.setup();
+      mockFiche({ controles: [externeOk, cq(12, 'complet_interne', '2026-07-10', 'planifie')] });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      const btn = await screen.findByRole('button', { name: /^Saisir la réalisation : Contrôle qualité complet interne.*échéance le 10\/07\/2026/ });
+      await user.click(btn);
+      const date = screen.getByLabelText(/Date de réalisation/);
+      await user.clear(date);
+      await user.type(date, '15012020');
+      await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+      expect(await screen.findByText(/ne peut pas précéder le contrôle externe du cycle \(du 10\/01\/2026\)/)).toBeInTheDocument();
+      expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('controle_qualite_update', expect.anything());
+      await user.click(screen.getByRole('button', { name: 'Annuler' }));
+      await waitFor(() => expect(btn).toHaveFocus());
+    });
+
+    it('interne hérité daté avant son externe : « Modifier » enregistre sans changer la date', async () => {
+      const user = userEvent.setup();
+      mockFiche({
+        controles: [externeOk, cq(12, 'complet_interne', '2026-07-10', 'realise', { date_realisation: '2026-01-05' })],
+      });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /^Modifier la réalisation/ }));
+      await user.type(screen.getByLabelText(/Réalisé par/), 'Dr X');
+      await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+      await waitFor(() => {
+        expect(vi.mocked(invoke)).toHaveBeenCalledWith('controle_qualite_update', expect.objectContaining({
+          id: 12, statut: 'realise', dateRealisation: '2026-01-05', realisePar: 'Dr X',
+        }));
+      });
+    });
+
+    it('interne hérité daté avant son externe : une nouvelle date antérieure reste refusée', async () => {
+      const user = userEvent.setup();
+      mockFiche({
+        controles: [externeOk, cq(12, 'complet_interne', '2026-07-10', 'realise', { date_realisation: '2026-01-05' })],
+      });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /^Modifier la réalisation/ }));
+      const date = screen.getByLabelText(/Date de réalisation/);
+      await user.clear(date);
+      await user.type(date, '06012026');
+      await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+      expect(await screen.findByText(/ne peut pas précéder le contrôle externe du cycle \(du 10\/01\/2026\)/)).toBeInTheDocument();
+      expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('controle_qualite_update', expect.anything());
+    });
+
+    it('externe de référence non réalisé (ancienne saisie) : la date minimale est son échéance', async () => {
+      const user = userEvent.setup();
+      mockFiche({
+        controles: [
+          cq(10, 'externe', '2026-03-01', 'planifie'),
+          cq(12, 'complet_interne', '2026-09-01', 'planifie'),
+        ],
+      });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /^Saisir la réalisation/ }));
+      const date = screen.getByLabelText(/Date de réalisation/);
+      await user.clear(date);
+      await user.type(date, '10022026');
+      await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+      expect(await screen.findByText(/ne peut pas précéder le contrôle externe du cycle \(du 01\/03\/2026\)/)).toBeInTheDocument();
+      expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('controle_qualite_update', expect.anything());
     });
 
     it('suppression : erreur backend traduite dans la confirmation', async () => {
       const user = userEvent.setup();
       mockFiche({ extra: { appareil_delete: () => Promise.reject('FOREIGN KEY constraint failed') } });
       renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
-      await user.click(await screen.findByRole('button', { name: /Supprimer/ }));
+      await user.click(await screen.findByRole('button', { name: 'Supprimer' }));
       const dialog = screen.getByText(/Cette action est irréversible/).parentElement!;
       await user.click(within(dialog).getByRole('button', { name: 'Supprimer' }));
       expect(await screen.findByText(/Impossible de supprimer l'appareil : opération impossible/)).toBeInTheDocument();

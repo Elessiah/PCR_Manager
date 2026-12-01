@@ -1,4 +1,5 @@
 import { LayoutDashboard, Building2, Users, Wrench, ListChecks, BookOpen, LogOut } from 'lucide-react';
+import { filterCurrentCycles, isRealise } from '../../lib/cqCycles';
 import { NavLink, useNavigate } from 'react-router';
 import { useQuery, useQueries } from '@tanstack/react-query';
 import { useAuth } from '../../context/AuthContext';
@@ -10,6 +11,8 @@ import { verificationDeadline } from '../../lib/deadlines';
 import { ALERT_MONTHS } from '../../lib/appareilStatus';
 import { HAB_ITEM_TYPES, habilitationItemStatuses, useAlertDelayConfig } from '../../lib/alertDelays';
 import type { StatusColor } from '../../lib/status';
+import { etablissementEcheances } from '../../lib/etablissementEcheances';
+import { useTodayIso } from '../../hooks/useMidnightRefresh';
 import type { Etablissement, Travailleur, Appareil, VerificationTechnique, ControleQualite, Habilitation, HabilitationStatus } from '../../types/domain';
 
 interface NavItem {
@@ -102,6 +105,8 @@ export default function Sidebar() {
   });
 
   const alertConfig = useAlertDelayConfig();
+  // Re-rendu à minuit : le compteur dépend de la date du jour (statusFromDate).
+  useTodayIso();
 
   const computeActionsCounter = (): { count: number; variant: 'danger' | 'warn' | 'neutral' } => {
     let retard = 0;
@@ -137,8 +142,8 @@ export default function Sidebar() {
     });
 
     // Contrôles qualité non réalisés
-    controleQualites.forEach((cq) => {
-      if (cq.statut === 'realise') return;
+    filterCurrentCycles(controleQualites).forEach((cq) => {
+      if (isRealise(cq)) return;
       track(cq.date_echeance);
     });
 
@@ -175,6 +180,9 @@ export default function Sidebar() {
       const status = habStatusMap.get(t.id);
       if (status?.details?.competences_ok === false) nonRenseigne++;
     });
+
+    // Établissement : numéro d'enregistrement (rappel 6 mois) et inventaire IRSN (1 mois).
+    etablissementEcheances(etablissement).forEach(e => tallyStatus(e.status));
 
     const count = retard + aPrevoir + nonRenseigne;
     const variant = retard > 0 ? 'danger' : aPrevoir > 0 ? 'warn' : 'neutral';

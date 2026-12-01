@@ -15,6 +15,12 @@ pub struct Etablissement {
     pub kbis_chemin: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// Numéro d'enregistrement (déclaration / enregistrement ASN) et son échéance (ISO).
+    pub numero_enregistrement: Option<String>,
+    pub enregistrement_date_echeance: Option<String>,
+    /// Inventaire IRSN : date d'envoi et date d'échéance (ISO).
+    pub irsn_date_envoi: Option<String>,
+    pub irsn_date_echeance: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

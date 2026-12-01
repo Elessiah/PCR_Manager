@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { vi } from 'vitest';
@@ -176,6 +176,45 @@ describe('AppareilsList', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe('colonne CQ : CQ non réalisé le plus ancien du cycle courant', () => {
+    const cq = (id: number, type_: string, date: string, statut: string, controle_externe_id: number | null): ControleQualite => ({
+      id, appareil_id: 2, type_, date_realisation: statut === 'realise' ? date : null, date_echeance: date,
+      controle_externe_id, organisme: null, realise_par: null, statut, observations: null, created_at: '',
+    });
+
+    async function ligneCq(controles: ControleQualite[]) {
+      const base = vi.mocked(invoke).getMockImplementation()!;
+      vi.mocked(invoke).mockImplementation((command: string, args?: unknown) =>
+        command === 'controle_qualite_list' ? Promise.resolve(controles) : base(command, args as never));
+      renderWithProviders(<AppareilsList />, { route: '/appareils' });
+      return (await screen.findByText('Panoramique Digital')).closest('tr')!;
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date(2026, 2, 1, 10, 0, 0));
+    });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('getNextControleQualite_interneEnRetardEtInterneAVenir_afficheLeRetard', async () => {
+      const row = await ligneCq([
+        cq(20, 'externe', '2026-01-15', 'realise', null),
+        cq(21, 'partiel_interne', '2026-02-15', 'planifie', 20),
+        cq(22, 'complet_interne', '2026-07-15', 'planifie', 20),
+      ]);
+
+      expect(within(row).getByText('En retard')).toBeInTheDocument();
+      expect(within(row).getByText('Prochain 15/02/2026')).toBeInTheDocument();
+    });
+
+    it('getNextControleQualite_seulExterneNonRealiseEchu_afficheLeRetard', async () => {
+      const row = await ligneCq([cq(30, 'externe', '2025-06-01', 'planifie', null)]);
+
+      expect(within(row).getByText('En retard')).toBeInTheDocument();
+      expect(within(row).getByText('Prochain 01/06/2025')).toBeInTheDocument();
+    });
   });
 
   it('marque et modèle vides : pas de « · » orphelin sous la désignation', async () => {

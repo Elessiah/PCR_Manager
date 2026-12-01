@@ -24,7 +24,12 @@ CREATE TABLE IF NOT EXISTS etablissement (
     site_internet       TEXT,
     kbis_chemin         TEXT,
     created_at          TEXT    NOT NULL DEFAULT (datetime('now')),
-    updated_at          TEXT    NOT NULL DEFAULT (datetime('now'))
+    updated_at          TEXT    NOT NULL DEFAULT (datetime('now')),
+    -- Migration 5 (lot D) : numéro d'enregistrement et inventaire IRSN (dates ISO AAAA-MM-JJ).
+    numero_enregistrement        TEXT,
+    enregistrement_date_echeance TEXT,
+    irsn_date_envoi              TEXT,
+    irsn_date_echeance           TEXT
 );
 
 -- ------------------------------------------------------------

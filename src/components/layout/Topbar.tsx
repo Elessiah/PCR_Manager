@@ -1,4 +1,5 @@
 import { useRef, useEffect, useState, useMemo } from 'react';
+import { filterCurrentCycles, isRealise } from '../../lib/cqCycles';
 import { Bell } from 'lucide-react';
 import { useLocation, useParams, useNavigate } from 'react-router';
 import { useQuery, useQueries } from '@tanstack/react-query';
@@ -6,6 +7,8 @@ import { api } from '../../lib/api';
 import { statusFromDate } from '../../lib/status';
 import { formatDateFr } from '../../lib/dates';
 import { habilitationDeadlines, verificationDeadline } from '../../lib/deadlines';
+import { etablissementEcheances } from '../../lib/etablissementEcheances';
+import { useTodayIso } from '../../hooks/useMidnightRefresh';
 import type { Etablissement, Travailleur, Appareil, VerificationTechnique, ControleQualite, Habilitation } from '../../types/domain';
 
 export default function Topbar() {
@@ -59,6 +62,8 @@ export default function Topbar() {
     staleTime: 60_000,
   });
 
+  // Date du jour : recalcule les échéances échues à minuit.
+  const jour = useTodayIso();
   const [panelOpen, setPanelOpen] = useState(false);
   const bellRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -86,8 +91,8 @@ export default function Topbar() {
       }
     });
 
-    controleQualites.forEach((cq) => {
-      if (cq.statut === 'realise') return;
+    filterCurrentCycles(controleQualites).forEach((cq) => {
+      if (isRealise(cq)) return;
       if (statusFromDate(cq.date_echeance) === 'en_retard') {
         items.push({
           label: `Contrôle qualité — ${cq.type_}`,
@@ -123,8 +128,15 @@ export default function Topbar() {
       });
     });
 
+    // Établissement : numéro d'enregistrement / inventaire IRSN échus.
+    etablissementEcheances(etablissement).forEach((e) => {
+      if (e.status === 'en_retard') {
+        items.push({ label: `${e.libelle} — établissement`, detail: `Échu le ${formatDateFr(e.deadline)}`, path: '/etablissement' });
+      }
+    });
+
     return items;
-  }, [verifications, controleQualites, travailleurs, habilitationQueries]);
+  }, [verifications, controleQualites, travailleurs, habilitationQueries, etablissement, jour]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const count = retardActions.length;
 

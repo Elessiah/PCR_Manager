@@ -4,6 +4,8 @@ import { useNavigate } from 'react-router';
 import { ChevronRight } from 'lucide-react';
 import { api } from '../../lib/api';
 import { statusFromDate, statusToBadgeVariant } from '../../lib/status';
+import { ETAB_STATUS_LABELS, etablissementEcheances, etablissementLabel } from '../../lib/etablissementEcheances';
+import { useEtablissement } from '../../hooks/useEtablissement';
 import type { Habilitation, HabilitationStatus } from '../../types/domain';
 import { PageHead } from '../../components/ui/PageHead';
 import { Card } from '../../components/ui/Card';
@@ -15,11 +17,11 @@ import { verificationDeadline } from '../../lib/deadlines';
 import { ALERT_MONTHS } from '../../lib/appareilStatus';
 import { habilitationItemStatuses, useAlertDelayConfig } from '../../lib/alertDelays';
 import { relativeDayLabel } from '../../lib/relativeDays';
-import { filterCurrentCycles } from '../../lib/cqCycles';
+import { currentCycleLabels, filterCurrentCycles, isRealise } from '../../lib/cqCycles';
 import { competenceDeadlines } from '../../lib/competenceDeadlines';
 
-type FilterValue = 'tout' | 'en_retard' | 'a_venir' | 'non_renseigne' | 'formation' | 'controle' | 'visite_med' | 'dosimetrie' | 'competence';
-type ActionCategory = 'verification' | 'controle' | 'formation' | 'visite_med' | 'dosimetrie' | 'competence';
+type FilterValue = 'tout' | 'en_retard' | 'a_venir' | 'non_renseigne' | 'formation' | 'controle' | 'visite_med' | 'dosimetrie' | 'competence' | 'etablissement';
+type ActionCategory = 'verification' | 'controle' | 'formation' | 'visite_med' | 'dosimetrie' | 'competence' | 'etablissement';
 
 interface Action {
   id: string;
@@ -29,7 +31,7 @@ interface Action {
   /** Délai d'alerte « À prévoir » (mois) : par item pour les habilitations, 3 mois pour les appareils. */
   alertMonths: number;
   cible: {
-    type: 'appareil' | 'travailleur';
+    type: 'appareil' | 'travailleur' | 'etablissement';
     id: number;
     label: string;
   };
@@ -60,6 +62,7 @@ export default function Actions() {
   });
 
   const alertConfig = useAlertDelayConfig();
+  const etablissement = useEtablissement();
 
   const habilitationQueries = useQueries({
     queries: travailleurs.map((t) => ({
@@ -171,19 +174,13 @@ export default function Actions() {
     // Contrôles qualité: utiliser date_echeance directement (ignorer les CQ déjà réalisés)
     // Seul le cycle courant (dernier CQ externe + ses internes) génère des actions :
     // les internes des cycles précédents sont dans l'historique de la fiche appareil.
+    const cqLabels = currentCycleLabels(controleQualites);
     filterCurrentCycles(controleQualites).forEach((cq) => {
-      if (cq.statut === 'realise') return;
+      if (isRealise(cq)) return;
       const appareil = appareilMap.get(cq.appareil_id);
       if (!appareil) return;
 
-      let libelle = 'Contrôle qualité';
-      if (cq.type_ === 'externe') {
-        libelle = 'Contrôle qualité externe';
-      } else if (cq.type_ === 'partiel_interne') {
-        libelle = 'Contrôle qualité partiel interne';
-      } else if (cq.type_ === 'complet_interne') {
-        libelle = 'Contrôle qualité complet interne';
-      }
+      const libelle = cqLabels.get(cq.id) ?? 'Contrôle qualité';
 
       actions.push({
         id: `cq-${cq.id}`,
@@ -261,6 +258,18 @@ export default function Actions() {
       }
     });
 
+    // Établissement : numéro d'enregistrement (rappel 6 mois) et inventaire IRSN (rappel 1 mois).
+    etablissementEcheances(etablissement).forEach((e) => {
+      actions.push({
+        id: `etablissement-${e.type}`,
+        categorie: 'etablissement',
+        libelle: e.libelle,
+        deadline: e.deadline,
+        alertMonths: e.alertMonths,
+        cible: { type: 'etablissement', id: etablissement?.id ?? 1, label: etablissementLabel(etablissement) },
+      });
+    });
+
     return actions;
   };
 
@@ -291,12 +300,15 @@ export default function Actions() {
       visite_med: 'Visite médicale',
       dosimetrie: 'Dosimétrie',
       competence: 'Compétence',
+      etablissement: 'Établissement',
     };
     return labels[categorie];
   };
 
   const statusLabel = (action: Action): string => {
     const status = actionStatus(action);
+    // Numéro d'enregistrement / inventaire IRSN : « Échu » plutôt que « En retard ».
+    if (action.categorie === 'etablissement') return ETAB_STATUS_LABELS[status];
     const labels: Record<string, string> = {
       en_retard: 'En retard',
       a_prevoir: 'À prévoir',
@@ -318,6 +330,7 @@ export default function Actions() {
     { value: 'visite_med' as FilterValue, label: 'Visite méd.', count: countByCategorie('visite_med') },
     { value: 'dosimetrie' as FilterValue, label: 'Dosimétrie', count: countByCategorie('dosimetrie') },
     { value: 'competence' as FilterValue, label: 'Compétences', count: countByCategorie('competence') },
+    { value: 'etablissement' as FilterValue, label: 'Établissement', count: countByCategorie('etablissement') },
   ];
 
   const filtered = allActions.filter((action) => {
@@ -332,6 +345,7 @@ export default function Actions() {
     if (filter === 'visite_med') return action.categorie === 'visite_med';
     if (filter === 'dosimetrie') return action.categorie === 'dosimetrie';
     if (filter === 'competence') return action.categorie === 'competence';
+    if (filter === 'etablissement') return action.categorie === 'etablissement';
 
     return true;
   });
@@ -365,6 +379,7 @@ export default function Actions() {
   });
 
   const targetUrl = (action: Action): string => {
+    if (action.cible.type === 'etablissement') return '/etablissement';
     if (action.cible.type === 'appareil') {
       return `/appareils/${action.cible.id}`;
     }

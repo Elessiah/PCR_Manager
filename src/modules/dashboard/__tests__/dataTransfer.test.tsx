@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders, screen, waitFor } from '../../../test/test-utils';
 import { invoke } from '@tauri-apps/api/core';
@@ -7,6 +8,9 @@ import {
   IMPORT_MAX_BYTES,
   cleanImportCode,
   formatImportCode,
+  ETABLISSEMENT_MODIFIE,
+  ETABLISSEMENTS_MODIFIES_PENDANT_IMPORT,
+  estEtablissementModifie,
   importErrorMessage,
   validateImportCode,
   validateImportFile,
@@ -36,6 +40,12 @@ describe('dataTransfer helpers', () => {
     expect(validateImportFile(new File(['x'], 'export.pcrexp'))).toBeNull();
   });
 
+  it('estEtablissementModifie_messageDuRust_detecte', () => {
+    expect(estEtablissementModifie(ETABLISSEMENT_MODIFIE)).toBe(true);
+    expect(estEtablissementModifie(new Error(ETABLISSEMENT_MODIFIE))).toBe(true);
+    expect(estEtablissementModifie("Import interrompu, aucune donnée n'a été modifiée : choix incohérent")).toBe(false);
+  });
+
   it('reformule les erreurs backend de l\'import', () => {
     expect(importErrorMessage('Code incorrect ou fichier corrompu')).toMatch(/Code incorrect pour ce fichier.*refaites l'export/);
     expect(importErrorMessage('Fichier invalide ou corrompu')).toMatch(/pas un export PCR Manager valide/);
@@ -45,18 +55,26 @@ describe('dataTransfer helpers', () => {
   });
 });
 
+/** Ouvre la modale d'import. Une analyse non simulée par le test (réponse par défaut `[]`)
+ *  ne signale aucun conflit d'établissement. */
+const openImport = async () => {
+  const courant = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    const r = courant ? await courant(cmd, args) : undefined;
+    if (cmd === 'data_import_analyser' && (r === undefined || Array.isArray(r))) return { conflits_etablissement: [], appariement_etablissements: [] };
+    return r;
+  });
+  const user = userEvent.setup({ applyAccept: false });
+  renderWithProviders(<Dashboard />, { route: '/' });
+  await user.click(await screen.findByRole('button', { name: /Données/i }));
+  await user.click(screen.getByText('Importer (chiffré)'));
+  return user;
+};
+
 describe('Dashboard — modale d\'import', () => {
   beforeEach(() => {
     vi.mocked(invoke).mockImplementation(async () => []);
   });
-
-  const openImport = async () => {
-    const user = userEvent.setup({ applyAccept: false });
-    renderWithProviders(<Dashboard />, { route: '/' });
-    await user.click(await screen.findByRole('button', { name: /Données/i }));
-    await user.click(screen.getByText('Importer (chiffré)'));
-    return user;
-  };
 
   it('affiche les erreurs sous les champs quand rien n\'est saisi', async () => {
     const user = await openImport();
@@ -77,8 +95,9 @@ describe('Dashboard — modale d\'import', () => {
   });
 
   it("reformule l'erreur « Code incorrect ou fichier corrompu »", async () => {
+    // Le déchiffrement a lieu dès l'analyse (première étape) : rien n'est importé.
     vi.mocked(invoke).mockImplementation(async (cmd) => {
-      if (cmd === 'data_import_encrypted') throw 'Code incorrect ou fichier corrompu';
+      if (cmd === 'data_import_analyser') throw 'Code incorrect ou fichier corrompu';
       return [];
     });
     const user = await openImport();
@@ -89,8 +108,416 @@ describe('Dashboard — modale d\'import', () => {
     await waitFor(() => {
       expect(screen.getByText(/Code incorrect pour ce fichier/)).toBeInTheDocument();
     });
-    const call = vi.mocked(invoke).mock.calls.find(([cmd]) => cmd === 'data_import_encrypted');
+    const call = vi.mocked(invoke).mock.calls.find(([cmd]) => cmd === 'data_import_analyser');
     expect((call?.[1] as { code: string }).code).toBe('AB3KD7XQ2M');
+    expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'data_import_encrypted')).toBe(false);
+  });
+});
+
+describe('Dashboard — import : conflits avec l\'établissement existant', () => {
+  const conflits = [{
+    etablissement_id: 1,
+    denomination: 'Clinique Locale',
+    champs: [{ champ: 'denomination', libelle: 'Dénomination', est_date: false, groupe: null, valeur_actuelle: 'Clinique Locale', valeur_importee: 'Clinique Importée' }],
+  }];
+  const resultat = {
+    travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
+    etablissements_added: 0, etablissement_champs_modifies: 1, verifications_added: 0, controles_added: 0,
+  };
+
+  function mockImport(analyse: unknown[], importer: () => unknown = () => resultat) {
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'data_import_analyser') return { conflits_etablissement: analyse, appariement_etablissements: ['existant:1:[]'] };
+      if (cmd === 'data_import_encrypted') {
+        // Champ requis par la commande Rust : toujours l'appariement renvoyé par l'analyse.
+        expect((args as { appariementVu: unknown }).appariementVu).toEqual(['existant:1:[]']);
+        return importer();
+      }
+      return [];
+    });
+  }
+
+  const importCalls = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'data_import_encrypted');
+
+  const lancerImport = async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    renderWithProviders(<Dashboard />, { route: '/' });
+    await user.click(await screen.findByRole('button', { name: /Données/i }));
+    await user.click(screen.getByText('Importer (chiffré)'));
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+    return user;
+  };
+
+  it('import_sansConflit_importeDirectementSansChoix', async () => {
+    mockImport([]);
+    await lancerImport();
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    expect(importCalls()).toHaveLength(1);
+    expect((importCalls()[0][1] as { choixEtablissement: unknown[] }).choixEtablissement).toEqual([]);
+  });
+
+  it('import_avecConflits_afficheEtapeSansRienImporter', async () => {
+    mockImport(conflits);
+    await lancerImport();
+    expect(await screen.findByTestId('import-conflits')).toBeInTheDocument();
+    expect(screen.getByText('Clinique Importée')).toBeInTheDocument();
+    expect(importCalls()).toHaveLength(0);
+  });
+
+  it('import_confirmerAvecChoix_envoieLesChoixEtAfficheLeBilan', async () => {
+    mockImport(conflits);
+    const user = await lancerImport();
+    await user.click(await screen.findByLabelText(/^Dénomination : prendre la valeur importée/));
+    await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    expect(screen.getByText("1 champ(s) de l'établissement mis à jour")).toBeInTheDocument();
+    expect((importCalls()[0][1] as { choixEtablissement: unknown[] }).choixEtablissement)
+      .toEqual([{
+        etablissementId: 1, champsImportes: ['denomination'],
+        conflitsVus: [{ champ: 'denomination', valeurActuelle: 'Clinique Locale', valeurImportee: 'Clinique Importée' }],
+      }]);
+  });
+
+  it('import_annulerLesConflits_rienImporteEtMessage', async () => {
+    mockImport(conflits);
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Annuler l'import" }));
+    expect(screen.getByTestId('import-annule')).toHaveTextContent("aucune donnée n'a été modifiée");
+    expect(importCalls()).toHaveLength(0);
+  });
+
+  it('import_erreurApresChoix_etapeConserveeAvecMessage', async () => {
+    mockImport(conflits, () => { throw "Import interrompu, aucune donnée n'a été modifiée : choix incohérent"; });
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
+    expect(await screen.findByText(/choix incohérent/)).toBeInTheDocument();
+    expect(screen.getByTestId('import-conflits')).toBeInTheDocument();
+  });
+
+  it('import_sansConflits_envoieAppariementVu', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_analyser') return { conflits_etablissement: [], appariement_etablissements: ['existant:1:[]', 'nouveau'] };
+      if (cmd === 'data_import_encrypted') return resultat;
+      return [];
+    });
+    await lancerImport();
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    expect((importCalls()[0][1] as { appariementVu: unknown }).appariementVu).toEqual(['existant:1:[]', 'nouveau']);
+  });
+
+  it('import_confirmerConflits_envoieAppariementVu', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_analyser') return { conflits_etablissement: conflits, appariement_etablissements: ['existant:1:[]'] };
+      if (cmd === 'data_import_encrypted') return resultat;
+      return [];
+    });
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    expect((importCalls()[0][1] as { appariementVu: unknown }).appariementVu).toEqual(['existant:1:[]']);
+  });
+
+  it('import_sansConflitsEtablissementModifie_messageSansDifferences', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_analyser') return { conflits_etablissement: [], appariement_etablissements: ['nouveau'] };
+      if (cmd === 'data_import_encrypted') throw ETABLISSEMENT_MODIFIE;
+      return [];
+    });
+    await lancerImport();
+    expect(await screen.findByText(ETABLISSEMENTS_MODIFIES_PENDANT_IMPORT)).toBeInTheDocument();
+    expect(screen.queryByText(/depuis l'analyse du fichier/)).not.toBeInTheDocument();
+  });
+
+  it('import_etablissementModifieDepuisAnalyse_retourFormulaireFichierEtCodeConserves', async () => {
+    mockImport(conflits, () => { throw ETABLISSEMENT_MODIFIE; });
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
+    expect(await screen.findByText(/modifiés depuis l'analyse du fichier/)).toBeInTheDocument();
+    expect(screen.queryByTestId('import-conflits')).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Code d'export/)).toHaveValue('AB3KD-7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+    expect(await screen.findByTestId('import-conflits')).toBeInTheDocument();
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'data_import_analyser')).toHaveLength(2);
+  });
+
+  it('import_refusEtablissementModifie_texteSansPrefixeGenerique', async () => {
+    mockImport(conflits, () => { throw ETABLISSEMENT_MODIFIE; });
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
+    const alerte = await screen.findByRole('alert');
+    expect(alerte).toHaveTextContent(ETABLISSEMENT_MODIFIE);
+    expect(alerte).not.toHaveTextContent("L'import a échoué");
+  });
+
+  it('import_retourAuFormulaire_fichierConserveIndiqueEtFocusSurLeChampFichier', async () => {
+    mockImport(conflits);
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Annuler l'import" }));
+    expect(screen.getByText(/Fichier sélectionné : export\.pcrexp \(conservé/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Fichier d'export/)).toHaveFocus();
+  });
+
+  it('import_choisirUnNouveauFichier_retireLaMentionConserve', async () => {
+    mockImport(conflits);
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Annuler l'import" }));
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01yyyy'], 'autre.pcrexp'));
+    expect(screen.getByText('Fichier sélectionné : autre.pcrexp')).toBeInTheDocument();
+  });
+
+  it('import_etapeConflits_titreFocaliseEtModaleAccessible', async () => {
+    mockImport(conflits);
+    await lancerImport();
+    const titre = await screen.findByRole('heading', { name: /valeurs différentes/ });
+    expect(titre).toHaveFocus();
+    expect(screen.getByRole('dialog', { name: 'Importer les données' })).toHaveAttribute('aria-modal', 'true');
+  });
+
+  it('import_annuler_statutAnnonceDansUnConteneurPermanent', async () => {
+    mockImport(conflits);
+    const user = await lancerImport();
+    expect(screen.getByRole('status')).toBeEmptyDOMElement();
+    await user.click(await screen.findByRole('button', { name: "Annuler l'import" }));
+    expect(screen.getByRole('status')).toHaveTextContent("aucune donnée n'a été modifiée");
+  });
+
+  it('import_succes_invalideAussiLesCompetences', async () => {
+    const spy = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
+    mockImport(conflits);
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    const cles = spy.mock.calls.map(([f]) => JSON.stringify((f as { queryKey?: unknown })?.queryKey));
+    for (const k of ['competences', 'competence', 'competenceRefs', 'competenceGeneral']) {
+      expect(cles).toContain(JSON.stringify([k]));
+    }
+    spy.mockRestore();
+  });
+
+  it("signale les appareils non rattachés et les lignes non importées", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_encrypted') {
+        return {
+          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
+          etablissements_added: 0, verifications_added: 0, controles_added: 0,
+          appareils_non_rattaches: ['Scanner B'], lignes_non_importees: 3, externes_planifies_en_double: [], controles_a_verifier: [],
+        };
+      }
+      return [];
+    });
+    const user = await openImport();
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+
+    const alerte = await screen.findByRole('alert');
+    expect(alerte).toHaveTextContent('Appareil(s) non rattaché(s) : Scanner B');
+    expect(alerte).toHaveTextContent("3 ligne(s) liée(s) (contrôles, vérifications, compétences, affectations) n'ont pas été importées");
+    expect(alerte).toHaveTextContent('saisissez le même numéro de série sur les deux postes');
+    expect(alerte).toHaveTextContent("lieu d'utilisation et année de mise en service");
+    expect(alerte).toHaveTextContent("la même désignation, marque, modèle, établissement, lieu d'utilisation");
+    expect(alerte).toHaveTextContent('un établissement renommé est reconnu par son SIRET');
+    expect(alerte).toHaveTextContent("sans numéro de série, ni lieu d'utilisation ni année de mise en service identiques des deux côtés");
+  });
+
+  it("signale les travailleurs non rattachés et leurs lignes non importées", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_encrypted') {
+        return {
+          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
+          etablissements_added: 0, verifications_added: 0, controles_added: 0,
+          appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [],
+          travailleurs_non_rattaches: ['Paul Martin'], lignes_travailleurs_non_importees: 2,
+        };
+      }
+      return [];
+    });
+    const user = await openImport();
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+
+    const alerte = await screen.findByRole('alert');
+    expect(alerte).toHaveTextContent('Travailleur(s) non rattaché(s) : Paul Martin');
+    expect(alerte).toHaveTextContent("2 ligne(s) liée(s) (habilitations, compétences, affectations) n'ont pas été importées");
+    expect(alerte).toHaveTextContent('nom corrigé sur un poste sans aucun de ces numéros identique des deux côtés');
+    expect(alerte).toHaveTextContent('le même numéro de sécurité sociale, ADELI/RPPS, de suivi médical ou de porteur de dosimètre)');
+    expect(alerte).toHaveTextContent("corrigez un numéro (sécurité sociale, ADELI/RPPS, suivi médical, porteur de dosimètre) qui diffère d'un poste à l'autre");
+    expect(alerte).toHaveTextContent('un n° ADELI face à un n° RPPS, ou un n° de sécurité sociale avec ou sans sa clé, ne diffèrent pas : ne les modifiez pas');
+  });
+
+  async function importerAvec(resultat: Record<string, unknown>) {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_encrypted') {
+        return {
+          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
+          etablissements_added: 0, verifications_added: 0, controles_added: 0,
+          appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [],
+          ...resultat,
+        };
+      }
+      return [];
+    });
+    const user = await openImport();
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+    return screen.findByRole('alert');
+  }
+
+  it("signale les lignes orphelines même sans travailleur non rattaché", async () => {
+    const alerte = await importerAvec({ travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 5 });
+
+    expect(alerte).toHaveTextContent('5 ligne(s) du fichier non importée(s)');
+    expect(alerte).toHaveTextContent("refaites un export complet depuis l'autre poste");
+  });
+
+  it("signale les appareils aux contrôles ou vérifications trop nombreux", async () => {
+    const alerte = await importerAvec({ appareils_hors_limites: ['Scanner A'] });
+
+    expect(alerte).toHaveTextContent('Appareil(s) aux contrôles ou vérifications trop nombreux : Scanner A');
+    expect(alerte).toHaveTextContent("le reste du fichier l'a été");
+  });
+
+  it("signale les travailleurs dont une date n'a pas été reprise", async () => {
+    const alerte = await importerAvec({ dates_non_reprises: ['Jean Dupont'] });
+
+    expect(alerte).toHaveTextContent('Date(s) non reprise(s) : Jean Dupont');
+    expect(alerte).toHaveTextContent('Vérifiez-la depuis la fiche du travailleur, sur les deux postes.');
+  });
+
+  it("n'affiche aucune alerte sans ligne orpheline ni date non reprise", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_encrypted') {
+        return {
+          travailleurs_added: 1, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
+          etablissements_added: 0, verifications_added: 0, controles_added: 0,
+          appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [],
+          lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [],
+        };
+      }
+      return [];
+    });
+    const user = await openImport();
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+
+    expect(await screen.findByText('1 travailleur(s) importé(s)')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it("annonce les habilitations mises à jour par des dates plus récentes", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_encrypted') {
+        return {
+          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 2,
+          etablissements_added: 0, verifications_added: 0, controles_added: 0,
+          appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [],
+        };
+      }
+      return [];
+    });
+    const user = await openImport();
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+
+    expect(await screen.findByText('2 habilitation(s) mise(s) à jour (dates plus récentes reprises du fichier)')).toBeInTheDocument();
+  });
+
+  it("signale les contrôles externes planifiés en double", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_encrypted') {
+        return {
+          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
+          etablissements_added: 0, verifications_added: 0, controles_added: 4,
+          appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: ['Scanner A — 15/01/2026'], controles_a_verifier: [],
+        };
+      }
+      return [];
+    });
+    const user = await openImport();
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+
+    const alerte = await screen.findByRole('alert');
+    expect(alerte).toHaveTextContent('Contrôle(s) externe(s) en double : Scanner A — 15/01/2026');
+    expect(alerte).toHaveTextContent('supprimez-le depuis la fiche de l');
+  });
+
+  it("signale les contrôles dont la réalisation du fichier n'a pas pu être reportée", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_encrypted') {
+        return {
+          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
+          etablissements_added: 0, verifications_added: 0, controles_added: 1,
+          appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [],
+          controles_a_verifier: ['Scanner A — contrôle partiel interne — 15/04/2026'],
+        };
+      }
+      return [];
+    });
+    const user = await openImport();
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+
+    const alerte = await screen.findByRole('alert');
+    expect(alerte).toHaveTextContent('Contrôle(s) à vérifier : Scanner A — contrôle partiel interne — 15/04/2026');
+    expect(alerte).toHaveTextContent("saisissez sa réalisation depuis la fiche de l");
+  });
+
+  it("signale une vérification modifiée sur l'autre poste, date la plus ancienne retenue", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_encrypted') {
+        return {
+          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
+          etablissements_added: 0, verifications_added: 0, controles_added: 0,
+          appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [],
+          verifications_a_verifier: ['Scanner A — vérification annuelle interne — 20/11/2026'],
+        };
+      }
+      return [];
+    });
+    const user = await openImport();
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+
+    const alerte = await screen.findByRole('alert');
+    expect(alerte).toHaveTextContent('Vérification(s) à vérifier : Scanner A — vérification annuelle interne — 20/11/2026');
+    expect(alerte).toHaveTextContent('Cette vérification a été modifiée');
+    expect(alerte).toHaveTextContent('La plus ancienne date valide a été retenue');
+    expect(alerte).toHaveTextContent("l'import ne change jamais le type");
+    expect(alerte).toHaveTextContent('les textes absents ont été complétés, sauf si un texte est contradictoire');
+    expect(alerte).toHaveTextContent('sur les deux postes');
+  });
+
+  it("signale au pluriel plusieurs vérifications modifiées sur l'autre poste", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_encrypted') {
+        return {
+          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
+          etablissements_added: 0, verifications_added: 0, controles_added: 0,
+          appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [],
+          verifications_a_verifier: ['Scanner A — vérification annuelle interne — 20/11/2026', 'Scanner B — vérification annuelle interne — 01/03/2026'],
+        };
+      }
+      return [];
+    });
+    const user = await openImport();
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+
+    const alerte = await screen.findByRole('alert');
+    expect(alerte).toHaveTextContent('Vérification(s) à vérifier : Scanner A — vérification annuelle interne — 20/11/2026, Scanner B — vérification annuelle interne — 01/03/2026');
+    expect(alerte).toHaveTextContent('Ces vérifications ont été modifiées');
+    expect(alerte).toHaveTextContent('Vérifiez-les');
   });
 
   it("signale les compétences d'un ancien export dont le type n'a pas pu être confirmé", async () => {

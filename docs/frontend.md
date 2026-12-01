@@ -127,9 +127,9 @@ Breadcrumb de navigation + barre de recherche + avatar utilisateur. Sticky.
 | Dossier | Pages |
 |---------|-------|
 | `actions` | `Actions.tsx` |
-| `appareils` | `AppareilsList.tsx`, `AppareilFiche.tsx`, `VerificationsSection.tsx`, `ControlesQualiteSection.tsx` |
+| `appareils` | `AppareilsList.tsx`, `AppareilFiche.tsx`, `VerificationsSection.tsx` |
 | `dashboard` | `Dashboard.tsx`, `AlertesCard.tsx` |
-| `etablissement` | `Etablissement.tsx`, `KbisSection.tsx` |
+| `etablissement` | `Etablissement.tsx`, `EcheancesSections.tsx`, `DocumentPdfRow.tsx` |
 | `travailleurs` | `TravailleursList.tsx`, `TravailleurFiche.tsx`, `DonneesPersonnellesTab.tsx`, `HabilitationTab.tsx`, `CompetencesAppareilSubsheet.tsx` |
 
 ## Types Partagés

@@ -1,0 +1,346 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import type { AnalyseImport, Etablissement, ImportResultExtended } from '../../types/domain';
+
+// Mock navigateur : import d'un établissement existant (miroir de commands::import_etablissement).
+// Le « fichier » du mock est le JSON en clair { etablissements: [...] }, encodé en base64.
+
+type DevMock = typeof import('../__mocks__/dev-data');
+let mock: DevMock;
+
+beforeEach(async () => {
+  sessionStorage.clear();
+  vi.resetModules();
+  mock = await import('../__mocks__/dev-data');
+});
+
+const fichier = (etablissements: unknown[]) =>
+  btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify({ etablissements }))));
+
+const analyser = (fileB64: string) => mock.devMockInvoke<AnalyseImport>('data_import_analyser', { fileB64, code: 'AB3KD7XQ2M' });
+// Comme le tableau de bord : analyse puis import avec l'appariement vu.
+// Les choix sont accompagnés des différences affichées (choixEtablissement de l'étape des conflits).
+type ChoixTest = { etablissementId: number; champsImportes: string[]; conflitsVus?: unknown[] };
+const importer = async (fileB64: string, choix: ChoixTest[] = []) => {
+  const { appariement_etablissements: appariementVu, conflits_etablissement: conflits } = await analyser(fileB64);
+  const existant = (id: number) => appariementVu.some(s => s.startsWith(`existant:${id}:`));
+  const choixEtablissement = choix.map(c => (c.conflitsVus !== undefined || !existant(c.etablissementId) ? c : {
+    ...c,
+    conflitsVus: (conflits.find(x => x.etablissement_id === c.etablissementId)?.champs ?? [])
+      .map(ch => ({ champ: ch.champ, valeurActuelle: ch.valeur_actuelle, valeurImportee: ch.valeur_importee })),
+  }));
+  return mock.devMockInvoke<ImportResultExtended>('data_import_encrypted', { fileB64, code: 'AB3KD7XQ2M', choixEtablissement, appariementVu });
+};
+const etab = () => mock.devMockInvoke<Etablissement>('etablissement_get', { id: 1 });
+
+const SIRET_B = '44332108900007';
+
+describe('devMockInvoke — data_import_analyser', () => {
+  it('analyser_valeursDifferentes_listeLesConflitsSeulement', async () => {
+    const f = fichier([{ id: 1, denomination: 'Clinique Importée', siret: '12345678900015', ville: ' Paris ', site_internet: 'www.a.fr' }]);
+    const r = await analyser(f);
+    expect(r.conflits_etablissement).toEqual([{
+      etablissement_id: 1,
+      denomination: 'Clinique Saint-Exupéry [DEV]',
+      champs: [
+        { champ: 'denomination', libelle: 'Dénomination', est_date: false, groupe: null, valeur_actuelle: 'Clinique Saint-Exupéry [DEV]', valeur_importee: 'Clinique Importée' },
+      ],
+    }]);
+  });
+
+  it('analyser_siretImporteInvalide_nonPropose', async () => {
+    const r = await analyser(fichier([{ id: 1, siret: '12345678900000' }]));
+    expect(r.conflits_etablissement).toEqual([]);
+  });
+
+  it('analyser_fichierIllisible_aucunConflit', async () => {
+    const r = await analyser(btoa('PCREXP01 binaire'));
+    expect(r.conflits_etablissement).toEqual([]);
+  });
+
+  it('analyser_etablissementNouveau_aucunConflit', async () => {
+    // SIRET renseignés des deux côtés et différents : un autre établissement (règle du lot A).
+    const r = await analyser(fichier([{ id: 1, denomination: 'Autre', siret: SIRET_B }]));
+    expect(r.conflits_etablissement).toEqual([]);
+  });
+});
+
+describe('devMockInvoke — data_import_encrypted (établissement)', () => {
+  it('importer_sansChoix_gardeLesConflitsEtCompleteLesVides', async () => {
+    const r = await importer(fichier([{ id: 1, denomination: 'Clinique Importée', site_internet: 'www.a.fr' }]));
+    expect(r.etablissement_champs_modifies).toBe(1);
+    const e = await etab();
+    expect(e.denomination).toBe('Clinique Saint-Exupéry [DEV]');
+    expect(e.site_internet).toBe('www.a.fr');
+  });
+
+  it('importer_champChoisi_remplace', async () => {
+    const f = fichier([{ id: 1, denomination: 'Clinique Importée', siret: '12345678900015' }]);
+    await importer(f, [{ etablissementId: 1, champsImportes: ['denomination'] }]);
+    const e = await etab();
+    expect(e.denomination).toBe('Clinique Importée');
+    expect(e.siret).toBe('12345678900015');
+  });
+
+  it('importer_groupeIrsnVide_reprisAvecEcheanceParDefaut', async () => {
+    await importer(fichier([{ id: 1, irsn_date_envoi: '2026-01-15' }]));
+    const e = await etab();
+    expect(e.irsn_date_envoi).toBe('2026-01-15');
+    expect(e.irsn_date_echeance).toBe('2027-01-15');
+  });
+
+  it('analyser_envoiIrsnSeul_listeAussiLEcheanceParDefaut', async () => {
+    await mock.devMockInvoke('etablissement_update_echeances', {
+      id: 1, numeroEnregistrement: null, enregistrementDateEcheance: null, irsnDateEnvoi: '2025-01-10', irsnDateEcheance: '2026-01-10',
+    });
+    const r = await analyser(fichier([{ id: 1, irsn_date_envoi: '2026-06-01' }]));
+    expect(r.conflits_etablissement[0].champs.map(c => [c.champ, c.groupe, c.valeur_importee])).toEqual([
+      ['irsn_date_envoi', 'irsn', '2026-06-01'],
+      ['irsn_date_echeance', 'irsn', '2027-06-01'],
+    ]);
+  });
+
+  it('importer_choixEnvoiIrsnSeul_groupeEntier', async () => {
+    await mock.devMockInvoke('etablissement_update_echeances', {
+      id: 1, numeroEnregistrement: null, enregistrementDateEcheance: null, irsnDateEnvoi: '2025-01-10', irsnDateEcheance: '2026-01-10',
+    });
+    await importer(fichier([{ id: 1, irsn_date_envoi: '2026-06-01' }]), [{ etablissementId: 1, champsImportes: ['irsn_date_envoi'] }]);
+    const e = await etab();
+    expect(e.irsn_date_envoi).toBe('2026-06-01');
+    expect(e.irsn_date_echeance).toBe('2027-06-01');
+  });
+
+  it('importer_champVideValeurInvalide_nonReprise', async () => {
+    const r = await importer(fichier([{ id: 1, site_internet: 'site sans point' }]));
+    expect(r.etablissement_champs_modifies).toBe(0);
+    expect((await etab()).site_internet).toBeNull();
+  });
+
+  it('importer_idEnDouble_premiereLigneSeulement', async () => {
+    await importer(fichier([{ id: 1, denomination: 'X' }, { id: 1, denomination: 'Y' }]), [{ etablissementId: 1, champsImportes: ['denomination'] }]);
+    expect((await etab()).denomination).toBe('X');
+  });
+
+  it('importer_etablissementNouveau_ajoute', async () => {
+    const r = await importer(fichier([{ id: 7, denomination: 'Autre', siret: SIRET_B, numero_enregistrement: 'N-7' }]));
+    expect(r.etablissements_added).toBe(1);
+    const e = await mock.devMockInvoke<Etablissement>('etablissement_get', { id: 7 });
+    expect(e.numero_enregistrement).toBe('N-7');
+  });
+
+  // ── Appariement commun à l'analyse et à l'import (miroir de apparier_etablissements) ──
+
+  it('importer_unDeChaqueCoteSiretContradictoire_nouveauSousNouvelId', async () => {
+    const f = fichier([{ id: 1, denomination: 'Clinique Saint-Exupéry [DEV]', siret: SIRET_B, adresse: '9 rue Neuve' }]);
+    expect((await analyser(f)).conflits_etablissement).toEqual([]);
+    const r = await importer(f, [{ etablissementId: 1, champsImportes: ['adresse'] }]);
+    expect(r.etablissements_added).toBe(1);
+    expect((await etab()).siret).toBe('12345678900015');
+    const liste = await mock.devMockInvoke<Etablissement[]>('etablissement_list', {});
+    expect(liste.find(e => e.siret === SIRET_B)?.id).not.toBe(1);
+  });
+
+  it('importer_idFichierDifferentMemeSiret_conflitSurIdBase', async () => {
+    const f = fichier([{ id: 9, denomination: 'Clinique Renommée', siret: '12345678900015' }]);
+    const a = await analyser(f);
+    expect(a.conflits_etablissement.map(c => c.etablissement_id)).toEqual([1]);
+    const r = await importer(f, [{ etablissementId: 1, champsImportes: ['denomination'] }]);
+    expect(r.etablissements_added).toBe(0);
+    expect((await etab()).denomination).toBe('Clinique Renommée');
+  });
+
+  it('importer_deuxLignesMemeEtablissement_secondeSansFusion', async () => {
+    const f = fichier([
+      { id: 1, denomination: 'Clinique Saint-Exupéry [DEV]', siret: '12345678900015', site_internet: 'www.a.fr' },
+      { id: 2, denomination: 'Clinique Importée', siret: '12345678900015', telephone: '01 23 45 67 89' },
+    ]);
+    expect((await analyser(f)).conflits_etablissement).toEqual([]);
+    const r = await importer(f);
+    expect(r.etablissements_added).toBe(0);
+    expect((await etab()).denomination).toBe('Clinique Saint-Exupéry [DEV]');
+  });
+
+  it('importer_fichierIllisible_rienImporte', async () => {
+    const r = await importer(btoa('PCREXP01 binaire'));
+    expect(r.etablissements_added).toBe(0);
+    expect(r.etablissement_champs_modifies).toBe(0);
+  });
+});
+
+describe('devMockInvoke — import établissement (revue data-integrity 2)', () => {
+  it('importer_conflitsVusDifferents_refuseSansEcrire', async () => {
+    const f = fichier([{ id: 1, denomination: 'Clinique Importée', siret: '12345678900015', site_internet: 'www.a.fr' }]);
+    const vus = [{ champ: 'denomination', valeurActuelle: 'Ancien nom', valeurImportee: 'Clinique Importée' }];
+    await expect(importer(f, [{ etablissementId: 1, champsImportes: ['denomination'], conflitsVus: vus }]))
+      .rejects.toThrow(mock.ETABLISSEMENT_MODIFIE);
+    const e = await etab();
+    expect(e.denomination).toBe('Clinique Saint-Exupéry [DEV]');
+    expect(e.site_internet).toBeNull();
+  });
+
+  it('importer_conflitsVusIdentiques_choixApplique', async () => {
+    const f = fichier([{ id: 1, denomination: 'Clinique Importée', siret: '12345678900015' }]);
+    const vus = [{ champ: 'denomination', valeurActuelle: 'Clinique Saint-Exupéry [DEV]', valeurImportee: 'Clinique Importée' }];
+    await importer(f, [{ etablissementId: 1, champsImportes: ['denomination'], conflitsVus: vus }]);
+    expect((await etab()).denomination).toBe('Clinique Importée');
+  });
+
+  it('analyser_statutHorsListe_nonPropose', async () => {
+    const r = await analyser(fichier([{ id: 1, siret: '12345678900015', statut_juridique: 'SNC' }]));
+    expect(r.conflits_etablissement).toEqual([]);
+  });
+
+  it('analyser_telephoneEtEmailAutreForme_aucunConflit', async () => {
+    const r = await analyser(fichier([{ id: 1, siret: '12345678900015', telephone: '0123456789', email: 'Contact@Clinique-Dev.FR' }]));
+    expect(r.conflits_etablissement).toEqual([]);
+  });
+
+  it('importer_nouveauNomVide_creeSousNomParDefautSansKbis', async () => {
+    const f = fichier([{ id: 7, denomination: ' ', siret: SIRET_B, kbis_chemin: 'documents/kbis.pdf', telephone: '+33 4 72 12 34 56' }]);
+    const r = await importer(f);
+    expect(r.etablissements_added).toBe(1);
+    const e = await mock.devMockInvoke<Etablissement>('etablissement_get', { id: 7 });
+    expect(e.denomination).toBe(mock.DENOMINATION_PAR_DEFAUT);
+    expect(e.kbis_chemin).toBeNull();
+    expect(e.telephone).toBe('04 72 12 34 56');
+  });
+
+  it('importer_nouveauSansDenomination_refuse', async () => {
+    const r = await importer(fichier([{ id: 7, siret: SIRET_B }]));
+    expect(r.etablissements_added).toBe(0);
+  });
+});
+
+describe('devMockInvoke — import établissement (revue data-integrity 3)', () => {
+  const nbEtabs = async () => (await mock.devMockInvoke<Etablissement[]>('etablissement_list', {})).length;
+
+  it('importer_denominationVide_reimportAucunDoublon', async () => {
+    await mock.devMockInvoke('etablissement_create', { denomination: 'Cabinet Voisin' });
+    const f = fichier([{ id: 2, denomination: '' }]);
+    const premier = await importer(f);
+    const second = await importer(f);
+    expect(premier.etablissements_added).toBe(1);
+    expect(second.etablissements_added).toBe(0);
+    expect(await nbEtabs()).toBe(3);
+  });
+
+  it('importer_conflitsVusEtablissementPlusApparie_refuseSansEcrire', async () => {
+    // SIRET du fichier ≠ SIRET de la base : l'établissement 1 n'est plus apparié (créé à part).
+    const f = fichier([{ id: 1, denomination: 'Autre', siret: SIRET_B, ville: 'Lyon' }]);
+    const vus = [{ champ: 'ville', valeurActuelle: null, valeurImportee: 'Lyon' }];
+    await expect(importer(f, [{ etablissementId: 1, champsImportes: ['ville'], conflitsVus: vus }]))
+      .rejects.toThrow(mock.ETABLISSEMENT_MODIFIE);
+    expect(await nbEtabs()).toBe(1);
+  });
+});
+
+describe('devMockInvoke — import établissement (revue data-integrity 4)', () => {
+  const nbEtabs = async () => (await mock.devMockInvoke<Etablissement[]>('etablissement_list', {})).length;
+
+  it('importer_deuxLignesNomVideSansSiret_deuxEtablissementsCrees', async () => {
+    const r = await importer(fichier([{ id: 5, denomination: '' }, { id: 6, denomination: '' }]));
+    expect(r.etablissements_added).toBe(2);
+    expect(await nbEtabs()).toBe(3);
+  });
+
+  it('analyser_renvoieAppariementParLigne', async () => {
+    const r = await analyser(fichier([{ id: 1, denomination: 'Clinique Saint-Exupéry [DEV]' }, { id: 7, denomination: 'Autre' }]));
+    expect(r.appariement_etablissements).toHaveLength(2);
+    expect(r.appariement_etablissements[0]).toMatch(/^existant:1:\[/);
+    expect(r.appariement_etablissements[1]).toBe('nouveau');
+  });
+
+  it('importer_appariementVuDifferent_refuseSansEcrire', async () => {
+    const f = fichier([{ id: 1, denomination: 'Clinique Saint-Exupéry [DEV]' }, { id: 7, denomination: 'Autre' }]);
+    await expect(mock.devMockInvoke('data_import_encrypted', { fileB64: f, code: 'AB3KD7XQ2M', choixEtablissement: [], appariementVu: ['nouveau', 'nouveau'] }))
+      .rejects.toThrow(mock.ETABLISSEMENT_MODIFIE);
+    expect(await nbEtabs()).toBe(1);
+  });
+});
+
+describe('devMockInvoke — import établissement (revue data-integrity 5)', () => {
+  const nbEtabs = async () => (await mock.devMockInvoke<Etablissement[]>('etablissement_list', {})).length;
+
+  it('importer_deuxLignesNomParDefaut_deuxEtablissementsCrees', async () => {
+    const r = await importer(fichier([{ id: 5, denomination: mock.DENOMINATION_PAR_DEFAUT }, { id: 6, denomination: mock.DENOMINATION_PAR_DEFAUT }]));
+    expect(r.etablissements_added).toBe(2);
+    expect(await nbEtabs()).toBe(3);
+  });
+
+  it('importer_sansAppariementVu_refuse', async () => {
+    const f = fichier([{ id: 7, denomination: 'Autre' }]);
+    await expect(mock.devMockInvoke('data_import_encrypted', { fileB64: f, code: 'AB3KD7XQ2M', choixEtablissement: [] }))
+      .rejects.toThrow(/appariementVu/);
+    expect(await nbEtabs()).toBe(1);
+  });
+
+  it('importer_etablissementModifieApresAnalyse_refuse', async () => {
+    const f = fichier([{ id: 1, denomination: 'Clinique Saint-Exupéry [DEV]', site_internet: 'www.a.fr' }]);
+    const { appariement_etablissements: appariementVu } = await analyser(f);
+    await mock.devMockInvoke('etablissement_update', { id: 1, denomination: 'Clinique Saint-Exupéry [DEV]', ville: 'Lyon' });
+    await expect(mock.devMockInvoke('data_import_encrypted', { fileB64: f, code: 'AB3KD7XQ2M', choixEtablissement: [], appariementVu }))
+      .rejects.toThrow(mock.ETABLISSEMENT_MODIFIE);
+    expect((await etab()).site_internet ?? null).toBeNull();
+  });
+});
+
+describe('devMockInvoke — import établissement (revue data-integrity 6)', () => {
+  const nbEtabs = async () => (await mock.devMockInvoke<Etablissement[]>('etablissement_list', {})).length;
+
+  it('importer_ligneSansNomAvantLigneSiret_etablissementAuSiretReserveALaLigneSiret', async () => {
+    await importer(fichier([{ id: 3, denomination: '', siret: SIRET_B }, { id: 4, denomination: 'Autre' }]));
+    const r = await importer(fichier([{ id: 5, denomination: '' }, { id: 6, denomination: '', siret: SIRET_B }]));
+    expect(r.etablissements_added).toBe(1);
+    expect(await nbEtabs()).toBe(4);
+  });
+
+  it('analyser_denominationNomParDefaut_aucunConflit', async () => {
+    const r = await analyser(fichier([{ id: 4, denomination: '  établissement IMPORTÉ  (sans dénomination) ' }]));
+    expect(r.conflits_etablissement).toEqual([]);
+  });
+
+  it('importer_denominationNomParDefautChoisie_nomLocalConserve', async () => {
+    await importer(fichier([{ id: 4, denomination: mock.DENOMINATION_PAR_DEFAUT }]), [{ etablissementId: 1, champsImportes: ['denomination'] }]);
+    expect((await etab()).denomination).toBe('Clinique Saint-Exupéry [DEV]');
+  });
+
+  it('importer_nomFaitDeFeffSeul_pasTraiteCommeSansNom', async () => {
+    await importer(fichier([{ id: 3, denomination: '' }, { id: 4, denomination: 'Autre' }]));
+    const r = await importer(fichier([{ id: 9, denomination: '\uFEFF' }, { id: 10, denomination: 'Autre' }]));
+    expect(r.etablissements_added).toBe(1);
+    expect(await nbEtabs()).toBe(4);
+  });
+});
+
+describe('devMockInvoke — import établissement (revue sécurité 2)', () => {
+  it('importer_autreFichierMemeAppariement_refuseSansEcrire', async () => {
+    const { appariement_etablissements: appariementVu } = await analyser(fichier([{ id: 1, ville: 'Lyon' }]));
+    const autre = fichier([{ id: 1, ville: 'Nice' }]);
+    await expect(mock.devMockInvoke('data_import_encrypted', { fileB64: autre, code: 'AB3KD7XQ2M', choixEtablissement: [], appariementVu }))
+      .rejects.toThrow(mock.ETABLISSEMENT_MODIFIE);
+    expect((await etab()).ville).not.toBe('Nice');
+  });
+
+  it('importer_choixSansConflitsVus_refuseSansEcrire', async () => {
+    const f = fichier([{ id: 1, denomination: 'Clinique Importée' }]);
+    const { appariement_etablissements: appariementVu } = await analyser(f);
+    const choixEtablissement = [{ etablissementId: 1, champsImportes: ['denomination'] }];
+    await expect(mock.devMockInvoke('data_import_encrypted', { fileB64: f, code: 'AB3KD7XQ2M', choixEtablissement, appariementVu }))
+      .rejects.toThrow(mock.ETABLISSEMENT_MODIFIE);
+    expect((await etab()).denomination).toBe('Clinique Saint-Exupéry [DEV]');
+  });
+
+  it('analyser_1001Etablissements_refuse', async () => {
+    const lignes = Array.from({ length: mock.MAX_ETABLISSEMENTS + 1 }, (_, k) => ({ denomination: `Etab ${k}` }));
+    await expect(analyser(fichier(lignes))).rejects.toThrow(mock.TROP_D_ETABLISSEMENTS);
+  });
+
+  it('importer_ville501Caracteres_nonReprise', async () => {
+    await importer(fichier([{ id: 1, ville: 'a'.repeat(501) }]));
+    expect((await etab()).ville).not.toBe('a'.repeat(501));
+  });
+
+  it('importer_adresseAvecCaractereDeControle_nonReprise', async () => {
+    await importer(fichier([{ id: 1, adresse: '12 rue\u0007de Paris' }]));
+    expect((await etab()).adresse).not.toBe('12 rue\u0007de Paris');
+  });
+});

@@ -1,19 +1,18 @@
 // Modales de saisie du module appareils : appareil (création / modification),
-// vérification technique, contrôle qualité externe (cycle) et contrôle qualité libre.
+// vérification technique, contrôle qualité externe (cycle) et réalisation d'un contrôle interne.
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { X, Users } from 'lucide-react';
 import { api } from '../../lib/api';
 import { addMonthsIso, formatDateFr, todayIso, validateDate } from '../../lib/dates';
+import { dateACompleter, dateSaisie, isRealise, NOTE_ANCIEN_REALISE } from '../../lib/cqCycles';
 import { getErrorMessage } from '../../lib/errors';
-import type { Appareil } from '../../types/domain';
+import type { Appareil, ControleQualite } from '../../types/domain';
 import { Button } from '../../components/ui/Button';
 import { DateInput } from '../../components/ui/DateInput';
 import { FormError, FormField, Input, Select, Textarea } from '../../components/ui/FormField';
 import {
   APPAREIL_TYPES,
-  CONTROLE_STATUTS,
-  CONTROLE_TYPES,
   VERIFICATION_TYPES,
   nextVerificationDue,
   parseDecimalFr,
@@ -496,153 +495,149 @@ export function ControleExterneModal({ appareilId, onClose }: { appareilId: numb
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Contrôle qualité (saisie libre : type, statut, échéance, réalisation)
+// Réalisation d'un contrôle qualité interne planifié (partiel 3 mois, complet 6 mois, partiel 9 mois)
 // ─────────────────────────────────────────────────────────────────────────────
 
-const CQ_FIELDS = ['type', 'statut', 'dateEcheance', 'dateRealisation'] as const;
-type CqField = typeof CQ_FIELDS[number];
-
-export interface ControleFormValues {
-  type: string;
-  statut: string;
-  dateEcheance: string;
-  dateRealisation: string;
-}
-
-/** Règles : échéance obligatoire ; réalisation ≤ aujourd'hui ; « Réalisé » ⇔ date de réalisation renseignée. */
-export function validateControle(v: ControleFormValues): Errors<CqField> {
-  const errors: Errors<CqField> = {};
-  if (!CONTROLE_TYPES.some(t => t.value === v.type)) errors.type = 'Choisissez le type de contrôle dans la liste.';
-  if (!CONTROLE_STATUTS.some(s => s.value === v.statut)) errors.statut = 'Choisissez le statut dans la liste.';
-  const ech = validateDate(v.dateEcheance, { label: 'La date d\'échéance', required: true, min: '1950-01-01' });
-  if (ech) errors.dateEcheance = ech;
-  const real = validateDate(v.dateRealisation, { label: 'La date de réalisation', notFuture: true, min: '1950-01-01' });
-  if (real) errors.dateRealisation = real;
-  else if (v.statut === 'realise' && !v.dateRealisation) {
-    errors.dateRealisation = 'Un contrôle « Réalisé » doit avoir une date de réalisation : indiquez quand il a été fait (ex. 15/03/2025), ou choisissez le statut « Planifié ».';
-  } else if (v.statut !== 'realise' && v.dateRealisation && !errors.statut) {
-    errors.statut = 'Une date de réalisation est saisie : choisissez le statut « Réalisé », ou effacez la date si le contrôle n\'a pas encore été fait.';
-  }
-  if (!errors.statut && !errors.dateEcheance && v.statut === 'en_retard' && v.dateEcheance >= todayIso()) {
-    errors.statut = 'Le statut « En retard » ne s\'applique qu\'à une échéance déjà dépassée. Choisissez « Planifié » ou corrigez la date d\'échéance.';
-  }
-  return errors;
-}
-
-export function ControleQualiteFormModal({ appareilId, onClose }: { appareilId: number; onClose: () => void }) {
+/**
+ * Saisie (ou correction) de la réalisation d'un CQ interne du cycle : date, réalisé par,
+ * résultat. Le contrôle garde son type, son échéance et son rattachement au CQ externe
+ * (le cycle reste à exactement 3 contrôles internes).
+ */
+export function ControleInterneRealisationModal({ controle: snapshot, libelle, externeDate, onClose }: {
+  controle: ControleQualite;
+  /** Ex. « Contrôle qualité partiel interne (3 mois) ». */
+  libelle: string;
+  /** Date (ISO) du CQ externe du cycle (réalisation, à défaut échéance, comme le backend) :
+   *  un interne ne peut pas la précéder. */
+  externeDate?: string | null;
+  onClose: () => void;
+}) {
   const qc = useQueryClient();
-  const [values, setValues] = useState<ControleFormValues>(() => ({
-    type: 'externe',
-    statut: 'planifie',
-    dateEcheance: addMonthsIso(todayIso(), 3),
-    dateRealisation: '',
-  }));
-  const [organisme, setOrganisme] = useState('');
-  const [realisePar, setRealisePar] = useState('');
-  const [observations, setObservations] = useState('');
+  // Le contrôle est relu dans le cache à l'envoi : si la liste a été rafraîchie pendant
+  // que la modale est ouverte, on n'envoie pas une échéance ou un rattachement périmés.
+  const { data: liste } = useQuery({ queryKey: ['controles'], queryFn: () => api.controleQualite.list() });
+  const controle = liste?.find(c => c.id === snapshot.id) ?? snapshot;
+  const [confirmAnnulation, setConfirmAnnulation] = useState(false);
+  const minDate = externeDate ? externeDate.slice(0, 10) : null;
+  const dejaRealise = isRealise(snapshot);
+  // CQ externe : seule sa date se complète (ou se corrige si elle est dans le futur) ; ses échéances
+  // fixent les jalons des internes et il ne repasse pas en planifié.
+  const estExterne = snapshot.type_ === 'externe';
+  const aCompleter = dateACompleter(snapshot);
+  // « Réalisé » sans date : champ vide, pour que la PCR tape la vraie date (pas celle du jour).
+  const [dateRealisation, setDateRealisation] = useState(dateSaisie(snapshot.date_realisation) ?? (aCompleter ? '' : todayIso()));
+  const [realisePar, setRealisePar] = useState(snapshot.realise_par ?? '');
+  // La consigne posée par la migration 4 (NOTE_ANCIEN_REALISE) n'est pas un résultat : champ vide.
+  const [observations, setObservations] = useState((snapshot.observations ?? '').trim() === NOTE_ANCIEN_REALISE ? '' : snapshot.observations ?? '');
   const [attempted, setAttempted] = useState(false);
-  const [touched, setTouched] = useState<Partial<Record<CqField, boolean>>>({});
+  const [touched, setTouched] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
-  const errors = validateControle(values);
-  const shown = (k: CqField) => (attempted || touched[k] ? errors[k] : undefined);
-  const blur = (k: CqField) => () => setTouched(t => ({ ...t, [k]: true }));
-
-  const setStatut = (statut: string) => {
-    setValues(v => ({
-      ...v,
-      statut,
-      // Facilitation : « Réalisé » sans date → on propose la date du jour.
-      dateRealisation: statut === 'realise' && !v.dateRealisation ? todayIso() : v.dateRealisation,
-    }));
-  };
+  // Contrôlé seulement si la date change (comme verifier_modification) : une ligne héritée
+  // déjà datée avant son externe reste modifiable (réalisé par, observations).
+  const dateInchangee = dateRealisation === dateSaisie(snapshot.date_realisation);
+  const dateErr = validateVerification({ dateRealisation }).dateRealisation
+    ?? (minDate && dateRealisation && !dateInchangee && dateRealisation < minDate
+      ? `Le contrôle ne peut pas précéder le contrôle externe du cycle (du ${formatDateFr(minDate)}).`
+      : undefined);
+  const shownErr = attempted || touched ? dateErr : undefined;
 
   const mutation = useMutation({
-    mutationFn: () =>
-      api.controleQualite.create({
-        appareilId,
-        type: values.type,
-        dateEcheance: values.dateEcheance,
-        dateRealisation: values.dateRealisation || null,
-        statut: values.statut,
-        organisme: organisme.trim() || null,
-        realisePar: realisePar.trim() || null,
-        observations: observations.trim() || null,
-      }),
+    mutationFn: (realise: boolean) => api.controleQualite.update({
+      id: controle.id,
+      appareilId: controle.appareil_id,
+      type: controle.type_,
+      statut: realise ? 'realise' : 'planifie',
+      dateRealisation: realise ? dateRealisation : null,
+      // Jour seul (échéance héritée « AAAA-MM-JJTHH:MM:SS » : format refusé par le backend).
+      dateEcheance: controle.date_echeance.trim().slice(0, 10),
+      controleExterneId: controle.controle_externe_id ?? null,
+      organisme: controle.organisme ?? null,
+      // Annuler la réalisation efface aussi « réalisé par » et le résultat.
+      realisePar: estExterne ? controle.realise_par ?? null : realise ? realisePar.trim() || null : null,
+      observations: estExterne ? controle.observations ?? null : realise ? observations.trim() || null : null,
+    }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['controles'] });
       onClose();
     },
-    onError: (err: unknown) => setSubmitError(getErrorMessage(err, 'Impossible d\'enregistrer le contrôle qualité')),
+    onError: (err: unknown) => setSubmitError(getErrorMessage(err, "Impossible d'enregistrer la réalisation du contrôle")),
   });
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    // Entrée pendant la confirmation d'annulation : ne pas enregistrer la réalisation.
+    if (confirmAnnulation) return;
     setAttempted(true);
-    if (Object.keys(errors).length > 0) {
-      focusFirstError(errors, CQ_FIELDS, 'cq');
+    if (dateErr) {
+      document.getElementById('cqint-dateRealisation')?.focus();
       return;
     }
     setSubmitError(null);
-    mutation.mutate();
+    mutation.mutate(true);
   };
 
   return (
-    <ModalShell title="Nouveau contrôle qualité" onClose={onClose}>
+    <ModalShell title={estExterne ? (aCompleter ? 'Compléter la date du contrôle externe' : 'Corriger la date du contrôle externe') : aCompleter ? 'Compléter la date de réalisation' : dejaRealise ? 'Modifier la réalisation' : 'Saisir la réalisation'} onClose={onClose}>
+      <p className="text-[13px] text-textSoft">
+        {libelle} · échéance le <span className="font-mono">{formatDateFr(controle.date_echeance)}</span>
+      </p>
       <form onSubmit={handleSubmit} className="space-y-4" noValidate>
-        <div className="grid grid-cols-2 gap-3">
-          <FormField label="Type de contrôle" required error={shown('type')}>
-            <Select id="cq-type" value={values.type} onChange={e => setValues(v => ({ ...v, type: e.target.value }))} autoFocus>
-              {CONTROLE_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
-            </Select>
-          </FormField>
-          <FormField label="Statut" required error={shown('statut')}>
-            <Select id="cq-statut" value={values.statut} onChange={e => { setStatut(e.target.value); blur('statut')(); }}>
-              {CONTROLE_STATUTS.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
-            </Select>
-          </FormField>
-        </div>
-        <FormField label="Date d'échéance" required hint="Date limite à laquelle le contrôle doit être fait. Ex. 15/06/2025." error={shown('dateEcheance')}>
+        <FormField label="Date de réalisation" required hint="Date à laquelle le contrôle a été fait. Ex. 15/03/2025." error={shownErr}>
           <DateInput
-            id="cq-dateEcheance"
-            value={values.dateEcheance}
-            onChange={d => setValues(v => ({ ...v, dateEcheance: d }))}
-            onBlur={blur('dateEcheance')}
-          />
-        </FormField>
-        <FormField
-          label="Date de réalisation"
-          required={values.statut === 'realise'}
-          hint="À renseigner uniquement si le contrôle a été fait (statut « Réalisé »). Ex. 02/06/2025."
-          error={shown('dateRealisation')}
-        >
-          <DateInput
-            id="cq-dateRealisation"
-            value={values.dateRealisation}
-            onChange={d => setValues(v => ({ ...v, dateRealisation: d }))}
-            onBlur={blur('dateRealisation')}
+            id="cqint-dateRealisation"
+            value={dateRealisation}
+            onChange={setDateRealisation}
+            onBlur={() => setTouched(true)}
             max={todayIso()}
+            autoFocus
           />
         </FormField>
-        <div className="grid grid-cols-2 gap-3">
-          <FormField label="Organisme" hint="Ex. Bureau Veritas">
-            <Input id="cq-organisme" value={organisme} onChange={e => setOrganisme(e.target.value)} placeholder="Ex. Bureau Veritas" />
-          </FormField>
-          <FormField label="Réalisé par" hint="Ex. Jean Martin (PCR)">
-            <Input id="cq-realisePar" value={realisePar} onChange={e => setRealisePar(e.target.value)} placeholder="Ex. Jean Martin" />
-          </FormField>
-        </div>
-        <FormField label="Observations">
-          <Textarea
-            id="cq-observations"
-            value={observations}
-            onChange={e => setObservations(e.target.value)}
-            className="resize-none h-20"
-            placeholder="Ex. Contrôle conforme"
-          />
-        </FormField>
+        {estExterne && (
+          <p className="text-[12.5px] text-textSoft">Cette date devient la référence du cycle : elle ne pourra plus être modifiée ensuite.</p>
+        )}
+        {!estExterne && (
+          <>
+            <FormField label="Réalisé par" hint="Ex. Jean Martin (PCR)">
+              <Input id="cqint-realisePar" value={realisePar} onChange={e => setRealisePar(e.target.value)} placeholder="Ex. Jean Martin" />
+            </FormField>
+            <FormField label="Résultat / observations" hint="Ex. Conforme, ou détail des non-conformités relevées.">
+              <Textarea
+                id="cqint-observations"
+                value={observations}
+                onChange={e => setObservations(e.target.value)}
+                className="resize-none h-20"
+                placeholder="Ex. Conforme"
+              />
+            </FormField>
+          </>
+        )}
         <FormError>{submitError}</FormError>
-        <FormActions onCancel={onClose} pending={mutation.isPending} submitLabel="Ajouter" />
+        {confirmAnnulation && (
+          <div role="alert" className="rounded-md border border-border bg-surfaceHover p-3 text-[13px] space-y-2">
+            <p>Le contrôle repasse en « Planifié » : la date, « réalisé par » et le résultat saisis seront effacés. Continuer ?</p>
+            <div className="flex gap-2">
+              <Button type="button" variant="dangerGhost" size="sm" onClick={() => { setSubmitError(null); mutation.mutate(false); }} disabled={mutation.isPending}>
+                Oui, annuler la réalisation
+              </Button>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setConfirmAnnulation(false)}>Non, conserver</Button>
+            </div>
+          </div>
+        )}
+        <div className="flex gap-2 justify-between pt-2">
+          {/* « Réalisé » sans date (H3) : la ligne reste réalisée, seule sa date se complète. */}
+          {dejaRealise && !estExterne && !aCompleter && !confirmAnnulation ? (
+            <Button type="button" variant="dangerGhost" onClick={() => setConfirmAnnulation(true)} disabled={mutation.isPending}>
+              Annuler la réalisation
+            </Button>
+          ) : <span />}
+          <div className="flex gap-2">
+            <Button type="button" variant="ghost" onClick={onClose}>Annuler</Button>
+            <Button type="submit" variant="primary" disabled={mutation.isPending || confirmAnnulation}>
+              {mutation.isPending ? 'Enregistrement…' : 'Enregistrer'}
+            </Button>
+          </div>
+        </div>
       </form>
     </ModalShell>
   );

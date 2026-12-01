@@ -90,13 +90,14 @@ describe('Etablissement', () => {
       expect(screen.getByText('Clinique Saint-Louis')).toBeInTheDocument();
     });
 
-    // "Charger le PDF" est visible même hors mode édition
+    // "Charger le PDF" est visible même hors mode édition (une ligne par section : K-Bis,
+    // numéro d'enregistrement, inventaire IRSN).
     await waitFor(() => {
-      expect(screen.getByText('Charger le PDF')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Charger le PDF — K-Bis' })).toBeInTheDocument();
     });
 
     expect(screen.getByText('Document K-Bis')).toBeInTheDocument();
-    expect(screen.getByText('Aucun document')).toBeInTheDocument();
+    expect(screen.getAllByText('Aucun document')).toHaveLength(3);
   });
 
   it('should display Remplacer and Ouvrir buttons when a KBIS document exists', async () => {

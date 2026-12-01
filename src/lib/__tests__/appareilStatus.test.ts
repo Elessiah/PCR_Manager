@@ -18,6 +18,18 @@ describe('appareilGlobalStatus (règles de la fiche appareil)', () => {
   });
   afterEach(() => { vi.useRealTimers(); });
 
+  it('externe de référence non réalisé et échu : « en_retard » (comme les compteurs)', () => {
+    expect(appareilGlobalStatus([annuelleOk, triennaleOk], [c('externe', '2025-06-01', 'planifie')])).toBe('en_retard');
+  });
+
+  it('externe de référence non réalisé, échéance dans moins de 3 mois : « a_prevoir »', () => {
+    expect(appareilGlobalStatus([annuelleOk, triennaleOk], [c('externe', '2027-01-15', 'planifie')])).toBe('a_prevoir');
+  });
+
+  it('externe réalisé à échéance passée : ne compte pas', () => {
+    expect(appareilGlobalStatus([annuelleOk, triennaleOk], [c('externe', '2025-06-01', 'realise')])).toBe('valide');
+  });
+
   it('valide si tout est renseigné et à jour', () => {
     expect(appareilGlobalStatus([annuelleOk, triennaleOk], [externe])).toBe('valide');
   });

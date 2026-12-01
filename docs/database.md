@@ -10,7 +10,20 @@ Les PRAGMA essentiels sont activés au schéma :
 
 ## Migrations
 
-Les migrations sont gérées via `run_migrations()` (db.rs ligne 29), qui exécute le fichier `src-tauri/migrations/V1__initial.sql` lors du premier démarrage. Un suivi est maintenu dans la table `__migrations`, empêchant les ré-exécutions.
+Les migrations sont gérées par `run_migrations()` (`src-tauri/src/db.rs`) : `src/schema.sql` (idempotent, `IF NOT EXISTS`) est exécuté à chaque ouverture, puis les migrations numérotées s'appliquent selon `PRAGMA user_version`, chacune dans sa transaction. Une migration appliquée ne se modifie jamais : on en ajoute une nouvelle.
+
+| Version | Contenu |
+|---------|---------|
+| 1 | `competence_travailleur.competence_ref_id` en `ON DELETE CASCADE` (recréation de la table) |
+| 2 | Colonnes `delai_alerte_*` de `habilitation` + table `habilitation_config` |
+| 3 | Nettoyage des CQ internes en double créés par l'ancien formulaire (jamais un contrôle réalisé) |
+| 4 | Statut ⇔ date des CQ hérités (`normaliser_statuts_cq`) : « Réalisé » sans date d'un interne du cycle courant, sur un jalon du trigger libre → `planifie` (observation « Ancienne saisie « Réalisé » sans date… » si vide), date passée sans statut → `realise`, `en_retard` avant l'échéance → `planifie`. Cas ambigus laissés tels quels et listés dans le journal (`[migration 4]`). Même normalisation en fin d'import, limitée aux lignes importées. |
+
+Les évolutions de schéma suivantes sont appliquées par `run_migrations()` (db.rs) selon `PRAGMA user_version` :
+
+| Version | Contenu |
+|---------|---------|
+| 5 | `etablissement` : colonnes `numero_enregistrement`, `enregistrement_date_echeance`, `irsn_date_envoi`, `irsn_date_echeance` (ajoutées seulement si absentes : sans effet sur une base neuve créée par `schema.sql`, aucune perte de données). Appliquée après la migration 4 ; `user_version` ne passe à 5 que si la base est en version 4. |
 
 ## Tables
 
@@ -45,6 +58,12 @@ Stocke un credential Passkey unique pour l'authentification de l'utilisateur.
 | kbis_chemin | TEXT | | Chemin relatif du K-bis |
 | created_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp de création |
 | updated_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp de mise à jour |
+| numero_enregistrement | TEXT | | Numéro d'enregistrement (100 caractères max.) — migration 5 |
+| enregistrement_date_echeance | TEXT | | Échéance du numéro d'enregistrement (ISO AAAA-MM-JJ) — migration 5 |
+| irsn_date_envoi | TEXT | | Date d'envoi de l'inventaire IRSN (ISO) — migration 5 |
+| irsn_date_echeance | TEXT | | Échéance de l'inventaire IRSN (ISO, par défaut envoi + 1 an, postérieure à l'envoi) — migration 5 |
+
+Les PDF joints (K-bis, numéro d'enregistrement, inventaire IRSN) sont dans la table `document` (`entity_type = 'etablissement'`, `type_document` = `kbis`, `enregistrement` ou `inventaire_irsn`). Les quatre colonnes ci-dessus ne sont jamais modifiées par `etablissement_create`. La fiche les envoie avec `etablissement_update` (paramètre `echeances`) : informations administratives et échéances sont validées avant toute écriture puis enregistrées dans une seule transaction. Sans ce paramètre, `etablissement_update` les laisse intactes ; `etablissement_update_echeances` ne modifie qu'elles. Un document joint n'est accepté que pour un `type_document` autorisé (`validators::valider_cible_document`) et une entité existante ; « Remplacer » ne retire que le document de la même entité et du même type.
 
 Représente un établissement géré par l'utilisateur, avec ses informations de contact et documents.
 
@@ -186,7 +205,7 @@ Contrôle de qualité avec suivi de l'état. Insertion d'un contrôle `externe` 
 | type_document | TEXT | NOT NULL | Classification (ex: 'kbis', 'formation', 'controle') |
 | nom_fichier | TEXT | NOT NULL | Nom du fichier |
 | chemin_relatif | TEXT | NOT NULL | Chemin relatif dans AppData |
-| uploaded_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp d'ajout |
+| uploaded_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp d'ajout, en UTC (converti en date locale à l'affichage) |
 
 Indexe les documents téléchargés (PDFs, certifications, etc.) avec chemins relatifs au répertoire de l'application.
 

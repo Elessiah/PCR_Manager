@@ -30,18 +30,6 @@ export function nextVerificationDue(type: string, dateRealisation: string): stri
   return addMonthsIso(dateRealisation, verificationPeriodMonths(type));
 }
 
-export const CONTROLE_TYPES = [
-  { value: 'externe', label: 'Externe (organisme agréé)' },
-  { value: 'partiel_interne', label: 'Partiel interne' },
-  { value: 'complet_interne', label: 'Complet interne' },
-] as const;
-
-export const CONTROLE_STATUTS = [
-  { value: 'planifie', label: 'Planifié (à faire)' },
-  { value: 'realise', label: 'Réalisé' },
-  { value: 'en_retard', label: 'En retard' },
-] as const;
-
 /** Ferme une modale avec la touche Échap. */
 export function useEscapeKey(onEscape: () => void, enabled = true): void {
   useEffect(() => {
