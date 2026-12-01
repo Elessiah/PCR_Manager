@@ -116,6 +116,29 @@ describe('Dashboard — modale d\'import', () => {
     expect(alerte).toHaveTextContent("lieu d'utilisation et année de mise en service");
     expect(alerte).toHaveTextContent("la même désignation, marque, modèle, établissement, lieu d'utilisation");
     expect(alerte).toHaveTextContent('un établissement renommé est reconnu par son SIRET');
+    expect(alerte).toHaveTextContent("sans numéro de série, ni lieu d'utilisation ni année de mise en service identiques des deux côtés");
+  });
+
+  it("signale les travailleurs non rattachés et leurs lignes non importées", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_encrypted') {
+        return {
+          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
+          etablissements_added: 0, verifications_added: 0, controles_added: 0,
+          appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [],
+          travailleurs_non_rattaches: ['Paul Martin'], lignes_travailleurs_non_importees: 2,
+        };
+      }
+      return [];
+    });
+    const user = await openImport();
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+
+    const alerte = await screen.findByRole('alert');
+    expect(alerte).toHaveTextContent('Travailleur(s) non rattaché(s) : Paul Martin');
+    expect(alerte).toHaveTextContent("2 ligne(s) liée(s) (habilitations, compétences, affectations) n'ont pas été importées");
   });
 
   it("signale les contrôles externes planifiés en double", async () => {

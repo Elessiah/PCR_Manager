@@ -182,4 +182,8 @@ export interface ImportResultExtended {
   externes_planifies_en_double: string[];
   /** Contrôles de la base dont la réalisation contenue dans le fichier n'a pas pu être reportée (date absente, future ou incohérente avec le cycle) : « désignation — type — JJ/MM/AAAA ». */
   controles_a_verifier: string[];
+  /** Travailleurs du fichier dont le numéro est pris en base par une autre personne (nom, prénom ou date de naissance différents), ou refusés : « Prénom Nom ». */
+  travailleurs_non_rattaches: string[];
+  /** Habilitations, compétences et affectations de ces travailleurs, non importées. */
+  lignes_travailleurs_non_importees: number;
 }

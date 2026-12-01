@@ -62,6 +62,11 @@ pub struct ImportResultExtended {
     /// être reportée (date absente, future ou incohérente avec le cycle) : « désignation —
     /// type — JJ/MM/AAAA (échéance) », à vérifier depuis la fiche de l'appareil.
     pub controles_a_verifier: Vec<String>,
+    /// Travailleurs du fichier dont le numéro est pris en base par une autre personne (nom,
+    /// prénom ou date de naissance différents), ou refusés : « Prénom Nom ».
+    pub travailleurs_non_rattaches: Vec<String>,
+    /// Habilitations, compétences et affectations de ces travailleurs, non importées.
+    pub lignes_travailleurs_non_importees: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -605,11 +610,14 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
     let mut verifications_added = 0;
     let mut controles_added = 0;
 
-    // Établissements : les ids sont propres à chaque poste. Un établissement du fichier est
-    // celui de la base de même SIRET (renseigné des deux côtés), sinon de même dénomination
-    // (casse et blancs ignorés) ; sinon il est ajouté, sous son id s'il est libre, sinon sous
-    // un nouvel id. Travailleurs et appareils du fichier sont rattachés à l'établissement
-    // correspondant de la base, jamais à un autre établissement qui porterait le même id.
+    // Établissements : les ids sont propres à chaque poste. L'application gère un seul
+    // établissement (id 1) : un seul établissement dans le fichier et un seul en base sont le
+    // même (renommé, SIRET saisi d'un seul côté). Sinon, un établissement du fichier est celui
+    // de la base de même SIRET (renseigné des deux côtés, cherché dans toute la base d'abord),
+    // sinon de même dénomination (casse et blancs ignorés, SIRET non contradictoire) ; sinon
+    // il est ajouté, sous son id s'il est libre, sinon sous un nouvel id. Travailleurs et
+    // appareils du fichier sont rattachés à l'établissement correspondant de la base, jamais à
+    // un autre établissement qui porterait le même id.
     let norme_texte = |v: Option<&str>| {
         v.map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()).filter(|s| !s.is_empty())
     };
@@ -632,12 +640,21 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
         + 1;
     // Établissement du fichier (id) → établissement de la base (id).
     let mut etablissements_base = std::collections::HashMap::new();
+    let un_de_chaque_cote = payload.etablissements.len() == 1 && base_etablissements.len() == 1;
     for e in &payload.etablissements {
         let (denomination, siret) = (norme_texte(e["denomination"].as_str()), norme_siret(e["siret"].as_str()));
-        let correspondant = base_etablissements.iter().find(|(_, d, s)| match (&siret, s) {
-            (Some(a), Some(b)) => a == b,
-            _ => denomination.is_some() && *d == denomination,
-        });
+        let correspondant = if un_de_chaque_cote {
+            base_etablissements.first()
+        } else {
+            base_etablissements
+                .iter()
+                .find(|(_, _, s)| siret.is_some() && *s == siret)
+                .or_else(|| {
+                    base_etablissements.iter().find(|(_, d, s)| {
+                        denomination.is_some() && *d == denomination && (siret.is_none() || s.is_none())
+                    })
+                })
+        };
         if let Some((id_base, _, _)) = correspondant {
             if let Some(id) = e["id"].as_i64() {
                 etablissements_base.insert(id, *id_base);
@@ -690,7 +707,11 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
         }
     };
 
-    // Travailleurs
+    // Travailleurs. Travailleur du fichier dont l'id est pris en base par une autre personne
+    // (`meme_travailleur`) : ses habilitations, compétences et affectations ne sont pas
+    // importées (elles seraient rattachées à la mauvaise personne).
+    let mut travailleurs_differents = std::collections::HashSet::new();
+    let mut travailleurs_non_rattaches = Vec::new();
     for t in &payload.travailleurs {
         let rows = tx.execute(
             "INSERT OR IGNORE INTO travailleur \
@@ -721,7 +742,35 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
             ],
         ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
         travailleurs_added += rows;
+        if let (0, Some(id)) = (rows, t["id"].as_i64()) {
+            let en_base: Option<serde_json::Value> = tx
+                .query_row("SELECT nom, prenom, date_naissance FROM travailleur WHERE id = ?1", [id], |r| {
+                    Ok(json!({
+                        "nom": r.get::<_, Option<String>>(0)?,
+                        "prenom": r.get::<_, Option<String>>(1)?,
+                        "date_naissance": r.get::<_, Option<String>>(2)?,
+                    }))
+                })
+                .map(Some)
+                .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
+                .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
+            if en_base.is_none_or(|base| !meme_travailleur(t, &base)) {
+                eprintln!("[import] travailleur {} : une autre personne porte cet id (ou travailleur invalide), ses lignes liées ne sont pas importées", id);
+                travailleurs_differents.insert(id);
+                let nom = [t["prenom"].as_str(), t["nom"].as_str()]
+                    .iter()
+                    .filter_map(|v| v.map(str::trim).filter(|v| !v.is_empty()))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                travailleurs_non_rattaches.push(if nom.is_empty() { "(sans nom)".to_string() } else { nom });
+            }
+        }
     }
+    // Ligne liée à un travailleur non rattaché : non importée, comptée.
+    let travailleur_ignore = |ligne: &serde_json::Value| {
+        ligne["travailleur_id"].as_i64().is_some_and(|t| travailleurs_differents.contains(&t))
+    };
+    let mut lignes_travailleurs_non_importees = 0;
 
     // Appareils
     // Appareil du fichier dont l'id est pris en base par un autre appareil : ses contrôles
@@ -806,6 +855,10 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
 
     // Habilitations
     for h in &payload.habilitations {
+        if travailleur_ignore(h) {
+            lignes_travailleurs_non_importees += 1;
+            continue;
+        }
         let rows = tx.execute(
             "INSERT OR IGNORE INTO habilitation \
              (id, travailleur_id, dosimetrie_passive_date, dosimetrie_operationnelle_date, \
@@ -861,6 +914,10 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
             lignes_non_importees += 1;
             continue;
         }
+        if travailleur_ignore(ct) {
+            lignes_travailleurs_non_importees += 1;
+            continue;
+        }
         tx.execute(
             "INSERT OR IGNORE INTO competence_travailleur \
              (id, travailleur_id, appareil_id, competence_ref_id, \
@@ -880,6 +937,10 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
 
     // Compétences travailleur général
     for ctg in &payload.competences_travailleur_general {
+        if travailleur_ignore(ctg) {
+            lignes_travailleurs_non_importees += 1;
+            continue;
+        }
         tx.execute(
             "INSERT OR IGNORE INTO competence_travailleur_general \
              (id, travailleur_id, competence_ref_id, date_validation, \
@@ -900,6 +961,10 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
     for ta in &payload.travailleurs_appareils {
         if appareil_ignore(ta) {
             lignes_non_importees += 1;
+            continue;
+        }
+        if travailleur_ignore(ta) {
+            lignes_travailleurs_non_importees += 1;
             continue;
         }
         tx.execute(
@@ -945,7 +1010,26 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
         lignes_non_importees,
         externes_planifies_en_double: bilan_cq.externes_planifies_en_double,
         controles_a_verifier: bilan_cq.controles_a_verifier,
+        travailleurs_non_rattaches,
+        lignes_travailleurs_non_importees,
     })
+}
+
+/// Même travailleur du fichier et de la base (id identique) : même nom et même prénom
+/// (casse et blancs ignorés), et même date de naissance si elle est renseignée des deux
+/// côtés. Les ids sont attribués sur chaque poste : le même numéro peut désigner une autre
+/// personne, dont les habilitations, compétences et affectations ne doivent pas être
+/// rattachées à celle de la base.
+fn meme_travailleur(fichier: &serde_json::Value, base: &serde_json::Value) -> bool {
+    let norme = |v: &serde_json::Value| {
+        v.as_str().map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()).filter(|s| !s.is_empty())
+    };
+    let egal_renseigne = |c: &str| matches!((norme(&fichier[c]), norme(&base[c])), (Some(a), Some(b)) if a == b);
+    let compatible = |c: &str| match (norme(&fichier[c]), norme(&base[c])) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    };
+    egal_renseigne("nom") && egal_renseigne("prenom") && compatible("date_naissance")
 }
 
 /// Même appareil du fichier et de la base (id identique), casse et blancs autour ignorés.
@@ -959,12 +1043,12 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
 ///   suffisent pas (deux arceaux GE OEC 9900 de deux blocs), ni une désignation seule si
 ///   la marque ou le modèle n'est renseigné que d'un côté ;
 /// - sans numéro des deux côtés (ou d'un seul), aussi même établissement (champ
-///   `etablissement` : l'id de l'établissement de la base qui correspond à celui du fichier,
-///   par SIRET sinon dénomination), même lieu d'utilisation et même année de mise en
-///   service : deux valeurs renseignées différentes refusent l'appareil ; un champ renseigné
-///   d'un seul côté (complété depuis sur un poste) ne le refuse que si rien ne le corrobore :
-///   il faut alors un lieu ou une année renseignés et égaux des deux côtés (sinon deux arceaux
-///   de même modèle, l'un décrit, l'autre non, seraient confondus).
+///   `etablissement` : l'id de l'établissement de la base qui correspond à celui du fichier),
+///   même lieu d'utilisation et même année de mise en service : deux valeurs renseignées
+///   différentes refusent l'appareil (un champ renseigné d'un seul côté, complété depuis sur
+///   un poste, ne compte pas), et il faut toujours un lieu ou une année renseignés et égaux
+///   des deux côtés (sinon deux arceaux de même modèle sans lieu ni année, ou l'un décrit et
+///   l'autre non, seraient confondus).
 ///
 /// Un appareil non reconnu (y compris renommé sur un poste) est signalé dans la fenêtre
 /// d'import (`appareils_non_rattaches`) : ses lignes liées ne sont pas importées.
@@ -988,9 +1072,8 @@ fn meme_appareil(fichier: &serde_json::Value, base: &serde_json::Value) -> bool 
         _ => true,
     };
     const FICHE: [&str; 3] = ["etablissement", "lieu_utilisation", "annee_mise_en_service"];
-    let d_un_seul_cote = |c: &str| matches!(champ(c), (Some(_), None) | (None, Some(_)));
     let corrobore = || meme_renseigne("lieu_utilisation") || meme_renseigne("annee_mise_en_service");
-    let meme_fiche = || FICHE.iter().all(|c| compatible(c)) && (!FICHE.iter().any(|c| d_un_seul_cote(c)) || corrobore());
+    let meme_fiche = || FICHE.iter().all(|c| compatible(c)) && corrobore();
     match champ("numero_serie") {
         (Some(a), Some(b)) => a == b,
         (Some(_), None) | (None, Some(_)) => meme_designation && meme_marque_modele && meme_fiche(),
@@ -1147,7 +1230,11 @@ fn report(
         let observations_base = crate::commands::controle_qualite::observations_enregistrees("realise", observations)
             .filter(|o| !o.trim().is_empty());
         let observations = match (observations_base, observations_fichier) {
-            (Some(base), Some(fichier)) if base.trim() != fichier.trim() => Some(format!("{}\n{}", base.trim_end(), fichier)),
+            // Le texte du fichier reprend déjà la note de la base (complétée sur l'autre
+            // poste), ou l'inverse : le plus complet, sans doublon.
+            (Some(base), Some(fichier)) if fichier.contains(base.trim()) => Some(fichier),
+            (Some(base), Some(fichier)) if base.contains(fichier.trim()) => Some(base),
+            (Some(base), Some(fichier)) => Some(format!("{}\n{}", base.trim_end(), fichier)),
             (base, fichier) => base.or(fichier),
         };
         conn.execute(
@@ -1276,12 +1363,18 @@ fn importer_controles_qualite(
             .map_err(fail())?;
         let externe_du_fichier = cq["type_"].as_str() == Some("externe");
         let fichier = realisation_fichier(cq);
+        // Interne détaché du fichier (copie d'un import précédent sur l'autre poste) daté le
+        // même jour qu'un interne d'un cycle en base : c'est ce contrôle (même appareil, type,
+        // échéance et jour de réalisation), même déjà reconnu pour une autre ligne du fichier.
+        let detache_date = !externe_du_fichier && cq["controle_externe_id"].is_null() && fichier.1.is_some();
         let possibles: Vec<(i64, (bool, Option<String>))> = candidats
             .into_iter()
-            .filter(|(id, externe, _, _)| {
-                !utilises.contains(id) && (externe_du_fichier || externe.is_none() || *externe == rattachement)
+            .map(|(id, externe, date, statut)| (id, externe, realisation(Some(statut.as_str()), date.as_deref())))
+            .filter(|(id, externe, base)| {
+                (!utilises.contains(id) && (externe_du_fichier || externe.is_none() || *externe == rattachement))
+                    || (detache_date && externe.is_some() && *base == fichier)
             })
-            .map(|(id, _, date, statut)| (id, realisation(Some(statut.as_str()), date.as_deref())))
+            .map(|(id, _, base)| (id, base))
             .filter(|(_, base)| realisations_compatibles(externe_du_fichier, &fichier, base, &aujourd_hui))
             .collect();
         Ok(possibles
@@ -1368,9 +1461,11 @@ fn importer_controles_qualite(
     // échéance, et même réalisation (date, réalisé par, observations, organisme, blancs autour
     // ignorés : `str::trim`, comme partout). Elle ne porte rien de plus que l'interne du cycle :
     // elle y est fondue (supprimée), sinon l'historique montrerait deux fois le même contrôle.
-    // Jamais une ligne de la base qui est elle-même une ligne du fichier (même id, appareil,
-    // type et échéance) : elle sera reconnue quand cette ligne sera traitée (l'ordre du
-    // fichier ne change rien).
+    // Jamais une ligne de la base qui est elle-même une ligne rattachée du fichier (même id,
+    // appareil, type et échéance) : elle sera reconnue quand cette ligne sera traitée. Une
+    // ligne détachée du fichier sous cet id (la même copie, revenue de l'autre poste) est
+    // fondue aussi : elle sera reconnue comme l'interne du cycle (`deja_en_base`). Les internes
+    // rattachés du fichier sont traités avant les détachés : l'ordre du fichier ne change rien.
     let copie_detachee = |cq: &serde_json::Value, utilises: &std::collections::HashSet<i64>| -> Result<Option<i64>, String> {
         let texte = |v: Option<&str>| v.map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
         #[allow(clippy::type_complexity)]
@@ -1400,6 +1495,7 @@ fn importer_controles_qualite(
         let ligne_du_fichier = |id: i64| {
             controles.iter().any(|autre| {
                 autre["id"].as_i64() == Some(id)
+                    && !autre["controle_externe_id"].is_null()
                     && autre["appareil_id"].as_i64() == cq["appareil_id"].as_i64()
                     && autre["type_"].as_str() == cq["type_"].as_str()
                     && echeance_fichier(autre) == echeance_fichier(cq)
@@ -1465,9 +1561,13 @@ fn importer_controles_qualite(
         ],
     ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL));
     let libre = |id: Option<i64>, utilises: &std::collections::HashSet<i64>| id.is_some_and(|i| !utilises.contains(&i));
+    // Externes d'abord, puis internes rattachés, puis internes détachés (copies d'un import
+    // précédent : l'interne du cycle qu'elles copient est réalisé avant, `copie_detachee`).
     let est_externe = |c: &&serde_json::Value| c["type_"].as_str() == Some("externe");
+    let rattache = |c: &&serde_json::Value| !est_externe(c) && !c["controle_externe_id"].is_null();
     let externes_d_abord = controles.iter().filter(est_externe)
-        .chain(controles.iter().filter(|c| !est_externe(c)));
+        .chain(controles.iter().filter(rattache))
+        .chain(controles.iter().filter(|c| !est_externe(c) && !rattache(c)));
     for cq in externes_d_abord {
         let id_fichier = cq["id"].as_i64();
         // Appareil du fichier différent de l'appareil de même id en base : ses contrôles n'y
@@ -1644,21 +1744,24 @@ fn importer_controles_qualite(
     }
     let mut externes_planifies_en_double: Vec<String> = doublons.into_values().collect();
     externes_planifies_en_double.sort();
-    let mut controles_a_verifier: Vec<String> = libelles_a_verifier(conn, &a_verifier)?.into_values().collect();
+    let mut controles_a_verifier: Vec<String> = libelles_a_verifier(conn, &a_verifier, &aujourd_hui)?.into_values().collect();
     controles_a_verifier.sort();
     Ok(BilanImportCq { ajoutes: added, externes_planifies_en_double, controles_a_verifier })
 }
 
 /// Libellés « désignation — type — JJ/MM/AAAA » des contrôles à vérifier, à la fin de l'import
 /// (après le nettoyage des doublons), un par contrôle de la base encore à vérifier :
-/// - ligne toujours là et non réalisée : elle-même ;
-/// - ligne réalisée depuis (par une autre ligne du fichier) : plus à vérifier ;
+/// - ligne toujours là sans date de réalisation valide (interne planifié, ou ligne
+///   « Réalisé » sans date ou datée dans le futur, « Date à compléter / à vérifier ») :
+///   elle-même ;
+/// - ligne datée depuis (par une autre ligne du fichier) : plus à vérifier ;
 /// - ligne supprimée par le nettoyage : l'interne non réalisé qui reste à son jalon (même
 ///   appareil, type et externe, échéances à 31 jours au plus), s'il y en a un.
 #[allow(clippy::type_complexity)]
 fn libelles_a_verifier(
     conn: &rusqlite::Connection,
     a_verifier: &std::collections::BTreeMap<i64, (Option<i64>, String, Option<i64>, String)>,
+    aujourd_hui: &str,
 ) -> Result<std::collections::BTreeMap<i64, String>, String> {
     let fail = || crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL);
     let mut libelles = std::collections::BTreeMap::new();
@@ -1666,17 +1769,19 @@ fn libelles_a_verifier(
         let restant: Option<i64> = conn
             .query_row(
                 concat!(
-                    "SELECT c.id FROM controle_qualite c WHERE ",
+                    "SELECT c.id FROM controle_qualite c WHERE (c.id = ?1 AND NOT (substr(",
+                    date_trim!("COALESCE(c.date_realisation, '')"),
+                    ", 1, 10) BETWEEN '0000-01-01' AND ?6)) OR (",
                     non_realise!("c"),
-                    " AND (c.id = ?1 OR (NOT EXISTS (SELECT 1 FROM controle_qualite x WHERE x.id = ?1) \
+                    " AND NOT EXISTS (SELECT 1 FROM controle_qualite x WHERE x.id = ?1) \
                        AND c.appareil_id IS ?2 AND c.type = ?3 AND c.controle_externe_id IS ?4 \
                        AND ABS(julianday(substr(",
                     date_trim!("c.date_echeance"),
-                    ", 1, 10)) - julianday(?5)) <= 31)) ORDER BY c.id = ?1 DESC, ABS(julianday(substr(",
+                    ", 1, 10)) - julianday(?5)) <= 31) ORDER BY c.id = ?1 DESC, ABS(julianday(substr(",
                     date_trim!("c.date_echeance"),
                     ", 1, 10)) - julianday(?5)), c.id LIMIT 1"
                 ),
-                rusqlite::params![id, appareil, type_, externe, echeance],
+                rusqlite::params![id, appareil, type_, externe, echeance, aujourd_hui],
                 |r| r.get(0),
             )
             .map(Some)
@@ -2351,10 +2456,10 @@ mod tests {
 
     #[test]
     fn meme_appareil_sans_numero_de_serie_designation_comparee() {
-        let fichier = json!({"designation": " app ", "numero_serie": null});
+        let fichier = json!({"designation": " app ", "numero_serie": null, "lieu_utilisation": "Bloc A"});
 
-        assert!(meme_appareil(&fichier, &json!({"designation": "App", "numero_serie": null})));
-        assert!(!meme_appareil(&fichier, &json!({"designation": "Autre", "numero_serie": null})));
+        assert!(meme_appareil(&fichier, &json!({"designation": "App", "numero_serie": null, "lieu_utilisation": "Bloc A"})));
+        assert!(!meme_appareil(&fichier, &json!({"designation": "Autre", "numero_serie": null, "lieu_utilisation": "Bloc A"})));
     }
 
     #[test]
@@ -2426,9 +2531,9 @@ mod tests {
 
     #[test]
     fn meme_appareil_numero_ajoute_d_un_cote_designation_et_marque_modele_egales_vrai() {
-        let fichier = json!({"designation": "App", "marque": "GE", "modele": "X1", "numero_serie": "SN-1"});
+        let fichier = json!({"designation": "App", "marque": "GE", "modele": "X1", "numero_serie": "SN-1", "annee_mise_en_service": 2020});
 
-        assert!(meme_appareil(&fichier, &json!({"designation": " app ", "marque": "ge", "modele": "x1", "numero_serie": null})));
+        assert!(meme_appareil(&fichier, &json!({"designation": " app ", "marque": "ge", "modele": "x1", "numero_serie": null, "annee_mise_en_service": 2020})));
     }
 
     #[test]
@@ -2707,9 +2812,9 @@ mod tests {
 
     #[test]
     fn meme_appareil_sans_numero_designation_egale_marque_modele_absents_vrai() {
-        let fichier = json!({"designation": " arceau ", "marque": "", "modele": null});
+        let fichier = json!({"designation": " arceau ", "marque": "", "modele": null, "lieu_utilisation": "Bloc A"});
 
-        assert!(meme_appareil(&fichier, &json!({"designation": "Arceau", "marque": null, "modele": " "})));
+        assert!(meme_appareil(&fichier, &json!({"designation": "Arceau", "marque": null, "modele": " ", "lieu_utilisation": "bloc a"})));
     }
 
     fn date_realisation(conn: &rusqlite::Connection, id: i64) -> (Option<String>, String) {
@@ -2880,7 +2985,7 @@ mod tests {
     fn fiche_arceau() -> serde_json::Value {
         json!({
             "designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null,
-            "etablissement": "Clinique Nord", "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2020,
+            "etablissement": 1, "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2020,
         })
     }
 
@@ -2888,23 +2993,29 @@ mod tests {
     fn meme_appareil_matrice_identification() {
         let base = fiche_arceau();
         let cas = [
-            ("fiche identique", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement": "Clinique Nord", "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2020}), true),
-            ("lieu casse et blancs", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement": "Clinique Nord", "lieu_utilisation": " bloc a ", "annee_mise_en_service": 2020}), true),
-            ("lieu différent", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement": "Clinique Nord", "lieu_utilisation": "Bloc B", "annee_mise_en_service": 2020}), false),
-            ("lieu d'un seul côté", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement": "Clinique Nord", "lieu_utilisation": null, "annee_mise_en_service": 2020}), true),
-            ("année d'un seul côté", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement": "Clinique Nord", "lieu_utilisation": "Bloc A", "annee_mise_en_service": null}), true),
+            ("fiche identique", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement": 1, "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2020}), true),
+            ("lieu casse et blancs", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement": 1, "lieu_utilisation": " bloc a ", "annee_mise_en_service": 2020}), true),
+            ("lieu différent", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement": 1, "lieu_utilisation": "Bloc B", "annee_mise_en_service": 2020}), false),
+            ("lieu d'un seul côté", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement": 1, "lieu_utilisation": null, "annee_mise_en_service": 2020}), true),
+            ("année d'un seul côté", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement": 1, "lieu_utilisation": "Bloc A", "annee_mise_en_service": null}), true),
             ("établissement d'un seul côté", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement": null, "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2020}), true),
-            ("établissement casse et blancs", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement": " clinique nord ", "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2020}), true),
-            ("établissement différent", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement": "Hôpital Sud", "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2020}), false),
-            ("année différente", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement": "Clinique Nord", "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2021}), false),
-            ("lieu et année d'un seul côté", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement": "Clinique Nord", "lieu_utilisation": null, "annee_mise_en_service": null}), false),
+            ("établissement différent", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement": 2, "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2020}), false),
+            ("année différente", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement": 1, "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2021}), false),
+            ("lieu et année d'un seul côté", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement": 1, "lieu_utilisation": null, "annee_mise_en_service": null}), false),
             ("établissement et lieu d'un seul côté, année égale", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement": null, "lieu_utilisation": null, "annee_mise_en_service": 2020}), true),
-            ("numéro d'un seul côté, fiche identique", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": "SN-1", "etablissement": "Clinique Nord", "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2020}), true),
-            ("numéro d'un seul côté, année différente", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": "SN-1", "etablissement": "Clinique Nord", "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2021}), false),
+            ("ni lieu ni année des deux côtés", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement": 1, "lieu_utilisation": null, "annee_mise_en_service": null}), false),
+            ("numéro d'un seul côté, fiche identique", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": "SN-1", "etablissement": 1, "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2020}), true),
+            ("numéro d'un seul côté, année différente", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": "SN-1", "etablissement": 1, "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2021}), false),
         ];
         for (nom, fichier, attendu) in cas {
             assert_eq!(meme_appareil(&fichier, &base), attendu, "{}", nom);
         }
+        // Ni lieu ni année d'aucun côté : jamais reconnu sans numéro de série (deux arceaux).
+        let nue = json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement": 1});
+        assert!(!meme_appareil(&nue, &nue), "fiches nues identiques");
+        let mut avec_numero = nue.clone();
+        avec_numero["numero_serie"] = json!("SN-1");
+        assert!(!meme_appareil(&avec_numero, &nue), "numéro d'un seul côté, fiches nues");
     }
 
     #[test]
@@ -3077,9 +3188,13 @@ mod tests {
     #[test]
     fn importer_payload_etablissement_ids_differents_meme_denomination_rattache() {
         let mut dst = db_avec_appareil();
+        dst.execute_batch(
+            "UPDATE appareil SET lieu_utilisation = 'Bloc A' WHERE id = 1;
+             INSERT INTO etablissement (id, denomination) VALUES (3, 'Autre');",
+        ).unwrap();
         let mut payload = payload_vide();
         payload.etablissements = vec![json!({"id": 2, "denomination": "Etab"})];
-        payload.appareils = vec![json!({"id": 1, "etablissement_id": 2, "designation": "App", "utilisation_partagee": 0})];
+        payload.appareils = vec![json!({"id": 1, "etablissement_id": 2, "designation": "App", "lieu_utilisation": "Bloc A", "utilisation_partagee": 0})];
         payload.controles_qualite = vec![externe_fichier(1)];
 
         let resultat = importer_tout(&mut dst, &payload);
@@ -3231,10 +3346,14 @@ mod tests {
     #[test]
     fn importer_payload_etablissement_renomme_meme_siret_rattache() {
         let mut dst = db_avec_appareil();
-        dst.execute("UPDATE etablissement SET siret = '12345678901234' WHERE id = 1", []).unwrap();
+        dst.execute_batch(
+            "UPDATE etablissement SET siret = '12345678901234' WHERE id = 1;
+             UPDATE appareil SET lieu_utilisation = 'Bloc A' WHERE id = 1;
+             INSERT INTO etablissement (id, denomination) VALUES (3, 'Autre');",
+        ).unwrap();
         let mut payload = payload_vide();
         payload.etablissements = vec![json!({"id": 1, "denomination": "Clinique Nord", "siret": "12345678901234"})];
-        payload.appareils = vec![json!({"id": 1, "etablissement_id": 1, "designation": "App", "utilisation_partagee": 0})];
+        payload.appareils = vec![json!({"id": 1, "etablissement_id": 1, "designation": "App", "lieu_utilisation": "Bloc A", "utilisation_partagee": 0})];
         payload.controles_qualite = vec![externe_fichier(1)];
 
         let resultat = importer_tout(&mut dst, &payload);
@@ -3247,6 +3366,7 @@ mod tests {
     #[test]
     fn importer_payload_etablissement_id_pris_par_un_autre_nouvel_appareil_rattache_au_bon() {
         let mut dst = db_avec_appareil();
+        dst.execute("INSERT INTO etablissement (id, denomination) VALUES (2, 'Clinique Est')", []).unwrap();
         let mut payload = payload_vide();
         payload.etablissements = vec![json!({"id": 1, "denomination": "Hôpital Sud"})];
         payload.appareils = vec![json!({"id": 2, "etablissement_id": 1, "designation": "Scanner", "utilisation_partagee": 0})];
@@ -3308,7 +3428,7 @@ mod tests {
     }
 
     #[test]
-    fn import_copie_detachee_qui_est_une_ligne_du_fichier_jamais_supprimee() {
+    fn import_copie_detachee_qui_est_une_ligne_detachee_du_fichier_fondue() {
         let mut dst = base_externe_realise_id_7();
         let mut fichier = fichier_interne_8_realise(&dst, "2026-04-10");
         dst.execute(
@@ -3324,9 +3444,9 @@ mod tests {
 
         let copie: i64 = dst.query_row("SELECT COUNT(*) FROM controle_qualite WHERE id = 30", [], |r| r.get(0)).unwrap();
         assert_eq!(date_realisation(&dst, 8), (Some("2026-04-10".to_string()), "realise".to_string()));
-        assert_eq!(copie, 1);
+        assert_eq!(copie, 0);
         assert_eq!(n, 1);
-        assert_eq!(total_cq(&dst), 5);
+        assert_eq!(total_cq(&dst), 4);
     }
 
     #[test]
@@ -3390,5 +3510,168 @@ mod tests {
 
         let observations: Option<String> = dst.query_row("SELECT observations FROM controle_qualite WHERE id = 8", [], |r| r.get(0)).unwrap();
         assert_eq!(observations.as_deref(), Some("prévoir fantôme neuf\nRAS"));
+    }
+
+    // ── Cycle 14 ───────────────────────────────────────────────────────────────
+
+    #[test]
+    fn importer_payload_realise_sans_date_date_fichier_refusee_reste_a_verifier() {
+        let mut dst = base_externe_realise_id_7();
+        dst.execute("UPDATE controle_qualite SET statut = 'realise', date_realisation = NULL WHERE id = 8", []).unwrap();
+        let mut payload = payload_vide();
+        payload.controles_qualite = fichier_interne_8_realise(&dst, "2026-01-01");
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert_eq!(resultat.controles_a_verifier.len(), 1);
+        assert_eq!(date_realisation(&dst, 8), (None, "realise".to_string()));
+    }
+
+    #[test]
+    fn importer_payload_etablissement_siret_prioritaire_sur_denomination() {
+        let mut dst = db_avec_appareil();
+        dst.execute_batch(
+            "UPDATE etablissement SET denomination = 'Clinique' WHERE id = 1;
+             INSERT INTO etablissement (id, denomination, siret) VALUES (2, 'Clinique Centrale', '12345678901234');",
+        ).unwrap();
+        let mut payload = payload_vide();
+        payload.etablissements = vec![json!({"id": 1, "denomination": "Clinique", "siret": "12345678901234"})];
+        payload.appareils = vec![json!({"id": 5, "etablissement_id": 1, "designation": "Scanner", "utilisation_partagee": 0})];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        let etablissement: i64 = dst.query_row("SELECT etablissement_id FROM appareil WHERE id = 5", [], |r| r.get(0)).unwrap();
+        assert_eq!(resultat.etablissements_added, 0);
+        assert_eq!(etablissement, 2);
+    }
+
+    #[test]
+    fn importer_payload_un_etablissement_de_chaque_cote_noms_differents_meme_etablissement() {
+        let mut dst = db_avec_appareil();
+        dst.execute("UPDATE etablissement SET denomination = 'CHU de Lyon' WHERE id = 1", []).unwrap();
+        let mut payload = payload_vide();
+        payload.etablissements = vec![json!({"id": 1, "denomination": "CHU Lyon"})];
+        payload.travailleurs = vec![json!({"id": 5, "etablissement_id": 1, "nom": "Martin", "prenom": "Paul"})];
+        payload.appareils = vec![json!({"id": 5, "etablissement_id": 1, "designation": "Scanner", "utilisation_partagee": 0})];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        let travailleur: i64 = dst.query_row("SELECT etablissement_id FROM travailleur WHERE id = 5", [], |r| r.get(0)).unwrap();
+        let appareil: i64 = dst.query_row("SELECT etablissement_id FROM appareil WHERE id = 5", [], |r| r.get(0)).unwrap();
+        assert_eq!(resultat.etablissements_added, 0);
+        assert_eq!((travailleur, appareil), (1, 1));
+    }
+
+    #[test]
+    fn importer_payload_denomination_egale_siret_contradictoire_ajoute() {
+        let mut dst = db_avec_appareil();
+        dst.execute_batch(
+            "UPDATE etablissement SET siret = '11111111111111' WHERE id = 1;
+             INSERT INTO etablissement (id, denomination) VALUES (2, 'Autre');",
+        ).unwrap();
+        let mut payload = payload_vide();
+        payload.etablissements = vec![json!({"id": 1, "denomination": "Etab", "siret": "22222222222222"})];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert_eq!(resultat.etablissements_added, 1);
+    }
+
+    #[test]
+    fn import_report_observations_fichier_reprenant_la_note_de_base_sans_doublon() {
+        let mut dst = base_externe_realise_id_7();
+        dst.execute("UPDATE controle_qualite SET observations = 'prévoir fantôme neuf' WHERE id = 8", []).unwrap();
+        let mut fichier = fichier_interne_8_realise(&dst, "2026-04-10");
+        let interne = fichier.iter_mut().find(|c| c["id"] == json!(8)).unwrap();
+        interne["observations"] = json!("prévoir fantôme neuf\nRAS");
+
+        importer(&mut dst, &fichier);
+
+        let observations: String = dst.query_row("SELECT observations FROM controle_qualite WHERE id = 8", [], |r| r.get(0)).unwrap();
+        assert_eq!(observations, "prévoir fantôme neuf\nRAS");
+    }
+
+    #[test]
+    fn import_interne_detache_du_fichier_meme_jour_que_l_interne_du_cycle_pas_de_copie() {
+        let mut dst = base_externe_realise_id_7();
+        dst.execute("UPDATE controle_qualite SET statut = 'realise', date_realisation = '2026-04-10', realise_par = 'Dupont' WHERE id = 8", []).unwrap();
+        let mut fichier = exporter_cq(&dst);
+        let mut detachee = cq_json(30, "partiel_interne", "2026-04-15", None, "realise");
+        detachee["date_realisation"] = json!("2026-04-10");
+        detachee["realise_par"] = json!("Dupont");
+        fichier.push(detachee);
+
+        importer(&mut dst, &fichier);
+
+        let copie: i64 = dst.query_row("SELECT COUNT(*) FROM controle_qualite WHERE id = 30", [], |r| r.get(0)).unwrap();
+        assert_eq!(copie, 0);
+        assert_eq!(total_cq(&dst), 4);
+    }
+
+    #[test]
+    fn import_copie_detachee_ligne_detachee_du_fichier_en_tete_fondue() {
+        let mut dst = base_externe_realise_id_7();
+        let mut fichier = fichier_interne_8_realise(&dst, "2026-04-10");
+        dst.execute(
+            "INSERT INTO controle_qualite (id, appareil_id, type, date_realisation, date_echeance, realise_par, statut) VALUES (30, 1, 'partiel_interne', '2026-04-10', '2026-04-15', 'Dupont', 'realise')",
+            [],
+        ).unwrap();
+        let mut detachee = cq_json(30, "partiel_interne", "2026-04-15", None, "realise");
+        detachee["date_realisation"] = json!("2026-04-10");
+        detachee["realise_par"] = json!("Dupont");
+        fichier.insert(0, detachee);
+
+        importer(&mut dst, &fichier);
+
+        let copie: i64 = dst.query_row("SELECT COUNT(*) FROM controle_qualite WHERE id = 30", [], |r| r.get(0)).unwrap();
+        assert_eq!(date_realisation(&dst, 8), (Some("2026-04-10".to_string()), "realise".to_string()));
+        assert_eq!(copie, 0);
+        assert_eq!(total_cq(&dst), 4);
+    }
+
+    /// Base avec le travailleur 5 Jean Dupont (compétence 1 du schéma).
+    fn base_travailleur_5() -> rusqlite::Connection {
+        let dst = db_avec_appareil();
+        dst.execute_batch(
+            "INSERT INTO travailleur (id, etablissement_id, nom, prenom, date_naissance) VALUES (5, 1, 'Dupont', 'Jean', '1980-01-01');",
+        ).unwrap();
+        dst
+    }
+
+    #[test]
+    fn importer_payload_travailleur_autre_personne_meme_id_lignes_liees_non_importees() {
+        let mut dst = base_travailleur_5();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![json!({"id": 5, "etablissement_id": 1, "nom": "Martin", "prenom": "Paul"})];
+        payload.habilitations = vec![json!({"id": 1, "travailleur_id": 5, "visite_medicale_date": "2026-01-10"})];
+        payload.competences_travailleur_general = vec![json!({"id": 1, "travailleur_id": 5, "competence_ref_id": 1, "validated": 1})];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        let habilitations: i64 = dst.query_row("SELECT COUNT(*) FROM habilitation WHERE travailleur_id = 5", [], |r| r.get(0)).unwrap();
+        assert_eq!(resultat.travailleurs_non_rattaches, vec!["Paul Martin".to_string()]);
+        assert_eq!(resultat.lignes_travailleurs_non_importees, 2);
+        assert_eq!(habilitations, 0);
+    }
+
+    #[test]
+    fn importer_payload_meme_travailleur_casse_et_blancs_lignes_liees_importees() {
+        let mut dst = base_travailleur_5();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![json!({"id": 5, "etablissement_id": 1, "nom": " dupont ", "prenom": "JEAN"})];
+        payload.habilitations = vec![json!({"id": 1, "travailleur_id": 5, "visite_medicale_date": "2026-01-10"})];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert!(resultat.travailleurs_non_rattaches.is_empty());
+        assert_eq!(resultat.habilitations_added, 1);
+    }
+
+    #[test]
+    fn meme_travailleur_dates_de_naissance_differentes_faux() {
+        let base = json!({"nom": "Dupont", "prenom": "Jean", "date_naissance": "1980-01-01"});
+
+        assert!(!meme_travailleur(&json!({"nom": "Dupont", "prenom": "Jean", "date_naissance": "1981-01-01"}), &base));
+        assert!(meme_travailleur(&json!({"nom": "Dupont", "prenom": "Jean", "date_naissance": null}), &base));
     }
 }

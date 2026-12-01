@@ -1109,7 +1109,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'data_export_encrypted':
       return { code: 'DEV-0000', file_b64: btoa('{}') } as T;
     case 'data_import_encrypted':
-      return { travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, etablissements_added: 0, verifications_added: 0, controles_added: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [] } as T;
+      return { travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, etablissements_added: 0, verifications_added: 0, controles_added: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0 } as T;
 
     default:
       console.warn(`[dev-mock] commande non gérée : ${cmd}`, args);

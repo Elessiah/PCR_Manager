@@ -1119,9 +1119,22 @@ export default function Dashboard() {
                       Appareil(s) non rattaché(s) : {importSuccess.appareils_non_rattaches.join(', ')}
                     </p>
                     <p>
-                      Dans cette base, le même numéro interne désigne un autre appareil, ou un appareil qui n'a pas pu être reconnu comme le même (numéro de série, désignation, marque, modèle, établissement, lieu d'utilisation ou année de mise en service différents, ou marque et modèle renseignés d'un seul côté, ou établissement renommé sans SIRET), ou l'appareil du fichier est incomplet.
+                      Dans cette base, le même numéro interne désigne un autre appareil, ou un appareil qui n'a pas pu être reconnu comme le même (numéro de série, désignation, marque, modèle, établissement, lieu d'utilisation ou année de mise en service différents, marque et modèle renseignés d'un seul côté, ou, sans numéro de série, ni lieu d'utilisation ni année de mise en service identiques des deux côtés), ou l'appareil du fichier est incomplet.
                       {' '}{importSuccess.lignes_non_importees} ligne(s) liée(s) (contrôles, vérifications, compétences, affectations) n'ont pas été importées, pour ne pas les rattacher au mauvais appareil.
                       {' '}Si c'est le même appareil, saisissez le même numéro de série sur les deux postes (ou, à défaut, la même désignation, marque, modèle, établissement, lieu d'utilisation et année de mise en service ; un établissement renommé est reconnu par son SIRET), puis refaites l'export et l'import.
+                    </p>
+                  </div>
+                )}
+
+                {(importSuccess.travailleurs_non_rattaches?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                    <p className="font-semibold">
+                      Travailleur(s) non rattaché(s) : {importSuccess.travailleurs_non_rattaches.join(', ')}
+                    </p>
+                    <p>
+                      Dans cette base, le même numéro interne désigne une autre personne (nom, prénom ou date de naissance différents), ou le travailleur du fichier est incomplet.
+                      {' '}{importSuccess.lignes_travailleurs_non_importees} ligne(s) liée(s) (habilitations, compétences, affectations) n'ont pas été importées, pour ne pas les rattacher à la mauvaise personne.
+                      {' '}Saisissez-les depuis la fiche du travailleur.
                     </p>
                   </div>
                 )}
