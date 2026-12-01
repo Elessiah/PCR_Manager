@@ -569,6 +569,10 @@ const normeTexteImport = (v: unknown) => {
   const t = typeof v === 'string' ? v.split(/\s+/).filter(Boolean).join(' ').toLowerCase() : '';
   return t === '' ? null : t;
 };
+/** Miroir de nom_appariement (Rust) : dénomination vide = DENOMINATION_PAR_DEFAUT (nom sous
+ *  lequel l'import la crée, réimport idempotent) ; absente = null. */
+const nomAppariementImport = (v: unknown) =>
+  typeof v === 'string' ? (normeTexteImport(v) ?? DENOMINATION_PAR_DEFAUT.toLowerCase()) : null;
 const normeSiretImport = (v: unknown) => {
   const t = typeof v === 'string' ? v.replace(/\s+/g, '') : '';
   return t === '' ? null : t;
@@ -580,13 +584,13 @@ const normeSiretImport = (v: unknown) => {
 export function apparierEtablissementsMock(fichier: EtabFichier[]): Array<{ e: EtabFichier; cible: CibleImport }> {
   const lignes = sansDoublons(fichier);
   const base = etablissements.map(x => ({
-    id: x.id, denomination: normeTexteImport(x.denomination), siret: normeSiretImport(x.siret), existant: true,
+    id: x.id, denomination: nomAppariementImport(x.denomination), siret: normeSiretImport(x.siret), existant: true,
   }));
   let prochain = Math.max(0, ...base.map(b => b.id), ...lignes.flatMap(e => (typeof e.id === 'number' ? [e.id] : []))) + 1;
   const unDeChaqueCote = lignes.length === 1 && base.length === 1;
   const fusionnes = new Set<number>();
   return lignes.map(e => {
-    const denomination = normeTexteImport(e.denomination);
+    const denomination = nomAppariementImport(e.denomination);
     const siret = normeSiretImport(e.siret);
     const contradictoire = (sb: string | null) => siret !== null && sb !== null && sb !== siret;
     const correspondant = unDeChaqueCote && !contradictoire(base[0].siret)
@@ -640,7 +644,6 @@ export function analyserImportEtablissements(fichier: EtabFichier[]) {
   return conflits;
 }
 
-/** Partie « établissements » de data_import_encrypted. */
 /** Miroir de DENOMINATION_PAR_DEFAUT (Rust) : établissement du fichier au nom vide. */
 export const DENOMINATION_PAR_DEFAUT = 'Établissement importé (sans dénomination)';
 /** Miroir de ETABLISSEMENT_MODIFIE (Rust). */
@@ -652,12 +655,17 @@ type ChoixImportMock = {
   conflitsVus?: Array<{ champ: string; valeurActuelle: string | null; valeurImportee: string | null }>;
 };
 
+/** Partie « établissements » de data_import_encrypted. */
 export function importerEtablissementsMock(
   fichier: EtabFichier[],
   choix: ChoixImportMock[],
 ): { ajoutes: number; champsModifies: number } {
   // Vérification avant toute écriture (une transaction en Rust).
   const appariement = apparierEtablissementsMock(fichier);
+  // Différences vues pour un établissement que le fichier ne désigne plus comme existant
+  // (SIRET ou nom modifié, supprimé, autre établissement ajouté) : refus, comme en Rust.
+  const existants = new Set(appariement.flatMap(({ cible }) => (cible.type === 'existant' ? [cible.id] : [])));
+  if (choix.some(c => c.conflitsVus !== undefined && !existants.has(c.etablissementId))) fail(ETABLISSEMENT_MODIFIE);
   for (const { e, cible } of appariement) {
     if (cible.type !== 'existant') continue;
     const vus = choix.find(c => c.etablissementId === cible.id)?.conflitsVus;

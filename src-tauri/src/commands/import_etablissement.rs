@@ -409,6 +409,13 @@ fn norme_texte(v: Option<&str>) -> Option<String> {
     v.map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()).filter(|s| !s.is_empty())
 }
 
+/// Nom servant à l'appariement : une dénomination vide (fichier ou base) vaut
+/// `DENOMINATION_PAR_DEFAUT`, le nom sous lequel l'import la crée ; réimporter le même fichier
+/// retrouve donc l'établissement créé au lieu d'en ajouter un autre. Absente : `None`.
+fn nom_appariement(v: Option<&str>) -> Option<String> {
+    v.map(|d| norme_texte(Some(d)).unwrap_or_else(|| DENOMINATION_PAR_DEFAUT.to_lowercase()))
+}
+
 fn norme_siret(v: Option<&str>) -> Option<String> {
     v.map(|s| s.split_whitespace().collect::<String>()).filter(|s| !s.is_empty())
 }
@@ -436,7 +443,7 @@ pub fn apparier_etablissements<'a>(
         })
         .map_err(db_err())?
         .into_iter()
-        .map(|(id, d, s)| (id, norme_texte(d.as_deref()), norme_siret(s.as_deref()), true))
+        .map(|(id, d, s)| (id, nom_appariement(d.as_deref()), norme_siret(s.as_deref()), true))
         .collect();
     let mut prochain = base
         .iter()
@@ -448,7 +455,7 @@ pub fn apparier_etablissements<'a>(
     let mut fusionnes = std::collections::HashSet::new();
     let mut resultat = Vec::with_capacity(fichier.len());
     for e in fichier {
-        let (denomination, siret) = (norme_texte(e["denomination"].as_str()), norme_siret(e["siret"].as_str()));
+        let (denomination, siret) = (nom_appariement(e["denomination"].as_str()), norme_siret(e["siret"].as_str()));
         let siret_contradictoire = |s: &Option<String>| siret.is_some() && s.is_some() && *s != siret;
         let correspondant = if un_de_chaque_cote && !base.first().is_some_and(|b| siret_contradictoire(&b.2)) {
             base.first()
@@ -564,9 +571,18 @@ pub fn importer_etablissements(
     choix: &[ChoixEtablissement],
 ) -> Result<BilanEtablissements, String> {
     let mut bilan = BilanEtablissements::default();
+    let appariement = apparier_etablissements(tx, etablissements)?;
+    // Différences vues pour un établissement que le fichier ne désigne plus comme existant
+    // (SIRET ou nom modifié, établissement supprimé ou ajouté depuis l'analyse) : refus avant
+    // toute écriture, les choix de l'utilisateur ne s'appliqueraient plus.
+    let existants: std::collections::HashSet<i64> =
+        appariement.iter().filter_map(|(_, c)| if let Cible::Existant(id) = c { Some(*id) } else { None }).collect();
+    if choix.iter().any(|c| c.conflits_vus.is_some() && !existants.contains(&c.etablissement_id)) {
+        return Err(ETABLISSEMENT_MODIFIE.to_string());
+    }
     // Établissements que l'import n'a pas pu créer : les lignes qui s'y rattachent sont refusées.
     let mut non_crees = std::collections::HashSet::new();
-    for (e, cible) in apparier_etablissements(tx, etablissements)? {
+    for (e, cible) in appariement {
         let id_base = match cible {
             Cible::Refuse => continue,
             Cible::Rattache(id) if non_crees.contains(&id) => continue,
@@ -1281,5 +1297,79 @@ mod tests {
         importer(&mut conn, &[json!({"id": 1, "denomination": "C", "kbis_chemin": "documents/kbis-autre-poste.pdf"})], &[]).unwrap();
 
         assert_eq!(texte(&conn, "kbis_chemin"), None);
+    }
+
+    // ── Revue data-integrity cycle 3 ─────────────────────────────────────────
+
+    fn nb_etabs(conn: &rusqlite::Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM etablissement", [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn importer_denomination_vide_reimport_aucun_doublon() {
+        let mut conn = deux_etabs_en_base();
+        let etabs = [json!({"id": 2, "denomination": ""})];
+
+        let premier = importer(&mut conn, &etabs, &[]).unwrap();
+        let second = importer(&mut conn, &etabs, &[]).unwrap();
+
+        assert_eq!(premier.ajoutes, 1);
+        assert_eq!(second.ajoutes, 0);
+        assert_eq!(second.correspondances, premier.correspondances);
+        assert_eq!(nb_etabs(&conn), 3);
+    }
+
+    #[test]
+    fn apparier_nom_vide_en_base_nom_par_defaut_dans_le_fichier_existant() {
+        let conn = deux_etabs_en_base();
+        conn.execute("UPDATE etablissement SET denomination = '' WHERE id = 2", []).unwrap();
+        let etabs = [json!({"id": 5, "denomination": DENOMINATION_PAR_DEFAUT})];
+
+        let appariement = apparier_etablissements(&conn, &etabs).unwrap();
+
+        assert_eq!(appariement[0].1, Cible::Existant(2));
+    }
+
+    #[test]
+    fn importer_conflits_vus_etablissement_plus_apparie_refuse_sans_ecrire() {
+        let mut conn = deux_etabs_en_base();
+        conn.execute("UPDATE etablissement SET ville = 'Paris' WHERE id = 2", []).unwrap();
+        let etabs = [json!({"id": 5, "denomination": "Cabinet Voisin", "siret": SIRET_B, "ville": "Lyon"})];
+        assert_eq!(analyser_etablissements(&conn, &etabs).unwrap()[0].etablissement_id, 2);
+        // Modifié dans une autre fenêtre après l'analyse : le SIRET contredit désormais le fichier.
+        conn.execute("UPDATE etablissement SET siret = '11111111111111' WHERE id = 2", []).unwrap();
+        let choix = [ChoixEtablissement {
+            etablissement_id: 2,
+            champs_importes: vec!["ville".into()],
+            conflits_vus: Some(vec![vu("ville", "Paris", "Lyon")]),
+        }];
+
+        let resultat = importer(&mut conn, &etabs, &choix);
+
+        assert_eq!(resultat.unwrap_err(), ETABLISSEMENT_MODIFIE);
+        assert_eq!(nb_etabs(&conn), 2);
+        let ville: Option<String> = conn.query_row("SELECT ville FROM etablissement WHERE id = 2", [], |r| r.get(0)).unwrap();
+        assert_eq!(ville, s("Paris"));
+    }
+
+    #[test]
+    fn importer_choix_sans_conflits_vus_id_non_apparie_importe() {
+        let mut conn = deux_etabs_en_base();
+        let etabs = [json!({"id": 5, "denomination": "Nouvelle", "siret": SIRET_B})];
+        let choix = [ChoixEtablissement { etablissement_id: 2, champs_importes: vec!["ville".into()], conflits_vus: None }];
+
+        let bilan = importer(&mut conn, &etabs, &choix).unwrap();
+
+        assert_eq!(bilan.ajoutes, 1);
+    }
+
+    #[test]
+    fn statuts_juridiques_identiques_a_la_liste_du_formulaire() {
+        let ts = include_str!("../../../src/modules/etablissement/validation.ts");
+        let debut = ts.find("export const STATUTS_JURIDIQUES = [").expect("liste TS introuvable");
+        let bloc = &ts[debut..debut + ts[debut..].find("];").unwrap()];
+        let liste_ts: Vec<&str> = bloc.split('\'').skip(1).step_by(2).collect();
+
+        assert_eq!(liste_ts, STATUTS_JURIDIQUES);
     }
 }

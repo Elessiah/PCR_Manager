@@ -198,3 +198,26 @@ describe('devMockInvoke — import établissement (revue data-integrity 2)', () 
     expect(r.etablissements_added).toBe(0);
   });
 });
+
+describe('devMockInvoke — import établissement (revue data-integrity 3)', () => {
+  const nbEtabs = async () => (await mock.devMockInvoke<Etablissement[]>('etablissement_list', {})).length;
+
+  it('importer_denominationVide_reimportAucunDoublon', async () => {
+    await mock.devMockInvoke('etablissement_create', { denomination: 'Cabinet Voisin' });
+    const f = fichier([{ id: 2, denomination: '' }]);
+    const premier = await importer(f);
+    const second = await importer(f);
+    expect(premier.etablissements_added).toBe(1);
+    expect(second.etablissements_added).toBe(0);
+    expect(await nbEtabs()).toBe(3);
+  });
+
+  it('importer_conflitsVusEtablissementPlusApparie_refuseSansEcrire', async () => {
+    // SIRET du fichier ≠ SIRET de la base : l'établissement 1 n'est plus apparié (créé à part).
+    const f = fichier([{ id: 1, denomination: 'Autre', siret: SIRET_B, ville: 'Lyon' }]);
+    const vus = [{ champ: 'ville', valeurActuelle: null, valeurImportee: 'Lyon' }];
+    await expect(importer(f, [{ etablissementId: 1, champsImportes: ['ville'], conflitsVus: vus }]))
+      .rejects.toThrow(mock.ETABLISSEMENT_MODIFIE);
+    expect(await nbEtabs()).toBe(1);
+  });
+});

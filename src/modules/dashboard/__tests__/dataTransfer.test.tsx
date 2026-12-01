@@ -182,6 +182,18 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     expect(screen.getByTestId('import-conflits')).toBeInTheDocument();
   });
 
+  it('import_etablissementModifieDepuisAnalyse_retourFormulaireFichierEtCodeConserves', async () => {
+    mockImport(conflits, () => { throw "Import interrompu, aucune donnée n'a été modifiée : l'établissement a été modifié depuis l'affichage des différences. Relancez l'import pour voir les valeurs à jour."; });
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
+    expect(await screen.findByText(/modifié depuis l'affichage des différences/)).toBeInTheDocument();
+    expect(screen.queryByTestId('import-conflits')).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Code d'export/)).toHaveValue('AB3KD-7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+    expect(await screen.findByTestId('import-conflits')).toBeInTheDocument();
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'data_import_analyser')).toHaveLength(2);
+  });
+
   it("signale les appareils non rattachés et les lignes non importées", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {

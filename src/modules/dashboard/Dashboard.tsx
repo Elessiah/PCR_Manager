@@ -583,7 +583,11 @@ export default function Dashboard() {
       await appliquerImport(importConflits.fileB64, importConflits.code, choix);
     } catch (err) {
       // L'étape reste affichée : l'utilisateur peut corriger ses choix (rien n'a été écrit).
-      setImportError(importErrorMessage(err));
+      // Établissement modifié depuis l'analyse : les différences affichées sont périmées,
+      // retour au formulaire (fichier et code conservés) pour relancer l'analyse.
+      const msg = importErrorMessage(err);
+      if (/modifié depuis l'affichage des différences/i.test(msg)) setImportConflits(null);
+      setImportError(msg);
     } finally {
       setImportLoading(false);
     }
