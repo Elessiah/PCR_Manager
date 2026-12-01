@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { X, Users } from 'lucide-react';
 import { api } from '../../lib/api';
-import { addMonthsIso, formatDateFr, todayIso, validateDate } from '../../lib/dates';
+import { addMonthsIso, formatDateFr, jourIso, todayIso, validateDate } from '../../lib/dates';
 import { dateACompleter, dateSaisie, isRealise, NOTE_ANCIEN_REALISE } from '../../lib/cqCycles';
 import { getErrorMessage } from '../../lib/errors';
 import type { Appareil, ControleQualite } from '../../types/domain';
@@ -518,7 +518,7 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
   const { data: liste } = useQuery({ queryKey: ['controles'], queryFn: () => api.controleQualite.list() });
   const controle = liste?.find(c => c.id === snapshot.id) ?? snapshot;
   const [confirmAnnulation, setConfirmAnnulation] = useState(false);
-  const minDate = externeDate ? externeDate.slice(0, 10) : null;
+  const minDate = externeDate ? jourIso(externeDate) : null;
   const dejaRealise = isRealise(snapshot);
   // CQ externe : seule sa date se complète (ou se corrige si elle est dans le futur) ; ses échéances
   // fixent les jalons des internes et il ne repasse pas en planifié.
@@ -550,7 +550,7 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
       statut: realise ? 'realise' : 'planifie',
       dateRealisation: realise ? dateRealisation : null,
       // Jour seul (échéance héritée « AAAA-MM-JJTHH:MM:SS » : format refusé par le backend).
-      dateEcheance: controle.date_echeance.trim().slice(0, 10),
+      dateEcheance: jourIso(controle.date_echeance),
       controleExterneId: controle.controle_externe_id ?? null,
       organisme: controle.organisme ?? null,
       // Annuler la réalisation efface aussi « réalisé par » et le résultat.

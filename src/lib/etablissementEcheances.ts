@@ -6,7 +6,7 @@
 //   - inventaire IRSN : rappel 1 mois avant l'échéance ; échéance par défaut = envoi + 1 an ;
 //   - le jour de l'échéance et après : « Échu » ; échéance absente : « Non renseigné ».
 
-import { addMonthsIso, isValidIsoDate } from './dates';
+import { addMonthsIso, ANNEE_MAX, ANNEE_MIN, isValidIsoDate } from './dates';
 import { statusFromDate, type StatusColor } from './status';
 import type { Etablissement } from '../types/domain';
 
@@ -17,9 +17,8 @@ export const ALERTE_MOIS_IRSN = 1;
 /** Échéance IRSN proposée par défaut : date d'envoi + 12 mois (même règle que le backend). */
 export const IRSN_VALIDITE_MOIS = 12;
 
-/** Années plausibles d'une date saisie (mêmes bornes que `validators.rs` et le mock). */
-export const ANNEE_MIN = 1900;
-export const ANNEE_MAX = 2200;
+/** Années plausibles d'une date saisie : bornes uniques, définies dans `dates.ts` (`validateDate`). */
+export { ANNEE_MIN, ANNEE_MAX };
 
 export type EtabEcheanceType = 'enregistrement' | 'inventaire_irsn';
 

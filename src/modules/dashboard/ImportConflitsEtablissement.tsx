@@ -38,7 +38,7 @@ export function choixEtablissement(
 /** Texte affiché (et annoncé) d'une valeur. */
 function texteValeur(champ: ChampConflitEtablissement, valeur: string | null): string {
   if (valeur === null) return '(vide)';
-  return champ.est_date ? formatDateFr(valeur) : valeur;
+  return champ.est_date ? formatDateFr(valeur, '') : valeur;
 }
 
 /** Valeur importée vide alors qu'une valeur locale existe : la retenir l'efface. */

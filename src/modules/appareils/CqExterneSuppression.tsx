@@ -63,7 +63,7 @@ export default function CqExterneSuppression({ externe, internes, referenceSuiva
   const [confirmation, setConfirmation] = useState(false);
   const annulerRef = useRef<HTMLButtonElement>(null);
   const boutonRef = useRef<HTMLButtonElement>(null);
-  const date = formatDateFr((dateVide(externe.date_realisation) ? externe.date_echeance : externe.date_realisation!).slice(0, 10));
+  const date = formatDateFr(dateVide(externe.date_realisation) ? externe.date_echeance : externe.date_realisation);
 
   const mutation = useMutation({
     mutationFn: () => api.controleQualite.delete(externe.id),

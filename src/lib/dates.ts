@@ -5,11 +5,15 @@
 // du système (macOS en anglais → MM/JJ/AAAA), ce qui provoquait des dates inversées.
 
 const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
-/** Horodatage avec fuseau explicite (Z ou ±hh:mm), ex. « 1976-04-11T23:00:00.000Z ». */
-const ZONED_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i;
+/**
+ * Horodatage RFC 3339 avec fuseau explicite (Z ou ±hh:mm, secondes obligatoires), ex.
+ * « 1976-04-11T23:00:00.000Z » : mêmes formes que `parse_from_rfc3339` côté Rust. Un décalage
+ * « +0100 » n'en fait pas partie : la date écrite est gardée, comme en Rust.
+ */
+const ZONED_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i;
 /** Bornes d'année du backend (`validators::ANNEE_MIN` / `ANNEE_MAX`, Rust). */
-const ANNEE_MIN = 1900;
-const ANNEE_MAX = 2200;
+export const ANNEE_MIN = 1900;
+export const ANNEE_MAX = 2200;
 
 function pad(n: number): string {
   return String(n).padStart(2, '0');
@@ -59,6 +63,15 @@ export function normalizeDateValue(value: string | null | undefined): string | n
     return isRealDate(y, mo, d) ? `${y}-${pad(mo)}-${pad(d)}` : null;
   }
   return null;
+}
+
+/**
+ * Jour d'une date enregistrée, en ISO AAAA-MM-JJ : valeur héritée normalisée, à défaut les
+ * 10 premiers caractères (comparaisons, calculs d'échéance). Ne renvoie jamais null.
+ */
+export function jourIso(value: string | null | undefined): string {
+  const s = (value ?? '').trim();
+  return normalizeDateValue(s) ?? s.slice(0, 10);
 }
 
 /**
@@ -121,7 +134,12 @@ function expandYear(yy: number): number {
  * Masque de saisie : insère automatiquement les « / » pendant la frappe.
  * « 1503 » → « 15/03 », « 15031985 » → « 15/03/1985 ».
  */
-export function maskFrDate(raw: string): string {
+export function maskFrDate(raw: string, previous = ''): string {
+  // Date collée année en tête puis effacée au clavier (« 2016/11/02 » → « 2016 » → « 201 ») :
+  // on reste en saisie année en tête, le masque en ferait « 20/16 ».
+  if (/^\s*\d{4}(?:[-/.]|$)/.test(previous) && /^\s*\d{1,4}$/.test(raw) && (previous.startsWith(raw) || /^\s*\d{4}$/.test(raw))) {
+    return raw.trim();
+  }
   // Date collée année en tête (« 2016/11/02 », « 2016-11-02 »), même en cours de correction
   // (« 2016/11/ ») : gardée telle quelle, normalisée à la sortie du champ (le masque la
   // transformerait en « 20/16/1102 »).

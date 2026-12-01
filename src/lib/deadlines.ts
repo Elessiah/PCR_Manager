@@ -4,7 +4,7 @@
 // pas de décalage d'un jour lié au fuseau horaire / changement d'heure, et un
 // 29/02 + 12 mois donne le 28/02 (au lieu de déborder au 01/03).
 
-import { addMonthsIso } from './dates';
+import { addMonthsIso, jourIso } from './dates';
 import type { Habilitation } from '../types/domain';
 
 /** Durées de validité, en mois. */
@@ -21,7 +21,7 @@ export const VALIDITE_MOIS = {
 /** Date ISO + `months` mois, ou null si la date est absente. */
 function plusMonths(iso: string | null | undefined, months: number): string | null {
   if (!iso) return null;
-  return addMonthsIso(iso.slice(0, 10), months);
+  return addMonthsIso(jourIso(iso), months);
 }
 
 /**

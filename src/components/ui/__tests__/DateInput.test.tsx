@@ -248,4 +248,34 @@ describe('DateInput — valeurs enregistrées dans un ancien format (lot B)', ()
     fireEvent.blur(input);
     expect(input).toHaveValue('02/11/2016');
   });
+  it('DateInput_pastedYearFirstThenBackspaced_neSeMasquePas', async () => {
+    render(<Harness />);
+    const input = screen.getByLabelText('date');
+    input.focus();
+    await userEvent.paste('2016/11/02');
+    await userEvent.keyboard('{Backspace>7/}');
+    expect(input).toHaveValue('201');
+  });
+
+  it('DateInput_yearFirstJourIncomplet_nEmetPasLIso', async () => {
+    const onValue = vi.fn();
+    render(<Harness onValue={onValue} />);
+    const input = screen.getByLabelText('date');
+    input.focus();
+    await userEvent.paste('2016/11/2');
+    expect(onValue).toHaveBeenLastCalledWith('2016/11/2');
+  });
+
+  it('DateInput_valeurHeritee_emetUneFoisLIso', () => {
+    const onChange = vi.fn();
+    render(<DateInput aria-label="date" value="2016/11/02" onChange={onChange} />);
+    expect(screen.getByLabelText('date')).toHaveValue('02/11/2016');
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith('2016-11-02');
+  });
+
+  it('DateInput_boutonCalendrier_atteignableAuClavier', () => {
+    render(<DateInput aria-label="date" value="" onChange={() => {}} />);
+    expect(screen.getByRole('button', { name: 'Choisir dans le calendrier' })).not.toHaveAttribute('tabindex', '-1');
+  });
 });

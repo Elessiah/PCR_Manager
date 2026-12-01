@@ -14,6 +14,7 @@
 // Pur calcul côté front : rien ne change dans le schéma ni le backend.
 
 import type { ControleQualite } from '../types/domain';
+import { jourIso } from './dates';
 
 export type CqLike = Pick<ControleQualite, 'id' | 'type_' | 'statut' | 'date_echeance' | 'controle_externe_id'> & {
   date_realisation?: string | null;
@@ -94,7 +95,7 @@ export function aDesDonnees(c: { realise_par?: string | null; organisme?: string
 
 /** Date effective d'un CQ externe : réalisation, à défaut échéance. */
 export function externeDate(c: CqLike): string {
-  return dateSaisie(c.date_realisation) ?? c.date_echeance.trim().slice(0, 10);
+  return jourIso(dateVide(c.date_realisation) ? c.date_echeance : c.date_realisation);
 }
 
 /** Ordre « plus récent d'abord » des CQ externes : les réalisés d'abord (un externe se
@@ -133,7 +134,7 @@ export function splitCqCycles<T extends CqLike>(controles: T[]): CqCycles<T> {
       closDate,
       internes: internesOf(externe.id).map(i => ({
         ...i,
-        etat: isRealise(i) ? 'realise' : i.date_echeance.slice(0, 10) < closDate ? 'manque' : 'clos',
+        etat: isRealise(i) ? 'realise' : jourIso(i.date_echeance) < closDate ? 'manque' : 'clos',
       })),
     };
   });
@@ -180,8 +181,8 @@ type InterneDates = Pick<ControleQualite, 'type_' | 'date_echeance'>;
 
 /** Décalage brut en mois entre la date de l'externe et l'échéance d'un interne, ou null. */
 export function cycleOffsetMonths(externe: ExterneDates, interne: Pick<ControleQualite, 'date_echeance'>): number | null {
-  const [ey, em] = (dateVide(externe.date_realisation) ? externe.date_echeance : externe.date_realisation!).slice(0, 7).split('-').map(Number);
-  const [iy, im] = interne.date_echeance.slice(0, 7).split('-').map(Number);
+  const [ey, em] = jourIso(dateVide(externe.date_realisation) ? externe.date_echeance : externe.date_realisation).slice(0, 7).split('-').map(Number);
+  const [iy, im] = jourIso(interne.date_echeance).slice(0, 7).split('-').map(Number);
   if ([ey, em, iy, im].some(n => !Number.isFinite(n))) return null;
   const diff = (iy - ey) * 12 + (im - em);
   return diff > 0 ? diff : null;
