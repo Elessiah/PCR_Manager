@@ -274,3 +274,31 @@ describe('devMockInvoke — import établissement (revue data-integrity 5)', () 
     expect((await etab()).site_internet ?? null).toBeNull();
   });
 });
+
+describe('devMockInvoke — import établissement (revue data-integrity 6)', () => {
+  const nbEtabs = async () => (await mock.devMockInvoke<Etablissement[]>('etablissement_list', {})).length;
+
+  it('importer_ligneSansNomAvantLigneSiret_etablissementAuSiretReserveALaLigneSiret', async () => {
+    await importer(fichier([{ id: 3, denomination: '', siret: SIRET_B }, { id: 4, denomination: 'Autre' }]));
+    const r = await importer(fichier([{ id: 5, denomination: '' }, { id: 6, denomination: '', siret: SIRET_B }]));
+    expect(r.etablissements_added).toBe(1);
+    expect(await nbEtabs()).toBe(4);
+  });
+
+  it('analyser_denominationNomParDefaut_aucunConflit', async () => {
+    const r = await analyser(fichier([{ id: 4, denomination: '  établissement IMPORTÉ  (sans dénomination) ' }]));
+    expect(r.conflits_etablissement).toEqual([]);
+  });
+
+  it('importer_denominationNomParDefautChoisie_nomLocalConserve', async () => {
+    await importer(fichier([{ id: 4, denomination: mock.DENOMINATION_PAR_DEFAUT }]), [{ etablissementId: 1, champsImportes: ['denomination'] }]);
+    expect((await etab()).denomination).toBe('Clinique Saint-Exupéry [DEV]');
+  });
+
+  it('importer_nomFaitDeFeffSeul_pasTraiteCommeSansNom', async () => {
+    await importer(fichier([{ id: 3, denomination: '' }, { id: 4, denomination: 'Autre' }]));
+    const r = await importer(fichier([{ id: 9, denomination: '\uFEFF' }, { id: 10, denomination: 'Autre' }]));
+    expect(r.etablissements_added).toBe(1);
+    expect(await nbEtabs()).toBe(4);
+  });
+});

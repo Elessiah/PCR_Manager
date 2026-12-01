@@ -60,7 +60,7 @@ const openImport = async () => {
   const courant = vi.mocked(invoke).getMockImplementation();
   vi.mocked(invoke).mockImplementation(async (cmd, args) => {
     const r = courant ? await courant(cmd, args) : undefined;
-    if (cmd === 'data_import_analyser' && (r === undefined || Array.isArray(r))) return { conflits_etablissement: [] };
+    if (cmd === 'data_import_analyser' && (r === undefined || Array.isArray(r))) return { conflits_etablissement: [], appariement_etablissements: [] };
     return r;
   });
   const user = userEvent.setup({ applyAccept: false });
@@ -125,9 +125,13 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
   };
 
   function mockImport(analyse: unknown[], importer: () => unknown = () => resultat) {
-    vi.mocked(invoke).mockImplementation(async (cmd) => {
-      if (cmd === 'data_import_analyser') return { conflits_etablissement: analyse };
-      if (cmd === 'data_import_encrypted') return importer();
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'data_import_analyser') return { conflits_etablissement: analyse, appariement_etablissements: ['existant:1:[]'] };
+      if (cmd === 'data_import_encrypted') {
+        // Champ requis par la commande Rust : toujours l'appariement renvoyé par l'analyse.
+        expect((args as { appariementVu: unknown }).appariementVu).toEqual(['existant:1:[]']);
+        return importer();
+      }
       return [];
     });
   }
@@ -222,14 +226,14 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     });
     await lancerImport();
     expect(await screen.findByText(ETABLISSEMENTS_MODIFIES_PENDANT_IMPORT)).toBeInTheDocument();
-    expect(screen.queryByText(/depuis l'affichage des différences/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/depuis l'analyse du fichier/)).not.toBeInTheDocument();
   });
 
   it('import_etablissementModifieDepuisAnalyse_retourFormulaireFichierEtCodeConserves', async () => {
-    mockImport(conflits, () => { throw "Import interrompu, aucune donnée n'a été modifiée : l'établissement a été modifié depuis l'affichage des différences. Relancez l'import pour voir les valeurs à jour."; });
+    mockImport(conflits, () => { throw ETABLISSEMENT_MODIFIE; });
     const user = await lancerImport();
     await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
-    expect(await screen.findByText(/modifié depuis l'affichage des différences/)).toBeInTheDocument();
+    expect(await screen.findByText(/modifiés depuis l'analyse du fichier/)).toBeInTheDocument();
     expect(screen.queryByTestId('import-conflits')).not.toBeInTheDocument();
     expect(screen.getByLabelText(/Code d'export/)).toHaveValue('AB3KD-7XQ2M');
     await user.click(screen.getByRole('button', { name: 'Importer' }));

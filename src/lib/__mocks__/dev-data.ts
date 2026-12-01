@@ -524,6 +524,8 @@ function apport(act: ValeursImport, e: EtabFichier): { automatiques: ApportChamp
     if (c.groupe !== 'identite') return;
     const v = valeurImportee(c, e[c.champ]);
     if (v === null) return;
+    // Nom par défaut d'un import précédent : sans nom, jamais proposé à la place du nom local.
+    if (c.champ === 'denomination' && normeTexteImport(v) === DENOMINATION_PAR_DEFAUT.toLowerCase()) return;
     if (act[i] === null) automatiques.push([i, v]);
     else if (act[i] !== v && valeurImportee(c, act[i]) !== v) conflits.push([i, v]);
   });
@@ -566,8 +568,10 @@ type CibleImport =
   | { type: 'nouveau'; id: number }
   | { type: 'refuse' };
 
+/** Blancs de Rust `char::is_whitespace` (`split_whitespace`) : sans U+FEFF, avec U+0085. */
+const BLANCS_RUST = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
 const normeTexteImport = (v: unknown) => {
-  const t = typeof v === 'string' ? v.split(/\s+/).filter(Boolean).join(' ').toLowerCase() : '';
+  const t = typeof v === 'string' ? v.split(BLANCS_RUST).filter(Boolean).join(' ').toLowerCase() : '';
   return t === '' ? null : t;
 };
 /** Miroir de nom_appariement (Rust) : dénomination vide = DENOMINATION_PAR_DEFAUT (nom sous
@@ -575,7 +579,7 @@ const normeTexteImport = (v: unknown) => {
 const nomAppariementImport = (v: unknown) =>
   typeof v === 'string' ? (normeTexteImport(v) ?? DENOMINATION_PAR_DEFAUT.toLowerCase()) : null;
 const normeSiretImport = (v: unknown) => {
-  const t = typeof v === 'string' ? v.replace(/\s+/g, '') : '';
+  const t = typeof v === 'string' ? v.split(BLANCS_RUST).join('') : '';
   return t === '' ? null : t;
 };
 
@@ -590,6 +594,9 @@ export function apparierEtablissementsMock(fichier: EtabFichier[]): Array<{ e: E
   let prochain = Math.max(0, ...base.map(b => b.id), ...lignes.flatMap(e => (typeof e.id === 'number' ? [e.id] : []))) + 1;
   const unDeChaqueCote = lignes.length === 1 && base.length === 1;
   const fusionnes = new Set<number>();
+  // SIRET du fichier : l'établissement de la base qui le porte revient à cette ligne, jamais à
+  // une ligne sans nom et sans SIRET placée avant elle.
+  const siretsFichier = new Set(lignes.flatMap(e => { const s = normeSiretImport(e.siret); return s === null ? [] : [s]; }));
   return lignes.map(e => {
     const denomination = nomAppariementImport(e.denomination);
     // Sans nom : vide, ou nom par défaut donné par un import précédent (fichier réexporté).
@@ -601,7 +608,7 @@ export function apparierEtablissementsMock(fichier: EtabFichier[]): Array<{ e: E
       ? base[0]
       : base.find(b => siret !== null && b.siret === siret)
         ?? base.find(b => denomination !== null && b.denomination === denomination && (siret === null || b.siret === null)
-          && (!nomVide || (b.existant && !fusionnes.has(b.id))));
+          && (!nomVide || (b.existant && !fusionnes.has(b.id) && !(b.siret !== null && siretsFichier.has(b.siret)))));
     let cible: CibleImport;
     if (correspondant) {
       cible = correspondant.existant && !fusionnes.has(correspondant.id)
