@@ -1119,9 +1119,9 @@ export default function Dashboard() {
                       Appareil(s) non rattaché(s) : {importSuccess.appareils_non_rattaches.join(', ')}
                     </p>
                     <p>
-                      Dans cette base, le même numéro interne désigne un autre appareil, ou un appareil qui n'a pas pu être reconnu comme le même (numéro de série, désignation, marque ou modèle différents ou renseignés d'un seul côté), ou l'appareil du fichier est incomplet.
+                      Dans cette base, le même numéro interne désigne un autre appareil, ou un appareil qui n'a pas pu être reconnu comme le même (numéro de série, désignation, marque, modèle, établissement, lieu d'utilisation ou année de mise en service différents ou renseignés d'un seul côté), ou l'appareil du fichier est incomplet.
                       {' '}{importSuccess.lignes_non_importees} ligne(s) liée(s) (contrôles, vérifications, compétences, affectations) n'ont pas été importées, pour ne pas les rattacher au mauvais appareil.
-                      {' '}Si c'est le même appareil, saisissez le même numéro de série sur les deux postes (ou, à défaut, la même désignation, la même marque et le même modèle), puis refaites l'export et l'import.
+                      {' '}Si c'est le même appareil, saisissez le même numéro de série sur les deux postes (ou, à défaut, la même désignation, marque, modèle, lieu d'utilisation et année de mise en service), puis refaites l'export et l'import.
                     </p>
                   </div>
                 )}

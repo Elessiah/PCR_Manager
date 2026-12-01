@@ -692,12 +692,19 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
         appareils_added += rows;
         if let (0, Some(id)) = (rows, a["id"].as_i64()) {
             let en_base: Option<serde_json::Value> = tx
-                .query_row("SELECT designation, marque, modele, numero_serie FROM appareil WHERE id = ?1", [id], |r| Ok(json!({
-                    "designation": r.get::<_, Option<String>>(0)?,
-                    "marque": r.get::<_, Option<String>>(1)?,
-                    "modele": r.get::<_, Option<String>>(2)?,
-                    "numero_serie": r.get::<_, Option<String>>(3)?,
-                })))
+                .query_row(
+                    "SELECT designation, marque, modele, numero_serie, etablissement_id, lieu_utilisation, annee_mise_en_service FROM appareil WHERE id = ?1",
+                    [id],
+                    |r| Ok(json!({
+                        "designation": r.get::<_, Option<String>>(0)?,
+                        "marque": r.get::<_, Option<String>>(1)?,
+                        "modele": r.get::<_, Option<String>>(2)?,
+                        "numero_serie": r.get::<_, Option<String>>(3)?,
+                        "etablissement_id": r.get::<_, Option<i64>>(4)?,
+                        "lieu_utilisation": r.get::<_, Option<String>>(5)?,
+                        "annee_mise_en_service": r.get::<_, Option<i64>>(6)?,
+                    })),
+                )
                 .map(Some)
                 .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
                 .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
@@ -884,22 +891,33 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
 /// - aucun numéro : même désignation, et même marque et même modèle (renseignés des deux
 ///   côtés et égaux, ou absents des deux côtés). Une même marque et un même modèle ne
 ///   suffisent pas (deux arceaux GE OEC 9900 de deux blocs), ni une désignation seule si
-///   la marque ou le modèle n'est renseigné que d'un côté.
+///   la marque ou le modèle n'est renseigné que d'un côté ;
+/// - sans numéro des deux côtés (ou d'un seul), aussi même établissement, même lieu
+///   d'utilisation et même année de mise en service (égaux, ou absents des deux côtés) :
+///   une réalisation du fichier est reportée sur les lignes de la base, la preuve doit
+///   être forte.
 ///
 /// Un appareil non reconnu (y compris renommé sur un poste) est signalé dans la fenêtre
 /// d'import (`appareils_non_rattaches`) : ses lignes liées ne sont pas importées.
 fn meme_appareil(fichier: &serde_json::Value, base: &serde_json::Value) -> bool {
-    let norme = |v: &serde_json::Value| v.as_str().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+    let norme = |v: &serde_json::Value| match v {
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => v.as_str().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()),
+    };
     let champ = |c: &str| (norme(&fichier[c]), norme(&base[c]));
     let meme_renseigne = |c: &str| matches!(champ(c), (Some(a), Some(b)) if a == b);
     // Égaux, ou absents des deux côtés.
     let egal = |c: &str| { let (a, b) = champ(c); a == b };
     let meme_marque_modele = meme_renseigne("marque") && meme_renseigne("modele");
     let meme_designation = meme_renseigne("designation");
+    // Sans numéro de série des deux côtés, le reste de la fiche doit aussi concorder : deux
+    // appareils de même désignation, marque et modèle créés sur deux postes diffèrent par leur
+    // établissement, leur lieu d'utilisation ou leur année de mise en service.
+    let meme_fiche = || egal("etablissement_id") && egal("lieu_utilisation") && egal("annee_mise_en_service");
     match champ("numero_serie") {
         (Some(a), Some(b)) => a == b,
-        (Some(_), None) | (None, Some(_)) => meme_designation && meme_marque_modele,
-        (None, None) => meme_designation && egal("marque") && egal("modele"),
+        (Some(_), None) | (None, Some(_)) => meme_designation && meme_marque_modele && meme_fiche(),
+        (None, None) => meme_designation && egal("marque") && egal("modele") && meme_fiche(),
     }
 }
 
@@ -959,7 +977,8 @@ fn libelle_type(type_: &str) -> &str {
 ///   observations et organisme du fichier ;
 /// - ligne « Réalisé » de la base sans date ou datée dans le futur (décision H3 : « Date à
 ///   compléter » / « Date à vérifier »), date valide dans le fichier (complétée ou corrigée
-///   sur l'autre poste) : la date seule, réalisé par / observations complétés s'ils manquent.
+///   sur l'autre poste) : la date seule, réalisé par / observations / organisme complétés
+///   s'ils manquent.
 ///
 /// Mêmes règles que la saisie sur la fiche (`verifier_controle`, `verifier_modification` :
 /// date jamais future, interne jamais avant son externe, ordre des externes inchangé).
@@ -1023,9 +1042,15 @@ fn reporter_realisation(
     let texte = |v: &serde_json::Value| v.as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
     let observations_fichier = crate::commands::controle_qualite::observations_enregistrees("realise", texte(&cq["observations"]));
     if a_realiser {
+        // Observations du fichier, sinon celles de la base sans la consigne de la migration 4
+        // (elle ne reste pas une fois la date saisie, comme sur la fiche).
+        let observations = observations_fichier
+            .or_else(|| crate::commands::controle_qualite::observations_enregistrees("realise", observations));
         conn.execute(
-            "UPDATE controle_qualite SET statut = 'realise', date_realisation = ?2,              realise_par = COALESCE(?3, realise_par), observations = COALESCE(?4, observations),              organisme = COALESCE(?5, organisme) WHERE id = ?1",
-            rusqlite::params![id, jour, texte(&cq["realise_par"]), observations_fichier, texte(&cq["organisme"])],
+            "UPDATE controle_qualite SET statut = 'realise', date_realisation = ?2, \
+             realise_par = COALESCE(?3, realise_par), observations = ?4, \
+             organisme = COALESCE(?5, organisme) WHERE id = ?1",
+            rusqlite::params![id, jour, texte(&cq["realise_par"]), observations, texte(&cq["organisme"])],
         )
         .map_err(fail())?;
     } else {
@@ -1033,9 +1058,11 @@ fn reporter_realisation(
             .filter(|o| !o.trim().is_empty())
             .or(observations_fichier);
         let realise_par = realise_par.filter(|r| !r.trim().is_empty()).or_else(|| texte(&cq["realise_par"]));
+        // Organisme (celui d'un externe) complété s'il manque.
         conn.execute(
-            "UPDATE controle_qualite SET statut = 'realise', date_realisation = ?2, realise_par = ?3, observations = ?4 WHERE id = ?1",
-            rusqlite::params![id, jour, realise_par, observations],
+            "UPDATE controle_qualite SET statut = 'realise', date_realisation = ?2, realise_par = ?3, observations = ?4, \
+             organisme = COALESCE(NULLIF(TRIM(organisme), ''), ?5) WHERE id = ?1",
+            rusqlite::params![id, jour, realise_par, observations, texte(&cq["organisme"])],
         )
         .map_err(fail())?;
     }
@@ -1159,16 +1186,27 @@ fn importer_controles_qualite(
             .or_else(|| possibles.first())
             .map(|c| c.0))
     };
+    // Lignes du fichier (id, appareil, type) : l'interne planifié qui porte l'id d'une autre
+    // ligne du fichier (même appareil et type) revient à cette ligne-là, quel que soit l'ordre.
+    let lignes_fichier: std::collections::HashSet<(i64, Option<i64>, Option<&str>)> = controles
+        .iter()
+        .filter_map(|c| c["id"].as_i64().map(|id| (id, c["appareil_id"].as_i64(), c["type_"].as_str())))
+        .collect();
     // Interne planifié du cycle `rattachement` (l'externe déjà en base) : le même contrôle
-    // qu'un interne réalisé du fichier (réalisé sur l'autre poste), l'id du fichier d'abord.
+    // qu'un interne réalisé du fichier (réalisé sur l'autre poste), l'id du fichier d'abord,
+    // puis l'échéance la plus proche. Même jalon : échéances à 31 jours au plus (le trigger a
+    // pu produire deux dates pour un jalon, formule bornée au dernier jour du mois ou non ;
+    // deux internes de même type d'un cycle sont à 6 mois d'écart).
     let interne_planifie = |cq: &serde_json::Value, rattachement: i64, utilises: &std::collections::HashSet<i64>| -> Result<Option<i64>, String> {
         let ids: Vec<i64> = conn
             .prepare(concat!(
-                "SELECT c.id FROM controle_qualite c WHERE c.appareil_id IS ?1 AND c.type IS ?2 AND substr(",
+                "SELECT c.id FROM controle_qualite c WHERE c.appareil_id IS ?1 AND c.type IS ?2 AND ABS(julianday(substr(",
                 date_trim!("c.date_echeance"),
-                ", 1, 10) IS ?3 AND c.controle_externe_id = ?4 AND ",
+                ", 1, 10)) - julianday(?3)) <= 31 AND c.controle_externe_id = ?4 AND ",
                 non_realise!("c"),
-                " ORDER BY c.id IS ?5 DESC, c.id"
+                " ORDER BY c.id IS ?5 DESC, ABS(julianday(substr(",
+                date_trim!("c.date_echeance"),
+                ", 1, 10)) - julianday(?3)), c.id"
             ))
             .and_then(|mut st| {
                 st.query_map(
@@ -1178,7 +1216,10 @@ fn importer_controles_qualite(
                 .collect()
             })
             .map_err(fail())?;
-        Ok(ids.into_iter().find(|id| !utilises.contains(id)))
+        let a_une_autre_ligne = |id: i64| {
+            Some(id) != cq["id"].as_i64() && lignes_fichier.contains(&(id, cq["appareil_id"].as_i64(), cq["type_"].as_str()))
+        };
+        Ok(ids.into_iter().find(|id| !utilises.contains(id) && !a_une_autre_ligne(*id)))
     };
     // « désignation — type — JJ/MM/AAAA » d'un contrôle de la base (fenêtre d'import).
     let libelle = |id: i64| -> Result<String, String> {
@@ -1196,7 +1237,8 @@ fn importer_controles_qualite(
         )
         .map_err(fail())
     };
-    let mut controles_a_verifier = Vec::new();
+    // Contrôles de la base à vérifier (une entrée par contrôle).
+    let mut a_verifier = std::collections::BTreeSet::new();
     // Nouveaux ids : au-delà de tous les ids de la base et du fichier.
     let max_base: i64 = conn
         .query_row("SELECT COALESCE(MAX(id), 0) FROM controle_qualite", [], |r| r.get(0))
@@ -1276,7 +1318,7 @@ fn importer_controles_qualite(
                 .map_err(fail())?;
                 utilises.insert(id);
                 if reporter_realisation(conn, id, cq, &aujourd_hui)? == Some(false) {
-                    controles_a_verifier.push(libelle(id)?);
+                    a_verifier.insert(id);
                 }
                 added += 1;
                 continue;
@@ -1288,12 +1330,34 @@ fn importer_controles_qualite(
                 utilises.insert(id);
                 match reporter_realisation(conn, id, cq, &aujourd_hui)? {
                     Some(true) => added += 1,
-                    Some(false) => controles_a_verifier.push(libelle(id)?),
+                    Some(false) => {
+                        a_verifier.insert(id);
+                    }
                     None => {}
                 }
                 continue;
             }
             _ => {}
+        }
+        // Interne réalisé sur l'autre poste, encore planifié dans le cycle en base : sa
+        // réalisation y est reportée (sinon il resterait dû / en retard). Avant la recherche
+        // d'une copie déjà en base : une copie détachée laissée par un import précédent ne
+        // dispense pas de réaliser l'interne du cycle. Si la réalisation ne peut pas être
+        // reportée (date absente, future, avant l'externe), l'interne planifié est signalé à
+        // chaque import, et la ligne du fichier importée détachée (trace) une seule fois.
+        let planifie = rattachement.map(|r| interne_planifie(cq, r, &utilises)).transpose()?.flatten();
+        if let Some(planifie) = planifie {
+            match reporter_realisation(conn, planifie, cq, &aujourd_hui)? {
+                Some(true) => {
+                    utilises.insert(planifie);
+                    added += 1;
+                    continue;
+                }
+                Some(false) => {
+                    a_verifier.insert(planifie);
+                }
+                None => {}
+            }
         }
         // Même contrôle déjà importé sous un autre id : pas de copie à chaque import.
         let deja = if cycle_importe.is_none() { deja_en_base(cq, rattachement, &utilises)? } else { None };
@@ -1304,26 +1368,12 @@ fn importer_controles_qualite(
             }
             match reporter_realisation(conn, present, cq, &aujourd_hui)? {
                 Some(true) => added += 1,
-                Some(false) => controles_a_verifier.push(libelle(present)?),
+                Some(false) => {
+                    a_verifier.insert(present);
+                }
                 None => {}
             }
             continue;
-        }
-        // Interne réalisé sur l'autre poste, encore planifié dans le cycle en base : sa
-        // réalisation y est reportée (sinon il resterait dû / en retard, avec une copie
-        // détachée). Si elle ne peut pas l'être (date absente, future, avant l'externe),
-        // la ligne du fichier est importée détachée (trace) et l'interne planifié signalé.
-        let planifie = rattachement.map(|r| interne_planifie(cq, r, &utilises)).transpose()?.flatten();
-        if let Some(planifie) = planifie {
-            match reporter_realisation(conn, planifie, cq, &aujourd_hui)? {
-                Some(true) => {
-                    utilises.insert(planifie);
-                    added += 1;
-                    continue;
-                }
-                Some(false) => controles_a_verifier.push(libelle(planifie)?),
-                None => {}
-            }
         }
         // Id pris par un autre contrôle : nouvel id (le cycle importé garde ses 3 internes).
         let id = if pris.is_some() {
@@ -1394,6 +1444,8 @@ fn importer_controles_qualite(
     }
     let mut externes_planifies_en_double: Vec<String> = doublons.into_values().collect();
     externes_planifies_en_double.sort();
+    let mut controles_a_verifier = a_verifier.into_iter().map(libelle).collect::<Result<Vec<_>, _>>()?;
+    controles_a_verifier.sort();
     Ok(BilanImportCq { ajoutes: added, externes_planifies_en_double, controles_a_verifier })
 }
 
@@ -2567,5 +2619,200 @@ mod tests {
         let resultat = importer_tout(&mut dst, &payload);
 
         assert_eq!(resultat.externes_planifies_en_double.len(), 2);
+    }
+
+    // ── Cycle 11 : matrice des règles d'import ─────────────────────────────────
+
+    /// Fiche d'appareil sans numéro de série, complète.
+    fn fiche_arceau() -> serde_json::Value {
+        json!({
+            "designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null,
+            "etablissement_id": 1, "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2020,
+        })
+    }
+
+    #[test]
+    fn meme_appareil_matrice_identification() {
+        let base = fiche_arceau();
+        let cas = [
+            ("fiche identique", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement_id": 1, "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2020}), true),
+            ("lieu casse et blancs", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement_id": 1, "lieu_utilisation": " bloc a ", "annee_mise_en_service": 2020}), true),
+            ("lieu différent", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement_id": 1, "lieu_utilisation": "Bloc B", "annee_mise_en_service": 2020}), false),
+            ("lieu d'un seul côté", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement_id": 1, "lieu_utilisation": null, "annee_mise_en_service": 2020}), false),
+            ("établissement différent", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement_id": 2, "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2020}), false),
+            ("année différente", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": null, "etablissement_id": 1, "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2021}), false),
+            ("numéro d'un seul côté, fiche identique", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": "SN-1", "etablissement_id": 1, "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2020}), true),
+            ("numéro d'un seul côté, année différente", json!({"designation": "Arceau", "marque": "GE", "modele": "OEC", "numero_serie": "SN-1", "etablissement_id": 1, "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2021}), false),
+        ];
+        for (nom, fichier, attendu) in cas {
+            assert_eq!(meme_appareil(&fichier, &base), attendu, "{}", nom);
+        }
+    }
+
+    #[test]
+    fn meme_appareil_numeros_egaux_lieu_different_vrai() {
+        let base = json!({"designation": "Arceau", "numero_serie": "SN-1", "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2020});
+        let fichier = json!({"designation": "Arceau", "numero_serie": "sn-1", "lieu_utilisation": "Bloc B", "annee_mise_en_service": 2021});
+
+        assert!(meme_appareil(&fichier, &base));
+    }
+
+    #[test]
+    fn importer_payload_deux_appareils_sans_numero_lieux_differents_non_fusionnes() {
+        let mut dst = db_avec_appareil();
+        dst.execute("UPDATE appareil SET lieu_utilisation = 'Bloc A' WHERE id = 1", []).unwrap();
+        let mut payload = payload_vide();
+        payload.appareils = vec![json!({"id": 1, "etablissement_id": 1, "designation": "App", "lieu_utilisation": "Bloc B", "utilisation_partagee": 0})];
+        payload.controles_qualite = vec![externe_fichier(1)];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert_eq!(resultat.controles_added, 0);
+        assert_eq!(resultat.appareils_non_rattaches, vec!["App".to_string()]);
+        assert_eq!(total_cq(&dst), 0);
+    }
+
+    #[test]
+    fn import_copie_detachee_d_un_ancien_import_interne_du_cycle_realise_quand_meme() {
+        let mut dst = base_externe_realise_id_7();
+        let fichier = fichier_interne_8_realise(&dst, "2026-04-10");
+        dst.execute(
+            "INSERT INTO controle_qualite (id, appareil_id, type, date_realisation, date_echeance, statut) VALUES (42, 1, 'partiel_interne', '2026-04-10', '2026-04-15', 'realise')",
+            [],
+        ).unwrap();
+
+        let n = importer(&mut dst, &fichier);
+
+        assert_eq!(n, 1);
+        assert_eq!(date_realisation(&dst, 8), (Some("2026-04-10".to_string()), "realise".to_string()));
+        assert_eq!(total_cq(&dst), 5);
+    }
+
+    #[test]
+    fn importer_payload_realisation_refusee_signalee_a_chaque_import_une_seule_trace() {
+        let mut dst = base_externe_realise_id_7();
+        let mut payload = payload_vide();
+        payload.controles_qualite = fichier_interne_8_realise(&dst, "2026-01-01");
+        let premier = importer_tout(&mut dst, &payload);
+
+        let second = importer_tout(&mut dst, &payload);
+
+        assert_eq!(premier.controles_a_verifier.len(), 1);
+        assert_eq!(second.controles_a_verifier, premier.controles_a_verifier);
+        assert_eq!(date_realisation(&dst, 8), (None, "planifie".to_string()));
+        assert_eq!(total_cq(&dst), 5);
+    }
+
+    #[test]
+    fn import_interne_planifie_echeance_d_une_autre_formule_du_trigger_reporte() {
+        let mut dst = base_externe_realise_id_7();
+        let fichier = fichier_interne_8_realise(&dst, "2026-04-10");
+        dst.execute("UPDATE controle_qualite SET date_echeance = '2026-04-13' WHERE id = 8", []).unwrap();
+
+        importer(&mut dst, &fichier);
+
+        assert_eq!(date_realisation(&dst, 8), (Some("2026-04-10".to_string()), "realise".to_string()));
+        assert_eq!(total_cq(&dst), 4);
+    }
+
+    #[test]
+    fn import_partiel_3_mois_ne_realise_jamais_le_partiel_9_mois() {
+        let mut dst = base_externe_realise_id_7();
+        let fichier = fichier_interne_8_realise(&dst, "2026-04-10");
+        dst.execute("UPDATE controle_qualite SET statut = 'realise', date_realisation = '2026-04-01' WHERE id = 8", []).unwrap();
+
+        importer(&mut dst, &fichier);
+
+        let neuf_mois: (Option<String>, String) = dst
+            .query_row(
+                "SELECT date_realisation, statut FROM controle_qualite WHERE controle_externe_id = 7 AND type = 'partiel_interne' AND id <> 8",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(neuf_mois, (None, "planifie".to_string()));
+    }
+
+    #[test]
+    fn import_interne_realise_consigne_migration_4_retiree() {
+        let mut dst = base_externe_realise_id_7();
+        let fichier = fichier_interne_8_realise(&dst, "2026-04-10");
+        dst.execute(
+            "UPDATE controle_qualite SET observations = ?1 WHERE id = 8",
+            [crate::commands::controle_qualite::NOTE_ANCIEN_REALISE],
+        ).unwrap();
+
+        importer(&mut dst, &fichier);
+
+        let observations: Option<String> = dst.query_row("SELECT observations FROM controle_qualite WHERE id = 8", [], |r| r.get(0)).unwrap();
+        assert_eq!(observations, None);
+    }
+
+    fn organisme(conn: &rusqlite::Connection, id: i64) -> Option<String> {
+        conn.query_row("SELECT organisme FROM controle_qualite WHERE id = ?1", [id], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn import_externe_date_completee_organisme_manquant_complete() {
+        let mut dst = db_avec_appareil();
+        dst.execute(
+            "INSERT INTO controle_qualite (id, appareil_id, type, date_echeance, statut) VALUES (1, 1, 'externe', '2026-01-15', 'realise')",
+            [],
+        ).unwrap();
+        let mut fichier = cq_json(1, "externe", "2026-01-15", None, "realise");
+        fichier["date_realisation"] = json!("2026-01-10");
+        fichier["organisme"] = json!("Apave");
+
+        importer(&mut dst, &[fichier]);
+
+        assert_eq!(organisme(&dst, 1).as_deref(), Some("Apave"));
+    }
+
+    #[test]
+    fn import_externe_date_completee_organisme_existant_garde() {
+        let mut dst = db_avec_appareil();
+        dst.execute(
+            "INSERT INTO controle_qualite (id, appareil_id, type, date_echeance, organisme, statut) VALUES (1, 1, 'externe', '2026-01-15', 'Bureau X', 'realise')",
+            [],
+        ).unwrap();
+        let mut fichier = cq_json(1, "externe", "2026-01-15", None, "realise");
+        fichier["date_realisation"] = json!("2026-01-10");
+        fichier["organisme"] = json!("Apave");
+
+        importer(&mut dst, &[fichier]);
+
+        assert_eq!(organisme(&dst, 1).as_deref(), Some("Bureau X"));
+    }
+
+    #[test]
+    fn importer_payload_deux_doublons_refuses_une_seule_entree_a_verifier() {
+        let mut dst = base_externe_realise_id_7();
+        let doublon = |id: i64| {
+            let mut c = cq_json(id, "partiel_interne", "2026-04-15", Some(7), "realise");
+            c["date_realisation"] = json!("2026-01-01");
+            c
+        };
+        let mut payload = payload_vide();
+        payload.controles_qualite = vec![cq_json(7, "externe", "2026-01-15", None, "realise"), doublon(50), doublon(51)];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert_eq!(resultat.controles_a_verifier.len(), 1);
+    }
+
+    #[test]
+    fn import_ordre_du_fichier_l_interne_du_cycle_revient_a_la_ligne_de_meme_id() {
+        let mut dst = base_externe_realise_id_7();
+        let mut fichier = fichier_interne_8_realise(&dst, "2026-04-10");
+        let mut autre = cq_json(15, "partiel_interne", "2026-04-15", Some(7), "realise");
+        autre["date_realisation"] = json!("2026-04-12");
+        autre["realise_par"] = json!("Martin");
+        fichier.insert(0, autre);
+
+        importer(&mut dst, &fichier);
+
+        let realise_par: Option<String> = dst.query_row("SELECT realise_par FROM controle_qualite WHERE id = 8", [], |r| r.get(0)).unwrap();
+        assert_eq!(date_realisation(&dst, 8).0.as_deref(), Some("2026-04-10"));
+        assert_eq!(realise_par.as_deref(), Some("Dupont"));
     }
 }

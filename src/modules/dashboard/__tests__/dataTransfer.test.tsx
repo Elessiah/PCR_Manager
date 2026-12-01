@@ -113,6 +113,7 @@ describe('Dashboard — modale d\'import', () => {
     expect(alerte).toHaveTextContent('Appareil(s) non rattaché(s) : Scanner B');
     expect(alerte).toHaveTextContent("3 ligne(s) liée(s) (contrôles, vérifications, compétences, affectations) n'ont pas été importées");
     expect(alerte).toHaveTextContent('saisissez le même numéro de série sur les deux postes');
+    expect(alerte).toHaveTextContent("lieu d'utilisation et année de mise en service");
   });
 
   it("signale les contrôles externes planifiés en double", async () => {
