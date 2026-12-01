@@ -180,4 +180,6 @@ export interface ImportResultExtended {
   lignes_non_importees: number;
   /** Contrôles externes planifiés conservés à côté d'un externe réalisé importé (même appareil, même échéance) : « désignation — JJ/MM/AAAA ». */
   externes_planifies_en_double: string[];
+  /** Contrôles de la base dont la réalisation contenue dans le fichier n'a pas pu être reportée (date absente, future ou incohérente avec le cycle) : « désignation — type — JJ/MM/AAAA ». */
+  controles_a_verifier: string[];
 }

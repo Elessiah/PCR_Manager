@@ -99,7 +99,7 @@ describe('Dashboard — modale d\'import', () => {
         return {
           travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
           etablissements_added: 0, verifications_added: 0, controles_added: 0,
-          appareils_non_rattaches: ['Scanner B'], lignes_non_importees: 3, externes_planifies_en_double: [],
+          appareils_non_rattaches: ['Scanner B'], lignes_non_importees: 3, externes_planifies_en_double: [], controles_a_verifier: [],
         };
       }
       return [];
@@ -112,6 +112,7 @@ describe('Dashboard — modale d\'import', () => {
     const alerte = await screen.findByRole('alert');
     expect(alerte).toHaveTextContent('Appareil(s) non rattaché(s) : Scanner B');
     expect(alerte).toHaveTextContent("3 ligne(s) liée(s) (contrôles, vérifications, compétences, affectations) n'ont pas été importées");
+    expect(alerte).toHaveTextContent('saisissez le même numéro de série sur les deux postes');
   });
 
   it("signale les contrôles externes planifiés en double", async () => {
@@ -120,7 +121,7 @@ describe('Dashboard — modale d\'import', () => {
         return {
           travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
           etablissements_added: 0, verifications_added: 0, controles_added: 4,
-          appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: ['Scanner A — 15/01/2026'],
+          appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: ['Scanner A — 15/01/2026'], controles_a_verifier: [],
         };
       }
       return [];
@@ -133,5 +134,27 @@ describe('Dashboard — modale d\'import', () => {
     const alerte = await screen.findByRole('alert');
     expect(alerte).toHaveTextContent('Contrôle(s) externe(s) en double : Scanner A — 15/01/2026');
     expect(alerte).toHaveTextContent('supprimez-le depuis la fiche de l');
+  });
+
+  it("signale les contrôles dont la réalisation du fichier n'a pas pu être reportée", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_encrypted') {
+        return {
+          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
+          etablissements_added: 0, verifications_added: 0, controles_added: 1,
+          appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [],
+          controles_a_verifier: ['Scanner A — contrôle partiel interne — 15/04/2026'],
+        };
+      }
+      return [];
+    });
+    const user = await openImport();
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+
+    const alerte = await screen.findByRole('alert');
+    expect(alerte).toHaveTextContent('Contrôle(s) à vérifier : Scanner A — contrôle partiel interne — 15/04/2026');
+    expect(alerte).toHaveTextContent("saisissez sa réalisation depuis la fiche de l");
   });
 });

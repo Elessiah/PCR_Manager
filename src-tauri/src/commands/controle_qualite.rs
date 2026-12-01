@@ -79,6 +79,7 @@ macro_rules! date_trim {
         concat!("trim(", $c, ", char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279))")
     };
 }
+pub(crate) use date_trim;
 
 /// Date effective (AAAA-MM-JJ) d'un CQ en SQL, préfixe de table compris (`"e."` ou `""`) :
 /// réalisation (blancs autour retirés), à défaut échéance (`externeDate` côté front).
@@ -453,6 +454,7 @@ macro_rules! non_realise {
         )
     };
 }
+pub(crate) use non_realise;
 
 /// Seuls se suppriment un CQ externe (ses internes vierges avec lui, les autres détachés) et
 /// un CQ interne détaché non réalisé (historique). Un interne d'un cycle ou réalisé (trace

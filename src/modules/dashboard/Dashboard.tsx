@@ -1119,9 +1119,9 @@ export default function Dashboard() {
                       Appareil(s) non rattaché(s) : {importSuccess.appareils_non_rattaches.join(', ')}
                     </p>
                     <p>
-                      Dans cette base, le même numéro interne désigne un autre appareil (numéro de série, désignation, marque et modèle différents), ou l'appareil du fichier est incomplet.
+                      Dans cette base, le même numéro interne désigne un autre appareil, ou un appareil qui n'a pas pu être reconnu comme le même (numéro de série, désignation, marque ou modèle différents ou renseignés d'un seul côté), ou l'appareil du fichier est incomplet.
                       {' '}{importSuccess.lignes_non_importees} ligne(s) liée(s) (contrôles, vérifications, compétences, affectations) n'ont pas été importées, pour ne pas les rattacher au mauvais appareil.
-                      {' '}Si c'est le même appareil, harmonisez sa désignation ou son numéro de série sur les deux postes, puis refaites l'export et l'import.
+                      {' '}Si c'est le même appareil, saisissez le même numéro de série sur les deux postes (ou, à défaut, la même désignation, la même marque et le même modèle), puis refaites l'export et l'import.
                     </p>
                   </div>
                 )}
@@ -1134,6 +1134,18 @@ export default function Dashboard() {
                     <p>
                       Le fichier contient la réalisation d'un contrôle externe déjà planifié à la même échéance dans cette base. Le contrôle planifié a été conservé.
                       {' '}S'il fait doublon, supprimez-le depuis la fiche de l'appareil.
+                    </p>
+                  </div>
+                )}
+
+                {(importSuccess.controles_a_verifier?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                    <p className="font-semibold">
+                      Contrôle(s) à vérifier : {importSuccess.controles_a_verifier.join(', ')}
+                    </p>
+                    <p>
+                      Le fichier contient une réalisation de ce contrôle qui n'a pas pu être reportée dans cette base (date absente, dans le futur ou incohérente avec le cycle).
+                      {' '}Vérifiez-le et saisissez sa réalisation depuis la fiche de l'appareil.
                     </p>
                   </div>
                 )}
