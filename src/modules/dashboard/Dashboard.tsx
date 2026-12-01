@@ -1173,8 +1173,8 @@ export default function Dashboard() {
                     </p>
                     <p>
                       {importSuccess.verifications_a_verifier.length > 1
-                        ? "Ces vérifications ont été modifiées sur l'autre poste (date, réalisé par, organisme ou observations différents). La date la plus récente a été retenue et les textes de cette base ont été conservés. Vérifiez-les et corrigez-les au besoin depuis la fiche de l'appareil."
-                        : "Cette vérification a été modifiée sur l'autre poste (date, réalisé par, organisme ou observations différents). La date la plus récente a été retenue et les textes de cette base ont été conservés. Vérifiez-la et corrigez-la au besoin depuis la fiche de l'appareil."}
+                        ? "Ces vérifications ont été modifiées sur l'autre poste (date, type, réalisé par, organisme ou observations différents). La plus ancienne des deux dates a été retenue (l'échéance suivante n'est jamais repoussée), le type de cette base est gardé, les textes absents ont été complétés et les textes contradictoires sont ceux de cette base. Vérifiez-les et corrigez-les au besoin depuis la fiche de l'appareil, sur les deux postes."
+                        : "Cette vérification a été modifiée sur l'autre poste (date, type, réalisé par, organisme ou observations différents). La plus ancienne des deux dates a été retenue (l'échéance suivante n'est jamais repoussée), le type de cette base est gardé, les textes absents ont été complétés et les textes contradictoires sont ceux de cette base. Vérifiez-la et corrigez-la au besoin depuis la fiche de l'appareil, sur les deux postes."}
                     </p>
                   </div>
                 )}

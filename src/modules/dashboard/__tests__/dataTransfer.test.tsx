@@ -207,7 +207,7 @@ describe('Dashboard — modale d\'import', () => {
     expect(alerte).toHaveTextContent("saisissez sa réalisation depuis la fiche de l");
   });
 
-  it("signale une vérification modifiée sur l'autre poste, date la plus récente retenue", async () => {
+  it("signale une vérification modifiée sur l'autre poste, date la plus ancienne retenue", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {
         return {
@@ -227,7 +227,9 @@ describe('Dashboard — modale d\'import', () => {
     const alerte = await screen.findByRole('alert');
     expect(alerte).toHaveTextContent('Vérification(s) à vérifier : Scanner A — vérification annuelle interne — 20/11/2026');
     expect(alerte).toHaveTextContent('Cette vérification a été modifiée');
-    expect(alerte).toHaveTextContent('La date la plus récente a été retenue');
+    expect(alerte).toHaveTextContent('La plus ancienne des deux dates a été retenue');
+    expect(alerte).toHaveTextContent('les textes absents ont été complétés');
+    expect(alerte).toHaveTextContent('sur les deux postes');
   });
 
   it("signale au pluriel plusieurs vérifications modifiées sur l'autre poste", async () => {
