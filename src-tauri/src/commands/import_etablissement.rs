@@ -164,59 +164,11 @@ fn non_vide(v: Option<&str>) -> Option<String> {
     v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
-/// `STATUTS_JURIDIQUES` (src/modules/etablissement/validation.ts) : la fiche n'accepte que
-/// cette liste (liste déroulante) ; une autre valeur ne serait ni affichée ni conservée.
-pub(crate) const STATUTS_JURIDIQUES: [&str; 7] =
-    ["SAS", "SA", "SARL", "EIRL", "SCM", "Association", "Établissement public"];
-
-/// `validateCodePostal` (src/lib/formats.ts) : 5 chiffres, espaces retirés.
-fn code_postal(v: &str) -> Option<String> {
-    let n: String = v.chars().filter(|c| !c.is_whitespace()).collect();
-    (n.len() == 5 && n.chars().all(|c| c.is_ascii_digit())).then_some(n)
-}
-
-/// `validatePhone` puis `normalizePhone` (src/lib/formats.ts) : 10 chiffres français (0X ou
-/// +33 / 0033), enregistrés « 06 12 34 56 78 », ou numéro international « + » de 8 à 15
-/// chiffres, conservé tel quel ; `None` si invalide.
-fn telephone(s: &str) -> Option<String> {
-    if s.chars().any(|c| !(c.is_ascii_digit() || c.is_whitespace() || ".+-()".contains(c))) {
-        return None;
-    }
-    let mut d: String = s.chars().filter(|c| c.is_ascii_digit() || *c == '+').collect();
-    if let Some(rest) = d.strip_prefix("0033") {
-        d = format!("+33{rest}");
-    }
-    if let Some(rest) = d.strip_prefix("+33") {
-        let rest = rest.strip_prefix('0').unwrap_or(rest);
-        if rest.len() == 9 {
-            d = format!("0{rest}");
-        }
-    }
-    if d.len() == 10 && d.starts_with('0') && d.chars().all(|c| c.is_ascii_digit()) {
-        let paires: Vec<&str> = (0..5).map(|k| &d[2 * k..2 * k + 2]).collect();
-        return Some(paires.join(" "));
-    }
-    let chiffres = s.chars().filter(char::is_ascii_digit).count();
-    (s.starts_with('+') && (8..=15).contains(&chiffres)).then(|| s.to_string())
-}
-
-/// `validateSiteInternet` (src/modules/etablissement/validation.ts) :
-/// `^(https?://)?[^\s/]+\.[a-z]{2,}(/.*)?$` (insensible à la casse).
-fn site_valide(s: &str) -> bool {
-    if s.chars().any(char::is_whitespace) {
-        return false;
-    }
-    let bas = s.to_ascii_lowercase();
-    let sans_schema = bas
-        .strip_prefix("https://")
-        .or_else(|| bas.strip_prefix("http://"))
-        .unwrap_or(&bas);
-    let hote = sans_schema.split('/').next().unwrap_or_default();
-    match hote.rsplit_once('.') {
-        Some((avant, tld)) => !avant.is_empty() && tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_lowercase()),
-        None => false,
-    }
-}
+// Validateurs de la fiche (partagés avec etablissement_create / etablissement_update).
+use crate::validators::{
+    normaliser_code_postal as code_postal, normaliser_telephone as telephone, site_internet_valide as site_valide,
+    texte_importe, STATUTS_JURIDIQUES,
+};
 
 /// Valeur importée normalisée avec les validateurs de la fiche ; `None` si absente ou invalide
 /// (une valeur invalide n'est jamais proposée ni écrite ; pas de valeur dans la trace).
@@ -233,7 +185,7 @@ fn valeur_importee(c: &Champ, brute: Option<&str>) -> Option<String> {
 /// sans espaces, téléphone français « 06 12 34 56 78 », e-mail en minuscules.
 fn normaliser(c: &Champ, v: String) -> Option<String> {
     match c.format {
-        Format::Texte => Some(v),
+        Format::Texte => texte_importe(&v),
         Format::Statut => STATUTS_JURIDIQUES.contains(&v.as_str()).then_some(v),
         Format::Siret => crate::validators::validate_siret(&v).ok(),
         Format::Email => crate::validators::validate_email(&v).ok().map(|_| v.to_lowercase()),
@@ -512,18 +464,22 @@ pub fn apparier_etablissements<'a>(
 }
 
 /// Appariement tel que vu à l'analyse, une entrée par ligne retenue du fichier (dans l'ordre) :
-/// `existant:<id>:<valeurs actuelles>` (établissement de la base complété par cette ligne, avec
-/// ses valeurs : tout changement depuis l'analyse est détecté), `rattache:<id>` (établissement
+/// `existant:<id>:<valeurs actuelles>:<valeurs du fichier>` (établissement de la base complété
+/// par cette ligne, avec ses valeurs et celles de la ligne : tout changement depuis l'analyse,
+/// ou un autre fichier, est détecté), `rattache:<id>` (établissement
 /// de la base déjà complété par une ligne précédente), `rattache-ligne:<k>` (créé par la ligne
 /// `k` du fichier), `nouveau` (créé) ou `refuse`. Lecture seule.
 fn signature_appariement(conn: &rusqlite::Connection, appariement: &[(&serde_json::Value, Cible)]) -> Result<Vec<String>, String> {
     let mut crees = std::collections::HashMap::new();
     let mut signature = Vec::with_capacity(appariement.len());
-    for (k, (_, cible)) in appariement.iter().enumerate() {
+    for (k, (e, cible)) in appariement.iter().enumerate() {
         signature.push(match *cible {
             Cible::Existant(id) => {
                 let valeurs = serde_json::to_string(&valeurs_actuelles(conn, id)?).unwrap_or_default();
-                format!("existant:{id}:{valeurs}")
+                // Valeurs du fichier : un autre fichier (même appariement) est refusé à la confirmation.
+                let importees: Vec<Option<&str>> = CHAMPS.iter().map(|c| e[c.colonne].as_str()).collect();
+                let importees = serde_json::to_string(&importees).unwrap_or_default();
+                format!("existant:{id}:{valeurs}:{importees}")
             }
             Cible::Rattache(id) => match crees.get(&id) {
                 Some(ligne) => format!("rattache-ligne:{ligne}"),
@@ -645,6 +601,14 @@ pub fn importer_etablissements(
     if choix.iter().any(|c| c.conflits_vus.is_some() && !existants.contains(&c.etablissement_id)) {
         return Err(ETABLISSEMENT_MODIFIE.to_string());
     }
+    // Valeur importée choisie sans les différences vues : rien ne prouve que l'utilisateur les
+    // a vues (appel hors de l'étape des conflits). Refus avant toute écriture.
+    if choix
+        .iter()
+        .any(|c| c.conflits_vus.is_none() && !c.champs_importes.is_empty() && existants.contains(&c.etablissement_id))
+    {
+        return Err(ETABLISSEMENT_MODIFIE.to_string());
+    }
     // Établissements que l'import n'a pas pu créer : les lignes qui s'y rattachent sont refusées.
     let mut non_crees = std::collections::HashSet::new();
     for (e, cible) in appariement {
@@ -702,10 +666,11 @@ pub async fn data_import_analyser(
     code: String,
 ) -> Result<AnalyseImport, String> {
     auth_totp::ensure_authenticated(&session)?;
+    // Base ouverte avant de lire le fichier (déchiffrement, décompression).
+    let conn = state.get()?;
     let payload = lire_fichier_import(&file_b64, &code)?;
     // Mêmes bornes que l'import : un fichier qui serait refusé l'est dès l'analyse.
     verifier_bornes(&payload)?;
-    let conn = state.get()?;
     Ok(AnalyseImport {
         conflits_etablissement: analyser_etablissements(&conn, &payload.etablissements)?,
         appariement_etablissements: appariement_vu(&conn, &payload.etablissements)?,
@@ -738,10 +703,36 @@ mod tests {
     }
 
     fn importer(conn: &mut rusqlite::Connection, etabs: &[serde_json::Value], choix: &[ChoixEtablissement]) -> Result<BilanEtablissements, String> {
+        // Comme l'étape des conflits : les différences affichées accompagnent les choix.
+        let analyse = analyser_etablissements(conn, etabs).unwrap();
+        let existants: Vec<i64> = apparier_etablissements(conn, etabs)
+            .unwrap()
+            .into_iter()
+            .filter_map(|(_, c)| if let Cible::Existant(id) = c { Some(id) } else { None })
+            .collect();
+        let choix: Vec<ChoixEtablissement> = choix
+            .iter()
+            .cloned()
+            .map(|mut c| {
+                if c.conflits_vus.is_none() && existants.contains(&c.etablissement_id) {
+                    c.conflits_vus = Some(
+                        analyse.iter().find(|a| a.etablissement_id == c.etablissement_id).map(vus_de).unwrap_or_default(),
+                    );
+                }
+                c
+            })
+            .collect();
         let tx = conn.transaction().unwrap();
-        let r = importer_etablissements(&tx, etabs, choix, None)?;
+        let r = importer_etablissements(&tx, etabs, &choix, None)?;
         tx.commit().unwrap();
         Ok(r)
+    }
+
+    fn vus_de(c: &ConflitEtablissement) -> Vec<ChampVu> {
+        c.champs
+            .iter()
+            .map(|ch| ChampVu { champ: ch.champ.clone(), valeur_actuelle: ch.valeur_actuelle.clone(), valeur_importee: ch.valeur_importee.clone() })
+            .collect()
     }
 
     fn choix(champs: &[&str]) -> Vec<ChoixEtablissement> {
@@ -1665,5 +1656,78 @@ mod tests {
         let vu = appariement_vu(&conn, &etabs).unwrap();
 
         assert_eq!(vu, vec!["refuse".to_string()]);
+    }
+
+    // ── Revue sécurité 2 ─────────────────────────────────────────────────────
+
+    #[test]
+    fn importer_autre_fichier_meme_appariement_refuse_sans_ecrire() {
+        let conn = db_avec_etab();
+        let fichier_a = [json!({"id": 1, "denomination": "Clinique Locale", "ville": "Lyon"})];
+        let fichier_b = [json!({"id": 1, "denomination": "Clinique Locale", "ville": "Nice"})];
+        let vu = appariement_vu(&conn, &fichier_a).unwrap();
+        let mut conn = conn;
+        let tx = conn.transaction().unwrap();
+
+        let resultat = importer_etablissements(&tx, &fichier_b, &[], Some(&vu));
+
+        assert_eq!(resultat.unwrap_err(), ETABLISSEMENT_MODIFIE);
+        drop(tx);
+        assert_eq!(texte(&conn, "ville"), None);
+    }
+
+    #[test]
+    fn importer_choix_sans_conflits_vus_etablissement_apparie_refuse_sans_ecrire() {
+        let mut conn = db_avec_etab();
+        let etabs = [json!({"id": 1, "denomination": "Clinique Importée"})];
+        let choix = [ChoixEtablissement { etablissement_id: 1, champs_importes: vec!["denomination".into()], conflits_vus: None }];
+        let tx = conn.transaction().unwrap();
+
+        let resultat = importer_etablissements(&tx, &etabs, &choix, None);
+
+        assert_eq!(resultat.unwrap_err(), ETABLISSEMENT_MODIFIE);
+        drop(tx);
+        assert_eq!(texte(&conn, "denomination"), s("Clinique Locale"));
+    }
+
+    #[test]
+    fn importer_choix_vide_sans_conflits_vus_importe() {
+        let mut conn = db_avec_etab();
+        let etabs = [json!({"id": 1, "denomination": "Clinique Importée", "ville": "Lyon"})];
+        let choix = [ChoixEtablissement { etablissement_id: 1, champs_importes: vec![], conflits_vus: None }];
+        let tx = conn.transaction().unwrap();
+
+        importer_etablissements(&tx, &etabs, &choix, None).unwrap();
+        tx.commit().unwrap();
+
+        assert_eq!(texte(&conn, "denomination"), s("Clinique Locale"));
+        assert_eq!(texte(&conn, "ville"), s("Lyon"));
+    }
+
+    #[test]
+    fn importer_texte_de_501_caracteres_non_repris() {
+        let mut conn = db_avec_etab();
+
+        importer(&mut conn, &[json!({"id": 1, "ville": "a".repeat(501)})], &[]).unwrap();
+
+        assert_eq!(texte(&conn, "ville"), None);
+    }
+
+    #[test]
+    fn importer_texte_de_500_caracteres_repris() {
+        let mut conn = db_avec_etab();
+
+        importer(&mut conn, &[json!({"id": 1, "ville": "a".repeat(500)})], &[]).unwrap();
+
+        assert_eq!(texte(&conn, "ville"), Some("a".repeat(500)));
+    }
+
+    #[test]
+    fn importer_texte_avec_caractere_de_controle_non_repris() {
+        let mut conn = db_avec_etab();
+
+        importer(&mut conn, &[json!({"id": 1, "adresse": "12 rue\u{0007}de Paris"})], &[]).unwrap();
+
+        assert_eq!(texte(&conn, "adresse"), None);
     }
 }

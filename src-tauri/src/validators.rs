@@ -317,6 +317,126 @@ pub fn db_err<'a>(action: &'a str, doublon: &'a str, lien: &'a str) -> impl Fn(r
     }
 }
 
+// ────────────────────────────────────────────────────────────────────────────
+// Coordonnées de l'établissement (mêmes règles que la fiche : src/lib/formats.ts,
+// src/modules/etablissement/validation.ts) : fiche (create/update) et import.
+// ────────────────────────────────────────────────────────────────────────────
+
+/// `STATUTS_JURIDIQUES` (src/modules/etablissement/validation.ts) : la fiche n'accepte que
+/// cette liste (liste déroulante).
+pub const STATUTS_JURIDIQUES: [&str; 7] =
+    ["SAS", "SA", "SARL", "EIRL", "SCM", "Association", "Établissement public"];
+
+/// Longueur maximale (caractères) d'un téléphone saisi ou importé (`TELEPHONE_MAX`, formats.ts).
+pub const TELEPHONE_MAX: usize = 30;
+
+/// Longueur maximale (caractères) d'un texte libre importé (dénomination, adresse, ville).
+pub const TEXTE_IMPORT_MAX: usize = 500;
+
+/// `validateCodePostal` (src/lib/formats.ts) : 5 chiffres, espaces retirés ; `None` si invalide.
+pub fn normaliser_code_postal(v: &str) -> Option<String> {
+    let n: String = v.chars().filter(|c| !c.is_whitespace()).collect();
+    (n.len() == 5 && n.chars().all(|c| c.is_ascii_digit())).then_some(n)
+}
+
+/// `validatePhone` puis `normalizePhone` (src/lib/formats.ts) : 10 chiffres français (0X ou
+/// +33 / 0033), enregistrés « 06 12 34 56 78 », ou numéro international « + » de 8 à 15
+/// chiffres, conservé tel quel ; `None` si invalide ou plus long que `TELEPHONE_MAX`.
+pub fn normaliser_telephone(s: &str) -> Option<String> {
+    if s.chars().count() > TELEPHONE_MAX
+        || s.chars().any(|c| !(c.is_ascii_digit() || c.is_whitespace() || ".+-()".contains(c)))
+    {
+        return None;
+    }
+    let mut d: String = s.chars().filter(|c| c.is_ascii_digit() || *c == '+').collect();
+    if let Some(rest) = d.strip_prefix("0033") {
+        d = format!("+33{rest}");
+    }
+    if let Some(rest) = d.strip_prefix("+33") {
+        let rest = rest.strip_prefix('0').unwrap_or(rest);
+        if rest.len() == 9 {
+            d = format!("0{rest}");
+        }
+    }
+    if d.len() == 10 && d.starts_with('0') && d.chars().all(|c| c.is_ascii_digit()) {
+        let paires: Vec<&str> = (0..5).map(|k| &d[2 * k..2 * k + 2]).collect();
+        return Some(paires.join(" "));
+    }
+    let chiffres = s.chars().filter(char::is_ascii_digit).count();
+    (s.starts_with('+') && (8..=15).contains(&chiffres)).then(|| s.to_string())
+}
+
+/// `validateSiteInternet` (src/modules/etablissement/validation.ts) :
+/// `^(https?://)?[^\s/]+\.[a-z]{2,}(/.*)?$` (insensible à la casse).
+pub fn site_internet_valide(s: &str) -> bool {
+    if s.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let bas = s.to_ascii_lowercase();
+    let sans_schema = bas
+        .strip_prefix("https://")
+        .or_else(|| bas.strip_prefix("http://"))
+        .unwrap_or(&bas);
+    let hote = sans_schema.split('/').next().unwrap_or_default();
+    match hote.rsplit_once('.') {
+        Some((avant, tld)) => !avant.is_empty() && tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_lowercase()),
+        None => false,
+    }
+}
+
+/// Texte libre importé (déjà sans espaces autour) : `None` s'il dépasse `TEXTE_IMPORT_MAX`
+/// caractères ou contient un caractère de contrôle (fichier modifié).
+pub fn texte_importe(v: &str) -> Option<String> {
+    (v.chars().count() <= TEXTE_IMPORT_MAX && !v.chars().any(char::is_control)).then(|| v.to_string())
+}
+
+pub const STATUT_MSG: &str = "Statut juridique non pris en charge : choisissez une valeur de la liste.";
+pub const CODE_POSTAL_MSG: &str = "Le code postal doit comporter 5 chiffres. Ex. 75015.";
+pub const TELEPHONE_MSG_CARACTERES: &str = "Le téléphone ne doit contenir que des chiffres. Ex. 06 12 34 56 78 ou +33 6 12 34 56 78.";
+pub const TELEPHONE_MSG_LONG: &str = "Numéro de téléphone trop long (30 caractères maximum). Ex. 06 12 34 56 78 ou +33 6 12 34 56 78.";
+pub const TELEPHONE_MSG_INCOMPLET: &str = "Numéro de téléphone incomplet : 10 chiffres attendus. Ex. 06 12 34 56 78 ou +33 6 12 34 56 78.";
+pub const SITE_MSG_ESPACE: &str = "L'adresse du site ne doit pas contenir d'espace. Ex. www.clinique-saint-louis.fr.";
+pub const SITE_MSG_INCOMPLET: &str = "Adresse de site incomplète. Ex. www.clinique-saint-louis.fr.";
+
+/// Statut juridique, code postal, téléphone et site de la fiche (vides acceptés) : mêmes
+/// règles et messages que le formulaire, appliquées aussi aux appels IPC directs.
+pub fn valider_coordonnees_etablissement(
+    statut_juridique: Option<&str>,
+    code_postal: Option<&str>,
+    telephone: Option<&str>,
+    site_internet: Option<&str>,
+) -> Result<(), String> {
+    fn rempli(v: Option<&str>) -> Option<&str> {
+        v.map(str::trim).filter(|s| !s.is_empty())
+    }
+    if rempli(statut_juridique).is_some_and(|s| !STATUTS_JURIDIQUES.contains(&s)) {
+        return Err(STATUT_MSG.to_string());
+    }
+    if rempli(code_postal).is_some_and(|s| normaliser_code_postal(s).is_none()) {
+        return Err(CODE_POSTAL_MSG.to_string());
+    }
+    if let Some(t) = rempli(telephone) {
+        if t.chars().any(|c| !(c.is_ascii_digit() || c.is_whitespace() || ".+-()".contains(c))) {
+            return Err(TELEPHONE_MSG_CARACTERES.to_string());
+        }
+        if t.chars().count() > TELEPHONE_MAX {
+            return Err(TELEPHONE_MSG_LONG.to_string());
+        }
+        if normaliser_telephone(t).is_none() {
+            return Err(TELEPHONE_MSG_INCOMPLET.to_string());
+        }
+    }
+    if let Some(s) = rempli(site_internet) {
+        if s.chars().any(char::is_whitespace) {
+            return Err(SITE_MSG_ESPACE.to_string());
+        }
+        if !site_internet_valide(s) {
+            return Err(SITE_MSG_INCOMPLET.to_string());
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -905,5 +1025,82 @@ mod tests {
                 assert!(!e.contains(brut), "{sql} → {e} contient « {brut} »");
             }
         }
+    }
+
+    // ── Revue sécurité 2 : coordonnées de l'établissement ─────────────────────
+
+    #[test]
+    fn texte_importe_500_caracteres_accepte() {
+        assert!(texte_importe(&"a".repeat(TEXTE_IMPORT_MAX)).is_some());
+    }
+
+    #[test]
+    fn texte_importe_501_caracteres_refuse() {
+        assert_eq!(texte_importe(&"a".repeat(TEXTE_IMPORT_MAX + 1)), None);
+    }
+
+    #[test]
+    fn texte_importe_caractere_de_controle_refuse() {
+        assert_eq!(texte_importe("12 rue\nde Paris"), None);
+        assert_eq!(texte_importe("12 rue\u{85}de Paris"), None);
+    }
+
+    #[test]
+    fn normaliser_telephone_30_caracteres_accepte() {
+        let t = format!("+1 202 555 0100{}", " ".repeat(TELEPHONE_MAX - 15));
+        assert_eq!(t.chars().count(), TELEPHONE_MAX);
+        assert!(normaliser_telephone(&t).is_some());
+    }
+
+    #[test]
+    fn normaliser_telephone_31_caracteres_refuse() {
+        let t = format!("+1 202 555 0100{}", " ".repeat(TELEPHONE_MAX - 14));
+        assert_eq!(normaliser_telephone(&t), None);
+    }
+
+    #[test]
+    fn valider_coordonnees_vides_acceptees() {
+        assert!(valider_coordonnees_etablissement(None, Some(""), Some("  "), None).is_ok());
+    }
+
+    #[test]
+    fn valider_coordonnees_valides_acceptees() {
+        assert!(valider_coordonnees_etablissement(Some("SAS"), Some("75 015"), Some("0612345678"), Some("www.clinique.fr")).is_ok());
+    }
+
+    #[test]
+    fn valider_coordonnees_statut_hors_liste_refuse() {
+        assert_eq!(valider_coordonnees_etablissement(Some("SNC"), None, None, None).unwrap_err(), STATUT_MSG);
+    }
+
+    #[test]
+    fn valider_coordonnees_code_postal_invalide_refuse() {
+        assert_eq!(valider_coordonnees_etablissement(None, Some("750"), None, None).unwrap_err(), CODE_POSTAL_MSG);
+    }
+
+    #[test]
+    fn valider_coordonnees_telephone_lettres_refuse() {
+        assert_eq!(valider_coordonnees_etablissement(None, None, Some("hello"), None).unwrap_err(), TELEPHONE_MSG_CARACTERES);
+    }
+
+    #[test]
+    fn valider_coordonnees_telephone_trop_long_refuse() {
+        let t = format!("+1{}", "0".repeat(TELEPHONE_MAX));
+        assert_eq!(valider_coordonnees_etablissement(None, None, Some(&t), None).unwrap_err(), TELEPHONE_MSG_LONG);
+    }
+
+    #[test]
+    fn valider_coordonnees_telephone_incomplet_refuse() {
+        assert_eq!(valider_coordonnees_etablissement(None, None, Some("04 72"), None).unwrap_err(), TELEPHONE_MSG_INCOMPLET);
+    }
+
+    #[test]
+    fn valider_coordonnees_site_avec_espace_refuse() {
+        assert_eq!(valider_coordonnees_etablissement(None, None, None, Some("www.a b.fr")).unwrap_err(), SITE_MSG_ESPACE);
+    }
+
+    #[test]
+    fn valider_coordonnees_site_incomplet_refuse() {
+        assert_eq!(valider_coordonnees_etablissement(None, None, None, Some("clinique")).unwrap_err(), SITE_MSG_INCOMPLET);
     }
 }

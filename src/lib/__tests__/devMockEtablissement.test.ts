@@ -181,3 +181,34 @@ describe('devMockInvoke — documents', () => {
     expect(docs.every(d => d.entity_id === 1)).toBe(true);
   });
 });
+
+describe('devMockInvoke — etablissement_update (coordonnées, revue sécurité 2)', () => {
+  const fiche = { id: 1, denomination: 'Clinique' };
+
+  it('etablissementUpdate_statutHorsListe_refuse', async () => {
+    await expect(devMockInvoke('etablissement_update', { ...fiche, statutJuridique: 'SNC' })).rejects.toThrow(/Statut juridique/);
+  });
+
+  it('etablissementUpdate_codePostalInvalide_refuse', async () => {
+    await expect(devMockInvoke('etablissement_update', { ...fiche, codePostal: 'abc' })).rejects.toThrow(/5 chiffres/);
+  });
+
+  it('etablissementUpdate_telephoneInvalide_refuse', async () => {
+    await expect(devMockInvoke('etablissement_update', { ...fiche, telephone: 'hello' })).rejects.toThrow(/chiffres/);
+  });
+
+  it('etablissementUpdate_siteIncomplet_refuse', async () => {
+    await expect(devMockInvoke('etablissement_update', { ...fiche, siteInternet: 'clinique' })).rejects.toThrow(/site/);
+  });
+
+  it('etablissementUpdate_coordonneesValides_enregistrees', async () => {
+    await devMockInvoke('etablissement_update', {
+      ...fiche, statutJuridique: 'SAS', codePostal: '75015', telephone: '06 12 34 56 78', siteInternet: 'www.clinique.fr',
+    });
+    const e = await devMockInvoke<Etablissement>('etablissement_get', { id: 1 });
+    expect(e.statut_juridique).toBe('SAS');
+    expect(e.code_postal).toBe('75015');
+    expect(e.telephone).toBe('06 12 34 56 78');
+    expect(e.site_internet).toBe('www.clinique.fr');
+  });
+});

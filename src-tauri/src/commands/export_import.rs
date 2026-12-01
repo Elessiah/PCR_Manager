@@ -206,7 +206,7 @@ fn decrypt_payload(file_b64: &str, code: &str) -> Result<ExportPayload, String> 
         .map_err(|e| { eprintln!("[import] décompression: {}", e); "Le contenu du fichier d'export est illisible (décompression impossible). Refaites l'export sur le poste d'origine.".to_string() })?;
 
     let payload: ExportPayload = serde_json::from_str(&json_str)
-        .map_err(|e| { eprintln!("[import] JSON: {}", e); "Le contenu du fichier d'export est illisible (données mal formées). Refaites l'export sur le poste d'origine avec la même version de PCR Manager.".to_string() })?;
+        .map_err(|e| { eprintln!("[import] JSON: {:?} ligne {} colonne {}", e.classify(), e.line(), e.column()); "Le contenu du fichier d'export est illisible (données mal formées). Refaites l'export sur le poste d'origine avec la même version de PCR Manager.".to_string() })?;
 
     Ok(payload)
 }
@@ -629,7 +629,7 @@ pub(crate) fn lire_fichier_import(file_b64: &str, code: &str) -> Result<ExportPa
 
     // Parser JSON
     let payload: ExportPayload = serde_json::from_str(&json_str)
-        .map_err(|e| { eprintln!("[import] JSON: {}", e); "Le contenu du fichier d'export est illisible (données mal formées). Refaites l'export sur le poste d'origine avec la même version de PCR Manager.".to_string() })?;
+        .map_err(|e| { eprintln!("[import] JSON: {:?} ligne {} colonne {}", e.classify(), e.line(), e.column()); "Le contenu du fichier d'export est illisible (données mal formées). Refaites l'export sur le poste d'origine avec la même version de PCR Manager.".to_string() })?;
 
     if payload.version != 2 {
         return Err(format!("Ce fichier d'export a été produit par une version de PCR Manager non compatible (format v{}, attendu v2). Mettez à jour PCR Manager sur les deux postes puis refaites l'export.", payload.version));
@@ -648,9 +648,10 @@ pub async fn data_import_encrypted(
     appariement_vu: Vec<String>,
 ) -> Result<ImportResultExtended, String> {
     auth_totp::ensure_authenticated(&session)?;
+    // Base ouverte avant de lire le fichier (déchiffrement, décompression).
+    let mut conn = state.get()?;
     let payload = lire_fichier_import(&file_b64, &code)?;
 
-    let mut conn = state.get()?;
     let tx = conn.transaction().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
 
     let resultat = importer_payload(&tx, &payload, choix_etablissement.as_deref().unwrap_or(&[]), Some(&appariement_vu))?;
@@ -1730,6 +1731,9 @@ const MAX_CQ_PAR_APPAREIL: usize = 2000;
 /// la clé de la table ; quelques-unes dans un fichier fusionné à la main). Borne le parcours
 /// des lignes d'un id (`lignes_par_id`).
 const MAX_LIGNES_MEME_ID: usize = 50;
+/// Nombre maximal d'établissements dans un fichier importé.
+pub(crate) const MAX_ETABLISSEMENTS: usize = 1000;
+pub(crate) const TROP_D_ETABLISSEMENTS: &str = "Import refusé : le fichier contient plus de 1000 établissements. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
 /// Message d'un fichier hors bornes : ne cite aucune donnée du fichier.
 const HORS_BORNES: &str = "Import refusé : le fichier contient des identifiants hors limites (trop grands, ou répétés de nombreuses fois). Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
 
@@ -1772,6 +1776,11 @@ pub(crate) fn verifier_bornes(payload: &ExportPayload) -> Result<Bornes, String>
     };
     if listes.iter().any(|l| l.iter().any(id_hors_bornes)) {
         return Err(HORS_BORNES.to_string());
+    }
+    // L'application gère un établissement par poste : au-delà, fichier modifié (l'appariement
+    // des établissements compare chaque ligne à toutes les autres).
+    if payload.etablissements.len() > MAX_ETABLISSEMENTS {
+        return Err(TROP_D_ETABLISSEMENTS.to_string());
     }
     for liste in listes {
         let mut par_id: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
@@ -6434,6 +6443,26 @@ mod tests {
         let resultat = importer_resultat(&mut dst, &payload);
 
         assert!(resultat.is_ok());
+    }
+
+    fn etablissements_distincts(n: usize) -> Vec<serde_json::Value> {
+        (0..n).map(|k| json!({"denomination": format!("Etab {k}")})).collect()
+    }
+
+    #[test]
+    fn verifier_bornes_1000_etablissements_accepte() {
+        let mut payload = payload_vide();
+        payload.etablissements = etablissements_distincts(MAX_ETABLISSEMENTS);
+
+        assert!(verifier_bornes(&payload).is_ok());
+    }
+
+    #[test]
+    fn verifier_bornes_1001_etablissements_refuse() {
+        let mut payload = payload_vide();
+        payload.etablissements = etablissements_distincts(MAX_ETABLISSEMENTS + 1);
+
+        assert_eq!(verifier_bornes(&payload).err().as_deref(), Some(TROP_D_ETABLISSEMENTS));
     }
 
     #[test]

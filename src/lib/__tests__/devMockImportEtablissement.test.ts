@@ -18,8 +18,16 @@ const fichier = (etablissements: unknown[]) =>
 
 const analyser = (fileB64: string) => mock.devMockInvoke<AnalyseImport>('data_import_analyser', { fileB64, code: 'AB3KD7XQ2M' });
 // Comme le tableau de bord : analyse puis import avec l'appariement vu.
-const importer = async (fileB64: string, choixEtablissement: unknown[] = []) => {
-  const { appariement_etablissements: appariementVu } = await analyser(fileB64);
+// Les choix sont accompagnés des différences affichées (choixEtablissement de l'étape des conflits).
+type ChoixTest = { etablissementId: number; champsImportes: string[]; conflitsVus?: unknown[] };
+const importer = async (fileB64: string, choix: ChoixTest[] = []) => {
+  const { appariement_etablissements: appariementVu, conflits_etablissement: conflits } = await analyser(fileB64);
+  const existant = (id: number) => appariementVu.some(s => s.startsWith(`existant:${id}:`));
+  const choixEtablissement = choix.map(c => (c.conflitsVus !== undefined || !existant(c.etablissementId) ? c : {
+    ...c,
+    conflitsVus: (conflits.find(x => x.etablissement_id === c.etablissementId)?.champs ?? [])
+      .map(ch => ({ champ: ch.champ, valeurActuelle: ch.valeur_actuelle, valeurImportee: ch.valeur_importee })),
+  }));
   return mock.devMockInvoke<ImportResultExtended>('data_import_encrypted', { fileB64, code: 'AB3KD7XQ2M', choixEtablissement, appariementVu });
 };
 const etab = () => mock.devMockInvoke<Etablissement>('etablissement_get', { id: 1 });
@@ -300,5 +308,39 @@ describe('devMockInvoke — import établissement (revue data-integrity 6)', () 
     const r = await importer(fichier([{ id: 9, denomination: '\uFEFF' }, { id: 10, denomination: 'Autre' }]));
     expect(r.etablissements_added).toBe(1);
     expect(await nbEtabs()).toBe(4);
+  });
+});
+
+describe('devMockInvoke — import établissement (revue sécurité 2)', () => {
+  it('importer_autreFichierMemeAppariement_refuseSansEcrire', async () => {
+    const { appariement_etablissements: appariementVu } = await analyser(fichier([{ id: 1, ville: 'Lyon' }]));
+    const autre = fichier([{ id: 1, ville: 'Nice' }]);
+    await expect(mock.devMockInvoke('data_import_encrypted', { fileB64: autre, code: 'AB3KD7XQ2M', choixEtablissement: [], appariementVu }))
+      .rejects.toThrow(mock.ETABLISSEMENT_MODIFIE);
+    expect((await etab()).ville).not.toBe('Nice');
+  });
+
+  it('importer_choixSansConflitsVus_refuseSansEcrire', async () => {
+    const f = fichier([{ id: 1, denomination: 'Clinique Importée' }]);
+    const { appariement_etablissements: appariementVu } = await analyser(f);
+    const choixEtablissement = [{ etablissementId: 1, champsImportes: ['denomination'] }];
+    await expect(mock.devMockInvoke('data_import_encrypted', { fileB64: f, code: 'AB3KD7XQ2M', choixEtablissement, appariementVu }))
+      .rejects.toThrow(mock.ETABLISSEMENT_MODIFIE);
+    expect((await etab()).denomination).toBe('Clinique Saint-Exupéry [DEV]');
+  });
+
+  it('analyser_1001Etablissements_refuse', async () => {
+    const lignes = Array.from({ length: mock.MAX_ETABLISSEMENTS + 1 }, (_, k) => ({ denomination: `Etab ${k}` }));
+    await expect(analyser(fichier(lignes))).rejects.toThrow(mock.TROP_D_ETABLISSEMENTS);
+  });
+
+  it('importer_ville501Caracteres_nonReprise', async () => {
+    await importer(fichier([{ id: 1, ville: 'a'.repeat(501) }]));
+    expect((await etab()).ville).not.toBe('a'.repeat(501));
+  });
+
+  it('importer_adresseAvecCaractereDeControle_nonReprise', async () => {
+    await importer(fichier([{ id: 1, adresse: '12 rue\u0007de Paris' }]));
+    expect((await etab()).adresse).not.toBe('12 rue\u0007de Paris');
   });
 });

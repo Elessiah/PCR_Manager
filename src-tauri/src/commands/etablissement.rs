@@ -75,6 +75,12 @@ pub async fn etablissement_create(
     }
     let siret = crate::validators::opt_siret(siret)?;
     let email = crate::validators::opt_email(email)?;
+    crate::validators::valider_coordonnees_etablissement(
+        statut_juridique.as_deref(),
+        code_postal.as_deref(),
+        telephone.as_deref(),
+        site_internet.as_deref(),
+    )?;
     let conn = state.get()?;
     conn.execute(
         "INSERT INTO etablissement (denomination, statut_juridique, siret, adresse, code_postal, ville, telephone, email, site_internet, kbis_chemin)
@@ -191,6 +197,12 @@ pub async fn etablissement_update(
     }
     let siret = crate::validators::opt_siret(siret)?;
     let email = crate::validators::opt_email(email)?;
+    crate::validators::valider_coordonnees_etablissement(
+        statut_juridique.as_deref(),
+        code_postal.as_deref(),
+        telephone.as_deref(),
+        site_internet.as_deref(),
+    )?;
     // Toute la saisie est validée avant la moindre écriture.
     let echeances = echeances
         .map(|e| {

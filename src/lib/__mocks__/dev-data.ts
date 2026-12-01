@@ -425,7 +425,21 @@ function checkTravailleur(a: Record<string, unknown> | undefined) {
 /** commands::etablissement (create/update) */
 function checkEtablissement(a: Record<string, unknown> | undefined) {
   required(a?.denomination, 'La dénomination de l\'établissement est obligatoire. Ex. Clinique du Parc.');
-  return { siret: optSiret(a?.siret), email: optEmail(a?.email) };
+  const siret = optSiret(a?.siret);
+  const email = optEmail(a?.email);
+  // Comme validators::valider_coordonnees_etablissement (Rust).
+  const statut = nonVide(a?.statutJuridique);
+  if (statut !== null && !STATUTS_JURIDIQUES.includes(statut)) fail('Statut juridique non pris en charge : choisissez une valeur de la liste.');
+  const cp = nonVide(a?.codePostal);
+  const erreurCp = cp === null ? null : validateCodePostal(cp);
+  if (erreurCp) fail(erreurCp);
+  const tel = nonVide(a?.telephone);
+  const erreurTel = tel === null ? null : validatePhone(tel);
+  if (erreurTel) fail(erreurTel);
+  const site = nonVide(a?.siteInternet);
+  const erreurSite = site === null ? null : validateSiteInternet(site);
+  if (erreurSite) fail(erreurSite);
+  return { siret, email };
 }
 
 // ── Import : établissement existant (miroir de commands::import_etablissement) ─
@@ -461,14 +475,22 @@ type ApportChamp = [number, string | null];
  * (l'import se comporte alors comme avant : rien n'est importé).
  */
 export function lireFichierImportMock(fileB64: unknown): EtabFichier[] | null {
+  let fichier: EtabFichier[] | null;
   try {
     const bin = atob(String(fileB64 ?? ''));
     const data = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0)))) as { etablissements?: unknown };
-    return Array.isArray(data?.etablissements) ? (data.etablissements as EtabFichier[]) : null;
+    fichier = Array.isArray(data?.etablissements) ? (data.etablissements as EtabFichier[]) : null;
   } catch {
     return null;
   }
+  // Comme verifier_bornes (Rust) : plus de MAX_ETABLISSEMENTS établissements, fichier refusé.
+  if (fichier && fichier.length > MAX_ETABLISSEMENTS) fail(TROP_D_ETABLISSEMENTS);
+  return fichier;
 }
+
+/** Miroirs de MAX_ETABLISSEMENTS / TROP_D_ETABLISSEMENTS (Rust, export_import.rs). */
+export const MAX_ETABLISSEMENTS = 1000;
+export const TROP_D_ETABLISSEMENTS = "Import refusé : le fichier contient plus de 1000 établissements. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
 
 function sansErreur<T>(f: () => T): T | null {
   try {
@@ -479,12 +501,17 @@ function sansErreur<T>(f: () => T): T | null {
   }
 }
 
+/** Miroir de validators::TEXTE_IMPORT_MAX (Rust). */
+const TEXTE_IMPORT_MAX = 500;
+
 /** Valeur importée normalisée comme la fiche, `null` si absente ou refusée par ses validateurs. */
 function valeurImportee(c: (typeof CHAMPS_IMPORT_ETAB)[number], brute: unknown): string | null {
   const v = nonVide(brute);
   if (v === null) return null;
   switch (c.format) {
-    case 'texte': return v;
+    // Comme validators::texte_importe (Rust) : 500 caractères au plus, aucun caractère de contrôle.
+    // eslint-disable-next-line no-control-regex
+    case 'texte': return [...v].length > TEXTE_IMPORT_MAX || /[\u0000-\u001f\u007f-\u009f]/.test(v) ? null : v;
     case 'statut': return STATUTS_JURIDIQUES.includes(v) ? v : null;
     case 'siret': return sansErreur(() => optSiret(v));
     case 'email': return sansErreur(() => optEmail(v))?.toLowerCase() ?? null;
@@ -662,15 +689,16 @@ export const DENOMINATION_PAR_DEFAUT = 'Établissement importé (sans dénominat
 /** Miroir de ETABLISSEMENT_MODIFIE (Rust). */
 export { ETABLISSEMENT_MODIFIE };
 
-/** Miroir de signature_appariement (Rust) : par ligne retenue, `existant:<id>:<valeurs actuelles>`,
+/** Miroir de signature_appariement (Rust) : par ligne retenue, `existant:<id>:<valeurs actuelles>:<valeurs du fichier>`,
  *  `rattache:<id>`, `rattache-ligne:<k>` (créé par la ligne k), `nouveau` ou `refuse`. */
 function signatureAppariementMock(appariement: Array<{ e: EtabFichier; cible: CibleImport }>): string[] {
   const crees = new Map<number, number>();
-  return appariement.map(({ cible }, k) => {
+  return appariement.map(({ e, cible }, k) => {
     switch (cible.type) {
       case 'existant': {
         const existant = etablissements.find(x => x.id === cible.id);
-        return `existant:${cible.id}:${JSON.stringify(existant ? valeursActuelles(existant) : null)}`;
+        const importees = CHAMPS_IMPORT_ETAB.map(c => (typeof e[c.champ] === 'string' ? e[c.champ] : null));
+        return `existant:${cible.id}:${JSON.stringify(existant ? valeursActuelles(existant) : null)}:${JSON.stringify(importees)}`;
       }
       case 'rattache': {
         const ligne = crees.get(cible.id);
@@ -710,6 +738,8 @@ export function importerEtablissementsMock(
   // (SIRET ou nom modifié, supprimé, autre établissement ajouté) : refus, comme en Rust.
   const existants = new Set(appariement.flatMap(({ cible }) => (cible.type === 'existant' ? [cible.id] : [])));
   if (choix.some(c => c.conflitsVus !== undefined && !existants.has(c.etablissementId))) fail(ETABLISSEMENT_MODIFIE);
+  // Valeur importée choisie sans les différences vues : refus, comme en Rust.
+  if (choix.some(c => c.conflitsVus === undefined && c.champsImportes.length > 0 && existants.has(c.etablissementId))) fail(ETABLISSEMENT_MODIFIE);
   for (const { e, cible } of appariement) {
     if (cible.type !== 'existant') continue;
     const vus = choix.find(c => c.etablissementId === cible.id)?.conflitsVus;
