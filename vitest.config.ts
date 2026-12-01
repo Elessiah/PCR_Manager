@@ -17,13 +17,18 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       reporter: ['text', 'html'],
-      // Garde-fou anti-régression : juste sous la couverture actuelle (déc. 2026 :
-      // lignes 67 %, branches 86 %, fonctions 78 %). À relever quand elle progresse.
+      // Vitest 4+ n'a plus `coverage.all` : sans `include`, les fichiers qu'aucun test
+      // n'importe disparaîtraient du rapport au lieu de compter pour 0 %.
+      include: ['src/**/*.{ts,tsx}'],
+      exclude: ['src/**/*.{test,spec}.{ts,tsx}', 'src/test/**', 'src/**/*.d.ts'],
+      // Garde-fou anti-régression : juste sous la couverture actuelle (déc. 2026, mesure
+      // Vitest 5 — le remappage v8 par AST compte autrement que Vitest 1 : lignes 89 %,
+      // instructions 87,6 %, branches 84,2 %, fonctions 87,6 %). À relever quand elle progresse.
       thresholds: {
-        lines: 65,
-        statements: 65,
-        branches: 84,
-        functions: 75,
+        lines: 87,
+        statements: 86,
+        branches: 83,
+        functions: 85,
       },
     },
   },

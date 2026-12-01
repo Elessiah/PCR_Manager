@@ -1,7 +1,7 @@
 use data_encoding::BASE32;
 use keyring::Entry;
 use parking_lot::Mutex;
-use rand::RngCore;
+use rand::{RngCore, TryRngCore};
 use std::time::{SystemTime, UNIX_EPOCH, Instant};
 
 const KEYRING_SERVICE: &str = "PCRManager";
@@ -167,7 +167,7 @@ pub(crate) const KEYCHAIN_DENIED: &str = "Accès au trousseau macOS refusé. Qui
 
 fn generate_secret() -> String {
     let mut bytes = [0u8; 20];
-    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    rand::rngs::OsRng.unwrap_err().fill_bytes(&mut bytes);
     BASE32.encode(&bytes)
 }
 
