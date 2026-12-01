@@ -1120,8 +1120,20 @@ export default function Dashboard() {
                     </p>
                     <p>
                       Dans cette base, le même numéro interne désigne un autre appareil (numéro de série, désignation, marque et modèle différents), ou l'appareil du fichier est incomplet.
-                      {' '}{importSuccess.lignes_non_importees} contrôle(s), vérification(s) ou compétence(s) liés n'ont pas été importés, pour ne pas les rattacher au mauvais appareil.
+                      {' '}{importSuccess.lignes_non_importees} ligne(s) liée(s) (contrôles, vérifications, compétences, affectations) n'ont pas été importées, pour ne pas les rattacher au mauvais appareil.
                       {' '}Si c'est le même appareil, harmonisez sa désignation ou son numéro de série sur les deux postes, puis refaites l'export et l'import.
+                    </p>
+                  </div>
+                )}
+
+                {(importSuccess.externes_planifies_en_double?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                    <p className="font-semibold">
+                      Contrôle(s) externe(s) en double : {importSuccess.externes_planifies_en_double.join(', ')}
+                    </p>
+                    <p>
+                      Le fichier contient la réalisation d'un contrôle externe déjà planifié à la même échéance dans cette base. Le contrôle planifié a été conservé.
+                      {' '}S'il fait doublon, supprimez-le depuis la fiche de l'appareil.
                     </p>
                   </div>
                 )}

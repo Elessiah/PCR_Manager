@@ -99,7 +99,7 @@ describe('Dashboard — modale d\'import', () => {
         return {
           travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
           etablissements_added: 0, verifications_added: 0, controles_added: 0,
-          appareils_non_rattaches: ['Scanner B'], lignes_non_importees: 3,
+          appareils_non_rattaches: ['Scanner B'], lignes_non_importees: 3, externes_planifies_en_double: [],
         };
       }
       return [];
@@ -111,6 +111,27 @@ describe('Dashboard — modale d\'import', () => {
 
     const alerte = await screen.findByRole('alert');
     expect(alerte).toHaveTextContent('Appareil(s) non rattaché(s) : Scanner B');
-    expect(alerte).toHaveTextContent("3 contrôle(s), vérification(s) ou compétence(s) liés n'ont pas été importés");
+    expect(alerte).toHaveTextContent("3 ligne(s) liée(s) (contrôles, vérifications, compétences, affectations) n'ont pas été importées");
+  });
+
+  it("signale les contrôles externes planifiés en double", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_encrypted') {
+        return {
+          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
+          etablissements_added: 0, verifications_added: 0, controles_added: 4,
+          appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: ['Scanner A — 15/01/2026'],
+        };
+      }
+      return [];
+    });
+    const user = await openImport();
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+
+    const alerte = await screen.findByRole('alert');
+    expect(alerte).toHaveTextContent('Contrôle(s) externe(s) en double : Scanner A — 15/01/2026');
+    expect(alerte).toHaveTextContent('supprimez-le depuis la fiche de l');
   });
 });

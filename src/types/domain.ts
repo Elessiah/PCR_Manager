@@ -176,6 +176,8 @@ export interface ImportResultExtended {
   controles_added: number;
   /** Appareils du fichier dont le numéro est pris en base par un autre appareil (ou refusés). */
   appareils_non_rattaches: string[];
-  /** Contrôles, vérifications et compétences de ces appareils, non importés. */
+  /** Contrôles, vérifications, compétences et affectations de ces appareils, non importés. */
   lignes_non_importees: number;
+  /** Contrôles externes planifiés conservés à côté d'un externe réalisé importé (même appareil, même échéance) : « désignation — JJ/MM/AAAA ». */
+  externes_planifies_en_double: string[];
 }
