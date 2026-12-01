@@ -14,8 +14,8 @@ import { statusFromDate, statusToBadgeVariant, type StatusColor } from '../../li
 import { ETAB_STATUS_LABELS, etablissementEcheances, etablissementLabel } from '../../lib/etablissementEcheances';
 import { useEtablissement } from '../../hooks/useEtablissement';
 import { useMidnightRefresh } from '../../hooks/useMidnightRefresh';
-import { formatDateFr, todayIso } from '../../lib/dates';
-import { verificationDeadline } from '../../lib/deadlines';
+import { formatDateFr, jourIso, todayIso } from '../../lib/dates';
+import { latestVerifications, verificationDeadline } from '../../lib/deadlines';
 import { habilitationItemStatuses, useAlertDelayConfig, type HabItemType } from '../../lib/alertDelays';
 import { relativeDayLabel } from '../../lib/relativeDays';
 import { currentCycleLabels, filterCurrentCycles, isRealise } from '../../lib/cqCycles';
@@ -253,14 +253,7 @@ export default function Dashboard() {
     const actionsList: Action[] = [];
     const appareilMap = new Map(appareils.map(a => [a.id, a]));
 
-    const latestVerifMap = new Map<string, typeof verifications[0]>();
-    verifications.forEach((v) => {
-      const key = `${v.appareil_id}:${v.type_}`;
-      const existing = latestVerifMap.get(key);
-      if (!existing || new Date(v.date_realisation) > new Date(existing.date_realisation)) {
-        latestVerifMap.set(key, v);
-      }
-    });
+    const latestVerifMap = latestVerifications(verifications);
 
     latestVerifMap.forEach((v) => {
       const appareil = appareilMap.get(v.appareil_id);
@@ -297,7 +290,7 @@ export default function Dashboard() {
         id: `cq-${cq.id}`,
         categorie: 'controle',
         libelle,
-        deadline: cq.date_echeance,
+        deadline: jourIso(cq.date_echeance),
         alertMonths: ALERT_MONTHS,
         cible: {
           type: 'appareil',

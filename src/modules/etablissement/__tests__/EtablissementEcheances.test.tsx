@@ -103,6 +103,20 @@ describe('Etablissement — numéro d\'enregistrement et inventaire IRSN', () =>
     await waitFor(() => expect(field('irsn_date_echeance')).toHaveValue('01/02/2027'));
   });
 
+  it('Etablissement_irsnEnvoiAnneeHorsBornes_echeanceInchangeePuisSuitLaDateCorrigee', async () => {
+    setup(etab({ irsn_date_envoi: '2026-01-15', irsn_date_echeance: '2027-01-15' }));
+    const user = await openEdit();
+
+    await user.clear(field('irsn_date_envoi'));
+    await user.type(field('irsn_date_envoi'), '15/01/1850');
+    // Année refusée (1900–2200) : elle ne pilote pas l'échéance (avant : 15/01/1851 figée).
+    expect(field('irsn_date_echeance')).toHaveValue('15/01/2027');
+
+    await user.clear(field('irsn_date_envoi'));
+    await user.type(field('irsn_date_envoi'), '10/10/2026');
+    await waitFor(() => expect(field('irsn_date_echeance')).toHaveValue('10/10/2027'));
+  });
+
   it('Etablissement_retypeIrsnEnvoiWithManualEcheance_echeanceKept', async () => {
     setup(etab({ irsn_date_envoi: '2026-01-15', irsn_date_echeance: '2026-12-31' }));
     const user = await openEdit();

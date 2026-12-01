@@ -9,7 +9,7 @@ import { PageHead } from '../../components/ui/PageHead';
 import { Field, Label, Input, Select, FormField, FormError } from '../../components/ui/FormField';
 import { api } from '../../lib/api';
 import { getErrorMessage } from '../../lib/errors';
-import { isValidIsoDate } from '../../lib/dates';
+import { irsnEcheanceParDefaut } from '../../lib/etablissementEcheances';
 import { formatSiret, normalizeEmail, normalizePhone, validatePhone, validateSiret } from '../../lib/formats';
 import type { Etablissement as EtablissementType } from '../../types/domain';
 import {
@@ -178,7 +178,9 @@ export default function Etablissement() {
     // Échéance IRSN pré-remplie à date d'envoi + 1 an (tant qu'elle n'a pas été modifiée à la main).
     if (field === 'irsn_date_envoi') {
       next = { ...next, irsn_date_echeance: irsnEcheanceApresEnvoi(dernierEnvoiIrsnRef.current, value, prev.irsn_date_echeance) };
-      if (isValidIsoDate(value)) dernierEnvoiIrsnRef.current = value;
+      // Seule une date d'envoi qui produit une échéance par défaut sert de référence : une année
+      // hors 1900–2200 (refusée) laisserait sinon l'échéance figée sur une valeur que l'on croirait saisie.
+      if (irsnEcheanceParDefaut(value)) dernierEnvoiIrsnRef.current = value;
     }
     echeancesRef.current = next;
     setEcheances(next);

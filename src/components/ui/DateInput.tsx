@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Calendar } from 'lucide-react';
 import { cn } from '../../lib/cn';
-import { isoToFr, isValidIsoDate, maskFrDate, parseFrDate } from '../../lib/dates';
+import { isoToFr, isValidIsoDate, maskFrDate, normalizeDateValue, parseFrDate } from '../../lib/dates';
 import { Input } from './FormField';
 
 export interface DateInputProps
@@ -29,8 +29,13 @@ export interface DateInputProps
  */
 export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
   ({ value, onChange, invalid, min, max, showPicker = true, className, onBlur, placeholder, disabled, ...rest }, ref) => {
-    const [text, setText] = useState(() => (isValidIsoDate(value) ? isoToFr(value) : value ?? ''));
+    const [text, setText] = useState(() => {
+      const n = normalizeDateValue(value);
+      return n ? isoToFr(n) : value ?? '';
+    });
     const pickerRef = useRef<HTMLInputElement>(null);
+    // Dernier texte remonté au parent : une saisie en cours (« 2016/11/2 ») n'est pas une valeur héritée.
+    const emitted = useRef<string | null>(null);
 
     // Synchronise quand la valeur change de l'extérieur (reset du formulaire, préremplissage…).
     useEffect(() => {
@@ -38,21 +43,37 @@ export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
         if (parseFrDate(text) !== value) setText(isoToFr(value));
       } else if (!value) {
         if (text !== '') setText('');
+      } else if (value !== emitted.current) {
+        // Valeur enregistrée dans un ancien format (« 2016/11/02 », « 1976-04-12 00:00:00 ») :
+        // affichée en JJ/MM/AAAA et remontée en ISO, pour que l'enregistrement l'accepte.
+        // Une saisie en cours (texte émis par ce champ) n'est jamais concernée.
+        const n = normalizeDateValue(value);
+        if (n) {
+          setText(isoToFr(n));
+          onChange(n);
+        }
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [value]);
 
     const emit = (t: string) => {
       const iso = parseFrDate(t);
+      const send = (v: string) => {
+        emitted.current = v;
+        onChange(v);
+      };
       // Ne pas émettre l'ISO tant que l'année n'est pas complète (évite « 15/03/19 » → 2019).
-      const complete = /\d{4}\s*$/.test(t) || /^\d{4}-/.test(t);
-      if (!t.trim()) onChange('');
-      else if (iso && complete) onChange(iso);
-      else onChange(t);
+      // Année en tête : le jour doit être sur 2 chiffres (« 2016/11/2 » : « 25 » peut suivre).
+      const complete =
+        /\d{4}\s*$/.test(t) ||
+        (/^\s*\d{4}[-/.]\d{1,2}[-/.]\d{2}(?!\d)/.test(t) && normalizeDateValue(t) !== null);
+      if (!t.trim()) send('');
+      else if (iso && complete) send(iso);
+      else send(t);
     };
 
     const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-      const masked = maskFrDate(e.target.value);
+      const masked = maskFrDate(e.target.value, text);
       setText(masked);
       emit(masked);
     };
@@ -98,7 +119,6 @@ export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
           <>
             <button
               type="button"
-              tabIndex={-1}
               onClick={openPicker}
               className="absolute right-1 top-1/2 -translate-y-1/2 p-1.5 rounded text-textSoft hover:text-text hover:bg-surfaceHover"
               aria-label="Choisir dans le calendrier"
@@ -112,7 +132,7 @@ export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
               tabIndex={-1}
               aria-hidden="true"
               className="absolute right-0 bottom-0 w-0 h-0 opacity-0 pointer-events-none"
-              value={isValidIsoDate(value) ? value : ''}
+              value={normalizeDateValue(value) ?? ''}
               min={min}
               max={max}
               onChange={e => {

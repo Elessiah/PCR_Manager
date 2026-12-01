@@ -11,7 +11,8 @@ import { ReadField } from '../../components/ui/ReadField';
 import { FormError } from '../../components/ui/FormField';
 import { ChevronLeft, Pencil, Plus, Calendar, Trash2 } from 'lucide-react';
 import type { StatusColor } from '../../lib/status';
-import { formatDateFr, todayIso } from '../../lib/dates';
+import { formatDateFr, jourIso, todayIso } from '../../lib/dates';
+import { jourDeTri } from '../../lib/deadlines';
 import { getErrorMessage } from '../../lib/errors';
 import { CqDateBadge, CqDateButton, cqDateEtat } from './CqDateAction';
 import { AppareilFormModal, ControleExterneModal, ControleInterneRealisationModal, VerificationFormModal } from './AppareilModals';
@@ -24,7 +25,7 @@ import CqExterneSuppression from './CqExterneSuppression';
 /** Nombre de jours entre aujourd'hui et une date ISO (négatif si passée), sans effet de fuseau horaire. */
 function daysFromToday(iso: string): number {
   const toUtc = (d: string) => {
-    const [y, m, j] = d.slice(0, 10).split('-').map(Number);
+    const [y, m, j] = jourIso(d).split('-').map(Number);
     return Date.UTC(y, m - 1, j);
   };
   return Math.round((toUtc(iso) - toUtc(todayIso())) / 86_400_000);
@@ -111,7 +112,7 @@ export default function AppareilFiche() {
   const getLatestVerif = (type: string) => {
     return appareilVerifications
       .filter(v => v.type_ === type)
-      .sort((a, b) => b.date_realisation.localeCompare(a.date_realisation))[0];
+      .sort((a, b) => jourDeTri(b.date_realisation).localeCompare(jourDeTri(a.date_realisation)))[0];
   };
 
   const getNextDue = (type: string) => {

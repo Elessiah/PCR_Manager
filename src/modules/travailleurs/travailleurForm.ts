@@ -2,7 +2,7 @@
 // valeurs, validation côté client et normalisation avant envoi au backend.
 import { useMemo, useState } from 'react';
 import type { Travailleur } from '../../types/domain';
-import { addMonthsIso, birthDateRules, isoToFr, isValidIsoDate, todayIso, validateDate } from '../../lib/dates';
+import { addMonthsIso, birthDateRules, isoToFr, isValidIsoDate, normalizeDateValue, todayIso, validateDate } from '../../lib/dates';
 import {
   formatNss,
   normalizeAdeliRpps,
@@ -95,11 +95,11 @@ export function travailleurToValues(t: Travailleur): TravailleurFormValues {
     nom: t.nom ?? '',
     prenom: t.prenom ?? '',
     sexe: t.sexe ?? '',
-    dateNaissance: t.date_naissance ?? '',
+    dateNaissance: normalizeDateValue(t.date_naissance) ?? t.date_naissance ?? '',
     lieuNaissance: t.lieu_naissance ?? '',
     paysNaissance: t.pays_naissance ?? '',
     fonction: t.fonction ?? '',
-    dateDebutActivite: t.date_debut_activite ?? '',
+    dateDebutActivite: normalizeDateValue(t.date_debut_activite) ?? t.date_debut_activite ?? '',
     categorieReglementaire: t.categorie_reglementaire ?? '',
     numeroAdeliRpps: t.numero_adeli_rpps ?? '',
     email: t.email ?? '',

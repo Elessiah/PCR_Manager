@@ -6,7 +6,8 @@ import { useQuery, useQueries } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import { statusFromDate } from '../../lib/status';
 import { formatDateFr } from '../../lib/dates';
-import { habilitationDeadlines, verificationDeadline } from '../../lib/deadlines';
+import { habilitationDeadlines, latestVerifications, verificationDeadline } from '../../lib/deadlines';
+import { competenceDeadlines } from '../../lib/competenceDeadlines';
 import { etablissementEcheances } from '../../lib/etablissementEcheances';
 import { useTodayIso } from '../../hooks/useMidnightRefresh';
 import type { Etablissement, Travailleur, Appareil, VerificationTechnique, ControleQualite, Habilitation } from '../../types/domain';
@@ -34,6 +35,12 @@ export default function Topbar() {
     staleTime: 60_000,
   });
 
+  const { data: appareils = [] } = useQuery<Appareil[]>({
+    queryKey: ['appareils'],
+    queryFn: () => api.appareil.list(),
+    staleTime: 60_000,
+  });
+
   const { data: travailleurs = [] } = useQuery<Travailleur[]>({
     queryKey: ['travailleurs'],
     queryFn: () => api.travailleur.list(),
@@ -44,6 +51,25 @@ export default function Topbar() {
     queries: travailleurs.map((t) => ({
       queryKey: ['habilitation', 'raw', t.id],
       queryFn: () => api.habilitation.getForTravailleur(t.id),
+    })),
+  });
+
+  // Compétences expirées : même règle que la page Actions, le tableau de bord et la barre latérale.
+  const { data: competenceRefs = [] } = useQuery({
+    queryKey: ['competenceRefs'],
+    queryFn: () => api.competence.list(),
+    staleTime: 60_000,
+  });
+  const competencesGeneralesQueries = useQueries({
+    queries: travailleurs.map((t) => ({
+      queryKey: ['competenceGeneral', t.id],
+      queryFn: () => api.competence.generalGetForTravailleur(t.id),
+    })),
+  });
+  const competencesAppareilQueries = useQueries({
+    queries: travailleurs.map((t) => ({
+      queryKey: ['competence', t.id],
+      queryFn: () => api.competence.getForTravailleur(t.id),
     })),
   });
 
@@ -72,14 +98,7 @@ export default function Topbar() {
     const items: { label: string; detail: string; path: string }[] = [];
 
     // Deduplicate: keep only the most recent verification per (appareil_id, type_)
-    const latestVerifs = new Map<string, VerificationTechnique>();
-    verifications.forEach((v) => {
-      const key = `${v.appareil_id}:${v.type_}`;
-      const existing = latestVerifs.get(key);
-      if (!existing || v.date_realisation > existing.date_realisation) {
-        latestVerifs.set(key, v);
-      }
-    });
+    const latestVerifs = latestVerifications(verifications);
     latestVerifs.forEach((v) => {
       const deadline = verificationDeadline(v);
       if (deadline && statusFromDate(deadline) === 'en_retard') {
@@ -128,6 +147,27 @@ export default function Topbar() {
       });
     });
 
+    // Compétences expirées (la bibliothèque est l'unique source du libellé ; nom de l'appareil
+    // pour une compétence propre à un appareil, comme la page Actions).
+    // Réponse absente ou mal formée tolérée, comme competenceDeadlines.
+    const appareilMap = new Map((Array.isArray(appareils) ? appareils : []).map((a) => [a.id, a]));
+    travailleurs.forEach((t, idx) => {
+      competenceDeadlines(
+        competenceRefs,
+        competencesGeneralesQueries[idx]?.data ?? [],
+        competencesAppareilQueries[idx]?.data ?? [],
+        (appareilId) => appareilMap.get(appareilId)?.designation,
+      ).forEach((c) => {
+        if (statusFromDate(c.deadline, c.alertMonths) === 'en_retard') {
+          items.push({
+            label: `${c.libelle} — ${t.prenom} ${t.nom}`,
+            detail: `Échue le ${formatDateFr(c.deadline)}`,
+            path: `/travailleurs/${t.id}`,
+          });
+        }
+      });
+    });
+
     // Établissement : numéro d'enregistrement / inventaire IRSN échus.
     etablissementEcheances(etablissement).forEach((e) => {
       if (e.status === 'en_retard') {
@@ -136,7 +176,7 @@ export default function Topbar() {
     });
 
     return items;
-  }, [verifications, controleQualites, travailleurs, habilitationQueries, etablissement, jour]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [verifications, controleQualites, travailleurs, habilitationQueries, competenceRefs, competencesGeneralesQueries, competencesAppareilQueries, appareils, etablissement, jour]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const count = retardActions.length;
 

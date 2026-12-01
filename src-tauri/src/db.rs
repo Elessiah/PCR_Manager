@@ -1,4 +1,4 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use anyhow::{Result, Context};
 use parking_lot::{Mutex, MutexGuard, MappedMutexGuard};
 use tauri::Manager;
@@ -202,6 +202,186 @@ fn ajouter_colonne_si_absente(conn: &Connection, table: &str, colonne: &str, typ
     Ok(())
 }
 
+/// Colonnes de date (jour `AAAA-MM-JJ`) de chaque table, converties par la migration 6. Les
+/// horodatages (`created_at`, `updated_at`, `uploaded_at`, `horodatage`) n'en font pas partie.
+const COLONNES_DATES: &[(&str, &[&str])] = &[
+    ("etablissement", &["enregistrement_date_echeance", "irsn_date_envoi", "irsn_date_echeance"]),
+    ("travailleur", &["date_naissance", "date_debut_activite"]),
+    (
+        "habilitation",
+        &[
+            "dosimetrie_passive_date",
+            "dosimetrie_operationnelle_date",
+            "formation_rp_travailleurs_date",
+            "formation_rp_patients_date",
+            "visite_medicale_date",
+            "visite_medicale_date_peremption",
+        ],
+    ),
+    ("competence_travailleur", &["date_validation", "date_peremption"]),
+    ("competence_travailleur_general", &["date_validation", "date_peremption"]),
+    ("verification_technique", &["date_realisation"]),
+    ("controle_qualite", &["date_realisation", "date_echeance"]),
+];
+
+/// Triggers `updated_at` des tables de `COLONNES_DATES` : une conversion de format n'est pas
+/// une modification de la fiche, la date de dernière modification est conservée.
+const TRIGGERS_UPDATED_AT: &[&str] = &["trg_etablissement_updated", "trg_travailleur_updated", "trg_habilitation_updated"];
+
+/// Bilan de `convertir_dates_heritees` : valeurs converties, et par colonne (`table.colonne`)
+/// le nombre de valeurs non vides laissées telles quelles (illisibles ou impossibles) ; ids
+/// des contrôles qualité dont une date a été convertie, et des internes des externes d'un
+/// appareil dont un externe a été converti (leur jalon et l'externe de référence de l'appareil
+/// dépendent de son échéance) : statut à réaligner sur la date ; compétences revalidées.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct BilanDates {
+    pub converties: usize,
+    pub laissees: Vec<(String, usize)>,
+    pub cq_convertis: std::collections::HashSet<i64>,
+    pub competences_revalidees: usize,
+}
+
+/// Migration 6 : réécrit en ISO `AAAA-MM-JJ` les dates enregistrées dans un ancien format
+/// (« 2016/11/02 », « 1976-04-12 00:00:00 », « 02/11/2016 »…), selon la règle unique
+/// `export_import::date_heritee_en_iso`. Une valeur déjà ISO (`AAAA-MM-JJ`), vide, NULL, non
+/// textuelle, illisible ou impossible (31/02, année hors 1900–2200) n'est jamais modifiée.
+/// Idempotente ; à exécuter dans une transaction (les triggers `updated_at`, retirés le temps
+/// de la conversion, sont recréés à l'identique).
+///
+/// Compétences : les anciennes versions comparaient une péremption « 15/03/2027 » en texte
+/// (« 1… » ≤ « 2026-… ») et la désactivaient à tort (`validated = 0`, date conservée). Une
+/// compétence désactivée dont la péremption écrite passait pour atteinte en texte et dont la
+/// date convertie est postérieure à `aujourd_hui` est revalidée
+/// (`desactivee_par_comparaison_texte`) ; une invalidation à la main efface la péremption
+/// (`competence_set`), elle n'est donc jamais concernée.
+pub(crate) fn convertir_dates_heritees(conn: &Connection) -> Result<BilanDates> {
+    convertir_dates_heritees_au(conn, &crate::commands::controle_qualite::aujourd_hui())
+}
+
+pub(crate) fn convertir_dates_heritees_au(conn: &Connection, aujourd_hui: &str) -> Result<BilanDates> {
+    // Point de sauvegarde propre : en cas d'erreur, conversions annulées et triggers
+    // `updated_at` restaurés, même si l'appelant n'a pas ouvert de transaction.
+    conn.execute_batch("SAVEPOINT convertir_dates_heritees")?;
+    // ROLLBACK TO et RELEASE exécutés séparément : l'échec de l'un n'empêche jamais l'autre.
+    let annuler = || {
+        let _ = conn.execute_batch("ROLLBACK TO convertir_dates_heritees");
+        let _ = conn.execute_batch("RELEASE convertir_dates_heritees");
+    };
+    match convertir_dates_heritees_sans_retour(conn, aujourd_hui) {
+        Ok(bilan) => match conn.execute_batch("RELEASE convertir_dates_heritees") {
+            Ok(()) => Ok(bilan),
+            Err(e) => {
+                annuler();
+                Err(e.into())
+            }
+        },
+        Err(e) => {
+            annuler();
+            Err(e)
+        }
+    }
+}
+
+fn convertir_dates_heritees_sans_retour(conn: &Connection, aujourd_hui: &str) -> Result<BilanDates> {
+    let mut triggers = Vec::new();
+    for nom in TRIGGERS_UPDATED_AT {
+        let sql: Option<String> = conn
+            .query_row("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?1", [nom], |r| r.get(0))
+            .optional()?;
+        if let Some(sql) = sql {
+            conn.execute_batch(&format!("DROP TRIGGER {nom}"))?;
+            triggers.push(sql);
+        }
+    }
+    let mut bilan = BilanDates::default();
+    for (table, colonnes) in COLONNES_DATES {
+        for col in *colonnes {
+            // Valeurs déjà de la forme AAAA-MM-JJ écartées d'emblée : jamais réécrites.
+            let lignes: Vec<(i64, String)> = conn
+                .prepare(&format!(
+                    "SELECT id, {col} FROM {table} WHERE typeof({col}) = 'text' AND {col} NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'"
+                ))?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut laissees = 0;
+            for (id, valeur) in lignes {
+                match crate::commands::export_import::date_heritee_en_iso(&valeur) {
+                    Some(iso) if iso != valeur => {
+                        conn.execute(&format!("UPDATE {table} SET {col} = ?1 WHERE id = ?2"), rusqlite::params![iso, id])?;
+                        bilan.converties += 1;
+                        if *table == "controle_qualite" {
+                            bilan.cq_convertis.insert(id);
+                        }
+                        if *col == "date_peremption"
+                            && table.starts_with("competence_travailleur")
+                            && desactivee_par_comparaison_texte(&valeur, &iso, aujourd_hui)
+                            && validation_atteinte(
+                                conn.query_row(&format!("SELECT date_validation FROM {table} WHERE id = ?1"), [id], |r| {
+                                    r.get::<_, Option<String>>(0)
+                                })
+                                .optional()?
+                                .flatten()
+                                .as_deref(),
+                                aujourd_hui,
+                            )
+                        {
+                            bilan.competences_revalidees += conn.execute(
+                                &format!("UPDATE {table} SET validated = 1 WHERE id = ?1 AND validated = 0"),
+                                [id],
+                            )?;
+                        }
+                    }
+                    Some(_) => {}
+                    None if valeur.chars().all(crate::commands::controle_qualite::blanc) => {}
+                    None => laissees += 1,
+                }
+            }
+            if laissees > 0 {
+                bilan.laissees.push((format!("{table}.{col}"), laissees));
+            }
+        }
+    }
+    if !bilan.cq_convertis.is_empty() {
+        // Internes rattachés à un externe d'un appareil dont un externe a été converti : la
+        // règle « Réalisé sans date » de la migration 4 dépend de l'échéance de leur externe et
+        // de l'externe de référence de l'appareil (rang par date), qu'elle n'avait pas pu lire.
+        let internes: Vec<(i64, i64)> = conn
+            .prepare(
+                "SELECT i.id, x.id FROM controle_qualite i
+                 JOIN controle_qualite e ON e.id = i.controle_externe_id
+                 JOIN controle_qualite x ON x.appareil_id = e.appareil_id AND x.type = 'externe'",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let convertis = bilan.cq_convertis.clone();
+        bilan.cq_convertis.extend(internes.into_iter().filter(|(_, x)| convertis.contains(x)).map(|(id, _)| id));
+    }
+    for sql in triggers {
+        conn.execute_batch(&sql)?;
+    }
+    Ok(bilan)
+}
+
+/// Vrai si la compétence a réellement été validée : date de validation lisible
+/// (`date_heritee_en_iso`) et atteinte. Condition de toute revalidation (migration 6,
+/// import) : une compétence jamais validée (validation absente, illisible ou à venir) n'est
+/// jamais marquée validée, quelle que soit sa péremption.
+pub(crate) fn validation_atteinte(date_validation: Option<&str>, aujourd_hui: &str) -> bool {
+    date_validation
+        .and_then(crate::commands::export_import::date_heritee_en_iso)
+        .is_some_and(|d| d.as_str() <= aujourd_hui)
+}
+
+/// Vrai si une ancienne version a pu désactiver à tort cette compétence : sa péremption, écrite
+/// dans un ancien format (`brute`), passait pour atteinte en comparaison de texte
+/// (`brute <= aujourd'hui`, comme `desactiver_competences_perimees`, nécessairement vrai aussi
+/// le jour où elle l'a fait), alors que la date convertie (`iso`) est à venir. « 30/12/2027 »,
+/// « 2027/03/15 » ou « 2027-03-15 00:00:00 » n'ont jamais été lues atteintes : une telle
+/// compétence désactivée l'a été pour une autre raison et n'est jamais revalidée.
+pub(crate) fn desactivee_par_comparaison_texte(brute: &str, iso: &str, aujourd_hui: &str) -> bool {
+    brute <= aujourd_hui && iso > aujourd_hui
+}
+
 pub fn run_migrations(conn: &mut Connection) -> Result<()> {
     // Les triggers sont déclarés en `CREATE TRIGGER IF NOT EXISTS` : on les supprime
     // d'abord pour que schema.sql reste la seule source de vérité de leur définition
@@ -333,6 +513,51 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
                 .context("Migration 5 : user_version")?;
         }
         tx.commit().context("Migration 5 : commit")?;
+    }
+
+    if user_version < 6 {
+        // Migration 6 (lot B) : dates enregistrées dans un ancien format (versions antérieures,
+        // fichiers importés) réécrites en ISO ; valeurs illisibles laissées telles quelles.
+        let tx = conn.transaction().context("Migration 6 : begin")?;
+        let bilan = convertir_dates_heritees(&tx).context("Migration 6 : conversion des dates en ISO")?;
+        if bilan.converties > 0 || !bilan.laissees.is_empty() {
+            // Nombres seulement : aucune valeur (date de naissance) dans le journal.
+            eprintln!(
+                "[migration 6] {} date(s) convertie(s) en AAAA-MM-JJ, illisibles laissées telles quelles : {:?}",
+                bilan.converties, bilan.laissees
+            );
+        }
+        if bilan.competences_revalidees > 0 {
+            eprintln!(
+                "[migration 6] {} compétence(s) désactivée(s) à tort (péremption à venir lue dans l'ancien format) revalidée(s)",
+                bilan.competences_revalidees
+            );
+        }
+        // La migration 4 n'a pas pu lire ces dates : statut ⇔ date des CQ convertis réaligné
+        // avec ses règles (mêmes cas laissés tels quels), limité à ces lignes.
+        if !bilan.cq_convertis.is_empty() {
+            let cq = crate::commands::controle_qualite::normaliser_statuts_cq_portee(
+                &tx,
+                &crate::commands::controle_qualite::aujourd_hui(),
+                Some(&bilan.cq_convertis),
+            )
+            .context("Migration 6 : normalisation statut / date des contrôles qualité convertis")?;
+            if cq.corriges > 0 || !cq.laisses.is_empty() {
+                eprintln!(
+                    "[migration 6] {} contrôle(s) qualité corrigé(s), incohérents laissés tels quels : {:?}",
+                    cq.corriges, cq.laisses
+                );
+            }
+        }
+        // Comme la migration 5 : version 6 seulement si les migrations précédentes sont passées.
+        let version_courante: i64 = tx
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .context("Migration 6 : lecture de user_version")?;
+        if version_courante >= 5 {
+            tx.pragma_update(None, "user_version", 6i64)
+                .context("Migration 6 : user_version")?;
+        }
+        tx.commit().context("Migration 6 : commit")?;
     }
 
     // Production : garantit qu'une ligne établissement id=1 existe (requise par FirstSetupModal).
@@ -518,8 +743,8 @@ mod tests {
         assert_eq!(count(&conn), 3);
     }
 
-    /// Version finale après `run_migrations` : migration 4 (lot A) puis migration 5 (lot D).
-    const VERSION_ATTENDUE: i64 = 5;
+    /// Version finale après `run_migrations` : migration 4 (lot A), 5 (lot D) puis 6 (lot B).
+    const VERSION_ATTENDUE: i64 = 6;
 
     /// Base antérieure au lot D : table `etablissement` sans les colonnes de la migration 5.
     fn base_v3_sans_colonnes_lot_d(conn: &mut Connection) {
@@ -600,7 +825,7 @@ mod tests {
         conn.execute_batch("PRAGMA user_version = 4;").unwrap();
         run_migrations(&mut conn).expect("migration 5");
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, VERSION_ATTENDUE);
         conn.execute(
             "UPDATE etablissement SET numero_enregistrement = 'CODEP-1', irsn_date_envoi = '2026-01-15' WHERE id = 1",
             [],
@@ -618,7 +843,7 @@ mod tests {
         assert_eq!(num.as_deref(), Some("CODEP-1"));
         assert_eq!(envoi.as_deref(), Some("2026-01-15"));
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, VERSION_ATTENDUE);
     }
 
     #[test]
@@ -661,6 +886,515 @@ mod tests {
         assert_eq!(statut(&conn, "SELECT statut, date_realisation FROM controle_qualite WHERE id = 950").0, "planifie");
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, VERSION_ATTENDUE);
+    }
+
+    // ── Migration 6 (lot B4) : dates héritées réécrites en ISO ──
+
+    /// Base migrée (jeu de démonstration compris) + un travailleur 900 et ses lignes liées, un
+    /// appareil 900 et ses contrôles, toutes les colonnes de date à `date` ; base remise en
+    /// version 5.
+    fn base_v5_avec_dates(date: &str) -> (Connection, tempfile::TempDir) {
+        let (mut conn, dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("Failed to run migrations");
+        conn.execute_batch(
+            "INSERT OR IGNORE INTO etablissement (id, denomination) VALUES (1, 'Etab');
+             INSERT INTO travailleur (id, etablissement_id, nom, prenom) VALUES (900, 1, 'Martin', 'Anne');
+             INSERT INTO habilitation (travailleur_id) VALUES (900);
+             INSERT INTO appareil (id, etablissement_id, designation, utilisation_partagee) VALUES (900, 1, 'App', 0);
+             INSERT INTO competence_travailleur (id, travailleur_id, appareil_id, competence_ref_id, validated) VALUES (900, 900, 900, 1, 1);
+             INSERT INTO competence_travailleur_general (id, travailleur_id, competence_ref_id, validated) VALUES (900, 900, 1, 1);
+             INSERT INTO verification_technique (id, appareil_id, type, date_realisation) VALUES (900, 900, 'annuelle_interne', 'x');
+             INSERT INTO controle_qualite (id, appareil_id, type, date_echeance, statut) VALUES (900, 900, 'partiel_interne', 'x', 'realise');
+             PRAGMA user_version = 5;",
+        )
+        .unwrap();
+        for (table, colonnes) in COLONNES_DATES {
+            let (ligne, cle) = ligne_de_test(table);
+            for col in *colonnes {
+                conn.execute(&format!("UPDATE {table} SET {col} = ?1 WHERE {cle} = ?2"), rusqlite::params![date, ligne])
+                    .unwrap();
+            }
+        }
+        (conn, dir)
+    }
+
+    /// Ligne de `base_v5_avec_dates` dans `table` : (valeur, colonne de la clé).
+    fn ligne_de_test(table: &str) -> (i64, &'static str) {
+        match table {
+            "etablissement" => (1, "id"),
+            "habilitation" => (900, "travailleur_id"),
+            _ => (900, "id"),
+        }
+    }
+
+    fn valeurs_colonnes_dates(conn: &Connection) -> Vec<(String, Option<String>)> {
+        let mut valeurs = Vec::new();
+        for (table, colonnes) in COLONNES_DATES {
+            let (ligne, cle) = ligne_de_test(table);
+            for col in *colonnes {
+                let v: Option<String> = conn
+                    .query_row(&format!("SELECT {col} FROM {table} WHERE {cle} = ?1"), [ligne], |r| r.get(0))
+                    .unwrap();
+                valeurs.push((format!("{table}.{col}"), v));
+            }
+        }
+        valeurs
+    }
+
+    fn date_naissance_900(conn: &Connection) -> Option<String> {
+        conn.query_row("SELECT date_naissance FROM travailleur WHERE id = 900", [], |r| r.get(0)).unwrap()
+    }
+
+    fn poser_date_naissance_900(conn: &Connection, valeur: &str) {
+        conn.execute("UPDATE travailleur SET date_naissance = ?1 WHERE id = 900", [valeur]).unwrap();
+    }
+
+    #[test]
+    fn migration_6_annee_en_tete_avec_barres_convertie_dans_toutes_les_colonnes() {
+        let (mut conn, _dir) = base_v5_avec_dates("2016/11/02");
+
+        run_migrations(&mut conn).expect("migration 6");
+
+        for (colonne, valeur) in valeurs_colonnes_dates(&conn) {
+            assert_eq!(valeur.as_deref(), Some("2016-11-02"), "{colonne}");
+        }
+    }
+
+    #[test]
+    fn migration_6_date_avec_heure_convertie() {
+        let (mut conn, _dir) = base_v5_avec_dates("1976-04-12 00:00:00");
+
+        run_migrations(&mut conn).expect("migration 6");
+
+        assert_eq!(date_naissance_900(&conn).as_deref(), Some("1976-04-12"));
+    }
+
+    #[test]
+    fn migration_6_jj_mm_aaaa_convertie() {
+        let (mut conn, _dir) = base_v5_avec_dates("02/11/2016");
+
+        run_migrations(&mut conn).expect("migration 6");
+
+        assert_eq!(date_naissance_900(&conn).as_deref(), Some("2016-11-02"));
+    }
+
+    fn statut_cq(conn: &Connection, id: i64) -> (String, Option<String>) {
+        conn.query_row("SELECT statut, date_realisation FROM controle_qualite WHERE id = ?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn migration_6_cq_planifie_avec_date_heritee_passee_devient_realise() {
+        let (mut conn, _dir) = base_v5_avec_dates("2016-11-02");
+        conn.execute("UPDATE controle_qualite SET statut = 'planifie', date_realisation = '15/03/2025' WHERE id = 900", [])
+            .unwrap();
+
+        run_migrations(&mut conn).expect("migration 6");
+
+        assert_eq!(statut_cq(&conn, 900), ("realise".to_string(), Some("2025-03-15".to_string())));
+    }
+
+    #[test]
+    fn migration_6_cq_en_retard_avec_echeance_heritee_future_redevient_planifie() {
+        let (mut conn, _dir) = base_v5_avec_dates("2016-11-02");
+        conn.execute(
+            "UPDATE controle_qualite SET statut = 'en_retard', date_realisation = NULL, date_echeance = '15/06/2099' WHERE id = 900",
+            [],
+        )
+        .unwrap();
+
+        run_migrations(&mut conn).expect("migration 6");
+
+        assert_eq!(statut_cq(&conn, 900).0, "planifie");
+    }
+
+    #[test]
+    fn migration_6_cq_non_converti_statut_inchange() {
+        let (mut conn, _dir) = base_v5_avec_dates("2016-11-02");
+        conn.execute("UPDATE controle_qualite SET statut = 'planifie', date_realisation = '2025-03-15' WHERE id = 900", [])
+            .unwrap();
+
+        run_migrations(&mut conn).expect("migration 6");
+
+        assert_eq!(statut_cq(&conn, 900).0, "planifie");
+    }
+
+    #[test]
+    fn migration_6_passe_en_version_6() {
+        let (mut conn, _dir) = base_v5_avec_dates("2016-11-02");
+
+        run_migrations(&mut conn).expect("migration 6");
+
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 6);
+    }
+
+    #[test]
+    fn migration_6_valeurs_iso_inchangees() {
+        let (mut conn, _dir) = base_v5_avec_dates("2016-11-02");
+
+        run_migrations(&mut conn).expect("migration 6");
+
+        for (colonne, valeur) in valeurs_colonnes_dates(&conn) {
+            assert_eq!(valeur.as_deref(), Some("2016-11-02"), "{colonne}");
+        }
+    }
+
+    // ── Lot B, revue données 1 : internes d'un externe converti, compétences désactivées à tort ──
+
+    const AUJ: &str = "2026-12-01";
+
+    /// Externe 901 (échéance `echeance_externe`) et son interne 950 (échéance ISO).
+    fn externe_et_interne(conn: &Connection, echeance_externe: &str) {
+        conn.execute_batch(
+            "INSERT INTO controle_qualite (id, appareil_id, type, date_echeance, statut) VALUES (901, 900, 'externe', '2025-03-15', 'planifie');
+             INSERT INTO controle_qualite (id, appareil_id, type, date_echeance, controle_externe_id, statut)
+                 VALUES (950, 900, 'partiel_interne', '2025-06-15', 901, 'realise');",
+        )
+        .unwrap();
+        conn.execute("UPDATE controle_qualite SET date_echeance = ?1 WHERE id = 901", [echeance_externe]).unwrap();
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_interne_d_un_externe_converti_dans_la_portee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        externe_et_interne(&conn, "15/03/2025");
+
+        let bilan = convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert!(bilan.cq_convertis.contains(&901));
+        assert!(bilan.cq_convertis.contains(&950));
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_interne_d_un_externe_non_converti_hors_portee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        externe_et_interne(&conn, "2025-03-15");
+
+        let bilan = convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert!(!bilan.cq_convertis.contains(&950));
+    }
+
+    fn poser_competences_900(conn: &Connection, peremption: &str, validated: i64) {
+        for table in ["competence_travailleur", "competence_travailleur_general"] {
+            conn.execute(
+                &format!("UPDATE {table} SET date_peremption = ?1, validated = ?2 WHERE id = 900"),
+                rusqlite::params![peremption, validated],
+            )
+            .unwrap();
+        }
+    }
+
+    fn validated_competences_900(conn: &Connection) -> (i64, i64) {
+        let v = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT validated FROM {table} WHERE id = 900"), [], |r| r.get(0)).unwrap()
+        };
+        (v("competence_travailleur"), v("competence_travailleur_general"))
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_competence_peremption_future_desactivee_revalidee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_competences_900(&conn, "15/03/2027", 0);
+
+        let bilan = convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert_eq!(validated_competences_900(&conn), (1, 1));
+        assert_eq!(bilan.competences_revalidees, 2);
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_competence_peremption_passee_reste_desactivee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_competences_900(&conn, "15/03/2025", 0);
+
+        let bilan = convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert_eq!(validated_competences_900(&conn), (0, 0));
+        assert_eq!(bilan.competences_revalidees, 0);
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_competence_peremption_aujourdhui_reste_desactivee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_competences_900(&conn, "01/12/2026", 0);
+
+        convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert_eq!(validated_competences_900(&conn), (0, 0));
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_competence_peremption_deja_iso_non_revalidee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_competences_900(&conn, "2027-03-15", 0);
+
+        convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert_eq!(validated_competences_900(&conn), (0, 0));
+    }
+
+    // ── Lot B, revue données 2 : revalidation limitée, externe de référence, portée ──
+
+    #[test]
+    fn convertir_dates_heritees_au_competence_peremption_jamais_lue_atteinte_reste_desactivee() {
+        // « 30/12/2027 » > « 2026-12-01 » en texte : jamais désactivée par l'ancienne comparaison.
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_competences_900(&conn, "30/12/2027", 0);
+
+        let bilan = convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert_eq!(validated_competences_900(&conn), (0, 0));
+        assert_eq!(bilan.competences_revalidees, 0);
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_competence_peremption_annee_en_tete_reste_desactivee() {
+        // « 2027/03/15 » : « / » se range après « - », jamais lue atteinte.
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_competences_900(&conn, "2027/03/15", 0);
+
+        convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert_eq!(validated_competences_900(&conn), (0, 0));
+    }
+
+    #[test]
+    fn desactivee_par_comparaison_texte_ancien_format_lu_atteint_et_date_a_venir_vrai() {
+        assert!(desactivee_par_comparaison_texte("15/03/2027", "2027-03-15", AUJ));
+    }
+
+    #[test]
+    fn desactivee_par_comparaison_texte_date_convertie_aujourdhui_faux() {
+        assert!(!desactivee_par_comparaison_texte("01/12/2026", "2026-12-01", AUJ));
+    }
+
+    #[test]
+    fn desactivee_par_comparaison_texte_ancien_format_jamais_lu_atteint_faux() {
+        assert!(!desactivee_par_comparaison_texte("2027-03-15 00:00:00", "2027-03-15", AUJ));
+    }
+
+    /// Appareil 900 : externe 901 à l'échéance `echeance_901` (ancien format possible) et
+    /// externe 902 (2025-06-01) avec l'interne 960 « Réalisé » sans date à son jalon +3 mois ;
+    /// génération automatique des internes suspendue.
+    fn deux_externes_et_interne_960(conn: &Connection, echeance_901: &str) {
+        conn.execute_batch(
+            "INSERT INTO cq_generation_suspendue (id) VALUES (1);
+             INSERT INTO controle_qualite (id, appareil_id, type, date_echeance, statut) VALUES (901, 900, 'externe', '2025-03-15', 'planifie');
+             INSERT INTO controle_qualite (id, appareil_id, type, date_echeance, statut) VALUES (902, 900, 'externe', '2025-06-01', 'planifie');
+             INSERT INTO controle_qualite (id, appareil_id, type, date_echeance, controle_externe_id, statut)
+                 VALUES (960, 900, 'partiel_interne', '2025-09-01', 902, 'realise');
+             DELETE FROM cq_generation_suspendue;",
+        )
+        .unwrap();
+        conn.execute("UPDATE controle_qualite SET date_echeance = ?1 WHERE id = 901", [echeance_901]).unwrap();
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_interne_d_un_autre_externe_du_meme_appareil_dans_la_portee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        deux_externes_et_interne_960(&conn, "2025/03/15");
+
+        let bilan = convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert!(bilan.cq_convertis.contains(&901));
+        assert!(bilan.cq_convertis.contains(&960));
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_interne_d_un_autre_appareil_hors_portee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        conn.execute_batch(
+            "INSERT INTO appareil (id, etablissement_id, designation, utilisation_partagee) VALUES (901, 1, 'Autre', 0);
+             INSERT INTO cq_generation_suspendue (id) VALUES (1);
+             INSERT INTO controle_qualite (id, appareil_id, type, date_echeance, statut) VALUES (911, 901, 'externe', '2025-06-01', 'planifie');
+             INSERT INTO controle_qualite (id, appareil_id, type, date_echeance, controle_externe_id, statut)
+                 VALUES (961, 901, 'partiel_interne', '2025-09-01', 911, 'realise');
+             DELETE FROM cq_generation_suspendue;",
+        )
+        .unwrap();
+        externe_et_interne(&conn, "15/03/2025");
+
+        let bilan = convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert!(!bilan.cq_convertis.contains(&961));
+    }
+
+    #[test]
+    fn migration_6_interne_du_nouvel_externe_de_reference_repasse_planifie() {
+        // Avant : « 2025/03/15 » se rangeait après « 2025-06-01 », 901 était la référence et la
+        // migration 4 laissait 960 (ancien cycle). Converti, 902 devient la référence.
+        let (mut conn, _dir) = base_v5_avec_dates("2016-11-02");
+        deux_externes_et_interne_960(&conn, "2025/03/15");
+
+        run_migrations(&mut conn).expect("migration 6");
+
+        let (statut, date): (String, Option<String>) = conn
+            .query_row("SELECT statut, date_realisation FROM controle_qualite WHERE id = 960", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((statut.as_str(), date), ("planifie", None));
+    }
+
+    #[test]
+    fn migration_6_date_avec_fuseau_garde_la_date_ecrite() {
+        let (mut conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_date_naissance_900(&conn, "1976-04-11T23:00:00.000Z");
+
+        run_migrations(&mut conn).expect("migration 6");
+
+        assert_eq!(date_naissance_900(&conn).as_deref(), Some("1976-04-11"));
+    }
+
+    #[test]
+    fn convertir_dates_heritees_null_inchangee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        conn.execute("UPDATE travailleur SET date_naissance = NULL WHERE id = 900", []).unwrap();
+
+        let bilan = convertir_dates_heritees(&conn).unwrap();
+
+        assert_eq!(date_naissance_900(&conn), None);
+        assert_eq!(bilan, BilanDates::default());
+    }
+
+    #[test]
+    fn convertir_dates_heritees_chaine_blanche_inchangee_non_comptee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_date_naissance_900(&conn, "  ");
+
+        let bilan = convertir_dates_heritees(&conn).unwrap();
+
+        assert_eq!(date_naissance_900(&conn).as_deref(), Some("  "));
+        assert_eq!(bilan, BilanDates::default());
+    }
+
+    #[test]
+    fn convertir_dates_heritees_valeur_illisible_inchangee_et_comptee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_date_naissance_900(&conn, "12/04/76");
+
+        let bilan = convertir_dates_heritees(&conn).unwrap();
+
+        assert_eq!(date_naissance_900(&conn).as_deref(), Some("12/04/76"));
+        assert_eq!(bilan.laissees, vec![("travailleur.date_naissance".to_string(), 1)]);
+    }
+
+    #[test]
+    fn convertir_dates_heritees_jour_impossible_inchange() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_date_naissance_900(&conn, "31/02/2016");
+
+        let bilan = convertir_dates_heritees(&conn).unwrap();
+
+        assert_eq!(date_naissance_900(&conn).as_deref(), Some("31/02/2016"));
+        assert_eq!(bilan.converties, 0);
+    }
+
+    #[test]
+    fn convertir_dates_heritees_forme_iso_impossible_inchangee_non_comptee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_date_naissance_900(&conn, "2026-02-30");
+
+        let bilan = convertir_dates_heritees(&conn).unwrap();
+
+        assert_eq!(date_naissance_900(&conn).as_deref(), Some("2026-02-30"));
+        assert_eq!(bilan, BilanDates::default());
+    }
+
+    #[test]
+    fn convertir_dates_heritees_annee_hors_bornes_inchangee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_date_naissance_900(&conn, "1850/01/01");
+
+        let bilan = convertir_dates_heritees(&conn).unwrap();
+
+        assert_eq!(date_naissance_900(&conn).as_deref(), Some("1850/01/01"));
+        assert_eq!(bilan.laissees, vec![("travailleur.date_naissance".to_string(), 1)]);
+    }
+
+    #[test]
+    fn convertir_dates_heritees_valeur_non_textuelle_inchangee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        // Colonne TEXT : seul un BLOB y garde un autre type que texte.
+        conn.execute("UPDATE travailleur SET date_naissance = CAST('2016/11/02' AS BLOB) WHERE id = 900", []).unwrap();
+
+        convertir_dates_heritees(&conn).unwrap();
+
+        let type_: String =
+            conn.query_row("SELECT typeof(date_naissance) FROM travailleur WHERE id = 900", [], |r| r.get(0)).unwrap();
+        assert_eq!(type_, "blob");
+    }
+
+    #[test]
+    fn convertir_dates_heritees_reexecution_ne_change_rien() {
+        let (conn, _dir) = base_v5_avec_dates("2016/11/02");
+        convertir_dates_heritees(&conn).unwrap();
+
+        let bilan = convertir_dates_heritees(&conn).unwrap();
+
+        assert_eq!(bilan, BilanDates::default());
+        assert_eq!(date_naissance_900(&conn).as_deref(), Some("2016-11-02"));
+    }
+
+    #[test]
+    fn convertir_dates_heritees_conserve_updated_at() {
+        let (conn, _dir) = base_v5_avec_dates("2016/11/02");
+        conn.execute_batch(
+            "DROP TRIGGER trg_travailleur_updated;
+             UPDATE travailleur SET updated_at = '2020-01-01 10:00:00' WHERE id = 900;
+             CREATE TRIGGER trg_travailleur_updated AFTER UPDATE ON travailleur
+             BEGIN UPDATE travailleur SET updated_at = datetime('now') WHERE id = NEW.id; END;",
+        )
+        .unwrap();
+
+        convertir_dates_heritees(&conn).unwrap();
+
+        let maj: String = conn.query_row("SELECT updated_at FROM travailleur WHERE id = 900", [], |r| r.get(0)).unwrap();
+        assert_eq!(maj, "2020-01-01 10:00:00");
+    }
+
+    fn triggers_updated_at(conn: &Connection) -> Vec<String> {
+        conn.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'trg_%_updated' ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn convertir_dates_heritees_recree_les_triggers_updated_at() {
+        let (conn, _dir) = base_v5_avec_dates("2016/11/02");
+        let avant = triggers_updated_at(&conn);
+
+        convertir_dates_heritees(&conn).unwrap();
+
+        assert_eq!(triggers_updated_at(&conn), avant);
+    }
+
+    #[test]
+    fn colonnes_dates_couvre_toutes_les_colonnes_de_date_du_schema() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("Failed to run migrations");
+        let mut schema: Vec<String> = conn
+            .prepare(
+                "SELECT m.name || '.' || c.name FROM sqlite_master m, pragma_table_info(m.name) c \
+                 WHERE m.type = 'table' AND c.type = 'TEXT' AND (c.name LIKE '%date%' OR c.name LIKE '%echeance%') \
+                 AND c.name NOT LIKE '%!_at' ESCAPE '!'",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        schema.sort();
+        let mut declarees: Vec<String> =
+            COLONNES_DATES.iter().flat_map(|(t, cols)| cols.iter().map(move |c| format!("{t}.{c}"))).collect();
+        declarees.sort();
+
+        assert_eq!(declarees, schema);
     }
 
     #[test]
@@ -748,5 +1482,91 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert!(fk.is_empty(), "violations de clés étrangères : {fk:?}");
+    }
+
+    // ── Lot B, revue sécurité 1 : revalidation sans validation, point de sauvegarde ──
+
+    fn poser_validation_900(conn: &Connection, validation: Option<&str>) {
+        for table in ["competence_travailleur", "competence_travailleur_general"] {
+            conn.execute(&format!("UPDATE {table} SET date_validation = ?1 WHERE id = 900"), [validation]).unwrap();
+        }
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_competence_sans_date_validation_reste_desactivee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_competences_900(&conn, "15/03/2027", 0);
+        poser_validation_900(&conn, None);
+
+        let bilan = convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert_eq!(validated_competences_900(&conn), (0, 0));
+        assert_eq!(bilan.competences_revalidees, 0);
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_competence_validation_a_venir_reste_desactivee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_competences_900(&conn, "15/03/2027", 0);
+        poser_validation_900(&conn, Some("2027-01-01"));
+
+        convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert_eq!(validated_competences_900(&conn), (0, 0));
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_competence_validation_ancien_format_passee_revalidee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_competences_900(&conn, "15/03/2027", 0);
+        poser_validation_900(&conn, Some("15/03/2025"));
+
+        convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert_eq!(validated_competences_900(&conn), (1, 1));
+    }
+
+    #[test]
+    fn validation_atteinte_aujourdhui_vrai_illisible_faux() {
+        assert!(validation_atteinte(Some(AUJ), AUJ));
+        assert!(!validation_atteinte(Some("2026-12-02"), AUJ));
+        assert!(!validation_atteinte(Some("validée"), AUJ));
+        assert!(!validation_atteinte(None, AUJ));
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_erreur_hors_transaction_annulee_et_triggers_restaures() {
+        let (conn, _dir) = base_v5_avec_dates("2016/11/02");
+        conn.execute_batch("ALTER TABLE competence_travailleur_general RENAME TO competence_travailleur_general_x;").unwrap();
+        assert!(conn.is_autocommit());
+
+        let resultat = convertir_dates_heritees_au(&conn, AUJ);
+
+        assert!(resultat.is_err());
+        assert!(conn.is_autocommit());
+        let triggers: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name IN ('trg_etablissement_updated', 'trg_travailleur_updated', 'trg_habilitation_updated')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(triggers, 3);
+        let naissance: String =
+            conn.query_row("SELECT date_naissance FROM travailleur WHERE id = 900", [], |r| r.get(0)).unwrap();
+        assert_eq!(naissance, "2016/11/02");
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_succes_hors_transaction_point_de_sauvegarde_libere() {
+        let (conn, _dir) = base_v5_avec_dates("2016/11/02");
+        assert!(conn.is_autocommit());
+
+        convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert!(conn.is_autocommit());
+        let naissance: String =
+            conn.query_row("SELECT date_naissance FROM travailleur WHERE id = 900", [], |r| r.get(0)).unwrap();
+        assert_eq!(naissance, "2016-11-02");
     }
 }

@@ -7,7 +7,7 @@ import { api } from '../../lib/api';
 import { statusFromDate } from '../../lib/status';
 import { competenceDeadlines } from '../../lib/competenceDeadlines';
 import { formatSiret } from '../../lib/formats';
-import { verificationDeadline } from '../../lib/deadlines';
+import { latestVerifications, verificationDeadline } from '../../lib/deadlines';
 import { ALERT_MONTHS } from '../../lib/appareilStatus';
 import { HAB_ITEM_TYPES, habilitationItemStatuses, useAlertDelayConfig } from '../../lib/alertDelays';
 import type { StatusColor } from '../../lib/status';
@@ -122,14 +122,7 @@ export default function Sidebar() {
     const track = (deadline: string | null) => tallyStatus(statusFromDate(deadline, ALERT_MONTHS));
 
     // Vérifications techniques : seulement la plus récente par (appareil, type)
-    const latestVerifs = new Map<string, VerificationTechnique>();
-    verifications.forEach(v => {
-      const key = `${v.appareil_id}:${v.type_}`;
-      const existing = latestVerifs.get(key);
-      if (!existing || v.date_realisation > existing.date_realisation) {
-        latestVerifs.set(key, v);
-      }
-    });
+    const latestVerifs = latestVerifications(verifications);
     latestVerifs.forEach((v) => {
       const deadline = verificationDeadline(v);
       if (deadline) track(deadline);

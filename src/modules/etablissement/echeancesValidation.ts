@@ -1,7 +1,7 @@
 // Saisie du numéro d'enregistrement et de l'inventaire IRSN (fiche établissement).
 // Mêmes règles que le backend (commands::etablissement::valider_echeances).
-import { isoToFr, isValidIsoDate, validateDate } from '../../lib/dates';
-import { ANNEE_MAX, ANNEE_MIN, irsnEcheanceParDefaut } from '../../lib/etablissementEcheances';
+import { isoToFr, isValidIsoDate, normalizeDateValue, validateDate } from '../../lib/dates';
+import { irsnEcheanceParDefaut } from '../../lib/etablissementEcheances';
 import type { Etablissement } from '../../types/domain';
 
 export const NUMERO_ENREGISTREMENT_MAX = 100;
@@ -28,9 +28,9 @@ export const ECHEANCE_FIELD_ORDER: EcheanceField[] = [
 export function echeancesFromEtablissement(e: Etablissement | null | undefined): EcheancesFormValues {
   return {
     numero_enregistrement: e?.numero_enregistrement ?? '',
-    enregistrement_date_echeance: e?.enregistrement_date_echeance ?? '',
-    irsn_date_envoi: e?.irsn_date_envoi ?? '',
-    irsn_date_echeance: e?.irsn_date_echeance ?? '',
+    enregistrement_date_echeance: normalizeDateValue(e?.enregistrement_date_echeance) ?? e?.enregistrement_date_echeance ?? '',
+    irsn_date_envoi: normalizeDateValue(e?.irsn_date_envoi) ?? e?.irsn_date_envoi ?? '',
+    irsn_date_echeance: normalizeDateValue(e?.irsn_date_echeance) ?? e?.irsn_date_echeance ?? '',
   };
 }
 
@@ -39,13 +39,7 @@ export function echeancesFromEtablissement(e: Etablissement | null | undefined):
  * n'est pas refusée ensuite par `etablissement_update`.
  */
 function validateDatePlausible(value: string, label: string): string | null {
-  const err = validateDate(value, { label });
-  if (err || !value) return err;
-  const annee = Number(value.slice(0, 4));
-  if (annee < ANNEE_MIN || annee > ANNEE_MAX) {
-    return `${label} n'est pas plausible : l'année ${annee} doit être comprise entre ${ANNEE_MIN} et ${ANNEE_MAX}. Vérifiez la saisie (JJ/MM/AAAA).`;
-  }
-  return null;
+  return validateDate(value, { label });
 }
 
 export function validateEcheanceField(field: EcheanceField, v: EcheancesFormValues): string | null {

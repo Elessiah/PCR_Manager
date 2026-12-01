@@ -135,6 +135,47 @@ describe('HabilitationTab — lignes des items', () => {
     expect(await screen.findByRole('heading', { name: 'Éditer Visite médicale' })).toBeInTheDocument()
   })
 
+  it("modales d'édition (date, visite médicale, délai d'alerte) : dialogue nommé par son titre", async () => {
+    const user = setup()
+    await screen.findByText("Items d'habilitation")
+
+    await user.click(itemRow('Dosimétrie passive'))
+    const dosi = screen.getByRole('dialog', { name: 'Dosimétrie passive' })
+    expect(dosi).toHaveAttribute('aria-modal', 'true')
+    const delai = within(dosi).getByLabelText(/Délai d'alerte/)
+    await user.clear(delai)
+    await user.type(delai, '4')
+    await user.click(within(dosi).getByRole('button', { name: /^Enregistrer$/ }))
+    const confirmation = await screen.findByRole('dialog', { name: "Délai d'alerte modifié" })
+    expect(within(confirmation).getByRole('button', { name: 'Fermer' })).toBeInTheDocument()
+    await user.click(within(confirmation).getByRole('button', { name: 'Fermer' }))
+    fireEvent.keyDown(window, { key: 'Escape' })
+
+    await user.click(itemRow('Visite médicale'))
+    expect(await screen.findByRole('dialog', { name: 'Éditer Visite médicale' })).toHaveAttribute('aria-modal', 'true')
+  })
+
+  it('envoi refusé : le focus va sur le premier champ en erreur (date de réalisation, date de visite)', async () => {
+    const user = setup()
+    await screen.findByText("Items d'habilitation")
+
+    await user.click(itemRow('Dosimétrie passive'))
+    const dosi = screen.getByRole('dialog', { name: 'Dosimétrie passive' })
+    const date = within(dosi).getByLabelText(/Date de réalisation/)
+    await user.type(date, '30/02/2026')
+    await user.click(within(dosi).getByRole('button', { name: /^Enregistrer$/ }))
+    await waitFor(() => expect(date).toHaveFocus())
+    expect(date).toHaveAttribute('aria-invalid', 'true')
+    fireEvent.keyDown(window, { key: 'Escape' })
+
+    await user.click(itemRow('Visite médicale'))
+    const visite = screen.getByRole('dialog', { name: 'Éditer Visite médicale' })
+    const dateVisite = within(visite).getByLabelText(/Date de visite/)
+    await user.clear(dateVisite)
+    await user.click(within(visite).getByRole('button', { name: /^Enregistrer$/ }))
+    await waitFor(() => expect(dateVisite).toHaveFocus())
+  })
+
   it('une autre touche n\'ouvre pas la modale', async () => {
     setup()
     await screen.findByText("Items d'habilitation")

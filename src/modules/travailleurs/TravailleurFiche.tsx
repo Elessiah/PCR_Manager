@@ -14,6 +14,7 @@ import { ChevronLeft, Users, Shield, Pencil, Trash2 } from 'lucide-react';
 import { statusToBadgeVariant } from '../../lib/status';
 import { HAB_ITEM_TYPES, habilitationItemStatuses, useAlertDelayConfig, type AlertDelayConfig } from '../../lib/alertDelays';
 import { fonctionLabel } from '../../lib/labels';
+import { normalizeDateValue } from '../../lib/dates';
 import DonneesPersonnellesTab from './DonneesPersonnellesTab';
 import HabilitationTab from './HabilitationTab';
 import type { Travailleur, Habilitation, HabilitationStatus } from '../../types/domain';
@@ -95,6 +96,7 @@ export default function TravailleurFiche() {
   if (!travailleur) return null;
 
   const habBadge = computeHabBadgeFromRaw(habRaw, alertConfig, habStatus?.details.competences_ok);
+  const anneeDebut = normalizeDateValue(travailleur.date_debut_activite)?.slice(0, 4);
 
   return (
     <div className="space-y-4">
@@ -115,8 +117,8 @@ export default function TravailleurFiche() {
             {travailleur.fonction && <span>{fonctionLabel(travailleur.fonction)}</span>}
             {travailleur.fonction && travailleur.categorie_reglementaire && <span>·</span>}
             {travailleur.categorie_reglementaire && <span>Catégorie {travailleur.categorie_reglementaire}</span>}
-            {(travailleur.fonction || travailleur.categorie_reglementaire) && travailleur.date_debut_activite && <span>·</span>}
-            {travailleur.date_debut_activite && <span>Depuis {travailleur.date_debut_activite.slice(0, 4)}</span>}
+            {(travailleur.fonction || travailleur.categorie_reglementaire) && anneeDebut && <span>·</span>}
+            {anneeDebut && <span>Depuis {anneeDebut}</span>}
           </div>
         </div>
         <div className="flex items-center gap-2">

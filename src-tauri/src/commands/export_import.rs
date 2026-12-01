@@ -649,7 +649,61 @@ pub(crate) fn lire_fichier_import(file_b64: &str, code: &str) -> Result<ExportPa
     if payload.version != 2 {
         return Err(format!("Ce fichier d'export a été produit par une version de PCR Manager non compatible (format v{}, attendu v2). Mettez à jour PCR Manager sur les deux postes puis refaites l'export.", payload.version));
     }
+    let mut payload = payload;
+    normaliser_dates_fichier(&mut payload);
     Ok(payload)
+}
+
+/// Dates d'un fichier d'import écrites dans un ancien format (sauvegarde d'une ancienne
+/// version : « 2016/11/02 », « 1976-04-12 00:00:00 », « 02/11/2016 ») converties en ISO avant
+/// toute analyse ou écriture, comme par la migration 6 (`date_heritee_en_iso`), pour toutes
+/// les colonnes de date : appariements, doublons et validations voient la même date que la
+/// base. Une valeur illisible ou impossible est laissée telle quelle (traitée comme avant).
+/// Compétence désactivée à tort par une ancienne version (péremption à venir écrite dans un
+/// ancien format) : revalidée, comme par la migration 6 (`db::convertir_dates_heritees`).
+pub(crate) fn normaliser_dates_fichier(payload: &mut ExportPayload) {
+    normaliser_dates_fichier_au(payload, &crate::commands::controle_qualite::aujourd_hui());
+}
+
+fn normaliser_dates_fichier_au(payload: &mut ExportPayload, aujourd_hui: &str) {
+    let listes: [(&mut Vec<serde_json::Value>, &[&str]); 7] = [
+        (&mut payload.etablissements, &["enregistrement_date_echeance", "irsn_date_envoi", "irsn_date_echeance"]),
+        (&mut payload.travailleurs, &["date_naissance", "date_debut_activite"]),
+        (
+            &mut payload.habilitations,
+            &[
+                "dosimetrie_passive_date",
+                "dosimetrie_operationnelle_date",
+                "formation_rp_travailleurs_date",
+                "formation_rp_patients_date",
+                "visite_medicale_date",
+                "visite_medicale_date_peremption",
+            ],
+        ),
+        (&mut payload.competences_travailleur, &["date_validation", "date_peremption"]),
+        (&mut payload.competences_travailleur_general, &["date_validation", "date_peremption"]),
+        (&mut payload.verifications, &["date_realisation"]),
+        (&mut payload.controles_qualite, &["date_realisation", "date_echeance"]),
+    ];
+    for (lignes, champs) in listes {
+        for ligne in lignes.iter_mut().filter_map(|l| l.as_object_mut()) {
+            for champ in champs {
+                if let Some(v) = ligne.get_mut(*champ)
+                    && let Some(iso) = v.as_str().and_then(date_heritee_en_iso)
+                {
+                    let revalider = *champ == "date_peremption"
+                        && v.as_str().is_some_and(|brute| crate::db::desactivee_par_comparaison_texte(brute, &iso, aujourd_hui));
+                    *v = serde_json::Value::String(iso);
+                    if revalider
+                        && ligne.get("validated").and_then(|x| x.as_i64()) == Some(0)
+                        && crate::db::validation_atteinte(ligne.get("date_validation").and_then(|x| x.as_str()), aujourd_hui)
+                    {
+                        ligne.insert("validated".into(), serde_json::json!(1));
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -1711,11 +1765,21 @@ fn importer_payload(
 /// habilitations, compétences et affectations ne doivent pas être rattachées à celle de la
 /// base (elle est signalée dans la fenêtre d'import).
 fn meme_travailleur(fichier: &serde_json::Value, base: &serde_json::Value) -> bool {
-    let norme = |v: &serde_json::Value| {
+    let norme_texte = |v: &serde_json::Value| {
         v.as_str().map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()).filter(|s| !s.is_empty())
     };
-    let egal_renseigne = |c: &str| matches!((norme(&fichier[c]), norme(&base[c])), (Some(a), Some(b)) if a == b);
-    let compatible = |c: &str| match (norme(&fichier[c]), norme(&base[c])) {
+    // Date de naissance comparée sur sa valeur : la fiche réenregistre en ISO une date héritée
+    // (« 1976-04-12 00:00:00 », « 12/04/1976 »…) qu'une sauvegarde garde dans l'ancien format.
+    let norme = |c: &str, v: &serde_json::Value| {
+        if c == "date_naissance"
+            && let Some(d) = v.as_str().and_then(date_enregistree_iso)
+        {
+            return Some(d);
+        }
+        norme_texte(v)
+    };
+    let egal_renseigne = |c: &str| matches!((norme(c, &fichier[c]), norme(c, &base[c])), (Some(a), Some(b)) if a == b);
+    let compatible = |c: &str| match (norme(c, &fichier[c]), norme(c, &base[c])) {
         (Some(a), Some(b)) => a == b,
         _ => true,
     };
@@ -1730,6 +1794,134 @@ fn meme_travailleur(fichier: &serde_json::Value, base: &serde_json::Value) -> bo
             && (egal_renseigne("nom") || egal_renseigne("prenom"))
             && identifiants(true)
             && !identifiants(false))
+}
+
+/// Date enregistrée → ISO `AAAA-MM-JJ`, miroir de `normalizeDateValue` (src/lib/dates.ts) :
+/// année en tête (séparateurs `-`, `/`, `.`, heure éventuelle ignorée), ou `JJ/MM/AAAA`.
+/// `None` si la valeur est illisible ou n'existe pas. Aucun calcul de fuseau : avec une heure
+/// et un fuseau (« 1976-04-11T23:00:00Z »), la date écrite est gardée, celle que l'application
+/// affichait avant la migration 6 ; le résultat ne dépend pas du fuseau du poste. Blancs
+/// autour retirés comme `String.prototype.trim` (U+FEFF compris).
+pub(crate) fn date_enregistree_iso(v: &str) -> Option<String> {
+    // Blancs retirés d'abord (tranche, sans allocation) : une date bordée de blancs reste lue.
+    let s = v.trim_matches(crate::commands::controle_qualite::blanc);
+    // Une date enregistrée, même avec heure et fuseau, tient en 64 caractères ASCII : une valeur
+    // plus longue (texte libre, fichier fabriqué) est illisible, sans autre calcul. Mesurée
+    // après le retrait des blancs comme `normalizeDateValue` ; tout caractère non ASCII rend la
+    // valeur illisible des deux côtés, octets et unités UTF-16 donnent donc le même résultat.
+    if s.is_empty() || s.len() > LONGUEUR_MAX_DATE {
+        return None;
+    }
+    let jour = |a: &str, m: &str, j: &str| -> Option<String> {
+        if a.len() != 4 || !(1..=2).contains(&m.len()) || !(1..=2).contains(&j.len()) {
+            return None;
+        }
+        let (a, m, j) = (a.parse::<i32>().ok()?, m.parse::<u32>().ok()?, j.parse::<u32>().ok()?);
+        // Année sur 4 chiffres sans zéro en tête (« 0999 » illisible), comme `isRealDate`.
+        if a < 1000 {
+            return None;
+        }
+        chrono::NaiveDate::from_ymd_opt(a, m, j).map(|d| d.format("%Y-%m-%d").to_string())
+    };
+    let est_sep = |c: char| c == '-' || c == '/' || c == '.';
+    // Partie date : jusqu'à l'heure éventuelle (« 1976-04-12 00:00:00 », « 1976-04-12T00:00 »).
+    let (date, heure) = match s.find([' ', 'T', 't']) {
+        Some(i) => (&s[..i], Some(&s[i + 1..])),
+        None => (s, None),
+    };
+    // Seule une vraie heure suit la date : « 2016-11-02 2e passage, voir rapport » est
+    // illisible (laissée telle quelle, jamais tronquée).
+    if heure.is_some_and(|h| !heure_lisible(h)) {
+        return None;
+    }
+    let parties: Vec<&str> = date.splitn(4, est_sep).collect();
+    if parties.len() != 3 || !parties.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    if parties[0].len() == 4 {
+        jour(parties[0], parties[1], parties[2])
+    } else if heure.is_none() {
+        jour(parties[2], parties[1], parties[0])
+    } else {
+        None
+    }
+}
+
+/// Longueur maximale (octets, blancs autour retirés) d'une date enregistrée lisible, heure et
+/// fuseau compris.
+const LONGUEUR_MAX_DATE: usize = 64;
+
+/// Heure après une date enregistrée, miroir de `normalizeDateValue` (src/lib/dates.ts) :
+/// `H[H]:MM[:SS[(.|,)f…]]`, puis `AM`/`PM` facultatif, puis fuseau facultatif `Z`, `UTC`, `GMT`,
+/// `±HH`, `±HHMM` ou `±HH:MM` (AM/PM et fuseau précédés au plus d'une espace, casse ignorée).
+/// Forme seule (24:00 ou :60 acceptés, la date écrite est gardée).
+fn heure_lisible(h: &str) -> bool {
+    fn chiffres(b: &[u8], i: &mut usize, min: usize, max: usize) -> bool {
+        let n = b[*i..].iter().take(max).take_while(|c| c.is_ascii_digit()).count();
+        *i += n;
+        n >= min
+    }
+    let b = h.as_bytes();
+    let mut i = 0;
+    let suivant = |i: usize, c: u8| b.get(i) == Some(&c);
+    if !chiffres(b, &mut i, 1, 2) || !suivant(i, b':') {
+        return false;
+    }
+    i += 1;
+    if !chiffres(b, &mut i, 2, 2) {
+        return false;
+    }
+    if suivant(i, b':') {
+        i += 1;
+        if !chiffres(b, &mut i, 2, 2) {
+            return false;
+        }
+        if suivant(i, b'.') || suivant(i, b',') {
+            i += 1;
+            if !chiffres(b, &mut i, 1, 9) {
+                return false;
+            }
+        }
+    }
+    let apres_espace = |i: usize| if suivant(i, b' ') { i + 1 } else { i };
+    let mot = |i: usize, m: &[u8]| b.get(i..i + m.len()).is_some_and(|s| s.eq_ignore_ascii_case(m));
+    let j = apres_espace(i);
+    if mot(j, b"AM") || mot(j, b"PM") {
+        i = j + 2;
+    }
+    let j = apres_espace(i);
+    if mot(j, b"UTC") || mot(j, b"GMT") {
+        i = j + 3;
+    } else if suivant(j, b'Z') || suivant(j, b'z') {
+        i = j + 1;
+    } else if suivant(j, b'+') || suivant(j, b'-') {
+        i = j + 1;
+        if !chiffres(b, &mut i, 2, 2) {
+            return false;
+        }
+        if suivant(i, b':') {
+            i += 1;
+            if !chiffres(b, &mut i, 2, 2) {
+                return false;
+            }
+        } else {
+            let debut = i;
+            chiffres(b, &mut i, 0, 2);
+            if i - debut == 1 {
+                return false;
+            }
+        }
+    }
+    i == b.len()
+}
+
+/// Date enregistrée dans un ancien format → ISO `AAAA-MM-JJ`, si elle est lisible
+/// (`date_enregistree_iso`) et acceptée par la saisie (`validate_date` : jour existant, année
+/// 1900–2200). `None` : valeur à laisser telle quelle (absente, illisible, impossible). Règle
+/// unique de la migration 6 (`db::convertir_dates_heritees`) et de l'import
+/// (`normaliser_dates_fichier`).
+pub(crate) fn date_heritee_en_iso(v: &str) -> Option<String> {
+    date_enregistree_iso(v).filter(|d| crate::validators::validate_date(d).is_ok())
 }
 
 /// Plus grand identifiant accepté dans un fichier d'import (bien en deçà de `i64::MAX` : les
@@ -7046,6 +7238,266 @@ mod tests {
     }
 
     #[test]
+    fn meme_travailleur_date_de_naissance_heritee_reenregistree_en_iso_vrai() {
+        let base = json!({"nom": "Dupont", "prenom": "Jean", "date_naissance": "1976-04-12"});
+
+        assert!(meme_travailleur(&json!({"nom": "Dupont", "prenom": "Jean", "date_naissance": "1976-04-12 00:00:00"}), &base));
+        assert!(meme_travailleur(&json!({"nom": "Dupont", "prenom": "Jean", "date_naissance": "12/04/1976"}), &base));
+        assert!(meme_travailleur(&json!({"nom": "Dupont", "prenom": "Jean", "date_naissance": "1976/04/12"}), &base));
+    }
+
+    #[test]
+    fn meme_travailleur_date_de_naissance_heritee_differente_faux() {
+        let base = json!({"nom": "Dupont", "prenom": "Jean", "date_naissance": "1976-04-12"});
+
+        assert!(!meme_travailleur(&json!({"nom": "Dupont", "prenom": "Jean", "date_naissance": "1976/04/13"}), &base));
+    }
+
+    #[test]
+    fn date_enregistree_iso_formats_herites() {
+        assert_eq!(date_enregistree_iso("2016/11/02").as_deref(), Some("2016-11-02"));
+        assert_eq!(date_enregistree_iso(" 2016.1.2 ").as_deref(), Some("2016-01-02"));
+        assert_eq!(date_enregistree_iso("02/11/2016").as_deref(), Some("2016-11-02"));
+        assert_eq!(date_enregistree_iso("1976-04-12 00:00:00").as_deref(), Some("1976-04-12"));
+        assert_eq!(date_enregistree_iso("2026-11-30T12:00:00Z").as_deref(), Some("2026-11-30"));
+    }
+
+    // ── Lot B, revue données 1 : fuseau, BOM ──
+
+    #[test]
+    fn date_enregistree_iso_fuseau_explicite_garde_la_date_ecrite() {
+        // Indépendant du fuseau du poste : jamais le jour local (veille ou lendemain).
+        assert_eq!(date_enregistree_iso("1976-04-11T23:00:00Z").as_deref(), Some("1976-04-11"));
+        assert_eq!(date_enregistree_iso("2026-11-30T00:00:00.000Z").as_deref(), Some("2026-11-30"));
+        assert_eq!(date_enregistree_iso("2026-11-30T23:30:00-05:00").as_deref(), Some("2026-11-30"));
+        assert_eq!(date_enregistree_iso("2026-11-30T00:30:00+14:00").as_deref(), Some("2026-11-30"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_fuseau_jour_impossible_none() {
+        assert_eq!(date_enregistree_iso("2026-02-30T00:00:00Z"), None);
+    }
+
+    #[test]
+    fn date_enregistree_iso_seconde_intercalaire_garde_la_date_ecrite() {
+        assert_eq!(date_enregistree_iso("2016-12-31T23:59:60Z").as_deref(), Some("2016-12-31"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_bom_retire_comme_trim_js() {
+        assert_eq!(date_enregistree_iso("\u{feff}2016/11/02").as_deref(), Some("2016-11-02"));
+        assert_eq!(date_enregistree_iso("\u{feff}"), None);
+    }
+
+    #[test]
+    fn date_enregistree_iso_illisible_none() {
+        assert_eq!(date_enregistree_iso("2026-02-30"), None);
+        assert_eq!(date_enregistree_iso("12/04/76"), None);
+        assert_eq!(date_enregistree_iso("2016-11-02x"), None);
+        assert_eq!(date_enregistree_iso(""), None);
+    }
+
+    // ── Lot B4 : dates héritées converties en ISO (règle de la migration 6) ──
+
+    #[test]
+    fn date_heritee_en_iso_annee_en_tete_avec_barres_convertie() {
+        assert_eq!(date_heritee_en_iso("2016/11/02").as_deref(), Some("2016-11-02"));
+    }
+
+    #[test]
+    fn date_heritee_en_iso_annee_1899_none() {
+        assert_eq!(date_heritee_en_iso("31/12/1899"), None);
+    }
+
+    #[test]
+    fn date_heritee_en_iso_annee_1900_convertie() {
+        assert_eq!(date_heritee_en_iso("01/01/1900").as_deref(), Some("1900-01-01"));
+    }
+
+    #[test]
+    fn date_heritee_en_iso_annee_2200_convertie() {
+        assert_eq!(date_heritee_en_iso("2200/12/31").as_deref(), Some("2200-12-31"));
+    }
+
+    #[test]
+    fn date_heritee_en_iso_annee_2201_none() {
+        assert_eq!(date_heritee_en_iso("2201/01/01"), None);
+    }
+
+    #[test]
+    fn date_heritee_en_iso_jour_impossible_none() {
+        assert_eq!(date_heritee_en_iso("31/02/2016"), None);
+    }
+
+    #[test]
+    fn normaliser_dates_fichier_toutes_les_listes_converties() {
+        let mut payload = payload_vide();
+        payload.etablissements = vec![json!({"id": 1, "irsn_date_envoi": "02/11/2016"})];
+        payload.habilitations = vec![json!({"travailleur_id": 1, "visite_medicale_date_peremption": "2016/11/02"})];
+        payload.competences_travailleur = vec![json!({"id": 1, "date_validation": "02/11/2016"})];
+        payload.competences_travailleur_general = vec![json!({"id": 1, "date_peremption": "02/11/2016"})];
+        payload.verifications = vec![json!({"id": 1, "date_realisation": "2016-11-02 00:00:00"})];
+        payload.controles_qualite = vec![json!({"id": 1, "date_echeance": "02/11/2016", "date_realisation": "2016/11/02"})];
+
+        normaliser_dates_fichier(&mut payload);
+
+        assert_eq!(payload.etablissements[0]["irsn_date_envoi"], "2016-11-02");
+        assert_eq!(payload.habilitations[0]["visite_medicale_date_peremption"], "2016-11-02");
+        assert_eq!(payload.competences_travailleur[0]["date_validation"], "2016-11-02");
+        assert_eq!(payload.competences_travailleur_general[0]["date_peremption"], "2016-11-02");
+        assert_eq!(payload.verifications[0]["date_realisation"], "2016-11-02");
+        assert_eq!(payload.controles_qualite[0]["date_echeance"], "2016-11-02");
+        assert_eq!(payload.controles_qualite[0]["date_realisation"], "2016-11-02");
+    }
+
+    #[test]
+    fn normaliser_dates_fichier_valeurs_illisibles_et_non_textuelles_inchangees() {
+        let mut payload = payload_vide();
+        payload.verifications = vec![json!({"id": 1, "date_realisation": "31/02/2016"}), json!({"id": 2, "date_realisation": 20161102})];
+
+        normaliser_dates_fichier(&mut payload);
+
+        assert_eq!(payload.verifications[0]["date_realisation"], "31/02/2016");
+        assert_eq!(payload.verifications[1]["date_realisation"], 20161102);
+    }
+
+    #[test]
+    fn normaliser_dates_fichier_au_competence_peremption_future_ancien_format_revalidee() {
+        let mut payload = payload_vide();
+        payload.competences_travailleur =
+            vec![json!({"id": 1, "date_validation": "15/03/2025", "date_peremption": "15/03/2027", "validated": 0})];
+        payload.competences_travailleur_general =
+            vec![json!({"id": 1, "date_validation": "15/03/2025", "date_peremption": "15/03/2027", "validated": 0})];
+
+        normaliser_dates_fichier_au(&mut payload, "2026-12-01");
+
+        assert_eq!(payload.competences_travailleur[0]["validated"], 1);
+        assert_eq!(payload.competences_travailleur_general[0]["validated"], 1);
+    }
+
+    #[test]
+    fn normaliser_dates_fichier_au_competence_peremption_passee_reste_desactivee() {
+        let mut payload = payload_vide();
+        payload.competences_travailleur = vec![json!({"id": 1, "date_peremption": "15/03/2025", "validated": 0})];
+
+        normaliser_dates_fichier_au(&mut payload, "2026-12-01");
+
+        assert_eq!(payload.competences_travailleur[0]["validated"], 0);
+    }
+
+    #[test]
+    fn normaliser_dates_fichier_au_competence_peremption_annee_en_tete_reste_desactivee() {
+        // « 2027/03/15 » n'a jamais été lue atteinte en texte : désactivée pour une autre raison.
+        let mut payload = payload_vide();
+        payload.competences_travailleur = vec![json!({"id": 1, "date_peremption": "2027/03/15", "validated": 0})];
+
+        normaliser_dates_fichier_au(&mut payload, "2026-12-01");
+
+        assert_eq!(payload.competences_travailleur[0]["date_peremption"], "2027-03-15");
+        assert_eq!(payload.competences_travailleur[0]["validated"], 0);
+    }
+
+    #[test]
+    fn date_enregistree_iso_t_minuscule_garde_la_date_ecrite() {
+        assert_eq!(date_enregistree_iso("1976-04-11t23:00:00z").as_deref(), Some("1976-04-11"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_annee_0999_none() {
+        assert_eq!(date_enregistree_iso("0999-01-01"), None);
+    }
+
+    #[test]
+    fn date_enregistree_iso_annee_1000_lue() {
+        assert_eq!(date_enregistree_iso("1000-01-01").as_deref(), Some("1000-01-01"));
+    }
+
+    #[test]
+    fn normaliser_dates_fichier_au_competence_peremption_iso_inchangee() {
+        let mut payload = payload_vide();
+        payload.competences_travailleur = vec![json!({"id": 1, "date_peremption": "2027-03-15", "validated": 0})];
+
+        normaliser_dates_fichier_au(&mut payload, "2026-12-01");
+
+        assert_eq!(payload.competences_travailleur[0]["validated"], 0);
+    }
+
+    #[test]
+    fn normaliser_dates_fichier_ligne_non_objet_ignoree() {
+        let mut payload = payload_vide();
+        payload.verifications = vec![json!("ligne"), json!(null)];
+
+        normaliser_dates_fichier(&mut payload);
+
+        assert_eq!(payload.verifications, vec![json!("ligne"), json!(null)]);
+    }
+
+    #[test]
+    fn importer_payload_verification_date_heritee_normalisee_ecrite_en_iso() {
+        let mut dst = db_avec_appareil();
+        let mut payload = payload_vide();
+        payload.verifications = vec![json!({"id": 70, "appareil_id": 1, "type_": "annuelle_interne", "date_realisation": "02/11/2016"})];
+        normaliser_dates_fichier(&mut payload);
+
+        importer_tout(&mut dst, &payload);
+
+        let date: String =
+            dst.query_row("SELECT date_realisation FROM verification_technique WHERE id = 70", [], |r| r.get(0)).unwrap();
+        assert_eq!(date, "2016-11-02");
+    }
+
+    fn travailleur_fichier(date_naissance: &str, date_debut_activite: &str) -> serde_json::Value {
+        json!({"id": 50, "etablissement_id": 1, "nom": "Martin", "prenom": "Anne",
+               "date_naissance": date_naissance, "date_debut_activite": date_debut_activite})
+    }
+
+    fn dates_travailleur_50(conn: &rusqlite::Connection) -> (Option<String>, Option<String>) {
+        conn.query_row("SELECT date_naissance, date_debut_activite FROM travailleur WHERE id = 50", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn importer_payload_travailleur_dates_anciennes_ecrites_en_iso() {
+        let mut dst = db_avec_appareil();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![travailleur_fichier("1976-04-12 00:00:00", "2016/11/02")];
+        normaliser_dates_fichier(&mut payload);
+
+        importer_tout(&mut dst, &payload);
+
+        assert_eq!(dates_travailleur_50(&dst), (Some("1976-04-12".into()), Some("2016-11-02".into())));
+    }
+
+    #[test]
+    fn importer_payload_travailleur_date_illisible_recopiee_telle_quelle() {
+        let mut dst = db_avec_appareil();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![travailleur_fichier("12/04/76", "31/02/2016")];
+        normaliser_dates_fichier(&mut payload);
+
+        importer_tout(&mut dst, &payload);
+
+        assert_eq!(dates_travailleur_50(&dst), (Some("12/04/76".into()), Some("31/02/2016".into())));
+    }
+
+    #[test]
+    fn importer_payload_reimport_apres_conversion_meme_travailleur_sans_doublon() {
+        let mut dst = db_avec_appareil();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![travailleur_fichier("12/04/1976", "2016/11/02")];
+        normaliser_dates_fichier(&mut payload);
+        importer_tout(&mut dst, &payload);
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert_eq!(resultat.travailleurs_added, 0);
+        assert!(resultat.travailleurs_non_rattaches.is_empty());
+        assert_eq!(compter(&dst, "travailleur"), 1);
+    }
+
+    #[test]
     fn meme_travailleur_dates_de_naissance_differentes_faux() {
         let base = json!({"nom": "Dupont", "prenom": "Jean", "date_naissance": "1980-01-01"});
 
@@ -9155,5 +9607,156 @@ mod tests {
         assert_eq!(hors_bornes, 0);
         assert_eq!(definition(&cible, 1).0, "Une");
         assert_eq!(definition(&cible, 2).0, "Deux");
+    }
+
+    // ── Lot B, revue sécurité 1 : heure réelle seulement, longueur bornée, revalidation ──
+
+    #[test]
+    fn date_enregistree_iso_texte_libre_apres_date_none() {
+        assert_eq!(date_enregistree_iso("2016-11-02 2e passage, voir rapport"), None);
+    }
+
+    #[test]
+    fn date_enregistree_iso_chiffres_qui_ne_sont_pas_une_heure_none() {
+        assert_eq!(date_enregistree_iso("1976-04-12 9xyz"), None);
+    }
+
+    #[test]
+    fn date_enregistree_iso_heure_sans_secondes_lue() {
+        assert_eq!(date_enregistree_iso("2016-11-02 10:30").as_deref(), Some("2016-11-02"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_fuseau_compact_lu() {
+        assert_eq!(date_enregistree_iso("1976-04-11T23:00:00+0100").as_deref(), Some("1976-04-11"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_fuseau_heure_seule_lu() {
+        assert_eq!(date_enregistree_iso("1976-04-11T23:00:00+01").as_deref(), Some("1976-04-11"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_fuseau_a_trois_chiffres_none() {
+        assert_eq!(date_enregistree_iso("2026-11-30T10:00+011"), None);
+    }
+
+    #[test]
+    fn date_enregistree_iso_fraction_de_dix_chiffres_none() {
+        assert_eq!(date_enregistree_iso("2026-11-30T10:00:00.0123456789Z"), None);
+    }
+
+    #[test]
+    fn date_enregistree_iso_64_octets_lue() {
+        let v = format!("{:<64}", "2016/11/02");
+
+        assert_eq!(date_enregistree_iso(&v).as_deref(), Some("2016-11-02"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_65_caracteres_non_blancs_none() {
+        let v = format!("2016-11-02T10:00:00{}", "0".repeat(46));
+
+        assert_eq!(date_enregistree_iso(&v), None);
+    }
+
+    // ── Lot B, revue sécurité 2 : longueur après les blancs, heures d'exports courants ──
+
+    #[test]
+    fn date_enregistree_iso_blancs_autour_au_dela_de_64_lue() {
+        let v = format!("{:<70}", "2016/11/02");
+
+        assert_eq!(date_enregistree_iso(&v).as_deref(), Some("2016-11-02"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_espaces_insecables_au_dela_de_64_octets_lue() {
+        let v = format!("2016-11-02T10:00:00.000+01:00{}", "\u{a0}".repeat(20));
+
+        assert_eq!(date_enregistree_iso(&v).as_deref(), Some("2016-11-02"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_fuseau_apres_espace_lu() {
+        assert_eq!(date_enregistree_iso("2016-11-02 10:00:00 +0100").as_deref(), Some("2016-11-02"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_utc_gmt_lus() {
+        assert_eq!(date_enregistree_iso("2016-11-02 00:00:00 UTC").as_deref(), Some("2016-11-02"));
+        assert_eq!(date_enregistree_iso("2016-11-02T10:00gmt").as_deref(), Some("2016-11-02"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_am_pm_lus() {
+        assert_eq!(date_enregistree_iso("2016-11-02 10:30 AM").as_deref(), Some("2016-11-02"));
+        assert_eq!(date_enregistree_iso("2016-11-02 10:30pm Z").as_deref(), Some("2016-11-02"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_fraction_virgule_lue() {
+        assert_eq!(date_enregistree_iso("2016-11-02 10:00:00,123").as_deref(), Some("2016-11-02"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_suffixe_inconnu_ou_double_espace_none() {
+        assert_eq!(date_enregistree_iso("2016-11-02 10:00  +0100"), None);
+        assert_eq!(date_enregistree_iso("2016-11-02 10:00 CET"), None);
+        assert_eq!(date_enregistree_iso("2016-11-02 10:00 UTCx"), None);
+        assert_eq!(date_enregistree_iso("2016-11-02 10:00 AM AM"), None);
+    }
+
+    #[test]
+    fn date_enregistree_iso_millions_de_separateurs_none() {
+        assert_eq!(date_enregistree_iso(&"-".repeat(5_000_000)), None);
+    }
+
+    #[test]
+    fn date_enregistree_iso_multioctet_apres_date_sans_panique() {
+        assert_eq!(date_enregistree_iso("2016-11-02 1é:00"), None);
+        assert_eq!(date_enregistree_iso("2016-11-02T10:0é"), None);
+    }
+
+    #[test]
+    fn normaliser_dates_fichier_au_competence_sans_date_validation_reste_desactivee() {
+        let mut payload = payload_vide();
+        payload.competences_travailleur = vec![json!({"id": 1, "date_peremption": "15/03/2027", "validated": 0})];
+
+        normaliser_dates_fichier_au(&mut payload, "2026-12-01");
+
+        assert_eq!(payload.competences_travailleur[0]["validated"], 0);
+    }
+
+    #[test]
+    fn normaliser_dates_fichier_au_competence_validation_illisible_reste_desactivee() {
+        let mut payload = payload_vide();
+        payload.competences_travailleur =
+            vec![json!({"id": 1, "date_validation": "oui", "date_peremption": "15/03/2027", "validated": 0})];
+
+        normaliser_dates_fichier_au(&mut payload, "2026-12-01");
+
+        assert_eq!(payload.competences_travailleur[0]["validated"], 0);
+    }
+
+    #[test]
+    fn normaliser_dates_fichier_au_competence_validation_a_venir_reste_desactivee() {
+        let mut payload = payload_vide();
+        payload.competences_travailleur =
+            vec![json!({"id": 1, "date_validation": "02/12/2026", "date_peremption": "15/03/2027", "validated": 0})];
+
+        normaliser_dates_fichier_au(&mut payload, "2026-12-01");
+
+        assert_eq!(payload.competences_travailleur[0]["validated"], 0);
+    }
+
+    #[test]
+    fn normaliser_dates_fichier_au_competence_validation_aujourdhui_revalidee() {
+        let mut payload = payload_vide();
+        payload.competences_travailleur =
+            vec![json!({"id": 1, "date_validation": "01/12/2026", "date_peremption": "15/03/2027", "validated": 0})];
+
+        normaliser_dates_fichier_au(&mut payload, "2026-12-01");
+
+        assert_eq!(payload.competences_travailleur[0]["validated"], 1);
     }
 }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useId } from 'react';
 import { useFocusTrap } from '../../lib/useFocusTrap';
 import { useNavigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -738,6 +738,11 @@ interface EditModalProps {
 
 // ── Validation des nombres de mois ──────────────────────────────────────────
 
+/** Après un envoi refusé : place le focus sur le premier champ en erreur (une fois les messages rendus). */
+function focusFirstInvalid(form: Element) {
+  setTimeout(() => form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(), 0);
+}
+
 function validateMonths(raw: string, opts: { label: string; min: number; max: number; example: string }): string | null {
   const s = raw.trim();
   if (!s) return `${opts.label} est obligatoire. ${opts.example}`;
@@ -809,6 +814,7 @@ function EditModalDateItem({
   effectiveDelay,
   config,
 }: Omit<EditModalProps, 'habilitation'> & { config: DateItemConfig }) {
+  const titleId = useId();
   const [date, setDate] = useState('');
   const [delai, setDelai] = useState(String(effectiveDelay));
   const [attempted, setAttempted] = useState(false);
@@ -837,8 +843,12 @@ function EditModalDateItem({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isLoading) return;
+    const form = e.currentTarget;
     setAttempted(true);
-    if (dateError || delaiError) return;
+    if (dateError || delaiError) {
+      focusFirstInvalid(form);
+      return;
+    }
     const newDelai = Number(delai);
     setSaveError(null);
     try {
@@ -856,9 +866,9 @@ function EditModalDateItem({
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-      <div className="bg-surface rounded-lg shadow-lg w-96 p-6">
+      <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="bg-surface rounded-lg shadow-lg w-96 p-6">
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-semibold">{config.title}</h2>
+          <h2 id={titleId} className="text-lg font-semibold">{config.title}</h2>
           <button type="button" onClick={onClose} className="text-textMuted hover:text-text" aria-label="Fermer">
             <X className="w-5 h-5" />
           </button>
@@ -931,8 +941,12 @@ function VisiteMedicaleModeduree({ habilitation, onSave, isLoading, travailleurI
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isLoading) return;
+    const form = e.currentTarget;
     setAttempted(true);
-    if (visitError || monthsError || delaiError) return;
+    if (visitError || monthsError || delaiError) {
+      focusFirstInvalid(form);
+      return;
+    }
     const newDelai = Number(delai);
     setSaveError(null);
     try {
@@ -1015,8 +1029,12 @@ function VisiteMedicaleModeDateDirecte({ habilitation, onSave, isLoading, travai
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isLoading) return;
+    const form = e.currentTarget;
     setAttempted(true);
-    if (visitError || expirationError || delaiError) return;
+    if (visitError || expirationError || delaiError) {
+      focusFirstInvalid(form);
+      return;
+    }
     const newDelai = Number(delai);
     setSaveError(null);
     try {
@@ -1070,6 +1088,7 @@ function VisiteMedicaleModeDateDirecte({ habilitation, onSave, isLoading, travai
 }
 
 function EditModalVisiteMedicale({ isOpen, habilitation, onClose, onSave, isLoading, travailleurId, effectiveDelay }: EditModalProps) {
+  const titleId = useId();
   const [mode, setMode] = useState<VisiteMedicaleMode>(
     habilitation?.visite_medicale_date_peremption ? 'dateDirecte' : 'duree'
   );
@@ -1086,9 +1105,9 @@ function EditModalVisiteMedicale({ isOpen, habilitation, onClose, onSave, isLoad
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-      <div className="bg-surface rounded-lg shadow-lg w-[480px] p-6">
+      <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="bg-surface rounded-lg shadow-lg w-[480px] p-6">
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-semibold">Éditer Visite médicale</h2>
+          <h2 id={titleId} className="text-lg font-semibold">Éditer Visite médicale</h2>
           <button type="button" onClick={onClose} className="text-textMuted hover:text-text" aria-label="Fermer">
             <X className="w-5 h-5" />
           </button>
@@ -1158,6 +1177,7 @@ function AlerteDelaiConfirmModal({
   onDefaultOnly: () => void;
   onClose: () => void;
 }) {
+  const titleId = useId();
   useEffect(() => {
     if (!pending) return;
     const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -1169,10 +1189,10 @@ function AlerteDelaiConfirmModal({
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[60]">
-      <div className="bg-surface rounded-lg shadow-lg w-[480px] p-6">
+      <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="bg-surface rounded-lg shadow-lg w-[480px] p-6">
         <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-semibold">Délai d'alerte modifié</h2>
-          <button onClick={onClose} className="text-textMuted hover:text-text" disabled={isLoading}>
+          <h2 id={titleId} className="text-lg font-semibold">Délai d'alerte modifié</h2>
+          <button type="button" onClick={onClose} className="text-textMuted hover:text-text" disabled={isLoading} aria-label="Fermer">
             <X className="w-5 h-5" />
           </button>
         </div>

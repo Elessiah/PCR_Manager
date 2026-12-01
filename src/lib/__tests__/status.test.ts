@@ -38,6 +38,10 @@ describe('status', () => {
       expect(competenceStatus(1, '2026-05-15', 3)).toBe('en_retard');
     });
 
+    it('competenceStatus_valideePeremptionHeriteePassee_retourneEnRetard', () => {
+      expect(competenceStatus(1, '02/11/2016', 3)).toBe('en_retard');
+    });
+
     it('competenceStatusLabel_statuts_libellesFrancais', () => {
       expect(competenceStatusLabel).toEqual({ valide: 'Valide', a_prevoir: 'À renouveler', en_retard: 'Expirée' });
     });
@@ -54,6 +58,18 @@ describe('status', () => {
 
     it('should return non_applicable for empty string', () => {
       expect(statusFromDate('')).toBe('non_applicable');
+    });
+
+    it('statusFromDate_dateHeriteeJjMmAaaaPassee_retourneEnRetard', () => {
+      expect(statusFromDate('02/11/2016')).toBe('en_retard');
+    });
+
+    it('statusFromDate_dateHeriteeAnneeEnTeteFuture_retourneValide', () => {
+      expect(statusFromDate('2027/11/02')).toBe('valide');
+    });
+
+    it('statusFromDate_dateHeriteeImpossible_retourneNonApplicable', () => {
+      expect(statusFromDate('31/02/2027')).toBe('non_applicable');
     });
 
     it('should return non_applicable for invalid date string', () => {
@@ -118,5 +134,47 @@ describe('statusFromDate — seuil d\'alerte en fin de mois', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('statusFromDate — jour inexistant', () => {
+  it('une échéance « 2026-02-30 » (ou avec heure) n’est pas applicable, jamais comparée en texte', () => {
+    expect(statusFromDate('2026-02-30', 3)).toBe('non_applicable');
+    expect(statusFromDate('2026-02-30T10:00:00', 3)).toBe('non_applicable');
+    expect(statusFromDate('2099-12-31', 3)).toBe('valide');
+  });
+});
+
+describe('addMonthsIso — dates héritées', () => {
+  it('« 02/11/2025 » + 12 mois = 2026-11-02, « 2025/11/02 » + 36 mois = 2028-11-02', async () => {
+    const { addMonthsIso } = await import('../dates');
+    expect(addMonthsIso('02/11/2025', 12)).toBe('2026-11-02');
+    expect(addMonthsIso('2025/11/02', 36)).toBe('2028-11-02');
+    expect(addMonthsIso('illisible', 12)).toBe('illisible');
+  });
+});
+
+describe('addMonthsIso — jour inexistant et fin de mois', () => {
+  it('addMonthsIso_jourInexistant_returnsValueUnchanged', async () => {
+    const { addMonthsIso } = await import('../dates');
+    // Le backend refuse « 2025-02-30 » : jamais ramené au 28/02 (échéance « valide » inventée).
+    expect(addMonthsIso('2025-02-30', 24)).toBe('2025-02-30');
+  });
+
+  it('addMonthsIso_finDeMois_borneAuDernierJour', async () => {
+    const { addMonthsIso } = await import('../dates');
+    expect(addMonthsIso('2024-02-29', 12)).toBe('2025-02-28');
+    expect(addMonthsIso('2024-01-31', 1)).toBe('2024-02-29');
+  });
+});
+
+describe('nextVerificationDue — même lecture que verificationDeadline', () => {
+  it('nextVerificationDue_dateHeriteeAvecHeure_lueCommeVerificationDeadline', async () => {
+    const { nextVerificationDue } = await import('../../modules/appareils/labels');
+    const { verificationDeadline } = await import('../deadlines');
+    const dateRealisation = '02/11/2025 10:00';
+
+    expect(nextVerificationDue('annuelle_interne', dateRealisation)).toBe('2026-11-02');
+    expect(verificationDeadline({ type_: 'annuelle_interne', date_realisation: dateRealisation })).toBe('2026-11-02');
   });
 });

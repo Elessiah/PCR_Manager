@@ -30,6 +30,14 @@ describe('appareilGlobalStatus (règles de la fiche appareil)', () => {
     expect(appareilGlobalStatus([annuelleOk, triennaleOk], [c('externe', '2025-06-01', 'realise')])).toBe('valide');
   });
 
+  it('appareilGlobalStatus_cqEcheanceHeriteePassee_enRetard', () => {
+    expect(appareilGlobalStatus([annuelleOk, triennaleOk], [externe, c('partiel_interne', '02/11/2025')])).toBe('en_retard');
+  });
+
+  it('appareilGlobalStatus_verificationDateIllisible_neLEmportePasSurUneDateLisible', () => {
+    expect(appareilGlobalStatus([v('annuelle_interne', 'inconnue'), annuelleOk, triennaleOk], [externe])).toBe('valide');
+  });
+
   it('valide si tout est renseigné et à jour', () => {
     expect(appareilGlobalStatus([annuelleOk, triennaleOk], [externe])).toBe('valide');
   });

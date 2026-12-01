@@ -7,6 +7,7 @@ import { Button } from '../../components/ui/Button';
 import { Card, CardBody, CardHead, CardTitle } from '../../components/ui/Card';
 import { Plus } from 'lucide-react';
 import { formatDateFr } from '../../lib/dates';
+import { jourDeTri } from '../../lib/deadlines';
 import { VerificationFormModal } from './AppareilModals';
 import { nextVerificationDue } from './labels';
 
@@ -26,7 +27,7 @@ export default function VerificationsSection({ appareilId }: VerificationsSectio
   const getLatest = (type: string) => {
     return appareilVerifications
       .filter(v => v.type_ === type)
-      .sort((a, b) => b.date_realisation.localeCompare(a.date_realisation))[0];
+      .sort((a, b) => jourDeTri(b.date_realisation).localeCompare(jourDeTri(a.date_realisation)))[0];
   };
 
   const getNextDue = (type: string) => {

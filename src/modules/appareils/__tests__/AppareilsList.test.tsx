@@ -209,6 +209,74 @@ describe('AppareilsList', () => {
       expect(within(row).getByText('Prochain 15/02/2026')).toBeInTheDocument();
     });
 
+    it('getNextControleQualite_echeancesHeritees_leRetardEnFormatAncienGagne', async () => {
+      const row = await ligneCq([
+        cq(20, 'externe', '2026-01-15', 'realise', null),
+        cq(21, 'partiel_interne', '15/02/2026', 'planifie', 20),
+        cq(22, 'complet_interne', '2026-07-15', 'planifie', 20),
+      ]);
+
+      // Tri en texte : « 2026-07-15 » passait avant « 15/02/2026 » (échéance à venir affichée).
+      expect(within(row).getByText('En retard')).toBeInTheDocument();
+      expect(within(row).getByText('Prochain 15/02/2026')).toBeInTheDocument();
+    });
+
+    it('verification_derniereEnFormatAncien_gagneSurUneIsoPlusAncienne', async () => {
+      const base = vi.mocked(invoke).getMockImplementation()!;
+      const verif = (id: number, type_: string, date: string) => ({ ...mockVerifications[0], id, appareil_id: 2, type_, date_realisation: date });
+      vi.mocked(invoke).mockImplementation((command: string, args?: unknown) =>
+        command === 'verification_list'
+          ? Promise.resolve([
+              verif(1, 'annuelle_interne', '2024-05-01'),
+              verif(2, 'annuelle_interne', '02/11/2025'),
+              verif(3, 'triennale_externe', '2026-01-01'),
+            ])
+          : base(command, args as never));
+      renderWithProviders(<AppareilsList />, { route: '/appareils' });
+      const row = (await screen.findByText('Panoramique Digital')).closest('tr')!;
+      // Dernière annuelle = 02/11/2025 : échéance 02/11/2026, à venir au 01/03/2026.
+      expect(within(row).queryByText('En retard')).not.toBeInTheDocument();
+    });
+
+    it('getNextControleQualite_echeanceImpossible_neMasquePasLeRetard', async () => {
+      vi.setSystemTime(new Date(2026, 11, 1, 10, 0, 0));
+      const row = await ligneCq([
+        cq(20, 'externe', '2026-01-15', 'realise', null),
+        cq(21, 'partiel_interne', '2026-02-30', 'planifie', 20),
+        cq(22, 'complet_interne', '2026-07-15', 'planifie', 20),
+      ]);
+
+      expect(within(row).getByText('En retard')).toBeInTheDocument();
+      expect(within(row).getByText('Prochain 15/07/2026')).toBeInTheDocument();
+    });
+
+    it('getVerificationStatus_annuelleIllisibleTriennaleValide_aCompleter', async () => {
+      const base = vi.mocked(invoke).getMockImplementation()!;
+      const verif = (id: number, type_: string, date: string) => ({ ...mockVerifications[0], id, appareil_id: 2, type_, date_realisation: date });
+      vi.mocked(invoke).mockImplementation((command: string, args?: unknown) =>
+        command === 'verification_list'
+          ? Promise.resolve([verif(1, 'annuelle_interne', 'inconnu'), verif(2, 'triennale_externe', '2026-01-01')])
+          : base(command, args as never));
+      renderWithProviders(<AppareilsList />, { route: '/appareils' });
+      const row = (await screen.findByText('Panoramique Digital')).closest('tr')!;
+
+      expect(within(row).getByText('À compléter')).toBeInTheDocument();
+      expect(within(row).queryByText('À jour')).not.toBeInTheDocument();
+    });
+
+    it('getVerificationStatus_triennaleEnRetardAnnuelleValide_enRetard', async () => {
+      const base = vi.mocked(invoke).getMockImplementation()!;
+      const verif = (id: number, type_: string, date: string) => ({ ...mockVerifications[0], id, appareil_id: 2, type_, date_realisation: date });
+      vi.mocked(invoke).mockImplementation((command: string, args?: unknown) =>
+        command === 'verification_list'
+          ? Promise.resolve([verif(1, 'annuelle_interne', '2026-02-01'), verif(2, 'triennale_externe', '2022-06-01')])
+          : base(command, args as never));
+      renderWithProviders(<AppareilsList />, { route: '/appareils' });
+      const row = (await screen.findByText('Panoramique Digital')).closest('tr')!;
+
+      expect(within(row).getByText('En retard')).toBeInTheDocument();
+    });
+
     it('getNextControleQualite_seulExterneNonRealiseEchu_afficheLeRetard', async () => {
       const row = await ligneCq([cq(30, 'externe', '2025-06-01', 'planifie', null)]);
 

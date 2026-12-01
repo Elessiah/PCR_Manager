@@ -4,7 +4,7 @@
 // pas de décalage d'un jour lié au fuseau horaire / changement d'heure, et un
 // 29/02 + 12 mois donne le 28/02 (au lieu de déborder au 01/03).
 
-import { addMonthsIso } from './dates';
+import { addMonthsIso, jourIso, normalizeDateValue } from './dates';
 import type { Habilitation } from '../types/domain';
 
 /** Durées de validité, en mois. */
@@ -21,7 +21,7 @@ export const VALIDITE_MOIS = {
 /** Date ISO + `months` mois, ou null si la date est absente. */
 function plusMonths(iso: string | null | undefined, months: number): string | null {
   if (!iso) return null;
-  return addMonthsIso(iso.slice(0, 10), months);
+  return addMonthsIso(jourIso(iso), months);
 }
 
 /**
@@ -32,6 +32,32 @@ export function verificationDeadline(v: { type_: string; date_realisation: strin
   if (v.type_ === 'annuelle_interne') return plusMonths(v.date_realisation, VALIDITE_MOIS.verificationAnnuelle);
   if (v.type_ === 'triennale_externe') return plusMonths(v.date_realisation, VALIDITE_MOIS.verificationTriennale);
   return null;
+}
+
+/**
+ * Clé de tri d'une date de réalisation : jour ISO normalisé (« 02/11/2016 », « 2016/11/02 »
+ * lus comme la date écrite, jamais au format américain ni en NaN, sans dépendre du fuseau),
+ * '' pour une date illisible, classée avant toute date lisible.
+ */
+export function jourDeTri(value: string | null | undefined): string {
+  return normalizeDateValue(value) ?? '';
+}
+
+/**
+ * Dernière vérification de chaque appareil et type (clé `appareil_id:type_`), jours comparés
+ * par `jourDeTri` : une date illisible ne l'emporte jamais sur une date lisible. À égalité,
+ * la première vérification de la liste est gardée.
+ */
+export function latestVerifications<V extends { appareil_id: number; type_: string; date_realisation: string }>(
+  verifications: V[],
+): Map<string, V> {
+  const latest = new Map<string, V>();
+  for (const v of verifications) {
+    const key = `${v.appareil_id}:${v.type_}`;
+    const existing = latest.get(key);
+    if (!existing || jourDeTri(v.date_realisation) > jourDeTri(existing.date_realisation)) latest.set(key, v);
+  }
+  return latest;
 }
 
 /**

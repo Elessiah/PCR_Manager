@@ -6,7 +6,7 @@
 //   - inventaire IRSN : rappel 1 mois avant l'échéance ; échéance par défaut = envoi + 1 an ;
 //   - le jour de l'échéance et après : « Échu » ; échéance absente : « Non renseigné ».
 
-import { addMonthsIso, isValidIsoDate } from './dates';
+import { addMonthsIso, ANNEE_MAX, ANNEE_MIN, isValidIsoDate } from './dates';
 import { statusFromDate, type StatusColor } from './status';
 import type { Etablissement } from '../types/domain';
 
@@ -17,9 +17,8 @@ export const ALERTE_MOIS_IRSN = 1;
 /** Échéance IRSN proposée par défaut : date d'envoi + 12 mois (même règle que le backend). */
 export const IRSN_VALIDITE_MOIS = 12;
 
-/** Années plausibles d'une date saisie (mêmes bornes que `validators.rs` et le mock). */
-export const ANNEE_MIN = 1900;
-export const ANNEE_MAX = 2200;
+/** Années plausibles d'une date saisie : bornes uniques, définies dans `dates.ts` (`validateDate`). */
+export { ANNEE_MIN, ANNEE_MAX };
 
 export type EtabEcheanceType = 'enregistrement' | 'inventaire_irsn';
 
@@ -41,10 +40,13 @@ export const ETAB_STATUS_LABELS: Readonly<Record<StatusColor, string>> = {
 
 /**
  * Échéance IRSN par défaut (date d'envoi + 1 an ; 29/02 → 28/02), ou null si la date est
- * invalide ou si l'échéance dépasserait l'année ANNEE_MAX (elle serait refusée à l'enregistrement).
+ * invalide, si son année sort de ANNEE_MIN–ANNEE_MAX (saisie refusée : elle ne doit pas piloter
+ * l'échéance) ou si l'échéance dépasserait ANNEE_MAX (elle serait refusée à l'enregistrement).
  */
 export function irsnEcheanceParDefaut(dateEnvoi: string | null | undefined): string | null {
-  if (!dateEnvoi || !isValidIsoDate(dateEnvoi)) return null;
+  // Borne basse propre à l'écran (proposition par défaut) : côté Rust, `opt_date_field` refuse
+  // déjà une date d'envoi hors ANNEE_MIN–ANNEE_MAX avant `irsn_echeance_par_defaut`.
+  if (!dateEnvoi || !isValidIsoDate(dateEnvoi) || Number(dateEnvoi.slice(0, 4)) < ANNEE_MIN) return null;
   const echeance = addMonthsIso(dateEnvoi, IRSN_VALIDITE_MOIS);
   return Number(echeance.slice(0, 4)) > ANNEE_MAX ? null : echeance;
 }

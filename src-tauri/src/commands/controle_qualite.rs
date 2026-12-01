@@ -145,7 +145,7 @@ pub fn verifier_creation(type_: &str, controle_externe_id: Option<i64>) -> Resul
 
 /// Caractère blanc au sens de `String.prototype.trim` (front) : espaces Unicode, fins de
 /// ligne et U+FEFF, mais pas U+0085 (que `str::trim` retirerait).
-fn blanc(c: char) -> bool {
+pub(crate) fn blanc(c: char) -> bool {
     (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
 }
 
