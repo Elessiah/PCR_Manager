@@ -1105,6 +1105,9 @@ export default function Dashboard() {
                   {importSuccess.habilitations_added > 0 && (
                     <p>{importSuccess.habilitations_added} habilitation(s) importée(s)</p>
                   )}
+                  {(importSuccess.habilitations_mises_a_jour ?? 0) > 0 && (
+                    <p>{importSuccess.habilitations_mises_a_jour} habilitation(s) mise(s) à jour (dates plus récentes reprises du fichier)</p>
+                  )}
                   {importSuccess.verifications_added > 0 && (
                     <p>{importSuccess.verifications_added} vérification(s) importée(s)</p>
                   )}
@@ -1132,9 +1135,9 @@ export default function Dashboard() {
                       Travailleur(s) non rattaché(s) : {importSuccess.travailleurs_non_rattaches.join(', ')}
                     </p>
                     <p>
-                      Dans cette base, le même numéro interne désigne une autre personne (nom, prénom ou date de naissance différents), ou le travailleur du fichier est incomplet.
+                      Dans cette base, le même numéro interne désigne une autre personne, ou une personne qui n'a pas pu être reconnue comme la même (nom, prénom ou date de naissance différents, numéro de sécurité sociale, ADELI/RPPS, de suivi médical ou de porteur de dosimètre différents, ou nom corrigé sur un poste sans aucun de ces numéros identique des deux côtés), ou le travailleur du fichier est incomplet.
                       {' '}{importSuccess.lignes_travailleurs_non_importees} ligne(s) liée(s) (habilitations, compétences, affectations) n'ont pas été importées, pour ne pas les rattacher à la mauvaise personne.
-                      {' '}Saisissez-les depuis la fiche du travailleur.
+                      {' '}Si c'est la même personne, saisissez le même nom, prénom et date de naissance sur les deux postes (ou, si le nom a été corrigé, le même numéro de sécurité sociale, ADELI/RPPS, de suivi médical ou de porteur de dosimètre), puis refaites l'export et l'import ; sinon, saisissez-les depuis la fiche du travailleur.
                     </p>
                   </div>
                 )}

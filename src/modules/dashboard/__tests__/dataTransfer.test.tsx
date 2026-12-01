@@ -97,7 +97,7 @@ describe('Dashboard — modale d\'import', () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {
         return {
-          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
+          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
           etablissements_added: 0, verifications_added: 0, controles_added: 0,
           appareils_non_rattaches: ['Scanner B'], lignes_non_importees: 3, externes_planifies_en_double: [], controles_a_verifier: [],
         };
@@ -123,7 +123,7 @@ describe('Dashboard — modale d\'import', () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {
         return {
-          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
+          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
           etablissements_added: 0, verifications_added: 0, controles_added: 0,
           appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [],
           travailleurs_non_rattaches: ['Paul Martin'], lignes_travailleurs_non_importees: 2,
@@ -139,13 +139,34 @@ describe('Dashboard — modale d\'import', () => {
     const alerte = await screen.findByRole('alert');
     expect(alerte).toHaveTextContent('Travailleur(s) non rattaché(s) : Paul Martin');
     expect(alerte).toHaveTextContent("2 ligne(s) liée(s) (habilitations, compétences, affectations) n'ont pas été importées");
+    expect(alerte).toHaveTextContent('nom corrigé sur un poste sans aucun de ces numéros identique des deux côtés');
+    expect(alerte).toHaveTextContent('le même numéro de sécurité sociale, ADELI/RPPS, de suivi médical ou de porteur de dosimètre), puis refaites l');
+  });
+
+  it("annonce les habilitations mises à jour par des dates plus récentes", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_encrypted') {
+        return {
+          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 2,
+          etablissements_added: 0, verifications_added: 0, controles_added: 0,
+          appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [],
+        };
+      }
+      return [];
+    });
+    const user = await openImport();
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+
+    expect(await screen.findByText('2 habilitation(s) mise(s) à jour (dates plus récentes reprises du fichier)')).toBeInTheDocument();
   });
 
   it("signale les contrôles externes planifiés en double", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {
         return {
-          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
+          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
           etablissements_added: 0, verifications_added: 0, controles_added: 4,
           appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: ['Scanner A — 15/01/2026'], controles_a_verifier: [],
         };
@@ -166,7 +187,7 @@ describe('Dashboard — modale d\'import', () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {
         return {
-          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
+          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
           etablissements_added: 0, verifications_added: 0, controles_added: 1,
           appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [],
           controles_a_verifier: ['Scanner A — contrôle partiel interne — 15/04/2026'],
