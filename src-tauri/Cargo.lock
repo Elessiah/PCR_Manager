@@ -3122,7 +3122,7 @@ dependencies = [
  "hmac",
  "keyring",
  "parking_lot 0.13.0",
- "rand 0.8.6",
+ "rand 0.9.4",
  "rfd",
  "rusqlite",
  "security-framework",

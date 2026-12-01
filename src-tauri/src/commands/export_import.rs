@@ -11,7 +11,7 @@ use base64::{engine::general_purpose, Engine};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use flate2::read::GzDecoder;
-use rand::RngCore;
+use rand::{RngCore, TryRngCore};
 use rand::rngs::OsRng;
 use std::fs;
 use std::io::{Read, Write};
@@ -113,7 +113,7 @@ pub struct ExportEncryptedResult {
 
 fn generate_short_code() -> String {
     let mut code = [0u8; 10];
-    OsRng.fill_bytes(&mut code);
+    OsRng.unwrap_err().fill_bytes(&mut code);
     code.iter()
         .map(|&b| CODE_ALPHABET[(b as usize) % CODE_ALPHABET.len()] as char)
         .collect::<String>()
@@ -145,7 +145,7 @@ fn encrypt_payload(payload: &ExportPayload, code: &str) -> Result<(String, Strin
     let code_formatted = format_short_code(&code_clean);
 
     let mut salt = [0u8; 16];
-    OsRng.fill_bytes(&mut salt);
+    OsRng.unwrap_err().fill_bytes(&mut salt);
 
     let mut key = [0u8; 32];
     Argon2::default()
@@ -153,7 +153,7 @@ fn encrypt_payload(payload: &ExportPayload, code: &str) -> Result<(String, Strin
         .map_err(|e| { eprintln!("[export/import] argon2: {}", e); "Erreur interne lors de la préparation du chiffrement. Réessayez ; si le problème persiste, redémarrez l'application.".to_string() })?;
 
     let mut nonce_bytes = [0u8; 12];
-    OsRng.fill_bytes(&mut nonce_bytes);
+    OsRng.unwrap_err().fill_bytes(&mut nonce_bytes);
     let nonce = Nonce::from(nonce_bytes);
     let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(key));
     let ciphertext = cipher
@@ -551,7 +551,7 @@ pub async fn data_export_encrypted(
     // Générer code et dériver clé
     let code = generate_short_code();
     let mut salt = [0u8; 16];
-    OsRng.fill_bytes(&mut salt);
+    OsRng.unwrap_err().fill_bytes(&mut salt);
 
     let mut key = [0u8; 32];
     Argon2::default()
@@ -560,7 +560,7 @@ pub async fn data_export_encrypted(
 
     // Chiffrer
     let mut nonce_bytes = [0u8; 12];
-    OsRng.fill_bytes(&mut nonce_bytes);
+    OsRng.unwrap_err().fill_bytes(&mut nonce_bytes);
     let nonce = Nonce::from(nonce_bytes);
     let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(key));
     let ciphertext = cipher
