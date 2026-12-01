@@ -145,6 +145,67 @@ describe('Dashboard — modale d\'import', () => {
     expect(alerte).toHaveTextContent('un n° ADELI face à un n° RPPS, ou un n° de sécurité sociale avec ou sans sa clé, ne diffèrent pas : ne les modifiez pas');
   });
 
+  async function importerAvec(resultat: Record<string, unknown>) {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_encrypted') {
+        return {
+          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
+          etablissements_added: 0, verifications_added: 0, controles_added: 0,
+          appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [],
+          ...resultat,
+        };
+      }
+      return [];
+    });
+    const user = await openImport();
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+    return screen.findByRole('alert');
+  }
+
+  it("signale les lignes orphelines même sans travailleur non rattaché", async () => {
+    const alerte = await importerAvec({ travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 5 });
+
+    expect(alerte).toHaveTextContent('5 ligne(s) du fichier non importée(s)');
+    expect(alerte).toHaveTextContent("refaites un export complet depuis l'autre poste");
+  });
+
+  it("signale les appareils aux contrôles ou vérifications trop nombreux", async () => {
+    const alerte = await importerAvec({ appareils_hors_limites: ['Scanner A'] });
+
+    expect(alerte).toHaveTextContent('Appareil(s) aux contrôles ou vérifications trop nombreux : Scanner A');
+    expect(alerte).toHaveTextContent("le reste du fichier l'a été");
+  });
+
+  it("signale les travailleurs dont une date n'a pas été reprise", async () => {
+    const alerte = await importerAvec({ dates_non_reprises: ['Jean Dupont'] });
+
+    expect(alerte).toHaveTextContent('Date(s) non reprise(s) : Jean Dupont');
+    expect(alerte).toHaveTextContent('Vérifiez-la depuis la fiche du travailleur, sur les deux postes.');
+  });
+
+  it("n'affiche aucune alerte sans ligne orpheline ni date non reprise", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_encrypted') {
+        return {
+          travailleurs_added: 1, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
+          etablissements_added: 0, verifications_added: 0, controles_added: 0,
+          appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [],
+          lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [],
+        };
+      }
+      return [];
+    });
+    const user = await openImport();
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+
+    expect(await screen.findByText('1 travailleur(s) importé(s)')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it("annonce les habilitations mises à jour par des dates plus récentes", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {

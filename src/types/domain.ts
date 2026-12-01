@@ -190,4 +190,10 @@ export interface ImportResultExtended {
   travailleurs_non_rattaches: string[];
   /** Habilitations, compétences et affectations de ces travailleurs, non importées. */
   lignes_travailleurs_non_importees: number;
+  /** Lignes liées à un travailleur, un appareil ou une compétence absent de la liste du fichier (ou à une compétence refusée), non importées. */
+  lignes_orphelines: number;
+  /** Appareils du fichier dont les contrôles ou les vérifications dépassent les limites d'un export réel : ces lignes ne sont pas importées. */
+  appareils_hors_limites: string[];
+  /** Travailleurs dont une date d'habilitation ou de compétence du fichier (invalide, future pour une mise à jour, incohérente) n'a pas été reprise : « Prénom Nom ». */
+  dates_non_reprises: string[];
 }

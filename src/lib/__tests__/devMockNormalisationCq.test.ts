@@ -125,6 +125,24 @@ describe('normaliserStatutsCqMock (miroir de normaliser_statuts_cq)', () => {
     expect(liste[1].statut).toBe('planifie');
   });
 
+  it('date de réalisation d’une année non plausible (1850) : laissée et listée, comme le backend', () => {
+    const liste = cycle();
+    liste[1] = { ...liste[1], date_realisation: '1850-03-01' };
+
+    const bilan = normaliserStatutsCqMock(liste, AUJ);
+
+    expect(bilan).toEqual({ corriges: 0, laisses: [2] });
+  });
+
+  it('date de réalisation en 1900 (borne basse) : « Réalisé »', () => {
+    const liste = cycle();
+    liste[1] = { ...liste[1], date_realisation: '1900-01-01' };
+
+    const bilan = normaliserStatutsCqMock(liste, AUJ);
+
+    expect(bilan).toEqual({ corriges: 1, laisses: [] });
+  });
+
   it('date de réalisation future : laissée et listée', () => {
     const liste = cycle();
     liste[1] = { ...liste[1], date_realisation: '2026-12-01' };

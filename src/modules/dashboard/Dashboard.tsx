@@ -1142,6 +1142,42 @@ export default function Dashboard() {
                   </div>
                 )}
 
+                {(importSuccess.lignes_orphelines ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                    <p className="font-semibold">
+                      {importSuccess.lignes_orphelines} ligne(s) du fichier non importée(s)
+                    </p>
+                    <p>
+                      Ces lignes (habilitations, compétences, contrôles, vérifications, affectations) se rapportent à un travailleur, un appareil ou une compétence absent du fichier ou incomplet : elles n'ont pas été importées, pour ne pas les rattacher à la mauvaise fiche.
+                      {' '}Le fichier est probablement incomplet ou a été modifié : refaites un export complet depuis l'autre poste, puis importez-le.
+                    </p>
+                  </div>
+                )}
+
+                {(importSuccess.appareils_hors_limites?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                    <p className="font-semibold">
+                      Appareil(s) aux contrôles ou vérifications trop nombreux : {importSuccess.appareils_hors_limites.join(', ')}
+                    </p>
+                    <p>
+                      Le fichier contient pour ce(s) appareil(s) plus de 500 vérifications d'un même type le même jour, plus de 50 contrôles qualité d'un même type à la même échéance, ou plus de 2000 contrôles qualité : leurs contrôles ou vérifications n'ont pas été importés (le reste du fichier l'a été).
+                      {' '}Supprimez les doublons depuis la fiche de l'appareil sur l'autre poste, puis refaites l'export et l'import.
+                    </p>
+                  </div>
+                )}
+
+                {(importSuccess.dates_non_reprises?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                    <p className="font-semibold">
+                      Date(s) non reprise(s) : {importSuccess.dates_non_reprises.join(', ')}
+                    </p>
+                    <p>
+                      Le fichier contient pour ce(s) travailleur(s) une date d'habilitation ou de compétence invalide, incohérente, ou dans le futur alors qu'une autre date est déjà saisie ici : elle n'a pas été reprise (la date de cette base est gardée, une valeur invalide est laissée vide).
+                      {' '}Vérifiez-la depuis la fiche du travailleur, sur les deux postes.
+                    </p>
+                  </div>
+                )}
+
                 {(importSuccess.externes_planifies_en_double?.length ?? 0) > 0 && (
                   <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
                     <p className="font-semibold">
@@ -1160,7 +1196,7 @@ export default function Dashboard() {
                       Contrôle(s) à vérifier : {importSuccess.controles_a_verifier.join(', ')}
                     </p>
                     <p>
-                      Le fichier contient une réalisation de ce contrôle qui n'a pas pu être reportée dans cette base (date absente, dans le futur ou incohérente avec le cycle).
+                      Le fichier contient une réalisation de ce contrôle qui n'a pas pu être reportée dans cette base (date absente, illisible, dans le futur ou incohérente avec le cycle).
                       {' '}Vérifiez-le et saisissez sa réalisation depuis la fiche de l'appareil.
                     </p>
                   </div>

@@ -309,7 +309,8 @@ fn serait_un_doublon(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<b
 
 /// Simulation (annulée) : `id` repassé planifié, puis nettoyage des doublons.
 /// Retourne (`id` supprimé, nombre de lignes supprimées parmi `id` et les internes du
-/// même CQ externe). Les doublons d'autres cycles, nettoyés eux aussi, ne comptent pas.
+/// même CQ externe). Seul le cycle de `id` est nettoyé (aucun nettoyage pour une ligne
+/// détachée) : les doublons d'autres cycles ne sont ni nettoyés ni comptés.
 fn simuler_annulation(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<(bool, usize)> {
     const MEME_CYCLE: &str = "SELECT COUNT(*) FROM controle_qualite \
          WHERE id = ?1 OR (?2 IS NOT NULL AND controle_externe_id = ?2)";

@@ -82,6 +82,16 @@ pub struct ImportResultExtended {
     pub travailleurs_non_rattaches: Vec<String>,
     /// Habilitations, compétences et affectations de ces travailleurs, non importées.
     pub lignes_travailleurs_non_importees: usize,
+    /// Lignes liées à un travailleur, un appareil ou une compétence absent de la liste du
+    /// fichier (fichier partiel ou modifié), ou à une compétence refusée : non importées.
+    pub lignes_orphelines: usize,
+    /// Appareils du fichier dont les contrôles qualité ou les vérifications dépassent les
+    /// limites d'un export réel (`verifier_bornes`) : ces contrôles ou vérifications ne sont
+    /// pas importés, le reste du fichier l'est.
+    pub appareils_hors_limites: Vec<String>,
+    /// Travailleurs dont une date d'habilitation ou de compétence du fichier (invalide, dans
+    /// le futur pour une mise à jour, ou incohérente) n'a pas été reprise : « Prénom Nom ».
+    pub dates_non_reprises: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -633,7 +643,7 @@ pub async fn data_import_encrypted(
 
 /// Importe le contenu d'un fichier d'export (à appeler dans la transaction d'import).
 fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Result<ImportResultExtended, String> {
-    verifier_bornes(payload)?;
+    let bornes = verifier_bornes(payload)?;
     let mut etablissements_added = 0;
     let mut travailleurs_added = 0;
     let mut appareils_added = 0;
@@ -829,6 +839,28 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
         ligne["travailleur_id"].as_i64().is_none_or(|t| !travailleurs_rattaches.contains(&t))
     };
     let mut lignes_travailleurs_non_importees = 0;
+    // Ligne liée à aucun travailleur de la liste du fichier (fichier partiel ou modifié) :
+    // non importée, comptée à part (aucun nom à afficher).
+    let travailleurs_du_fichier: std::collections::HashSet<i64> = payload.travailleurs.iter().filter_map(|t| t["id"].as_i64()).collect();
+    let travailleur_absent =
+        |ligne: &serde_json::Value| ligne["travailleur_id"].as_i64().is_none_or(|t| !travailleurs_du_fichier.contains(&t));
+    // « Prénom Nom » d'un travailleur du fichier (signalements de la fenêtre d'import).
+    let noms_travailleurs: std::collections::HashMap<i64, String> = payload
+        .travailleurs
+        .iter()
+        .filter_map(|t| {
+            let nom = [t["prenom"].as_str(), t["nom"].as_str()]
+                .iter()
+                .filter_map(|v| v.map(str::trim).filter(|v| !v.is_empty()))
+                .collect::<Vec<_>>()
+                .join(" ");
+            Some((t["id"].as_i64()?, if nom.is_empty() { "(sans nom)".to_string() } else { nom }))
+        })
+        .collect();
+    let nom_travailleur = |ligne: &serde_json::Value| {
+        ligne["travailleur_id"].as_i64().and_then(|id| noms_travailleurs.get(&id).cloned()).unwrap_or_else(|| "(sans nom)".to_string())
+    };
+    let mut dates_non_reprises = std::collections::BTreeSet::new();
 
     // Appareils
     // Appareil du fichier dont l'id est pris en base par un autre appareil : ses contrôles
@@ -895,8 +927,29 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
         }
     }
     // Ligne liée à un appareil non rattaché : non importée, comptée.
-    let appareil_ignore = |ligne: &serde_json::Value| ligne["appareil_id"].as_i64().is_some_and(|a| appareils_differents.contains(&a));
+    // Ligne liée à un appareil absent de la liste du fichier (fichier partiel ou modifié :
+    // cet id peut désigner un autre appareil en base) : non importée, comptée à part.
+    let appareils_du_fichier: std::collections::HashSet<i64> = payload.appareils.iter().filter_map(|a| a["id"].as_i64()).collect();
+    let appareil_absent =
+        |ligne: &serde_json::Value| ligne["appareil_id"].as_i64().is_some_and(|a| !appareils_du_fichier.contains(&a));
+    let appareil_ignore = |ligne: &serde_json::Value| {
+        appareil_absent(ligne) || ligne["appareil_id"].as_i64().is_some_and(|a| appareils_differents.contains(&a))
+    };
     let mut lignes_non_importees = 0;
+    let mut lignes_orphelines = 0;
+    // Appareils du fichier dont les vérifications ou les contrôles dépassent les bornes : ces
+    // lignes ne sont pas importées, l'appareil est signalé.
+    let appareils_hors_limites: Vec<String> = payload
+        .appareils
+        .iter()
+        .filter(|a| {
+            let id = a["id"].as_i64();
+            id.is_some() && (bornes.verifications.contains(&id) || bornes.controles.contains(&id))
+        })
+        .map(|a| a["designation"].as_str().map(str::trim).filter(|d| !d.is_empty()).unwrap_or("(sans désignation)").to_string())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
 
     let fail = || crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL);
     // Id d'une ligne du fichier : le sien s'il est libre dans la table, sinon un nouvel id
@@ -1001,9 +1054,12 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
         .filter_map(|c| c["id"].as_i64())
         .filter(|id| !competences_base.contains_key(id))
         .collect();
-    let competence_refusee =
-        |ligne: &serde_json::Value| ligne["competence_ref_id"].as_i64().is_some_and(|id| competences_refusees.contains(&id));
-    let mut lignes_competences_refusees = 0;
+    // Compétence absente de la liste du fichier (fichier partiel ou modifié : cet id peut
+    // désigner une autre compétence en base) : ses lignes liées ne sont pas importées non plus.
+    let competences_du_fichier: std::collections::HashSet<i64> = payload.competences.iter().filter_map(|c| c["id"].as_i64()).collect();
+    let competence_refusee = |ligne: &serde_json::Value| {
+        ligne["competence_ref_id"].as_i64().is_some_and(|id| competences_refusees.contains(&id) || !competences_du_fichier.contains(&id))
+    };
     // Date AAAA-MM-JJ renseignée (blancs retirés), pour garder la plus récente.
     let date_fichier = |v: &serde_json::Value| crate::commands::controle_qualite::jour_saisi(v.as_str());
     // Date du fichier qui peut remplacer une date de la base : jour existant, jamais dans le
@@ -1028,9 +1084,42 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
     // saisie sur l'autre poste) ; la visite médicale garde sa date de péremption et sa durée.
     for h in &payload.habilitations {
         if travailleur_ignore(h) {
-            lignes_travailleurs_non_importees += 1;
+            if travailleur_absent(h) {
+                lignes_orphelines += 1;
+            } else {
+                lignes_travailleurs_non_importees += 1;
+            }
             continue;
         }
+        // Nouvelle habilitation : chaque date au format AAAA-MM-JJ (jour existant, année
+        // plausible ; future permise, comme la saisie), péremption de la visite pas avant la
+        // visite, durée de 1 à 120 mois ; une valeur invalide n'est pas reprise (laissée vide),
+        // le travailleur est signalé.
+        let mut invalide = false;
+        let mut valeur_date = |v: &serde_json::Value| {
+            date_facultative(v).unwrap_or_else(|| {
+                invalide = true;
+                None
+            })
+        };
+        let dates_nouvelles = [
+            valeur_date(&h["dosimetrie_passive_date"]),
+            valeur_date(&h["dosimetrie_operationnelle_date"]),
+            valeur_date(&h["formation_rp_travailleurs_date"]),
+            valeur_date(&h["formation_rp_patients_date"]),
+            valeur_date(&h["visite_medicale_date"]),
+        ];
+        let mut peremption_nouvelle = valeur_date(&h["visite_medicale_date_peremption"]);
+        if let (Some(p), Some(v)) = (&peremption_nouvelle, &dates_nouvelles[4])
+            && p < v
+        {
+            peremption_nouvelle = None;
+            invalide = true;
+        }
+        let duree_nouvelle = entier_facultatif(&h["visite_medicale_duree_mois"], 1..=120).unwrap_or_else(|| {
+            invalide = true;
+            None
+        });
         let rows = tx.execute(
             "INSERT OR IGNORE INTO habilitation \
              (id, travailleur_id, dosimetrie_passive_date, dosimetrie_operationnelle_date, \
@@ -1040,19 +1129,39 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
             rusqlite::params![
                 id_libre(id_pris!("habilitation"), h["id"].as_i64())?,
                 h["travailleur_id"].as_i64(),
-                h["dosimetrie_passive_date"].as_str(),
-                h["dosimetrie_operationnelle_date"].as_str(),
-                h["formation_rp_travailleurs_date"].as_str(),
-                h["formation_rp_patients_date"].as_str(),
-                h["visite_medicale_date"].as_str(),
-                h["visite_medicale_date_peremption"].as_str(),
-                h["visite_medicale_duree_mois"].as_i64(),
+                dates_nouvelles[0],
+                dates_nouvelles[1],
+                dates_nouvelles[2],
+                dates_nouvelles[3],
+                dates_nouvelles[4],
+                peremption_nouvelle,
+                duree_nouvelle,
             ],
         ).map_err(fail())?;
         if rows > 0 {
             habilitations_added += rows;
+            if invalide {
+                dates_non_reprises.insert(nom_travailleur(h));
+            }
             continue;
         }
+        // Dates de la base (jour), pour signaler une date du fichier différente non reprise.
+        let dates_base: [Option<String>; 5] = tx
+            .query_row(
+                "SELECT visite_medicale_date, dosimetrie_passive_date, dosimetrie_operationnelle_date, \
+                 formation_rp_travailleurs_date, formation_rp_patients_date FROM habilitation WHERE travailleur_id = ?1",
+                [h["travailleur_id"].as_i64()],
+                |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?]),
+            )
+            .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(Default::default()) } else { Err(e) })
+            .map_err(fail())?;
+        let jour_base = |d: &Option<String>| crate::commands::controle_qualite::jour_saisi(d.as_deref());
+        // Date du fichier renseignée, différente de celle de la base, et refusée : signalée.
+        let mut refusee = |v: &serde_json::Value, base: &Option<String>, acceptee: bool| {
+            if !acceptee && date_fichier(v).is_some_and(|d| Some(d) != jour_base(base)) {
+                dates_non_reprises.insert(nom_travailleur(h));
+            }
+        };
         // Requête SQL constante par colonne (jamais construite à l'exécution).
         macro_rules! plus_recente {
             ($col:literal) => {
@@ -1069,12 +1178,18 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
         // Nouvelle visite : date valide et passée, péremption (date valide, pas avant la
         // visite) et durée (1 à 120 mois, comme la saisie) valides ou absentes ; sinon la
         // visite de la base est gardée telle quelle.
-        if let (Some(visite), Some(peremption), Some(duree)) = (
+        let visite_acceptee = if let (Some(visite), Some(peremption), Some(duree)) = (
             date_valide(&h["visite_medicale_date"]),
             date_facultative(&h["visite_medicale_date_peremption"]),
             entier_facultatif(&h["visite_medicale_duree_mois"], 1..=120),
         ) && peremption.as_deref().is_none_or(|p| p >= visite.as_str())
         {
+            Some((visite, peremption, duree))
+        } else {
+            None
+        };
+        refusee(&h["visite_medicale_date"], &dates_base[0], visite_acceptee.is_some());
+        if let Some((visite, peremption, duree)) = visite_acceptee {
             modifiee += tx.execute(
                 "UPDATE habilitation SET visite_medicale_date = ?2, visite_medicale_date_peremption = ?3, \
                  visite_medicale_duree_mois = ?4, updated_at = datetime('now') WHERE travailleur_id = ?1 \
@@ -1082,12 +1197,16 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
                 rusqlite::params![h["travailleur_id"].as_i64(), visite, peremption, duree],
             ).map_err(fail())?;
         }
-        for (col, sql) in [
+        for ((col, sql), base) in [
             plus_recente!("dosimetrie_passive_date"),
             plus_recente!("dosimetrie_operationnelle_date"),
             plus_recente!("formation_rp_travailleurs_date"),
             plus_recente!("formation_rp_patients_date"),
-        ] {
+        ]
+        .into_iter()
+        .zip(&dates_base[1..])
+        {
+            refusee(&h[col], base, date_valide(&h[col]).is_some());
             if let Some(date) = date_valide(&h[col]) {
                 modifiee += tx.execute(sql, rusqlite::params![h["travailleur_id"].as_i64(), date]).map_err(fail())?;
             }
@@ -1123,6 +1242,9 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
     // Deux vérifications le même jour (contrôle puis contre-contrôle) restent deux lignes, et
     // les notes de l'une ne complètent jamais l'autre. Sinon importée, sous son id s'il est
     // libre, sinon sous un nouvel id, avec son horodatage de création.
+    // Vérifications d'un appareil absent, non rattaché, ou hors limites (signalé) : non importées.
+    let hors_limites = |v: &serde_json::Value| bornes.verifications.contains(&v["appareil_id"].as_i64());
+    let verification_ignoree = |v: &serde_json::Value| appareil_ignore(v) || hors_limites(v);
     type TextesVerification = [Option<String>; 3];
     type LigneVerification = (i64, Option<String>, TextesVerification);
     let textes_verification = |realise_par: Option<&str>, organisme: Option<&str>, observations: Option<&str>| -> TextesVerification {
@@ -1175,7 +1297,7 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
         .verifications
         .iter()
         .map(|v| {
-            (!appareil_ignore(v))
+            (!verification_ignoree(v))
                 .then(|| (v["appareil_id"].as_i64(), v["type_"].as_str().map(str::to_string), date_fichier(&v["date_realisation"])))
         })
         .collect();
@@ -1183,7 +1305,7 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
         |i: usize| cles_jour[i].as_ref().and_then(|c| verifications_par_jour.get(c)).map_or(&[][..], Vec::as_slice);
     let memes_horodatages_de = |i: usize| {
         let v = &payload.verifications[i];
-        if appareil_ignore(v) {
+        if verification_ignoree(v) {
             return &[][..];
         }
         horodatage(&v["created_at"])
@@ -1196,7 +1318,7 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
     let mut verifications_divergentes = std::collections::BTreeSet::new();
     let cle_horodatage = |v: &serde_json::Value| (v["appareil_id"].as_i64(), horodatage(&v["created_at"]));
     let mut horodatages_fichier: std::collections::HashMap<_, usize> = std::collections::HashMap::new();
-    for v in payload.verifications.iter().filter(|v| !appareil_ignore(v)) {
+    for v in payload.verifications.iter().filter(|v| !verification_ignoree(v)) {
         *horodatages_fichier.entry(cle_horodatage(v)).or_default() += 1;
     }
     for (i, v) in payload.verifications.iter().enumerate() {
@@ -1249,8 +1371,12 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
         }
     }
     for (i, v) in payload.verifications.iter().enumerate() {
-        if appareil_ignore(v) {
-            lignes_non_importees += 1;
+        if verification_ignoree(v) {
+            if appareil_absent(v) {
+                lignes_orphelines += 1;
+            } else if !hors_limites(v) {
+                lignes_non_importees += 1;
+            }
             continue;
         }
         if let Some(id) = verification_reconnue[i] {
@@ -1347,26 +1473,79 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
     verifications_a_verifier.sort();
 
     // Contrôles qualité
-    let bilan_cq = importer_controles_qualite(tx, &payload.controles_qualite, &appareils_differents)?;
+    // Contrôles d'un appareil absent de la liste du fichier, non rattaché ou hors limites
+    // (signalé) : non importés.
+    let appareils_cq_ignores: std::collections::HashSet<i64> = appareils_differents
+        .iter()
+        .copied()
+        .chain(payload.controles_qualite.iter().filter(|c| appareil_absent(c)).filter_map(|c| c["appareil_id"].as_i64()))
+        .chain(bornes.controles.iter().flatten().copied())
+        .collect();
+    let bilan_cq = importer_controles_qualite(tx, &payload.controles_qualite, &appareils_cq_ignores)?;
     controles_added += bilan_cq.ajoutes;
-    lignes_non_importees += payload.controles_qualite.iter().filter(|c| appareil_ignore(c)).count();
+    for c in &payload.controles_qualite {
+        if appareil_absent(c) {
+            lignes_orphelines += 1;
+        } else if !bornes.controles.contains(&c["appareil_id"].as_i64()) && appareil_ignore(c) {
+            lignes_non_importees += 1;
+        }
+    }
+
+    // Nouvelle validation de compétence : dates au format AAAA-MM-JJ (future permise, comme la
+    // saisie), statut 0 ou 1 (absent ou invalide : non validée) ; une valeur invalide n'est pas
+    // reprise (vide, ou non validée), signalée. (date de validation, statut, péremption), invalide.
+    let competence_nouvelle = |l: &serde_json::Value| {
+        let mut invalide = false;
+        let mut date = |v: &serde_json::Value| {
+            date_facultative(v).unwrap_or_else(|| {
+                invalide = true;
+                None
+            })
+        };
+        let validation = date(&l["date_validation"]);
+        let peremption = date(&l["date_peremption"]);
+        let validated = entier_facultatif(&l["validated"], 0..=1).unwrap_or_else(|| {
+            invalide = true;
+            None
+        });
+        ((validation, validated.unwrap_or(0), peremption), invalide)
+    };
+    // Validation du fichier qui peut remplacer celle de la base : date valide et passée,
+    // statut (0 / 1) et péremption valides ou absents.
+    let competence_acceptee = |l: &serde_json::Value| match (
+        date_valide(&l["date_validation"]),
+        entier_facultatif(&l["validated"], 0..=1),
+        date_facultative(&l["date_peremption"]),
+    ) {
+        (Some(validation), Some(validated), Some(peremption)) => Some((validation, validated, peremption)),
+        _ => None,
+    };
 
     // Compétences travailleur (une par travailleur, appareil et compétence) : importée sous
     // son id s'il est libre, sinon sous un nouvel id ; déjà en base : la validation la plus
     // récente des deux postes est gardée.
     for ct in &payload.competences_travailleur {
         if appareil_ignore(ct) {
-            lignes_non_importees += 1;
+            if appareil_absent(ct) {
+                lignes_orphelines += 1;
+            } else {
+                lignes_non_importees += 1;
+            }
             continue;
         }
         if travailleur_ignore(ct) {
-            lignes_travailleurs_non_importees += 1;
+            if travailleur_absent(ct) {
+                lignes_orphelines += 1;
+            } else {
+                lignes_travailleurs_non_importees += 1;
+            }
             continue;
         }
         if competence_refusee(ct) {
-            lignes_competences_refusees += 1;
+            lignes_orphelines += 1;
             continue;
         }
+        let (nouvelle, invalide) = competence_nouvelle(ct);
         let rows = tx.execute(
             "INSERT OR IGNORE INTO competence_travailleur \
              (id, travailleur_id, appareil_id, competence_ref_id, \
@@ -1377,19 +1556,34 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
                 ct["travailleur_id"].as_i64(),
                 ct["appareil_id"].as_i64(),
                 competence_base(ct),
-                ct["date_validation"].as_str(),
-                ct["validated"].as_i64(),
-                ct["date_peremption"].as_str(),
+                nouvelle.0,
+                nouvelle.1,
+                nouvelle.2,
             ],
         ).map_err(fail())?;
+        if rows > 0 && invalide {
+            dates_non_reprises.insert(nom_travailleur(ct));
+        }
         // Validation plus récente : date valide et passée, statut (0 / 1) et péremption
-        // valides ou absents ; sinon la ligne de la base est gardée telle quelle.
+        // valides ou absents ; sinon la ligne de la base est gardée telle quelle (signalée si
+        // sa date diffère).
+        let acceptee = competence_acceptee(ct);
+        if rows == 0 && acceptee.is_none() {
+            let base: Option<String> = tx
+                .query_row(
+                    "SELECT date_validation FROM competence_travailleur \
+                     WHERE travailleur_id IS ?1 AND appareil_id IS ?2 AND competence_ref_id IS ?3",
+                    rusqlite::params![ct["travailleur_id"].as_i64(), ct["appareil_id"].as_i64(), competence_base(ct)],
+                    |r| r.get(0),
+                )
+                .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
+                .map_err(fail())?;
+            if date_fichier(&ct["date_validation"]).is_some_and(|d| Some(d) != crate::commands::controle_qualite::jour_saisi(base.as_deref())) {
+                dates_non_reprises.insert(nom_travailleur(ct));
+            }
+        }
         if rows == 0
-            && let (Some(validation), Some(validated), Some(peremption)) = (
-                date_valide(&ct["date_validation"]),
-                entier_facultatif(&ct["validated"], 0..=1),
-                date_facultative(&ct["date_peremption"]),
-            )
+            && let Some((validation, validated, peremption)) = acceptee
         {
             tx.execute(
                 "UPDATE competence_travailleur SET date_validation = ?4, validated = COALESCE(?5, validated), \
@@ -1410,13 +1604,18 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
     // Compétences travailleur général (une par travailleur et compétence) : de même.
     for ctg in &payload.competences_travailleur_general {
         if travailleur_ignore(ctg) {
-            lignes_travailleurs_non_importees += 1;
+            if travailleur_absent(ctg) {
+                lignes_orphelines += 1;
+            } else {
+                lignes_travailleurs_non_importees += 1;
+            }
             continue;
         }
         if competence_refusee(ctg) {
-            lignes_competences_refusees += 1;
+            lignes_orphelines += 1;
             continue;
         }
+        let (nouvelle, invalide) = competence_nouvelle(ctg);
         let rows = tx.execute(
             "INSERT OR IGNORE INTO competence_travailleur_general \
              (id, travailleur_id, competence_ref_id, date_validation, \
@@ -1426,17 +1625,30 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
                 id_libre(id_pris!("competence_travailleur_general"), ctg["id"].as_i64())?,
                 ctg["travailleur_id"].as_i64(),
                 competence_base(ctg),
-                ctg["date_validation"].as_str(),
-                ctg["date_peremption"].as_str(),
-                ctg["validated"].as_i64(),
+                nouvelle.0,
+                nouvelle.2,
+                nouvelle.1,
             ],
         ).map_err(fail())?;
+        if rows > 0 && invalide {
+            dates_non_reprises.insert(nom_travailleur(ctg));
+        }
+        let acceptee = competence_acceptee(ctg);
+        if rows == 0 && acceptee.is_none() {
+            let base: Option<String> = tx
+                .query_row(
+                    "SELECT date_validation FROM competence_travailleur_general WHERE travailleur_id IS ?1 AND competence_ref_id IS ?2",
+                    rusqlite::params![ctg["travailleur_id"].as_i64(), competence_base(ctg)],
+                    |r| r.get(0),
+                )
+                .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
+                .map_err(fail())?;
+            if date_fichier(&ctg["date_validation"]).is_some_and(|d| Some(d) != crate::commands::controle_qualite::jour_saisi(base.as_deref())) {
+                dates_non_reprises.insert(nom_travailleur(ctg));
+            }
+        }
         if rows == 0
-            && let (Some(validation), Some(validated), Some(peremption)) = (
-                date_valide(&ctg["date_validation"]),
-                entier_facultatif(&ctg["validated"], 0..=1),
-                date_facultative(&ctg["date_peremption"]),
-            )
+            && let Some((validation, validated, peremption)) = acceptee
         {
             tx.execute(
                 "UPDATE competence_travailleur_general SET date_validation = ?3, validated = COALESCE(?4, validated), \
@@ -1450,11 +1662,19 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
     // Travailleurs appareils (une affectation par travailleur et appareil).
     for ta in &payload.travailleurs_appareils {
         if appareil_ignore(ta) {
-            lignes_non_importees += 1;
+            if appareil_absent(ta) {
+                lignes_orphelines += 1;
+            } else {
+                lignes_non_importees += 1;
+            }
             continue;
         }
         if travailleur_ignore(ta) {
-            lignes_travailleurs_non_importees += 1;
+            if travailleur_absent(ta) {
+                lignes_orphelines += 1;
+            } else {
+                lignes_travailleurs_non_importees += 1;
+            }
             continue;
         }
         tx.execute(
@@ -1472,11 +1692,15 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
     // Appareils compétences ref (une par appareil et compétence).
     for acr in &payload.appareils_competences_ref {
         if appareil_ignore(acr) {
-            lignes_non_importees += 1;
+            if appareil_absent(acr) {
+                lignes_orphelines += 1;
+            } else {
+                lignes_non_importees += 1;
+            }
             continue;
         }
         if competence_refusee(acr) {
-            lignes_competences_refusees += 1;
+            lignes_orphelines += 1;
             continue;
         }
         tx.execute(
@@ -1489,10 +1713,6 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
                 competence_base(acr),
             ],
         ).map_err(fail())?;
-    }
-
-    if lignes_competences_refusees > 0 {
-        eprintln!("[import] {} ligne(s) liée(s) à une compétence refusée du fichier non importée(s)", lignes_competences_refusees);
     }
 
     Ok(ImportResultExtended {
@@ -1511,6 +1731,9 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
         verifications_a_verifier,
         travailleurs_non_rattaches,
         lignes_travailleurs_non_importees,
+        lignes_orphelines,
+        appareils_hors_limites,
+        dates_non_reprises: dates_non_reprises.into_iter().collect(),
     })
 }
 
@@ -1560,13 +1783,29 @@ const MAX_VERIFICATIONS_MEME_JOUR: usize = 500;
 const MAX_CQ_MEME_ECHEANCE: usize = 50;
 /// Contrôles qualité d'un même appareil acceptés dans un fichier (4 par an).
 const MAX_CQ_PAR_APPAREIL: usize = 2000;
+/// Lignes d'une même liste du fichier sous un même id (un export réel : une seule, l'id est
+/// la clé de la table ; quelques-unes dans un fichier fusionné à la main). Borne le parcours
+/// des lignes d'un id (`lignes_par_id`).
+const MAX_LIGNES_MEME_ID: usize = 50;
 /// Message d'un fichier hors bornes : ne cite aucune donnée du fichier.
-const HORS_BORNES: &str = "Import refusé : le fichier contient des valeurs hors limites (identifiant trop grand, ou trop de contrôles ou de vérifications identiques pour un même appareil). Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
+const HORS_BORNES: &str = "Import refusé : le fichier contient des identifiants hors limites (trop grands, ou répétés de nombreuses fois). Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
+
+/// Appareils (id du fichier) dont les lignes dépassent les bornes d'un export réel : leurs
+/// vérifications (`verifications`) ou leurs contrôles qualité (`controles`) ne sont pas
+/// importés, signalés ; le reste du fichier est importé.
+#[derive(Debug, Default)]
+struct Bornes {
+    verifications: std::collections::HashSet<Option<i64>>,
+    controles: std::collections::HashSet<Option<i64>>,
+}
 
 /// Bornes d'un fichier d'import (le fichier peut avoir été modifié, ou fabriqué) : ids dans
-/// les limites, nombre de lignes d'un même groupe borné. Hors bornes : import refusé avant
-/// toute écriture (temps de calcul et mémoire bornés, aucun débordement d'id).
-fn verifier_bornes(payload: &ExportPayload) -> Result<(), String> {
+/// les limites et peu répétés, sinon import refusé avant toute écriture (aucun débordement
+/// d'id, parcours par id borné). Groupe de vérifications ou de contrôles d'un appareil trop
+/// grand (base encombrée de doublons, ou fichier fabriqué) : ces lignes de l'appareil sont
+/// écartées (`Bornes`), signalées, sans refuser le reste du fichier (temps de calcul et
+/// mémoire bornés).
+fn verifier_bornes(payload: &ExportPayload) -> Result<Bornes, String> {
     let listes = [
         &payload.etablissements,
         &payload.travailleurs,
@@ -1591,13 +1830,24 @@ fn verifier_bornes(payload: &ExportPayload) -> Result<(), String> {
     if listes.iter().any(|l| l.iter().any(id_hors_bornes)) {
         return Err(HORS_BORNES.to_string());
     }
+    for liste in listes {
+        let mut par_id: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+        for id in liste.iter().filter_map(|l| l["id"].as_i64()) {
+            let n = par_id.entry(id).or_default();
+            *n += 1;
+            if *n > MAX_LIGNES_MEME_ID {
+                return Err(HORS_BORNES.to_string());
+            }
+        }
+    }
+    let mut bornes = Bornes::default();
     let jour = |v: &serde_json::Value| crate::commands::controle_qualite::jour_saisi(v.as_str());
     let mut verifications: std::collections::HashMap<_, usize> = std::collections::HashMap::new();
     for v in &payload.verifications {
         let n = verifications.entry((v["appareil_id"].as_i64(), v["type_"].as_str(), jour(&v["date_realisation"]))).or_default();
         *n += 1;
         if *n > MAX_VERIFICATIONS_MEME_JOUR {
-            return Err(HORS_BORNES.to_string());
+            bornes.verifications.insert(v["appareil_id"].as_i64());
         }
     }
     let mut cq_echeance: std::collections::HashMap<_, usize> = std::collections::HashMap::new();
@@ -1609,10 +1859,10 @@ fn verifier_bornes(payload: &ExportPayload) -> Result<(), String> {
         let m = cq_appareil.entry(c["appareil_id"].as_i64()).or_default();
         *m += 1;
         if n > MAX_CQ_MEME_ECHEANCE || *m > MAX_CQ_PAR_APPAREIL {
-            return Err(HORS_BORNES.to_string());
+            bornes.controles.insert(c["appareil_id"].as_i64());
         }
     }
-    Ok(())
+    Ok(bornes)
 }
 
 /// Taille au-delà de laquelle `apparier_au_mieux` passe de la méthode hongroise (préférences
@@ -2607,7 +2857,33 @@ fn importer_controles_qualite(
     }
     let mut externes_planifies_en_double: Vec<String> = doublons.into_values().collect();
     externes_planifies_en_double.sort();
-    let mut controles_a_verifier: Vec<String> = libelles_a_verifier(conn, &a_verifier, &aujourd_hui)?.into_values().collect();
+    let mut libelles = libelles_a_verifier(conn, &a_verifier, &aujourd_hui)?;
+    // Ligne importée dont la date de réalisation n'est pas une date (« 15/03/2025 ») : laissée
+    // telle quelle par la normalisation, signalée à vérifier (date à corriger sur la fiche).
+    for id in &bilan.laisses {
+        let ligne: Option<(String, String, String, Option<String>)> = conn
+            .query_row(
+                concat!(
+                    "SELECT ",
+                    libelle_appareil!(),
+                    ", c.type, substr(",
+                    date_trim!("c.date_echeance"),
+                    ", 1, 10), c.date_realisation FROM controle_qualite c LEFT JOIN appareil a ON a.id = c.appareil_id WHERE c.id = ?1"
+                ),
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?.unwrap_or_default(), r.get(3)?)),
+            )
+            .map(Some)
+            .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
+            .map_err(fail())?;
+        if let Some((designation, type_, echeance, Some(date))) = ligne
+            && !crate::commands::controle_qualite::date_vide(Some(&date))
+            && crate::commands::controle_qualite::jour_saisi(Some(&date)).is_none_or(|j| crate::validators::validate_date(&j).is_err())
+        {
+            libelles.insert(*id, format!("{} — {} — {}", designation, libelle_type(&type_), jj_mm_aaaa(&echeance)));
+        }
+    }
+    let mut controles_a_verifier: Vec<String> = libelles.into_values().collect();
     // Une entrée par contrôle, même si deux libellés sont identiques.
     controles_a_verifier.sort();
     Ok(BilanImportCq { ajoutes: added, externes_planifies_en_double, controles_a_verifier })
@@ -2725,6 +3001,71 @@ pub async fn save_export_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fichier complet, comme un export réel : appareils et compétences de la base cités par
+    /// une ligne du fichier mais absents de ses listes y sont ajoutés (mêmes données, même
+    /// horodatage de création, donc reconnus). Les tests des lignes orphelines appellent
+    /// `super::importer_payload` sur le fichier tel quel.
+    fn fichier_complet(conn: &rusqlite::Connection, payload: &ExportPayload) -> ExportPayload {
+        let mut complet: ExportPayload = serde_json::from_value(serde_json::to_value(payload).unwrap()).unwrap();
+        let cites = |listes: &[&Vec<serde_json::Value>], cle: &str| -> std::collections::BTreeSet<i64> {
+            listes.iter().flat_map(|l| l.iter().filter_map(|x| x[cle].as_i64())).collect()
+        };
+        let appareils_cites = cites(
+            &[
+                &payload.verifications,
+                &payload.controles_qualite,
+                &payload.competences_travailleur,
+                &payload.travailleurs_appareils,
+                &payload.appareils_competences_ref,
+            ],
+            "appareil_id",
+        );
+        for id in appareils_cites {
+            if payload.appareils.iter().any(|a| a["id"].as_i64() == Some(id)) {
+                continue;
+            }
+            let ligne = conn.query_row(
+                "SELECT etablissement_id, designation, marque, modele, numero_serie, lieu_utilisation, \
+                 annee_mise_en_service, utilisation_partagee, created_at FROM appareil WHERE id = ?1",
+                [id],
+                |r| Ok(json!({
+                    "id": id,
+                    "etablissement_id": r.get::<_, i64>(0)?,
+                    "designation": r.get::<_, String>(1)?,
+                    "marque": r.get::<_, Option<String>>(2)?,
+                    "modele": r.get::<_, Option<String>>(3)?,
+                    "numero_serie": r.get::<_, Option<String>>(4)?,
+                    "lieu_utilisation": r.get::<_, Option<String>>(5)?,
+                    "annee_mise_en_service": r.get::<_, Option<i64>>(6)?,
+                    "utilisation_partagee": r.get::<_, i64>(7)?,
+                    "created_at": r.get::<_, Option<String>>(8)?,
+                })),
+            );
+            if let Ok(ligne) = ligne {
+                complet.appareils.push(ligne);
+            }
+        }
+        let competences_citees = cites(
+            &[&payload.competences_travailleur, &payload.competences_travailleur_general, &payload.appareils_competences_ref],
+            "competence_ref_id",
+        );
+        let base = exporter_competences(conn).unwrap();
+        for id in competences_citees {
+            if payload.competences.iter().any(|c| c["id"].as_i64() == Some(id)) {
+                continue;
+            }
+            if let Some(c) = base.iter().find(|c| c["id"].as_i64() == Some(id)) {
+                complet.competences.push(c.clone());
+            }
+        }
+        complet
+    }
+
+    /// Import d'un fichier complet (`fichier_complet`).
+    fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Result<ImportResultExtended, String> {
+        super::importer_payload(tx, &fichier_complet(tx, payload))
+    }
 
     #[test]
     fn test_export_import_chiffre_roundtrip() {
@@ -6039,14 +6380,18 @@ mod tests {
     }
 
     #[test]
-    fn importer_payload_verifications_meme_jour_au_dela_du_plafond_refuse() {
+    fn importer_payload_verifications_meme_jour_au_dela_du_plafond_appareil_signale_reste_importe() {
         let mut dst = db_avec_appareil();
         let mut payload = payload_vide();
         payload.verifications = verifications_meme_jour(MAX_VERIFICATIONS_MEME_JOUR + 1);
+        payload.travailleurs = vec![json!({"id": 5, "etablissement_id": 1, "nom": "Dupont", "prenom": "Jean"})];
 
-        let resultat = importer_resultat(&mut dst, &payload);
+        let resultat = importer_resultat(&mut dst, &payload).unwrap();
 
-        assert_eq!(resultat.err().as_deref(), Some(HORS_BORNES));
+        assert_eq!(resultat.verifications_added, 0);
+        assert_eq!(resultat.appareils_hors_limites, vec!["App".to_string()]);
+        assert_eq!(resultat.travailleurs_added, 1);
+        assert_eq!(resultat.lignes_non_importees, 0);
     }
 
     #[test]
@@ -6061,20 +6406,23 @@ mod tests {
     }
 
     #[test]
-    fn importer_payload_cq_meme_echeance_au_dela_du_plafond_refuse() {
+    fn importer_payload_cq_meme_echeance_au_dela_du_plafond_cq_de_l_appareil_ignores_signale() {
         let mut dst = db_avec_appareil();
         let mut payload = payload_vide();
         payload.controles_qualite = (0..=MAX_CQ_MEME_ECHEANCE)
             .map(|_| json!({"appareil_id": 1, "type_": "partiel_interne", "date_echeance": "2026-04-15", "statut": "planifie"}))
             .collect();
 
-        let resultat = importer_resultat(&mut dst, &payload);
+        let resultat = importer_resultat(&mut dst, &payload).unwrap();
 
-        assert_eq!(resultat.err().as_deref(), Some(HORS_BORNES));
+        assert_eq!(resultat.controles_added, 0);
+        assert_eq!(resultat.appareils_hors_limites, vec!["App".to_string()]);
+        assert_eq!(resultat.lignes_non_importees, 0);
+        assert_eq!(compter(&dst, "controle_qualite"), 0);
     }
 
     #[test]
-    fn importer_payload_cq_par_appareil_au_dela_du_plafond_refuse() {
+    fn importer_payload_cq_par_appareil_au_dela_du_plafond_appareil_signale() {
         let mut dst = db_avec_appareil();
         let debut = chrono::NaiveDate::from_ymd_opt(2000, 1, 1).unwrap();
         let mut payload = payload_vide();
@@ -6085,9 +6433,36 @@ mod tests {
             })
             .collect();
 
+        let resultat = importer_resultat(&mut dst, &payload).unwrap();
+
+        assert_eq!(resultat.controles_added, 0);
+        assert_eq!(resultat.appareils_hors_limites, vec!["App".to_string()]);
+    }
+
+    fn etablissements_meme_id(n: usize) -> Vec<serde_json::Value> {
+        (0..n).map(|k| json!({"id": 7, "denomination": format!("Etab {k}")})).collect()
+    }
+
+    #[test]
+    fn importer_payload_id_repete_au_dela_du_plafond_refuse() {
+        let mut dst = db_avec_appareil();
+        let mut payload = payload_vide();
+        payload.etablissements = etablissements_meme_id(MAX_LIGNES_MEME_ID + 1);
+
         let resultat = importer_resultat(&mut dst, &payload);
 
         assert_eq!(resultat.err().as_deref(), Some(HORS_BORNES));
+    }
+
+    #[test]
+    fn importer_payload_id_repete_au_plafond_accepte() {
+        let mut dst = db_avec_appareil();
+        let mut payload = payload_vide();
+        payload.etablissements = etablissements_meme_id(MAX_LIGNES_MEME_ID);
+
+        let resultat = importer_resultat(&mut dst, &payload);
+
+        assert!(resultat.is_ok());
     }
 
     #[test]
@@ -6151,7 +6526,7 @@ mod tests {
     }
 
     #[test]
-    fn importer_payload_habilitation_d_un_travailleur_absent_du_fichier_non_importee() {
+    fn importer_payload_habilitation_d_un_travailleur_absent_du_fichier_comptee_orpheline() {
         let mut dst = base_travailleur_5();
         dst.execute("INSERT INTO habilitation (id, travailleur_id, visite_medicale_date) VALUES (12, 5, '2025-03-01')", []).unwrap();
         let mut payload = payload_vide();
@@ -6161,7 +6536,8 @@ mod tests {
 
         let visite: String = dst.query_row("SELECT visite_medicale_date FROM habilitation WHERE id = 12", [], |r| r.get(0)).unwrap();
         assert_eq!(visite, "2025-03-01");
-        assert_eq!(resultat.lignes_travailleurs_non_importees, 1);
+        assert_eq!(resultat.lignes_orphelines, 1);
+        assert_eq!(resultat.lignes_travailleurs_non_importees, 0);
     }
 
     #[test]
@@ -6216,5 +6592,218 @@ mod tests {
             dst.query_row("SELECT COUNT(*) FROM competence_travailleur_general WHERE competence_ref_id = 900", [], |r| r.get(0)).unwrap();
         assert_eq!(rattachees, 0);
         assert_eq!(resultat.competences_added, 0);
+    }
+
+    // ── Sécurité cycle 2 : lignes orphelines signalées, dates non reprises signalées ──
+
+    fn importer_brut(conn: &mut rusqlite::Connection, payload: &ExportPayload) -> ImportResultExtended {
+        let tx = conn.transaction().unwrap();
+        let resultat = super::importer_payload(&tx, payload).unwrap();
+        tx.commit().unwrap();
+        resultat
+    }
+
+    fn jean_dupont() -> serde_json::Value {
+        json!({"id": 5, "etablissement_id": 1, "nom": "Dupont", "prenom": "Jean", "date_naissance": "1980-01-01"})
+    }
+
+    #[test]
+    fn importer_payload_verification_d_un_appareil_absent_du_fichier_comptee_orpheline() {
+        let mut dst = db_avec_appareil();
+        let mut payload = payload_vide();
+        payload.verifications = vec![json!({"id": 3, "appareil_id": 1, "type_": "annuelle_interne", "date_realisation": "2026-03-01"})];
+
+        let resultat = importer_brut(&mut dst, &payload);
+
+        assert_eq!(compter(&dst, "verification_technique"), 0);
+        assert_eq!(resultat.lignes_orphelines, 1);
+        assert_eq!(resultat.lignes_non_importees, 0);
+    }
+
+    #[test]
+    fn importer_payload_cq_d_un_appareil_absent_du_fichier_compte_orphelin() {
+        let mut dst = db_avec_appareil();
+        let mut payload = payload_vide();
+        payload.controles_qualite = vec![cq_json(7, "externe", "2026-01-15", None, "realise")];
+
+        let resultat = importer_brut(&mut dst, &payload);
+
+        assert_eq!(compter(&dst, "controle_qualite"), 0);
+        assert_eq!(resultat.lignes_orphelines, 1);
+    }
+
+    #[test]
+    fn importer_payload_competence_absente_du_fichier_ligne_orpheline() {
+        let mut dst = base_travailleur_5();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![jean_dupont()];
+        payload.competences_travailleur_general =
+            vec![json!({"id": 2, "travailleur_id": 5, "competence_ref_id": 1, "date_validation": "2026-01-01", "validated": 1})];
+
+        let resultat = importer_brut(&mut dst, &payload);
+
+        assert_eq!(compter(&dst, "competence_travailleur_general"), 0);
+        assert_eq!(resultat.lignes_orphelines, 1);
+    }
+
+    #[test]
+    fn importer_payload_competence_refusee_ligne_comptee_orpheline() {
+        let mut dst = base_travailleur_5();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![jean_dupont()];
+        payload.competences = vec![json!({"id": 900, "libelle": null})];
+        payload.competences_travailleur_general =
+            vec![json!({"id": 2, "travailleur_id": 5, "competence_ref_id": 900, "date_validation": "2026-01-01", "validated": 1})];
+
+        let resultat = importer_brut(&mut dst, &payload);
+
+        assert_eq!(resultat.lignes_orphelines, 1);
+    }
+
+    #[test]
+    fn importer_payload_habilitation_date_future_non_reprise_travailleur_signale() {
+        let mut dst = base_travailleur_5();
+        dst.execute("INSERT INTO habilitation (id, travailleur_id, visite_medicale_date) VALUES (12, 5, '2025-03-01')", []).unwrap();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![jean_dupont()];
+        payload.habilitations = vec![json!({"id": 3, "travailleur_id": 5, "visite_medicale_date": "2099-12-31"})];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        let visite: String = dst.query_row("SELECT visite_medicale_date FROM habilitation WHERE id = 12", [], |r| r.get(0)).unwrap();
+        assert_eq!(visite, "2025-03-01");
+        assert_eq!(resultat.dates_non_reprises, vec!["Jean Dupont".to_string()]);
+    }
+
+    #[test]
+    fn importer_payload_habilitation_formation_invalide_non_reprise_travailleur_signale() {
+        let mut dst = base_travailleur_5();
+        dst.execute("INSERT INTO habilitation (id, travailleur_id, formation_rp_travailleurs_date) VALUES (12, 5, '2025-03-01')", []).unwrap();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![jean_dupont()];
+        payload.habilitations = vec![json!({"id": 3, "travailleur_id": 5, "formation_rp_travailleurs_date": "31/12/2025"})];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert_eq!(resultat.dates_non_reprises, vec!["Jean Dupont".to_string()]);
+    }
+
+    #[test]
+    fn importer_payload_habilitation_date_future_egale_a_la_base_rien_signale() {
+        let mut dst = base_travailleur_5();
+        dst.execute("INSERT INTO habilitation (id, travailleur_id, visite_medicale_date) VALUES (12, 5, '2099-12-31')", []).unwrap();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![jean_dupont()];
+        payload.habilitations = vec![json!({"id": 3, "travailleur_id": 5, "visite_medicale_date": "2099-12-31"})];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert!(resultat.dates_non_reprises.is_empty());
+    }
+
+    #[test]
+    fn importer_payload_habilitation_date_plus_ancienne_valide_rien_signale() {
+        let mut dst = base_travailleur_5();
+        dst.execute("INSERT INTO habilitation (id, travailleur_id, visite_medicale_date) VALUES (12, 5, '2025-03-01')", []).unwrap();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![jean_dupont()];
+        payload.habilitations = vec![json!({"id": 3, "travailleur_id": 5, "visite_medicale_date": "2024-01-01"})];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert!(resultat.dates_non_reprises.is_empty());
+    }
+
+    fn nouvelle_habilitation(champs: serde_json::Value) -> (rusqlite::Connection, ImportResultExtended) {
+        let mut dst = base_travailleur_5();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![jean_dupont()];
+        let mut h = json!({"id": 3, "travailleur_id": 5});
+        for (cle, v) in champs.as_object().unwrap() {
+            h[cle] = v.clone();
+        }
+        payload.habilitations = vec![h];
+        let resultat = importer_tout(&mut dst, &payload);
+        (dst, resultat)
+    }
+
+    #[test]
+    fn importer_payload_nouvelle_habilitation_date_et_duree_invalides_videes_signalees() {
+        let (dst, resultat) = nouvelle_habilitation(json!({"visite_medicale_date": "zzzz", "visite_medicale_duree_mois": 0}));
+
+        let ligne: (Option<String>, Option<i64>) = dst
+            .query_row("SELECT visite_medicale_date, visite_medicale_duree_mois FROM habilitation WHERE travailleur_id = 5", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(ligne, (None, None));
+        assert_eq!(resultat.habilitations_added, 1);
+        assert_eq!(resultat.dates_non_reprises, vec!["Jean Dupont".to_string()]);
+    }
+
+    #[test]
+    fn importer_payload_nouvelle_habilitation_peremption_avant_la_visite_videe_signalee() {
+        let (dst, resultat) =
+            nouvelle_habilitation(json!({"visite_medicale_date": "2026-01-05", "visite_medicale_date_peremption": "2025-12-31"}));
+
+        let peremption: Option<String> =
+            dst.query_row("SELECT visite_medicale_date_peremption FROM habilitation WHERE travailleur_id = 5", [], |r| r.get(0)).unwrap();
+        assert_eq!(peremption, None);
+        assert_eq!(resultat.dates_non_reprises, vec!["Jean Dupont".to_string()]);
+    }
+
+    #[test]
+    fn importer_payload_nouvelle_habilitation_date_future_gardee_rien_signale() {
+        let (dst, resultat) = nouvelle_habilitation(json!({"formation_rp_patients_date": "2099-01-01", "visite_medicale_duree_mois": 24}));
+
+        let formation: Option<String> =
+            dst.query_row("SELECT formation_rp_patients_date FROM habilitation WHERE travailleur_id = 5", [], |r| r.get(0)).unwrap();
+        assert_eq!(formation.as_deref(), Some("2099-01-01"));
+        assert!(resultat.dates_non_reprises.is_empty());
+    }
+
+    #[test]
+    fn importer_payload_competence_validation_future_non_reprise_signalee() {
+        let mut dst = base_travailleur_5();
+        dst.execute(
+            "INSERT INTO competence_travailleur (id, travailleur_id, appareil_id, competence_ref_id, date_validation, validated) VALUES (7, 5, 1, 1, '2024-01-01', 1)",
+            [],
+        ).unwrap();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![jean_dupont()];
+        payload.competences_travailleur = vec![json!({"id": 2, "travailleur_id": 5, "appareil_id": 1, "competence_ref_id": 1, "date_validation": "2099-01-01", "validated": 1})];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert_eq!(resultat.dates_non_reprises, vec!["Jean Dupont".to_string()]);
+    }
+
+    #[test]
+    fn importer_payload_nouvelle_competence_generale_validated_invalide_non_validee_signalee() {
+        let mut dst = base_travailleur_5();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![jean_dupont()];
+        payload.competences_travailleur_general =
+            vec![json!({"id": 2, "travailleur_id": 5, "competence_ref_id": 1, "date_validation": "2026-01-01", "validated": 5})];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        let validated: i64 =
+            dst.query_row("SELECT validated FROM competence_travailleur_general WHERE travailleur_id = 5", [], |r| r.get(0)).unwrap();
+        assert_eq!(validated, 0);
+        assert_eq!(resultat.dates_non_reprises, vec!["Jean Dupont".to_string()]);
+    }
+
+    #[test]
+    fn importer_payload_cq_date_realisation_texte_listee_a_verifier() {
+        let mut dst = db_avec_appareil();
+        let mut ligne = cq_json(7, "externe", "2025-03-15", None, "planifie");
+        ligne["date_realisation"] = json!("15/03/2025");
+        let mut payload = payload_vide();
+        payload.controles_qualite = vec![ligne];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        let statut: String = dst.query_row("SELECT statut FROM controle_qualite WHERE id = 7", [], |r| r.get(0)).unwrap();
+        assert_eq!(statut, "planifie");
+        assert_eq!(resultat.controles_a_verifier, vec!["App — contrôle externe — 15/03/2025".to_string()]);
     }
 }

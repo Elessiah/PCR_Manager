@@ -463,7 +463,8 @@ export function normaliserStatutsCqMock(liste: ControleQualite[], today: string 
     const d = jour(c.date_realisation);
     if (c.statut !== 'realise' && d && d <= today) {
       // Seule une vraie date vaut réalisation : un texte (« 15/03/2025 ») est laissé, listé.
-      if (isValidIsoDate(d)) {
+      // Année plausible comme le backend (validate_date : 1900 à 2200).
+      if (isValidIsoDate(d) && d.slice(0, 4) >= '1900' && d.slice(0, 4) <= '2200') {
         liste[i] = { ...c, statut: 'realise' };
         corriges++;
       } else {
@@ -1114,7 +1115,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'data_export_encrypted':
       return { code: 'DEV-0000', file_b64: btoa('{}') } as T;
     case 'data_import_encrypted':
-      return { travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0, etablissements_added: 0, verifications_added: 0, controles_added: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0 } as T;
+      return { travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0, etablissements_added: 0, verifications_added: 0, controles_added: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [] } as T;
 
     default:
       console.warn(`[dev-mock] commande non gérée : ${cmd}`, args);
