@@ -326,7 +326,12 @@ fn simuler_annulation(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<
             "UPDATE controle_qualite SET statut = 'planifie', date_realisation = NULL WHERE id = ?1",
             [id],
         )?;
-        nettoyer_cq_internes_doublons(conn)?;
+        // Nettoyage limité au cycle de `id` (les règles ne comparent un interne qu'aux
+        // internes de son externe) : même résultat, coût borné par la taille du cycle. Un
+        // interne détaché n'est jamais supprimé par le nettoyage.
+        if externe.is_some() {
+            nettoyer_doublons(conn, externe)?;
+        }
         let reste: i64 = conn.query_row("SELECT COUNT(*) FROM controle_qualite WHERE id = ?1", [id], |r| r.get(0))?;
         Ok((reste == 0, usize::try_from(avant - compter()?).unwrap_or(0)))
     })();
@@ -551,6 +556,12 @@ pub fn supprimer_controle_qualite(conn: &rusqlite::Connection, id: i64) -> rusql
 /// Règle B — doublons exacts : entre deux internes non réalisés de même type, même
 /// externe et même échéance, on garde le plus ancien (id le plus petit).
 pub fn nettoyer_cq_internes_doublons(conn: &rusqlite::Connection) -> rusqlite::Result<usize> {
+    nettoyer_doublons(conn, None)
+}
+
+/// [`nettoyer_cq_internes_doublons`] limité aux internes de l'externe `cycle` (`None` : toute
+/// la table).
+fn nettoyer_doublons(conn: &rusqlite::Connection, cycle: Option<i64>) -> rusqlite::Result<usize> {
     const REGLE_A: &str = concat!(
         "SELECT i.id FROM controle_qualite i \
          JOIN controle_qualite e ON e.id = i.controle_externe_id AND e.type = 'externe' \
@@ -563,7 +574,8 @@ pub fn nettoyer_cq_internes_doublons(conn: &rusqlite::Connection) -> rusqlite::R
                  date(e.date_echeance, 'start of month', '+10 months', '-1 day')) \
            AND (abs(julianday(i.date_echeance) - julianday(e.date_echeance) - 90) <= 1 \
              OR abs(julianday(i.date_echeance) - julianday(e.date_echeance) - 180) <= 1 \
-             OR abs(julianday(i.date_echeance) - julianday(e.date_echeance) - 270) <= 1)"
+             OR abs(julianday(i.date_echeance) - julianday(e.date_echeance) - 270) <= 1) \
+           AND (?1 IS NULL OR i.controle_externe_id = ?1)"
     );
     const REGLE_B: &str = concat!(
         "SELECT i.id FROM controle_qualite i \
@@ -572,7 +584,8 @@ pub fn nettoyer_cq_internes_doublons(conn: &rusqlite::Connection) -> rusqlite::R
            AND EXISTS (SELECT 1 FROM controle_qualite k \
                        WHERE k.controle_externe_id = i.controle_externe_id \
                          AND k.type = i.type AND k.date_echeance = i.date_echeance \
-                         AND k.id < i.id AND ", non_realise!("k"), ")"
+                         AND k.id < i.id AND ", non_realise!("k"), ") \
+           AND (?1 IS NULL OR i.controle_externe_id = ?1)"
     );
 
     let mut total = 0;
@@ -580,7 +593,7 @@ pub fn nettoyer_cq_internes_doublons(conn: &rusqlite::Connection) -> rusqlite::R
         // Candidats calculés avant toute suppression (la règle A dépend du nombre d'internes).
         let ids: Vec<i64> = conn
             .prepare(regle)?
-            .query_map([], |r| r.get(0))?
+            .query_map([cycle], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         for id in ids {
             total += conn.execute("DELETE FROM controle_qualite WHERE id = ?1", [id])?;
@@ -673,12 +686,23 @@ pub fn normaliser_statuts_cq_portee(
             conn.execute("UPDATE controle_qualite SET date_echeance = ?2 WHERE id = ?1", rusqlite::params![id, nette])?;
         }
     }
-    for id in ids(
-        "SELECT id FROM controle_qualite
-         WHERE statut <> 'realise' AND trim(COALESCE(date_realisation, ''), char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)) <> ''
-           AND substr(date_realisation, 1, 10) <= ?1",
-    )? {
-        bilan.corriges += conn.execute("UPDATE controle_qualite SET statut = 'realise' WHERE id = ?1", [id])?;
+    // Seule une vraie date (jour existant, AAAA-MM-JJ) passée vaut réalisation : un texte
+    // (« 15/03/2025 », « 2024 à voir ») ne marque jamais un contrôle « Réalisé » ; la ligne est
+    // laissée telle quelle (listée).
+    let dates_passees: Vec<(i64, String)> = conn
+        .prepare(
+            "SELECT id, date_realisation FROM controle_qualite
+             WHERE statut <> 'realise' AND trim(COALESCE(date_realisation, ''), char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)) <> ''
+               AND substr(date_realisation, 1, 10) <= ?1",
+        )?
+        .query_map([aujourd_hui], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, date) in dates_passees.into_iter().filter(|(id, _)| dans_portee(id)) {
+        if jour_saisi(Some(&date)).is_some_and(|jour| crate::validators::validate_date(&jour).is_ok()) {
+            bilan.corriges += conn.execute("UPDATE controle_qualite SET statut = 'realise' WHERE id = ?1", [id])?;
+        } else {
+            bilan.laisses.push(id);
+        }
     }
     for id in ids(
         "SELECT id FROM controle_qualite
@@ -2077,5 +2101,18 @@ mod tests {
         let res = verifier_modification(&conn, e, 1, "externe", None, "2026-01-15", Some("2026-01-10"), "realise");
 
         assert!(res.is_ok(), "{:?}", res);
+    }
+
+    #[test]
+    fn normaliser_date_non_iso_passee_laissee_et_listee() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-01-15");
+        let i = premier_interne(&conn, e);
+        conn.execute("UPDATE controle_qualite SET date_realisation = '15/03/2025' WHERE id = ?1", [i]).unwrap();
+
+        let bilan = normaliser_statuts_cq(&conn, AUJ).unwrap();
+
+        assert_eq!(bilan, NormalisationCq { corriges: 0, laisses: vec![i] });
+        assert_eq!(statut_et_date(&conn, i).0, "planifie");
     }
 }

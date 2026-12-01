@@ -115,6 +115,16 @@ describe('normaliserStatutsCqMock (miroir de normaliser_statuts_cq)', () => {
     expect(liste.find(c => c.id === 5)?.statut).toBe('realise');
   });
 
+  it('date de réalisation qui n’est pas une date (texte passé) : laissée et listée', () => {
+    const liste = cycle();
+    liste[1] = { ...liste[1], date_realisation: '15/03/2025' };
+
+    const bilan = normaliserStatutsCqMock(liste, AUJ);
+
+    expect(bilan).toEqual({ corriges: 0, laisses: [2] });
+    expect(liste[1].statut).toBe('planifie');
+  });
+
   it('date de réalisation future : laissée et listée', () => {
     const liste = cycle();
     liste[1] = { ...liste[1], date_realisation: '2026-12-01' };

@@ -16,7 +16,7 @@ import type {
   CompetenceTravailleurGeneral,
 } from '../../types/domain';
 import { normalizeNss, validateNss, normalizeSiret, validateSiret, validateEmail } from '../formats';
-import { addMonthsIso, todayIso } from '../dates';
+import { addMonthsIso, isValidIsoDate, todayIso } from '../dates';
 import { aDesDonnees, dateSaisie, dateVide, externeDate, isInterne, isRealise, latestExterne, NOTE_ANCIEN_REALISE, observationsEnregistrees } from '../cqCycles';
 
 // ── Stores ────────────────────────────────────────────────────────────────────
@@ -462,8 +462,13 @@ export function normaliserStatutsCqMock(liste: ControleQualite[], today: string 
     liste[i] = c;
     const d = jour(c.date_realisation);
     if (c.statut !== 'realise' && d && d <= today) {
-      liste[i] = { ...c, statut: 'realise' };
-      corriges++;
+      // Seule une vraie date vaut réalisation : un texte (« 15/03/2025 ») est laissé, listé.
+      if (isValidIsoDate(d)) {
+        liste[i] = { ...c, statut: 'realise' };
+        corriges++;
+      } else {
+        laisses.push(c.id);
+      }
     } else if (c.statut === 'en_retard' && !d && (jour(c.date_echeance) ?? '') > today) {
       liste[i] = { ...c, statut: 'planifie' };
       corriges++;
