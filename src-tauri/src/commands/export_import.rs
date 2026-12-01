@@ -947,7 +947,7 @@ fn importer_payload(
         &lignes_retenues(&payload.appareils_competences_ref, false, true),
     )?;
     competences_added += competences.ajoutees;
-    lignes_non_importees += competences.doublons;
+    lignes_orphelines += competences.doublons;
     // Compétence de la base d'une ligne du fichier.
     let competence_base = |ligne: &serde_json::Value| competences.id_en_base(ligne["competence_ref_id"].as_i64());
     // Compétence de la liste du fichier refusée (donnée invalide), ou absente de la liste du
@@ -1428,8 +1428,9 @@ fn importer_payload(
     let mut peremptions_recalculees = 0usize;
     // Statut écrit sur une validation de la base remplacée par celle du fichier (dates du
     // fichier) : péremption recalculée → le statut qui la suit, sinon celui du fichier ; absent
-    // ou invalide → non validée, comme une nouvelle ligne (jamais le statut de la base sur les
-    // dates du fichier).
+    // → non validée, comme une nouvelle ligne (jamais le statut de la base sur les dates du
+    // fichier). Un statut invalide ne remplace rien (`competence_acceptee`) : la validation de
+    // la base est gardée et le travailleur signalé « Date(s) non reprise(s) ».
     let statut_recalcule = |statut_ici: Option<i64>, recalculee: bool, du_fichier: Option<i64>| {
         if recalculee { statut_ici.unwrap_or(0) } else { du_fichier.unwrap_or(0) }
     };
@@ -2966,7 +2967,7 @@ struct CompetencesImportees {
     /// la base (comme une validation saisie sur ce poste).
     peremption_a_recalculer: std::collections::HashSet<i64>,
     /// Lignes du fichier écartées parce qu'une ligne précédente de même id (avec libellé) a été
-    /// retenue : comptées « ligne(s) du fichier non importée(s) ».
+    /// retenue : comptées « ligne(s) du fichier non importée(s) » (`lignes_orphelines`).
     doublons: usize,
 }
 
@@ -4807,7 +4808,7 @@ mod tests {
     }
 
     #[test]
-    fn importer_payload_competence_maj_sans_statut_ni_peremption_duree_differente_non_validee() {
+    fn importer_payload_competence_maj_sans_statut_ni_peremption_duree_differente_sans_recalcul_non_validee() {
         let sans_statut = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15"});
 
         let cible = remplacer_validation_radio_pro(36, 1, 12, sans_statut);
@@ -4861,7 +4862,7 @@ mod tests {
     }
 
     #[test]
-    fn importer_payload_competence_meme_id_deux_libelles_seconde_ligne_comptee_non_importee() {
+    fn importer_payload_competence_meme_id_deux_libelles_seconde_ligne_comptee_orpheline() {
         let mut cible = db_avec_validations();
         let avant = nb_competences(&cible);
         let fichier = vec![
@@ -4871,8 +4872,54 @@ mod tests {
 
         let res = importer_comp_tout(&mut cible, &fichier, &[], &[], &[]);
 
-        assert_eq!(res.lignes_non_importees, 1);
+        assert_eq!(res.lignes_orphelines, 1);
+        assert_eq!(res.lignes_non_importees, 0);
         assert_eq!(nb_competences(&cible), avant + 1);
+    }
+
+    #[test]
+    fn importer_payload_competence_maj_sans_statut_peremption_recalculee_non_validee() {
+        let sans_statut = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "date_peremption": "2026-01-15"});
+
+        let cible = remplacer_validation_radio_pro(36, 1, 12, sans_statut);
+
+        assert_eq!(validation_radio_pro(&cible), (0, Some("2028-01-15".to_string())));
+    }
+
+    #[test]
+    fn importer_payload_competence_maj_statut_invalide_validation_base_gardee_signalee() {
+        let mut cible = db_avec_validations();
+        cible.execute_batch(
+            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil, duree_validite_mois) VALUES (20, 'Radio pro', 20, 0, 36);
+             INSERT INTO competence_travailleur_general (id, travailleur_id, competence_ref_id, date_validation, date_peremption, validated)
+                 VALUES (2, 1, 20, '2024-01-01', '2027-01-01', 1);",
+        ).unwrap();
+        let fichier = vec![json!({"id": 30, "libelle": "Radio pro", "ordre": 30, "propre_appareil": 0, "duree_validite_mois": 36})];
+        let statut_invalide = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 2, "date_peremption": "2028-01-15"});
+
+        let res = importer_comp_tout(&mut cible, &fichier, &[], &[statut_invalide], &[]);
+
+        assert_eq!(validation_radio_pro(&cible), (1, Some("2027-01-01".to_string())));
+        assert_eq!(res.dates_non_reprises.len(), 1);
+    }
+
+    #[test]
+    fn importer_payload_competence_meme_id_premiere_ligne_type_invalide_validations_importees() {
+        let mut cible = db_avec_validations();
+        let fichier = vec![
+            json!({"id": 30, "libelle": "Radio", "ordre": 30, "propre_appareil": 5}),
+            json!({"id": 30, "libelle": "Radio", "ordre": 30, "propre_appareil": 0}),
+        ];
+        let validation = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 1});
+
+        let res = importer_comp_tout(&mut cible, &fichier, &[], &[validation], &[]);
+
+        let validations: i64 = cible.query_row(
+            "SELECT COUNT(*) FROM competence_travailleur_general g JOIN competence_ref c ON c.id = g.competence_ref_id              WHERE g.travailleur_id = 1 AND c.libelle = 'Radio'",
+            [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(validations, 1);
+        assert_eq!(res.lignes_orphelines, 1);
     }
 
     #[test]
