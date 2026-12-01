@@ -691,8 +691,8 @@ fn normaliser_dates_fichier_au(payload: &mut ExportPayload, aujourd_hui: &str) {
                 if let Some(v) = ligne.get_mut(*champ)
                     && let Some(iso) = v.as_str().and_then(date_heritee_en_iso)
                 {
-                    let ancien_format = v.as_str() != Some(iso.as_str());
-                    let revalider = ancien_format && *champ == "date_peremption" && iso.as_str() > aujourd_hui;
+                    let revalider = *champ == "date_peremption"
+                        && v.as_str().is_some_and(|brute| crate::db::desactivee_par_comparaison_texte(brute, &iso, aujourd_hui));
                     *v = serde_json::Value::String(iso);
                     if revalider && ligne.get("validated").and_then(|x| x.as_i64()) == Some(0) {
                         ligne.insert("validated".into(), serde_json::json!(1));
@@ -1809,11 +1809,15 @@ pub(crate) fn date_enregistree_iso(v: &str) -> Option<String> {
             return None;
         }
         let (a, m, j) = (a.parse::<i32>().ok()?, m.parse::<u32>().ok()?, j.parse::<u32>().ok()?);
+        // Année sur 4 chiffres sans zéro en tête (« 0999 » illisible), comme `isRealDate`.
+        if a < 1000 {
+            return None;
+        }
         chrono::NaiveDate::from_ymd_opt(a, m, j).map(|d| d.format("%Y-%m-%d").to_string())
     };
     let est_sep = |c: char| c == '-' || c == '/' || c == '.';
     // Partie date : jusqu'à l'heure éventuelle (« 1976-04-12 00:00:00 », « 1976-04-12T00:00 »).
-    let (date, heure) = match s.find([' ', 'T']) {
+    let (date, heure) = match s.find([' ', 'T', 't']) {
         Some(i) => (&s[..i], Some(&s[i + 1..])),
         None => (s, None),
     };
@@ -7299,6 +7303,33 @@ mod tests {
         normaliser_dates_fichier_au(&mut payload, "2026-12-01");
 
         assert_eq!(payload.competences_travailleur[0]["validated"], 0);
+    }
+
+    #[test]
+    fn normaliser_dates_fichier_au_competence_peremption_annee_en_tete_reste_desactivee() {
+        // « 2027/03/15 » n'a jamais été lue atteinte en texte : désactivée pour une autre raison.
+        let mut payload = payload_vide();
+        payload.competences_travailleur = vec![json!({"id": 1, "date_peremption": "2027/03/15", "validated": 0})];
+
+        normaliser_dates_fichier_au(&mut payload, "2026-12-01");
+
+        assert_eq!(payload.competences_travailleur[0]["date_peremption"], "2027-03-15");
+        assert_eq!(payload.competences_travailleur[0]["validated"], 0);
+    }
+
+    #[test]
+    fn date_enregistree_iso_t_minuscule_garde_la_date_ecrite() {
+        assert_eq!(date_enregistree_iso("1976-04-11t23:00:00z").as_deref(), Some("1976-04-11"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_annee_0999_none() {
+        assert_eq!(date_enregistree_iso("0999-01-01"), None);
+    }
+
+    #[test]
+    fn date_enregistree_iso_annee_1000_lue() {
+        assert_eq!(date_enregistree_iso("1000-01-01").as_deref(), Some("1000-01-01"));
     }
 
     #[test]

@@ -44,6 +44,15 @@ describe('normalizeDateValue', () => {
     expect(normalizeDateValue('2026-11-30T24:00:00Z')).toBe('2026-11-30');
   });
 
+  // Revue données 2 : « t » minuscule (accepté par l'ancienne lecture RFC 3339), comme Rust.
+  it('normalizeDateValue_lowercaseT_keepsWrittenDate', () => {
+    expect(normalizeDateValue('1976-04-11t23:00:00z')).toBe('1976-04-11');
+  });
+
+  it('normalizeDateValue_year0999_returnsNull', () => {
+    expect(normalizeDateValue('0999-01-01')).toBeNull();
+  });
+
   it('normalizeDateValue_bomPrefixed_returnsIso', () => {
     expect(normalizeDateValue('\uFEFF2016/11/02')).toBe('2016-11-02');
   });

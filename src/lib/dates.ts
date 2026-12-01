@@ -40,7 +40,7 @@ export function normalizeDateValue(value: string | null | undefined): string | n
   if (!value) return null;
   const s = value.trim();
   if (!s) return null;
-  let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:$|[ T]\d)/.exec(s);
+  let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:$|[ Tt]\d)/.exec(s);
   if (m) {
     const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
     return isRealDate(y, mo, d) ? `${y}-${pad(mo)}-${pad(d)}` : null;
