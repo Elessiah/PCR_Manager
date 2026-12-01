@@ -1172,8 +1172,9 @@ export default function Dashboard() {
                       Vérification(s) à vérifier : {importSuccess.verifications_a_verifier.join(', ')}
                     </p>
                     <p>
-                      Cette vérification a été modifiée sur l'autre poste (date, réalisé par, organisme ou observations différents). Elle a été conservée telle quelle dans cette base.
-                      {' '}Vérifiez-la et corrigez-la au besoin depuis la fiche de l'appareil.
+                      {importSuccess.verifications_a_verifier.length > 1
+                        ? "Ces vérifications ont été modifiées sur l'autre poste (date, réalisé par, organisme ou observations différents). La date la plus récente a été retenue et les textes de cette base ont été conservés. Vérifiez-les et corrigez-les au besoin depuis la fiche de l'appareil."
+                        : "Cette vérification a été modifiée sur l'autre poste (date, réalisé par, organisme ou observations différents). La date la plus récente a été retenue et les textes de cette base ont été conservés. Vérifiez-la et corrigez-la au besoin depuis la fiche de l'appareil."}
                     </p>
                   </div>
                 )}

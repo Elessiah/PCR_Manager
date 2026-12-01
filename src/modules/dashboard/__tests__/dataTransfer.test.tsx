@@ -207,7 +207,7 @@ describe('Dashboard — modale d\'import', () => {
     expect(alerte).toHaveTextContent("saisissez sa réalisation depuis la fiche de l");
   });
 
-  it("signale les vérifications modifiées sur l'autre poste, conservées telles quelles", async () => {
+  it("signale une vérification modifiée sur l'autre poste, date la plus récente retenue", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {
         return {
@@ -226,6 +226,30 @@ describe('Dashboard — modale d\'import', () => {
 
     const alerte = await screen.findByRole('alert');
     expect(alerte).toHaveTextContent('Vérification(s) à vérifier : Scanner A — vérification annuelle interne — 20/11/2026');
-    expect(alerte).toHaveTextContent('conservée telle quelle');
+    expect(alerte).toHaveTextContent('Cette vérification a été modifiée');
+    expect(alerte).toHaveTextContent('La date la plus récente a été retenue');
+  });
+
+  it("signale au pluriel plusieurs vérifications modifiées sur l'autre poste", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_encrypted') {
+        return {
+          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
+          etablissements_added: 0, verifications_added: 0, controles_added: 0,
+          appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [],
+          verifications_a_verifier: ['Scanner A — vérification annuelle interne — 20/11/2026', 'Scanner B — vérification annuelle interne — 01/03/2026'],
+        };
+      }
+      return [];
+    });
+    const user = await openImport();
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+
+    const alerte = await screen.findByRole('alert');
+    expect(alerte).toHaveTextContent('Vérification(s) à vérifier : Scanner A — vérification annuelle interne — 20/11/2026, Scanner B — vérification annuelle interne — 01/03/2026');
+    expect(alerte).toHaveTextContent('Ces vérifications ont été modifiées');
+    expect(alerte).toHaveTextContent('Vérifiez-les');
   });
 });
