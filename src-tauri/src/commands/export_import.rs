@@ -1464,8 +1464,13 @@ fn meme_travailleur(fichier: &serde_json::Value, base: &serde_json::Value) -> bo
             && !identifiants(false))
 }
 
-/// Taille au-delà de laquelle `apparier_au_mieux` passe à l'appariement glouton.
+/// Taille au-delà de laquelle `apparier_au_mieux` passe de la méthode hongroise (préférences
+/// optimales) à l'appariement glouton suivi de chemins augmentants (nombre de paires maximal,
+/// préférences au mieux, arrêt anticipé dès que tout est apparié).
 const APPARIEMENT_MAX: usize = 200;
+
+/// Préférences d'une paire (mêmes textes, même id), de la meilleure à la moindre.
+const PREFERENCES: [(bool, bool); 4] = [(true, true), (true, false), (false, true), (false, false)];
 
 /// Appariement de poids maximal (méthode hongroise) : `scores[k][j]` = `Some((mêmes textes,
 /// même id))` si la ligne `k` du fichier peut être la ligne `j` de la base. Maximise d'abord le
@@ -1473,8 +1478,9 @@ const APPARIEMENT_MAX: usize = 200;
 /// n'est jamais défaite au profit d'une préférence moindre). Rend les paires (k, j).
 /// Coût en O(n³) : au-delà de `APPARIEMENT_MAX` lignes d'un même jour (base encombrée de
 /// doublons d'anciens imports), appariement glouton par préférence décroissante, puis chemins
-/// augmentants : toujours le plus grand nombre de paires (aucune ligne privée de sa seule
-/// vérification compatible), les préférences au mieux.
+/// augmentants itératifs : toujours le plus grand nombre de paires (aucune ligne privée de sa
+/// seule vérification compatible), les préférences au mieux ; O(n³) au pire aussi, mais le plus
+/// souvent O(n²) (glouton déjà maximal : arrêt immédiat) et sans récursion.
 fn apparier_au_mieux(scores: &[Vec<Option<(bool, bool)>>]) -> Vec<(usize, usize)> {
     let n = scores.len().max(scores.first().map_or(0, Vec::len));
     if n == 0 {
@@ -1484,7 +1490,7 @@ fn apparier_au_mieux(scores: &[Vec<Option<(bool, bool)>>]) -> Vec<(usize, usize)
         // ligne_de[j] : ligne du fichier appariée à la ligne j de la base.
         let mut ligne_de: Vec<Option<usize>> = vec![None; n];
         let mut appariee = vec![false; scores.len()];
-        for niveau in [(true, true), (true, false), (false, true), (false, false)] {
+        for niveau in PREFERENCES {
             for (k, ligne) in scores.iter().enumerate() {
                 if appariee[k] {
                     continue;
@@ -1495,22 +1501,52 @@ fn apparier_au_mieux(scores: &[Vec<Option<(bool, bool)>>]) -> Vec<(usize, usize)
                 }
             }
         }
-        // Chemin augmentant (Kuhn) : une ligne appariée le reste, seule sa paire peut changer.
-        fn augmenter(k: usize, scores: &[Vec<Option<(bool, bool)>>], vue: &mut [bool], ligne_de: &mut [Option<usize>]) -> bool {
-            for (j, score) in scores[k].iter().enumerate() {
-                if score.is_some() && !vue[j] {
-                    vue[j] = true;
-                    if ligne_de[j].is_none_or(|autre| augmenter(autre, scores, vue, ligne_de)) {
-                        ligne_de[j] = Some(k);
-                        return true;
+        // Chemins augmentants (Kuhn), parcours en largeur itératif (aucune récursion, quelle que
+        // soit la taille du groupe) : une ligne appariée le reste, seule sa paire peut changer ; la
+        // vérification libre d'arrivée est prise par préférence décroissante (une ligne déplacée
+        // retrouve de préférence une vérification de mêmes textes). Arrêt dès que toutes les
+        // lignes, ou toutes les vérifications, sont appariées ; une recherche vaine garde ses
+        // vérifications vues (l'appariement n'a pas changé : elles ne mènent à aucune libre).
+        let plafond = scores.len().min(scores.first().map_or(0, Vec::len));
+        let mut appariees = appariee.iter().filter(|&&a| a).count();
+        let mut vue = vec![false; n];
+        for k0 in (0..scores.len()).filter(|&k| !appariee[k]) {
+            if appariees == plafond {
+                break;
+            }
+            // origine[k] : (ligne qui réclame la vérification de la ligne k, cette vérification).
+            let mut origine: Vec<Option<(usize, usize)>> = vec![None; scores.len()];
+            let mut file = std::collections::VecDeque::from([k0]);
+            let mut arrivee = None;
+            while let Some(k) = file.pop_front() {
+                let libre = PREFERENCES.iter().find_map(|&niveau| {
+                    scores[k].iter().enumerate().find_map(|(j, s)| (ligne_de[j].is_none() && *s == Some(niveau)).then_some(j))
+                });
+                if let Some(j) = libre {
+                    arrivee = Some((k, j));
+                    break;
+                }
+                for (j, score) in scores[k].iter().enumerate() {
+                    if score.is_some() && !vue[j] {
+                        vue[j] = true;
+                        if let Some(autre) = ligne_de[j] {
+                            origine[autre] = Some((k, j));
+                            file.push_back(autre);
+                        }
                     }
                 }
             }
-            false
-        }
-        for k in (0..scores.len()).filter(|&k| !appariee[k]) {
-            let mut vue = vec![false; n];
-            augmenter(k, scores, &mut vue, &mut ligne_de);
+            if let Some((mut k, mut j)) = arrivee {
+                loop {
+                    ligne_de[j] = Some(k);
+                    match origine[k] {
+                        Some((avant, colonne)) => (k, j) = (avant, colonne),
+                        None => break,
+                    }
+                }
+                appariees += 1;
+                vue.fill(false);
+            }
         }
         let mut paires: Vec<(usize, usize)> = ligne_de.iter().enumerate().filter_map(|(j, k)| k.map(|k| (k, j))).collect();
         paires.sort_unstable();
@@ -5732,5 +5768,75 @@ mod tests {
         assert_eq!(texte_verification(&dst, "type", 12), Some("annuelle_interne".to_string()));
         assert_eq!(texte_verification(&dst, "date_realisation", 12), Some("2025-10-20".to_string()));
         assert_eq!(resultat.verifications_a_verifier.len(), 1);
+    }
+
+    // ── Cycle 24 : chemins augmentants itératifs, arrêt anticipé, arrivée par préférence ──
+
+    #[test]
+    fn apparier_au_mieux_au_dela_du_maximum_plus_de_lignes_que_de_verifications_arret_anticipe() {
+        let scores: Vec<Vec<Option<(bool, bool)>>> = vec![vec![Some((false, false)); 2000]; 3000];
+
+        let paires = apparier_au_mieux(&scores);
+
+        assert_eq!(paires.len(), 2000);
+        let mut colonnes: Vec<usize> = paires.iter().map(|&(_, j)| j).collect();
+        colonnes.sort_unstable();
+        colonnes.dedup();
+        assert_eq!(colonnes.len(), 2000);
+    }
+
+    #[test]
+    fn apparier_au_mieux_au_dela_du_maximum_chemin_augmentant_long_tout_apparie() {
+        let n = 1000;
+        let mut scores: Vec<Vec<Option<(bool, bool)>>> = vec![vec![None; n]; n];
+        for (k, ligne) in scores.iter_mut().enumerate() {
+            ligne[k] = Some((false, false));
+            if k + 1 < n {
+                ligne[k + 1] = Some((true, true));
+            }
+        }
+        let attendu: Vec<(usize, usize)> = (0..n).map(|k| (k, k)).collect();
+
+        assert_eq!(apparier_au_mieux(&scores), attendu);
+    }
+
+    #[test]
+    fn apparier_au_mieux_au_dela_du_maximum_ligne_deplacee_vers_la_libre_de_memes_textes() {
+        let (lignes, colonnes) = (APPARIEMENT_MAX + 1, APPARIEMENT_MAX + 2);
+        let mut scores: Vec<Vec<Option<(bool, bool)>>> = vec![vec![None; colonnes]; lignes];
+        for (k, ligne) in scores.iter_mut().enumerate().skip(2) {
+            ligne[k] = Some((false, false));
+        }
+        scores[5][5] = None;
+        scores[5][colonnes - 1] = Some((false, false));
+        scores[0][0] = Some((true, true));
+        scores[0][1] = Some((false, false));
+        scores[0][5] = Some((true, false));
+        scores[1][0] = Some((false, false));
+
+        let paires = apparier_au_mieux(&scores);
+
+        assert!(paires.contains(&(0, 5)));
+        assert!(paires.contains(&(1, 0)));
+        assert!(!paires.contains(&(0, 1)));
+        assert_eq!(paires.len(), lignes);
+    }
+
+    #[test]
+    fn apparier_au_mieux_au_dela_du_maximum_recherche_vaine_puis_chemin_ailleurs() {
+        let n = APPARIEMENT_MAX + 1;
+        let mut scores: Vec<Vec<Option<(bool, bool)>>> = vec![vec![None; n]; n];
+        for (k, ligne) in scores.iter_mut().enumerate().skip(4) {
+            ligne[k] = Some((false, false));
+        }
+        scores[0][0] = Some((true, true));
+        scores[1][0] = Some((false, false));
+        scores[2][3] = Some((true, true));
+        scores[2][2] = Some((false, false));
+        scores[3][3] = Some((false, false));
+        let mut attendu: Vec<(usize, usize)> = vec![(0, 0), (2, 2), (3, 3)];
+        attendu.extend((4..n).map(|k| (k, k)));
+
+        assert_eq!(apparier_au_mieux(&scores), attendu);
     }
 }
