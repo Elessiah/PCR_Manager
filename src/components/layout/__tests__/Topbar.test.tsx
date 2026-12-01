@@ -224,6 +224,27 @@ describe('Topbar', () => {
     });
   });
 
+  it("ne liste pas un CQ interne hérité daté (statut « en retard » mais réalisé) ; liste l'interne non réalisé échu", async () => {
+    const user = userEvent.setup();
+    const base = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation((command: string, args?: unknown) => {
+      if (command === 'controle_qualite_list') {
+        return Promise.resolve([
+          { id: 1, appareil_id: 1, type_: 'externe', date_echeance: '2025-01-10', date_realisation: '2025-01-10', statut: 'realise', controle_externe_id: null },
+          { id: 2, appareil_id: 1, type_: 'partiel_interne', date_echeance: '2025-04-10', date_realisation: '2025-04-12', statut: 'en_retard', controle_externe_id: 1 },
+          { id: 3, appareil_id: 1, type_: 'complet_interne', date_echeance: '2025-07-10', date_realisation: null, statut: 'planifie', controle_externe_id: 1 },
+        ]);
+      }
+      return base(command, args as never);
+    });
+    renderWithProviders(<Topbar />, { route: '/' });
+    await waitFor(() => expect(screen.getByText('Tableau de bord')).toBeInTheDocument());
+    const buttons = screen.getAllByRole('button');
+    await user.click(buttons[buttons.length - 1]);
+    expect(await screen.findByText(/Contrôle qualité — complet_interne/)).toBeInTheDocument();
+    expect(screen.queryByText(/Contrôle qualité — partiel_interne/)).not.toBeInTheDocument();
+  });
+
   it('should not display alert badge when count is 0', async () => {
     renderWithProviders(<Topbar />);
 

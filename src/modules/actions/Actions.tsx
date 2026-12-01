@@ -15,7 +15,7 @@ import { verificationDeadline } from '../../lib/deadlines';
 import { ALERT_MONTHS } from '../../lib/appareilStatus';
 import { habilitationItemStatuses, useAlertDelayConfig } from '../../lib/alertDelays';
 import { relativeDayLabel } from '../../lib/relativeDays';
-import { filterCurrentCycles } from '../../lib/cqCycles';
+import { currentCycleLabels, filterCurrentCycles, isRealise } from '../../lib/cqCycles';
 
 type FilterValue = 'tout' | 'en_retard' | 'a_venir' | 'non_renseigne' | 'formation' | 'controle' | 'visite_med' | 'dosimetrie' | 'competence';
 type ActionCategory = 'verification' | 'controle' | 'formation' | 'visite_med' | 'dosimetrie' | 'competence';
@@ -152,19 +152,13 @@ export default function Actions() {
     // Contrôles qualité: utiliser date_echeance directement (ignorer les CQ déjà réalisés)
     // Seul le cycle courant (dernier CQ externe + ses internes) génère des actions :
     // les internes des cycles précédents sont dans l'historique de la fiche appareil.
+    const cqLabels = currentCycleLabels(controleQualites);
     filterCurrentCycles(controleQualites).forEach((cq) => {
-      if (cq.statut === 'realise') return;
+      if (isRealise(cq)) return;
       const appareil = appareilMap.get(cq.appareil_id);
       if (!appareil) return;
 
-      let libelle = 'Contrôle qualité';
-      if (cq.type_ === 'externe') {
-        libelle = 'Contrôle qualité externe';
-      } else if (cq.type_ === 'partiel_interne') {
-        libelle = 'Contrôle qualité partiel interne';
-      } else if (cq.type_ === 'complet_interne') {
-        libelle = 'Contrôle qualité complet interne';
-      }
+      const libelle = cqLabels.get(cq.id) ?? 'Contrôle qualité';
 
       actions.push({
         id: `cq-${cq.id}`,

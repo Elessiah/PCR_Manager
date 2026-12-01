@@ -16,7 +16,7 @@ import { addMonthsIso, formatDateFr, todayIso } from '../../lib/dates';
 import { verificationDeadline } from '../../lib/deadlines';
 import { habilitationItemStatuses, useAlertDelayConfig, type HabItemType } from '../../lib/alertDelays';
 import { relativeDayLabel } from '../../lib/relativeDays';
-import { filterCurrentCycles } from '../../lib/cqCycles';
+import { currentCycleLabels, filterCurrentCycles, isRealise } from '../../lib/cqCycles';
 import { ALERT_MONTHS, appareilGlobalStatus } from '../../lib/appareilStatus';
 import { FieldError, FieldHint, FormError } from '../../components/ui/FormField';
 import {
@@ -258,19 +258,13 @@ export default function Dashboard() {
 
     // Seul le cycle courant (dernier CQ externe + ses internes) génère des actions :
     // les internes des cycles précédents sont dans l'historique de la fiche appareil.
+    const cqLabels = currentCycleLabels(controles);
     filterCurrentCycles(controles).forEach((cq) => {
-      if (cq.statut === 'realise') return;
+      if (isRealise(cq)) return;
       const appareil = appareilMap.get(cq.appareil_id);
       if (!appareil) return;
 
-      let libelle = 'Contrôle qualité';
-      if (cq.type_ === 'externe') {
-        libelle = 'Contrôle qualité externe';
-      } else if (cq.type_ === 'partiel_interne') {
-        libelle = 'Contrôle qualité partiel interne';
-      } else if (cq.type_ === 'complet_interne') {
-        libelle = 'Contrôle qualité complet interne';
-      }
+      const libelle = cqLabels.get(cq.id) ?? 'Contrôle qualité';
 
       actionsList.push({
         id: `cq-${cq.id}`,
@@ -1111,6 +1105,9 @@ export default function Dashboard() {
                   {importSuccess.habilitations_added > 0 && (
                     <p>{importSuccess.habilitations_added} habilitation(s) importée(s)</p>
                   )}
+                  {(importSuccess.habilitations_mises_a_jour ?? 0) > 0 && (
+                    <p>{importSuccess.habilitations_mises_a_jour} habilitation(s) mise(s) à jour (dates plus récentes reprises du fichier)</p>
+                  )}
                   {importSuccess.verifications_added > 0 && (
                     <p>{importSuccess.verifications_added} vérification(s) importée(s)</p>
                   )}
@@ -1118,6 +1115,105 @@ export default function Dashboard() {
                     <p>{importSuccess.controles_added} contrôle(s) importé(s)</p>
                   )}
                 </div>
+
+                {(importSuccess.appareils_non_rattaches?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                    <p className="font-semibold">
+                      Appareil(s) non rattaché(s) : {importSuccess.appareils_non_rattaches.join(', ')}
+                    </p>
+                    <p>
+                      Dans cette base, le même numéro interne désigne un autre appareil, ou un appareil qui n'a pas pu être reconnu comme le même (numéro de série, désignation, marque, modèle, établissement, lieu d'utilisation ou année de mise en service différents, marque et modèle renseignés d'un seul côté, ou, sans numéro de série, ni lieu d'utilisation ni année de mise en service identiques des deux côtés), ou l'appareil du fichier est incomplet.
+                      {' '}{importSuccess.lignes_non_importees} ligne(s) liée(s) (contrôles, vérifications, compétences, affectations) n'ont pas été importées, pour ne pas les rattacher au mauvais appareil.
+                      {' '}Si c'est le même appareil, saisissez le même numéro de série sur les deux postes (ou, à défaut, la même désignation, marque, modèle, établissement, lieu d'utilisation et année de mise en service ; un établissement renommé est reconnu par son SIRET), puis refaites l'export et l'import.
+                    </p>
+                  </div>
+                )}
+
+                {(importSuccess.travailleurs_non_rattaches?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                    <p className="font-semibold">
+                      Travailleur(s) non rattaché(s) : {importSuccess.travailleurs_non_rattaches.join(', ')}
+                    </p>
+                    <p>
+                      Dans cette base, le même numéro interne désigne une autre personne, ou une personne qui n'a pas pu être reconnue comme la même (nom, prénom ou date de naissance différents, numéro de sécurité sociale, ADELI/RPPS, de suivi médical ou de porteur de dosimètre différents, ou nom corrigé sur un poste sans aucun de ces numéros identique des deux côtés), ou le travailleur du fichier est incomplet.
+                      {' '}{importSuccess.lignes_travailleurs_non_importees} ligne(s) liée(s) (habilitations, compétences, affectations) n'ont pas été importées, pour ne pas les rattacher à la mauvaise personne.
+                      {' '}Si c'est la même personne, saisissez le même nom, prénom et date de naissance sur les deux postes (ou, si le nom a été corrigé, le même numéro de sécurité sociale, ADELI/RPPS, de suivi médical ou de porteur de dosimètre), et corrigez un numéro (sécurité sociale, ADELI/RPPS, suivi médical, porteur de dosimètre) qui diffère d'un poste à l'autre — un n° ADELI face à un n° RPPS, ou un n° de sécurité sociale avec ou sans sa clé, ne diffèrent pas : ne les modifiez pas —, puis refaites l'export et l'import ; sinon, saisissez-les depuis la fiche du travailleur.
+                    </p>
+                  </div>
+                )}
+
+                {(importSuccess.lignes_orphelines ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                    <p className="font-semibold">
+                      {importSuccess.lignes_orphelines} ligne(s) du fichier non importée(s)
+                    </p>
+                    <p>
+                      Ces lignes (habilitations, compétences, contrôles, vérifications, affectations) se rapportent à un travailleur, un appareil ou une compétence absent du fichier ou incomplet : elles n'ont pas été importées, pour ne pas les rattacher à la mauvaise fiche.
+                      {' '}Le fichier est probablement incomplet ou a été modifié : refaites un export complet depuis l'autre poste, puis importez-le.
+                    </p>
+                  </div>
+                )}
+
+                {(importSuccess.appareils_hors_limites?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                    <p className="font-semibold">
+                      Appareil(s) aux contrôles ou vérifications trop nombreux : {importSuccess.appareils_hors_limites.join(', ')}
+                    </p>
+                    <p>
+                      Le fichier contient pour ce(s) appareil(s) plus de 500 vérifications d'un même type le même jour, plus de 50 contrôles qualité d'un même type à la même échéance, ou plus de 2000 contrôles qualité : leurs contrôles ou vérifications n'ont pas été importés (le reste du fichier l'a été).
+                      {' '}Supprimez les doublons depuis la fiche de l'appareil sur l'autre poste, puis refaites l'export et l'import.
+                    </p>
+                  </div>
+                )}
+
+                {(importSuccess.dates_non_reprises?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                    <p className="font-semibold">
+                      Date(s) non reprise(s) : {importSuccess.dates_non_reprises.join(', ')}
+                    </p>
+                    <p>
+                      Le fichier contient pour ce(s) travailleur(s) une date d'habilitation ou de compétence invalide, incohérente, ou dans le futur alors qu'une autre date est déjà saisie ici : elle n'a pas été reprise (la date de cette base est gardée, une valeur invalide est laissée vide).
+                      {' '}Vérifiez-la depuis la fiche du travailleur, sur les deux postes.
+                    </p>
+                  </div>
+                )}
+
+                {(importSuccess.externes_planifies_en_double?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                    <p className="font-semibold">
+                      Contrôle(s) externe(s) en double : {importSuccess.externes_planifies_en_double.join(', ')}
+                    </p>
+                    <p>
+                      Le fichier contient la réalisation d'un contrôle externe déjà planifié à la même échéance dans cette base. Le contrôle planifié a été conservé.
+                      {' '}S'il fait doublon, supprimez-le depuis la fiche de l'appareil.
+                    </p>
+                  </div>
+                )}
+
+                {(importSuccess.controles_a_verifier?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                    <p className="font-semibold">
+                      Contrôle(s) à vérifier : {importSuccess.controles_a_verifier.join(', ')}
+                    </p>
+                    <p>
+                      Le fichier contient une réalisation de ce contrôle qui n'a pas pu être reportée dans cette base (date absente, illisible, dans le futur ou incohérente avec le cycle).
+                      {' '}Vérifiez-le et saisissez sa réalisation depuis la fiche de l'appareil.
+                    </p>
+                  </div>
+                )}
+
+                {(importSuccess.verifications_a_verifier?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                    <p className="font-semibold">
+                      Vérification(s) à vérifier : {importSuccess.verifications_a_verifier.join(', ')}
+                    </p>
+                    <p>
+                      {importSuccess.verifications_a_verifier.length > 1
+                        ? "Ces vérifications ont été modifiées sur l'autre poste (date, type, réalisé par, organisme ou observations différents). La plus ancienne date valide a été retenue (l'échéance suivante n'est jamais repoussée) et le type de cette base est gardé (l'import ne change jamais le type) ; les textes absents ont été complétés, sauf si un texte est contradictoire : ceux de cette base sont alors gardés tels quels. Vérifiez-les et corrigez-les au besoin depuis la fiche de l'appareil, sur les deux postes."
+                        : "Cette vérification a été modifiée sur l'autre poste (date, type, réalisé par, organisme ou observations différents). La plus ancienne date valide a été retenue (l'échéance suivante n'est jamais repoussée) et le type de cette base est gardé (l'import ne change jamais le type) ; les textes absents ont été complétés, sauf si un texte est contradictoire : ceux de cette base sont alors gardés tels quels. Vérifiez-la et corrigez-la au besoin depuis la fiche de l'appareil, sur les deux postes."}
+                    </p>
+                  </div>
+                )}
 
                 <button
                   onClick={() => {

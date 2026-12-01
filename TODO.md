@@ -1,0 +1,45 @@
+# TODO — retours utilisateur
+
+Liste de travail du gestionnaire de lots (`/pcr-manager`). Un lot = une branche + une PR.
+Cocher `- [x]` un élément dans le commit qui le corrige. « décision requise » = attendre l'arbitrage avant de coder.
+
+Décisions (2026-11-30) :
+- Dates affichées et saisies au format **JJ/MM/AAAA** partout ; stockage ISO `AAAA-MM-JJ` inchangé.
+- « Compétences requises » : gérées uniquement dans la page Compétences ; l'onglet Habilitation du travailleur affiche ses compétences et leur statut.
+- Fiche établissement (lot D) : trois sections comme le K-bis — K-bis (existant), numéro d'enregistrement (échéance, rappel 6 mois avant, document joint), inventaire IRSN (date d'envoi, échéance par défaut envoi + 1 an modifiable, rappel 1 mois avant, document joint) ; alertes dans le tableau de bord et la page Actions, import/export.
+
+## Lot A — Correctifs bloquants (fix)
+
+- [x] **A1 · Habilitation › Visite médicale : plantage à la saisie de la date.** L'app plante dès qu'on tape plus de 4 caractères dans la date de la visite. Reproduire (saisie caractère par caractère), corriger la cause (date partielle/invalide parsée ou passée au calcul d'échéance), test de non-régression. Vérifier les autres champs date de l'onglet Habilitation (`src/modules/travailleurs/HabilitationTab.tsx`).
+  - Clos (2026-11-30) : le plantage ne se produit plus en version 1.0.2 (confirmé par l'utilisateur) ; tests de non-régression conservés (`HabilitationForms.test.tsx`).
+- [x] **A2 · Contrôles qualité : impossible de saisir les CQ internes.** Seul le CQ externe se saisit ; ensuite l'app affiche les contrôles à prévoir mais on ne peut pas les saisir/réaliser. Permettre la saisie (date de réalisation, résultat) de chaque CQ interne prévu (`src/modules/appareils/ControlesQualiteSection.tsx`, `src-tauri/src/commands/controle_qualite.rs`).
+- [x] **A3 · Contrôles qualité : exactement 3 CQ internes par cycle.** Après un CQ externe : CQI partiel à 3 mois, CQI complet à 6 mois, CQI partiel à 9 mois — rien d'autre. Vérifier que l'affichage, la génération et les alertes (`src/lib/cqCycles.ts`, Rust, tableau de bord, Actions) respectent cette règle et corriger tout écart.
+
+## Lot B — Formats de date (fix)
+
+- [ ] **B1 · Fiche travailleur : date de naissance** actuellement au format `1976-04-12` → afficher et saisir en JJ/MM/AAAA.
+- [ ] **B2 · Fiche travailleur : début d'activité** actuellement au format `2016/11/02` → afficher et saisir en JJ/MM/AAAA.
+- [ ] **B3 · Harmonisation** : un seul composant/utilitaire de date pour tous les champs date de l'app (fiches, modales, listes, exports affichés), même format JJ/MM/AAAA. Import/export de données inchangés (ISO).
+
+## Lot C — Compétences requises (feat)
+
+- [ ] **C1 · Retirer « Compétences requises » de la fiche appareil** (`src/modules/appareils/AppareilFiche.tsx`).
+- [ ] **C2 · Afficher les compétences dans l'habilitation du travailleur** (onglet Habilitation) avec leur statut (valide / à renouveler / expirée). Gestion de la liste uniquement dans la page Compétences. Vérifier ce que deviennent les données existantes liées aux appareils (`travailleur_appareil`, `CompetencesAppareilSubsheet.tsx`) — aucune perte de données ; si une migration est nécessaire, « décision requise » avant de supprimer quoi que ce soit.
+
+## Lot D — Fiche établissement : K-bis, numéro d'enregistrement, inventaire IRSN (feat)
+
+La fiche établissement comporte trois sections (« fenêtres ») sur le modèle de `KbisSection`.
+
+- [x] **D0 · Document K-bis** : déjà en place, à conserver tel quel.
+- [ ] **D1 · Numéro d'enregistrement** : numéro + date d'échéance + document joint (PDF) comme le K-bis. Rappel 6 mois avant l'échéance, puis « échu » après la date (nouvelle migration, commande Rust, `api.ts`, mock `dev-data.ts`).
+- [ ] **D2 · Inventaire IRSN** : date d'envoi + date d'échéance (saisie manuelle, par défaut date d'envoi + 1 an, modifiable) + document joint comme le K-bis. Rappel 1 mois avant l'échéance, puis « échu » après la date.
+- [ ] **D3 · Alertes et données** : alertes D1/D2 dans le tableau de bord et la page Actions (cohérentes avec `src/lib/alertDelays*`), import/export, migration, mock `dev-data.ts`.
+
+## Hors lot
+
+<!-- Problèmes trouvés en dehors du périmètre d'un lot. -->
+
+- [x] **H1 · Code mort `ControlesQualiteSection.tsx` / `ControleQualiteFormModal`** : non utilisés par l'application (seulement par `ControlesQualiteSection.test.tsx`) ; le formulaire libre proposait de créer des CQ internes (désormais refusés par le backend). À supprimer en déplaçant les tests utiles (`validateControle`, `VerificationsSection`).
+- [x] **H2 · Données CQ héritées / importées incohérentes** : un CQ « Réalisé » sans date de réalisation (ancien formulaire ou fichier importé) s'affiche « Réalisé le — » ; un ancien CQ externe « planifié » ne peut être ni réalisé ni supprimé depuis l'interface (aucun bouton de suppression d'un CQ externe). Le tableau de bord et la page Actions comptent un tel externe planifié du cycle courant (en retard / à prévoir) alors que le statut de l'appareil ne regarde que les internes. Décision requise : normaliser ces lignes par une migration (statut ⇔ date) et/ou ajouter une suppression d'un CQ externe sur la fiche appareil.
+  - Décision 2026-11-30 (les deux) : migration 4 + import alignent le statut sur la date (« Réalisé » sans date d'un interne du cycle courant → « Planifié », date passée sans statut → « Réalisé », « En retard » avant l'échéance → « Planifié ») ; bouton « Supprimer » sur chaque CQ externe de la fiche appareil (cycle courant et historique), confirmation en ligne : internes non réalisés supprimés, internes réalisés conservés détachés.
+- [x] **H3 · CQ incohérents laissés tels quels par la migration 4** : décision de l'utilisateur (30/11/2026) : lignes conservées « Réalisé », ni suppression ni changement de statut automatique ; pastille « Date à compléter » (ou « Date à vérifier » si la date est future) sur la fiche appareil (cycle courant et historique) avec « Compléter la date » / « Corriger la date » (modale de réalisation ; un CQ externe n'y modifie que sa date, une date absente ou future étant la seule exception à l'immutabilité de ses dates). Non comptées dans le tableau de bord, la page Actions ni la barre latérale (jamais « en retard »). Problème d'origine : (a) « Réalisé » sans date d'un CQ externe : ses dates ne se modifient pas, redevenu planifié il ne pourrait plus être réalisé et la référence du cycle changerait (il peut désormais être supprimé) ; (b) « Réalisé » sans date d'un interne détaché ou d'un ancien cycle : hors cycle courant, redevenu planifié il ne pourrait plus être saisi (« manqué » dans l'historique) ; (c) « Réalisé » sans date dont le passage en planifié ferait supprimer une ligne par le nettoyage des doublons (perte de « réalisé par » / observations) ; (d) date de réalisation dans le futur (faute de frappe ou contrôle à venir ?) ; (e) « Réalisé » sans date d'un interne créé à la main hors des jalons 3 / 6 / 9 mois, ou dont le jalon est déjà occupé par un autre interne (le repasser planifié ajouterait un 4ᵉ interne en retard au cycle). Les ids sont écrits dans le journal (`[migration 4]`, `[import]`).

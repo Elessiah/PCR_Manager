@@ -1,4 +1,5 @@
 import { useRef, useEffect, useState, useMemo } from 'react';
+import { filterCurrentCycles, isRealise } from '../../lib/cqCycles';
 import { Bell } from 'lucide-react';
 import { useLocation, useParams, useNavigate } from 'react-router';
 import { useQuery, useQueries } from '@tanstack/react-query';
@@ -86,8 +87,8 @@ export default function Topbar() {
       }
     });
 
-    controleQualites.forEach((cq) => {
-      if (cq.statut === 'realise') return;
+    filterCurrentCycles(controleQualites).forEach((cq) => {
+      if (isRealise(cq)) return;
       if (statusFromDate(cq.date_echeance) === 'en_retard') {
         items.push({
           label: `Contrôle qualité — ${cq.type_}`,
