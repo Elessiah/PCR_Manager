@@ -18,7 +18,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderWithProviders, screen, waitFor } from '../../../test/test-utils'
 import { invoke } from '@tauri-apps/api/core'
 import Dashboard from '../Dashboard'
-import type { Travailleur, Habilitation, HabilitationStatus } from '../../../types/domain'
+import type { CompetenceRef, CompetenceTravailleur, CompetenceTravailleurGeneral, Travailleur, Habilitation, HabilitationStatus } from '../../../types/domain'
 
 const FIXED_DATE = new Date('2026-05-27T00:00:00')
 
@@ -79,7 +79,8 @@ const habStatus = (statut: HabilitationStatus['statut']): HabilitationStatus => 
 function setupMocks(
   travailleurs: Travailleur[],
   habilitations: Record<number, Partial<Habilitation>>,
-  habStatuses: Record<number, HabilitationStatus['statut']> = {}
+  habStatuses: Record<number, HabilitationStatus['statut']> = {},
+  competences: { refs: CompetenceRef[]; general: CompetenceTravailleurGeneral[]; parAppareil?: CompetenceTravailleur[] } = { refs: [], general: [] },
 ) {
   vi.mocked(invoke).mockImplementation(async (cmd, args?: unknown) => {
     const a = args as { travailleurId?: number } | undefined
@@ -101,11 +102,11 @@ function setupMocks(
       case 'controle_qualite_list':
         return []
       case 'competence_list':
-        return []
+        return competences.refs
       case 'competence_general_get_for_travailleur':
-        return []
+        return competences.general.filter(c => c.travailleur_id === a?.travailleurId)
       case 'competence_get_for_travailleur':
-        return []
+        return (competences.parAppareil ?? []).filter(c => c.travailleur_id === a?.travailleurId)
       default:
         return []
     }
@@ -242,6 +243,120 @@ describe('Dashboard — compteurs KPI basés sur les habilitations', () => {
       })
       await waitFor(() => {
         expect(screen.getByText('1 à prévoir')).toBeInTheDocument()
+      })
+    })
+  })
+
+  describe('Compétence désactivée à sa péremption → "1 retard" dans Compétences', () => {
+    beforeEach(() => {
+      setupMocks(
+        [makeTravailleur(1, 'Dupont')],
+        {},
+        {},
+        {
+          refs: [{ id: 5, libelle: 'Culture RP', ordre: 5, description: null, propre_appareil: 0, duree_validite_mois: 12, duree_alerte_mois: 3 }],
+          // validated = 0 + date_peremption conservée : désactivation automatique (desactiver_competences_perimees)
+          general: [{ id: 1, travailleur_id: 1, competence_ref_id: 5, date_validation: '2025-04-01', date_peremption: '2026-04-01', validated: 0 }],
+        },
+      )
+    })
+
+    it('competencesCounters_desactiveeExpiree_compteEnRetard', async () => {
+      renderWithProviders(<Dashboard />, { route: '/' })
+      await waitFor(() => {
+        expect(screen.getByText('1 retard')).toBeInTheDocument()
+      })
+    })
+  })
+
+  describe('Validation générale d\'une compétence devenue « par appareil » → non comptée', () => {
+    beforeEach(() => {
+      setupMocks(
+        [makeTravailleur(1, 'Dupont')],
+        {},
+        {},
+        {
+          refs: [{ id: 5, libelle: 'Culture RP', ordre: 5, description: null, propre_appareil: 1, duree_validite_mois: 12, duree_alerte_mois: 3 }],
+          general: [{ id: 1, travailleur_id: 1, competence_ref_id: 5, date_validation: '2025-04-01', date_peremption: '2026-04-01', validated: 0 }],
+        },
+      )
+    })
+
+    it('competencesCounters_typeDeCompetenceChange_nonCompte', async () => {
+      renderWithProviders(<Dashboard />, { route: '/' })
+      await screen.findAllByText('Compétences')
+      await waitFor(() => {
+        expect(vi.mocked(invoke)).toHaveBeenCalledWith('competence_general_get_for_travailleur', { travailleurId: 1 })
+      })
+      expect(screen.queryByText('1 retard')).not.toBeInTheDocument()
+    })
+  })
+
+  describe('Validation générale non exigée (travailleur sans appareil, décision C3) → non comptée', () => {
+    beforeEach(() => {
+      setupMocks(
+        [makeTravailleur(1, 'Dupont')],
+        {},
+        {},
+        {
+          refs: [{ id: 5, libelle: 'Culture RP', ordre: 5, description: null, propre_appareil: 0, duree_validite_mois: 12, duree_alerte_mois: 3 }],
+          general: [{ id: 1, travailleur_id: 1, competence_ref_id: 5, date_validation: '2025-04-01', date_peremption: '2026-04-01', validated: 0, requis: false }],
+        },
+      )
+    })
+
+    it('competencesCounters_generaleNonRequise_nonCompte', async () => {
+      renderWithProviders(<Dashboard />, { route: '/' })
+      await screen.findAllByText('Compétences')
+      await waitFor(() => {
+        expect(vi.mocked(invoke)).toHaveBeenCalledWith('competence_general_get_for_travailleur', { travailleurId: 1 })
+      })
+      expect(screen.queryByText('1 retard')).not.toBeInTheDocument()
+    })
+  })
+
+  describe('Validation par appareil qui n\'est plus exigée (appareil retiré) → non comptée', () => {
+    beforeEach(() => {
+      setupMocks(
+        [makeTravailleur(1, 'Dupont')],
+        {},
+        {},
+        {
+          refs: [{ id: 5, libelle: 'Tension', ordre: 5, description: null, propre_appareil: 1, duree_validite_mois: 12, duree_alerte_mois: 3 }],
+          general: [],
+          parAppareil: [{ id: 1, travailleur_id: 1, appareil_id: 10, competence_ref_id: 5, date_validation: '2025-04-01', date_peremption: '2026-04-01', validated: 0, requis: false }],
+        },
+      )
+    })
+
+    it('competencesCounters_parAppareilNonRequis_nonCompte', async () => {
+      renderWithProviders(<Dashboard />, { route: '/' })
+      await screen.findAllByText('Compétences')
+      await waitFor(() => {
+        expect(vi.mocked(invoke)).toHaveBeenCalledWith('competence_get_for_travailleur', { travailleurId: 1 })
+      })
+      expect(screen.queryByText('1 retard')).not.toBeInTheDocument()
+    })
+  })
+
+  describe('Validation par appareil exigée et expirée → comptée', () => {
+    beforeEach(() => {
+      setupMocks(
+        [makeTravailleur(1, 'Dupont')],
+        {},
+        {},
+        {
+          refs: [{ id: 5, libelle: 'Tension', ordre: 5, description: null, propre_appareil: 1, duree_validite_mois: 12, duree_alerte_mois: 3 }],
+          general: [],
+          parAppareil: [{ id: 1, travailleur_id: 1, appareil_id: 10, competence_ref_id: 5, date_validation: '2025-04-01', date_peremption: '2026-04-01', validated: 0, requis: true }],
+        },
+      )
+    })
+
+    it('competencesCounters_parAppareilRequisExpire_compteEnRetard', async () => {
+      renderWithProviders(<Dashboard />, { route: '/' })
+      await waitFor(() => {
+        expect(screen.getByText('1 retard')).toBeInTheDocument()
       })
     })
   })

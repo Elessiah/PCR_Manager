@@ -1,12 +1,14 @@
-import { useState, useEffect, type FormEvent } from 'react';
+import { useState, useEffect, useRef, type FormEvent } from 'react';
+import { useFocusTrap } from '../../lib/useFocusTrap';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
-import { Check, X } from 'lucide-react';
+import { X } from 'lucide-react';
+import CompetenceCard from './CompetenceCard';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { competenceStatus } from '../../lib/status';
 import { DateInput, FormError, FormField } from '../../components/ui';
-import { formatDateFr, todayIso, validateDate } from '../../lib/dates';
+import { todayIso, validateDate } from '../../lib/dates';
 import { getErrorMessage } from '../../lib/errors';
 
 interface CompetencesAppareilSubsheetProps {
@@ -18,6 +20,8 @@ interface EditingState {
   competenceRefId: number;
   libelle: string;
   isValidated: boolean;
+  /** Validée ou expirée : « Invalider » la repasse à « Non validée ». */
+  canInvalidate: boolean;
 }
 
 export default function CompetencesAppareilSubsheet({
@@ -26,6 +30,8 @@ export default function CompetencesAppareilSubsheet({
 }: CompetencesAppareilSubsheetProps) {
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<EditingState | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, editing !== null);
   const [editDate, setEditDate] = useState('');
   const [dateTouched, setDateTouched] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -60,7 +66,8 @@ export default function CompetencesAppareilSubsheet({
       c => c.appareil_id === appareilId && c.competence_ref_id === competenceRefId
     );
     const isValidated = existing?.validated === 1;
-    setEditing({ competenceRefId, libelle, isValidated });
+    const canInvalidate = competenceStatus(existing?.validated, existing?.date_peremption, 0) !== null;
+    setEditing({ competenceRefId, libelle, isValidated, canInvalidate });
     // Préremplissage : date existante, sinon date du jour.
     setEditDate(isValidated ? (existing?.date_validation || todayIso()) : todayIso());
     setDateTouched(false);
@@ -122,6 +129,10 @@ export default function CompetencesAppareilSubsheet({
     const st = competenceStatus(comp?.validated, comp?.date_peremption, ref.duree_alerte_mois);
     return st === 'valide' || st === 'a_prevoir';
   }).length;
+  const aRenouvelerCount = filteredRefs.filter(ref => {
+    const comp = appareilCompetences.find(c => c.competence_ref_id === ref.id);
+    return competenceStatus(comp?.validated, comp?.date_peremption, ref.duree_alerte_mois) === 'a_prevoir';
+  }).length;
   const variant = validatedCount === filteredRefs.length && filteredRefs.length > 0 ? 'ok' : validatedCount > 0 ? 'warn' : 'neutral';
 
   return (
@@ -133,7 +144,9 @@ export default function CompetencesAppareilSubsheet({
           <div className="flex items-center justify-between mb-4">
             <div></div>
             <div className="flex items-center gap-2">
-              <span className="text-textMuted text-xs mono">{validatedCount}/{filteredRefs.length}</span>
+              <span className="text-textMuted text-xs mono">
+                {validatedCount}/{filteredRefs.length}{aRenouvelerCount > 0 && ` · ${aRenouvelerCount} à renouveler`}
+              </span>
               <Badge variant={variant}>
                 {validatedCount === filteredRefs.length ? 'Complète' : validatedCount > 0 ? 'Partielle' : 'Non validée'}
               </Badge>
@@ -141,66 +154,29 @@ export default function CompetencesAppareilSubsheet({
           </div>
 
           <div className="grid grid-cols-2 gap-1">
-            {filteredRefs.map((ref, idx) => {
-              const competence = appareilCompetences.find(
-                c => c.competence_ref_id === ref.id
-              );
-              const compSt = competenceStatus(competence?.validated, competence?.date_peremption, ref.duree_alerte_mois);
-
-              const cardClass = compSt === null
-                ? 'bg-surface border-border hover:border-textMuted'
-                : compSt === 'en_retard' ? 'bg-dangerBg border-dangerBorder'
-                : compSt === 'a_prevoir' ? 'bg-warnBg border-warnBorder'
-                : 'bg-okBg border-okBorder';
-
-              const checkboxClass = compSt === null
-                ? 'bg-white border-borderStrong'
-                : compSt === 'en_retard' ? 'bg-danger border-danger'
-                : compSt === 'a_prevoir' ? 'bg-warn border-warn'
-                : 'bg-ok border-ok';
-
-              const textClass = compSt === null
-                ? 'text-text'
-                : compSt === 'en_retard' ? 'font-semibold text-danger'
-                : compSt === 'a_prevoir' ? 'font-semibold text-warn'
-                : 'font-semibold text-ok';
-
-              return (
-                <button
-                  key={ref.id}
-                  onClick={() => handleClickCompetence(ref.id, ref.libelle)}
-                  disabled={setMutation.isPending}
-                  className={`flex items-center gap-3 px-3 py-2.5 rounded border-1 transition-colors cursor-pointer ${cardClass}`}
-                >
-                  <div className={`w-5 h-5 rounded-[3px] border-[1.5px] flex-shrink-0 flex items-center justify-center ${checkboxClass}`}>
-                    {compSt !== null && <Check size={10} className="text-white" strokeWidth={3} />}
-                  </div>
-                  <div className="flex-1 min-w-0 text-left">
-                    <div className="text-xs text-textMuted mono">{String(idx + 1).padStart(2, '0')}</div>
-                    <div className={`text-xs ${textClass}`}>
-                      {ref.libelle}
-                    </div>
-                    {compSt !== null && competence?.date_validation && (
-                      <div className="text-xs text-textMuted mt-0.5">
-                        {formatDateFr(competence.date_validation)}
-                      </div>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
+            {filteredRefs.map((ref, idx) => (
+              <CompetenceCard
+                key={ref.id}
+                numero={idx + 1}
+                libelle={ref.libelle}
+                alertMonths={ref.duree_alerte_mois}
+                competence={appareilCompetences.find(c => c.competence_ref_id === ref.id)}
+                onClick={() => handleClickCompetence(ref.id, ref.libelle)}
+                disabled={setMutation.isPending}
+              />
+            ))}
           </div>
         </>
       )}
 
       {editing && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-surface rounded-lg shadow-lg w-80 p-6">
+          <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Validation de la compétence" className="bg-surface rounded-lg shadow-lg w-80 p-6">
             <div className="flex items-center justify-between mb-1">
               <h2 className="text-lg font-semibold">
                 {editing.isValidated ? 'Modifier la validation' : 'Valider la compétence'}
               </h2>
-              <button onClick={() => setEditing(null)} className="text-textMuted hover:text-text">
+              <button type="button" onClick={() => setEditing(null)} className="text-textMuted hover:text-text" aria-label="Fermer">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -222,7 +198,7 @@ export default function CompetencesAppareilSubsheet({
               </FormField>
               <FormError>{saveError}</FormError>
               <div className="flex gap-2 justify-end mt-2">
-                {editing.isValidated && (
+                {editing.canInvalidate && (
                   <Button
                     type="button"
                     variant="dangerGhost"

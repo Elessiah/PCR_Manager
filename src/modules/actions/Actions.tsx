@@ -18,6 +18,7 @@ import { ALERT_MONTHS } from '../../lib/appareilStatus';
 import { habilitationItemStatuses, useAlertDelayConfig } from '../../lib/alertDelays';
 import { relativeDayLabel } from '../../lib/relativeDays';
 import { currentCycleLabels, filterCurrentCycles, isRealise } from '../../lib/cqCycles';
+import { competenceDeadlines } from '../../lib/competenceDeadlines';
 
 type FilterValue = 'tout' | 'en_retard' | 'a_venir' | 'non_renseigne' | 'formation' | 'controle' | 'visite_med' | 'dosimetrie' | 'competence' | 'etablissement';
 type ActionCategory = 'verification' | 'controle' | 'formation' | 'visite_med' | 'dosimetrie' | 'competence' | 'etablissement';
@@ -90,6 +91,24 @@ export default function Actions() {
     if (q.data && travailleurs[idx]) {
       habStatuses.set(travailleurs[idx].id, q.data as HabilitationStatus);
     }
+  });
+
+  // Échéances des compétences (même cache que le tableau de bord et l'onglet Habilitation)
+  const { data: competenceRefs = [] } = useQuery({
+    queryKey: ['competenceRefs'],
+    queryFn: () => api.competence.list(),
+  });
+  const competencesGeneralesQueries = useQueries({
+    queries: travailleurs.map((t) => ({
+      queryKey: ['competenceGeneral', t.id],
+      queryFn: () => api.competence.generalGetForTravailleur(t.id),
+    })),
+  });
+  const competencesAppareilQueries = useQueries({
+    queries: travailleurs.map((t) => ({
+      queryKey: ['competence', t.id],
+      queryFn: () => api.competence.getForTravailleur(t.id),
+    })),
   });
 
   const buildActions = (): Action[] => {
@@ -199,6 +218,25 @@ export default function Actions() {
       actions.push(item('formation', 'formation', 'Formation radioprotection travailleurs', it.formation_rp_travailleur));
       actions.push(item('formation_patients', 'formation', 'Formation radioprotection patients', it.formation_rp_patient));
       actions.push(item('visite_med', 'visite_med', 'Visite médicale', it.visite_medicale));
+    });
+
+    // Compétences à renouveler / expirées : une action par compétence, avec sa date de péremption
+    travailleurs.forEach((travailleur, idx) => {
+      competenceDeadlines(
+        competenceRefs,
+        competencesGeneralesQueries[idx]?.data ?? [],
+        competencesAppareilQueries[idx]?.data ?? [],
+        (appareilId) => appareilMap.get(appareilId)?.designation,
+      ).forEach((c) => {
+        actions.push({
+          id: `competence-${travailleur.id}-${c.id}`,
+          categorie: 'competence',
+          libelle: c.libelle,
+          deadline: c.deadline,
+          alertMonths: c.alertMonths,
+          cible: { type: 'travailleur', id: travailleur.id, label: `${travailleur.prenom} ${travailleur.nom}` },
+        });
+      });
     });
 
     // Compétences non validées : une action par travailleur concerné

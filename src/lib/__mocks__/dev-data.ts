@@ -172,6 +172,27 @@ function checkDateWithMonths(dateStr: string, months: number): boolean {
   return new Date() <= deadline;
 }
 
+// Péremption d'une validation (comme calc_date_peremption côté Rust) : null si non validée ou sans durée.
+function competencePeremption(competenceRefId: number, validated: number, dateValidation: string | null): string | null {
+  if (validated !== 1) return null;
+  const months = competenceRefs.find(c => c.id === competenceRefId)?.duree_validite_mois;
+  if (months == null) return null;
+  return addMonthsIso(dateValidation ?? todayIso(), months);
+}
+
+// Comme maj_liens_competence (décision C4) : seul le lien est retiré ; les validations des
+// travailleurs pour ce couple sont conservées (plus exigées, `requis` faux) et retrouvées telles
+// quelles si l'appareil est coché de nouveau.
+function retirerLienCompetence(appareilId: number, competenceRefId: number) {
+  appareilCompetenceRefs.get(appareilId)?.delete(competenceRefId);
+}
+
+// Comme desactiver_competences_perimees : une validation périmée passe à validated = 0, date conservée.
+function withExpiry<T extends { validated: number; date_peremption: string | null }>(ct: T): T {
+  if (ct.validated === 1 && ct.date_peremption && ct.date_peremption <= todayIso()) return { ...ct, validated: 0 };
+  return ct;
+}
+
 function computeHabilitation(travailleurId: number): HabilitationStatus {
   const hab = habilitationsMap.get(travailleurId);
   if (!hab) {
@@ -210,14 +231,16 @@ function computeHabilitation(travailleurId: number): HabilitationStatus {
     outer: for (const appareilId of appareilIds) {
       const requiredComps = appareilCompetenceRefs.get(appareilId) ?? new Set<number>();
       for (const compId of requiredComps) {
-        const ct = competencesTravailleur.get(`${travailleurId}_${appareilId}_${compId}`);
-        if (!ct || ct.validated !== 1) { competences_ok = false; break outer; }
+        // Seules les compétences propres à l'appareil se valident par appareil (cf. verify_competences_ok).
+        if (competenceRefs.find(c => c.id === compId)?.propre_appareil !== 1) continue;
+        const ct = withExpiry(competencesTravailleur.get(`${travailleurId}_${appareilId}_${compId}`) ?? { validated: 0, date_peremption: null });
+        if (ct.validated !== 1) { competences_ok = false; break outer; }
       }
     }
     if (competences_ok) {
       for (const comp of competenceRefs.filter(c => c.propre_appareil === 0)) {
-        const ctg = competencesTravailleurGeneral.get(`${travailleurId}_${comp.id}`);
-        if (!ctg || ctg.validated !== 1) { competences_ok = false; break; }
+        const ctg = withExpiry(competencesTravailleurGeneral.get(`${travailleurId}_${comp.id}`) ?? { validated: 0, date_peremption: null });
+        if (ctg.validated !== 1) { competences_ok = false; break; }
       }
     }
   }
@@ -240,6 +263,33 @@ class MockCommandError {
 
 function fail(message: string): never {
   throw new MockCommandError(message);
+}
+
+/** `valider_statut_competence` (validators.rs) : 0 ou 1 ; absent → 0 (non validée). */
+function statutCompetence(v: unknown): number {
+  const validated = (v as number | undefined) ?? 0;
+  if (validated !== 0 && validated !== 1) {
+    fail('Statut de compétence invalide : validée ou non validée attendu. Rechargez la page.');
+  }
+  return validated;
+}
+
+/** `LIENS_COMPETENCE_MAX` (validators.rs). */
+const LIENS_COMPETENCE_MAX = 10_000;
+
+/** `valider_liens_competence` (validators.rs) : mêmes contrôles, mêmes messages. */
+function validerLiensCompetence(competenceRefId: number, ajouts: number[], retraits: number[]): void {
+  const msg = "Impossible d'enregistrer les appareils concernés";
+  if (ajouts.length > LIENS_COMPETENCE_MAX || retraits.length > LIENS_COMPETENCE_MAX) {
+    fail(`${msg} : trop d'appareils en une seule fois (${LIENS_COMPETENCE_MAX} au plus).`);
+  }
+  const positif = (id: number) => Number.isInteger(id) && id >= 1;
+  if (!positif(competenceRefId) || ![...ajouts, ...retraits].every(positif)) {
+    fail(`${msg} : identifiant invalide. Rechargez la page.`);
+  }
+  if (retraits.some(id => ajouts.includes(id))) {
+    fail(`${msg} : un même appareil est à la fois ajouté et retiré. Rechargez la page.`);
+  }
 }
 
 const ANNEE_MIN = 1900;
@@ -1065,6 +1115,13 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       if (idx >= 0) travailleurs.splice(idx, 1);
       habilitationsMap.delete(id);
       travailleurAppareils.delete(id);
+      // Comme SQLite (ON DELETE CASCADE) : validations par appareil et générales du travailleur.
+      for (const [key, ct] of Array.from(competencesTravailleur.entries())) {
+        if (ct.travailleur_id === id) competencesTravailleur.delete(key);
+      }
+      for (const [key, ctg] of Array.from(competencesTravailleurGeneral.entries())) {
+        if (ctg.travailleur_id === id) competencesTravailleurGeneral.delete(key);
+      }
       saveStore();
       return undefined as T;
     }
@@ -1189,6 +1246,12 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       const id = a?.id as number;
       const idx = appareils.findIndex(ap => ap.id === id);
       if (idx >= 0) appareils.splice(idx, 1);
+      // Comme SQLite (ON DELETE CASCADE) : liens compétence, validations et affectations de l'appareil.
+      appareilCompetenceRefs.delete(id);
+      for (const [key, ct] of Array.from(competencesTravailleur.entries())) {
+        if (ct.appareil_id === id) competencesTravailleur.delete(key);
+      }
+      for (const set of travailleurAppareils.values()) set.delete(id);
       saveStore();
       return undefined as T;
     }
@@ -1250,19 +1313,30 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     // ── Compétences travailleur (par appareil) ──────────────────────────────
     case 'competence_get_for_travailleur': {
       const tId = a?.travailleurId as number;
-      return Array.from(competencesTravailleur.values()).filter(ct => ct.travailleur_id === tId) as T;
+      // Comme list_competences_travailleur : `requis` = appareil affecté ET exigeant la compétence,
+      // toujours propre à l'appareil.
+      return Array.from(competencesTravailleur.values())
+        .filter(ct => ct.travailleur_id === tId)
+        .map(ct => ({
+          ...withExpiry(ct),
+          requis: (travailleurAppareils.get(tId)?.has(ct.appareil_id) ?? false)
+            && (appareilCompetenceRefs.get(ct.appareil_id)?.has(ct.competence_ref_id) ?? false)
+            && competenceRefs.find(c => c.id === ct.competence_ref_id)?.propre_appareil === 1,
+        })) as T;
     }
     case 'competence_set': {
       const key = `${a?.travailleurId}_${a?.appareilId}_${a?.competenceRefId}`;
       const existing = competencesTravailleur.get(key);
+      const dv = optDate('Date de validation', a?.dateValidation);
+      const validated = statutCompetence(a?.validated);
       competencesTravailleur.set(key, {
         id: existing?.id ?? newId(),
         travailleur_id: a?.travailleurId as number,
         appareil_id: a?.appareilId as number,
         competence_ref_id: a?.competenceRefId as number,
-        date_validation: optDate('Date de validation', a?.dateValidation),
-        validated: (a?.validated as number) ?? 0,
-        date_peremption: null,
+        date_validation: dv,
+        validated,
+        date_peremption: competencePeremption(a?.competenceRefId as number, validated, dv),
       });
       saveStore();
       return undefined as T;
@@ -1271,18 +1345,28 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     // ── Compétences générales ───────────────────────────────────────────────
     case 'competence_general_get_for_travailleur': {
       const tId = a?.travailleurId as number;
-      return Array.from(competencesTravailleurGeneral.values()).filter(ct => ct.travailleur_id === tId) as T;
+      // Comme list_competences_generales : `requis` = compétence toujours générale ET travailleur
+      // affecté à au moins un appareil (décision C3).
+      const aDesAppareils = (travailleurAppareils.get(tId)?.size ?? 0) > 0;
+      return Array.from(competencesTravailleurGeneral.values())
+        .filter(ct => ct.travailleur_id === tId)
+        .map(ct => ({
+          ...withExpiry(ct),
+          requis: aDesAppareils && competenceRefs.find(c => c.id === ct.competence_ref_id)?.propre_appareil === 0,
+        })) as T;
     }
     case 'competence_general_set': {
       const key = `${a?.travailleurId}_${a?.competenceRefId}`;
       const existing = competencesTravailleurGeneral.get(key);
+      const dv = optDate('Date de validation', a?.dateValidation);
+      const validated = statutCompetence(a?.validated);
       competencesTravailleurGeneral.set(key, {
         id: existing?.id ?? newId(),
         travailleur_id: a?.travailleurId as number,
         competence_ref_id: a?.competenceRefId as number,
-        date_validation: optDate('Date de validation', a?.dateValidation),
-        date_peremption: null,
-        validated: (a?.validated as number) ?? 0,
+        date_validation: dv,
+        date_peremption: competencePeremption(a?.competenceRefId as number, validated, dv),
+        validated,
       });
       saveStore();
       return undefined as T;
@@ -1313,6 +1397,14 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       const aId = a?.appareilId as number;
       return Array.from(appareilCompetenceRefs.get(aId) ?? []) as T;
     }
+    case 'appareil_competence_links': {
+      const links: { appareil_id: number; competence_ref_id: number }[] = [];
+      for (const [appareil_id, refs] of appareilCompetenceRefs) {
+        for (const competence_ref_id of refs) links.push({ appareil_id, competence_ref_id });
+      }
+      links.sort((x, y) => x.competence_ref_id - y.competence_ref_id || x.appareil_id - y.appareil_id);
+      return links as T;
+    }
     case 'appareil_competence_add': {
       const aId = a?.appareilId as number;
       const cId = a?.competenceRefId as number;
@@ -1322,8 +1414,31 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return undefined as T;
     }
     case 'appareil_competence_remove': {
-      const aId = a?.appareilId as number;
-      appareilCompetenceRefs.get(aId)?.delete(a?.competenceRefId as number);
+      retirerLienCompetence(a?.appareilId as number, a?.competenceRefId as number);
+      saveStore();
+      return undefined as T;
+    }
+    case 'appareil_competence_update_links': {
+      // Comme maj_liens_competence (une transaction) : tout est appliqué d'un coup.
+      const cId = a?.competenceRefId as number;
+      validerLiensCompetence(cId, (a?.ajouts as number[] | undefined) ?? [], (a?.retraits as number[] | undefined) ?? []);
+      // Comme verifier_competence_liable : un appareil n'est coché que pour une compétence propre.
+      const refLiee = competenceRefs.find(c => c.id === cId);
+      if (((a?.ajouts as number[] | undefined) ?? []).length > 0 && refLiee && refLiee.propre_appareil !== 1) {
+        fail("Impossible d'enregistrer les appareils concernés : la compétence n'est plus propre à l'appareil. Rechargez la page.");
+      }
+      // Clé étrangère côté Rust : seul un ajout vers un id inconnu échoue (et annule tout, retraits
+      // compris) ; sans ajout, les retraits d'une compétence inconnue ne suppriment rien.
+      const ajouts = (a?.ajouts as number[] | undefined) ?? [];
+      if (ajouts.length > 0 && (!competenceRefs.some(c => c.id === cId)
+          || ajouts.some(aId => !appareils.some(ap => ap.id === aId)))) {
+        fail("Impossible d'enregistrer les appareils concernés : un appareil ou la compétence n'existe plus. Rechargez la page.");
+      }
+      for (const aId of (a?.ajouts as number[] | undefined) ?? []) {
+        if (!appareilCompetenceRefs.has(aId)) appareilCompetenceRefs.set(aId, new Set());
+        appareilCompetenceRefs.get(aId)!.add(cId);
+      }
+      for (const aId of (a?.retraits as number[] | undefined) ?? []) retirerLienCompetence(aId, cId);
       saveStore();
       return undefined as T;
     }
@@ -1565,6 +1680,9 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return undefined as T;
 
     // ── Export / Import ─────────────────────────────────────────────────────
+    // Non simulés : le fichier est chiffré et fusionné côté Rust. Les règles d'import des
+    // compétences (export_import.rs : rattachement par libellé, nouvel id, type déduit, ordre)
+    // sont couvertes par les tests Rust ; en mode navigateur, l'import n'ajoute rien.
     case 'data_export_encrypted':
       return { code: 'DEV-0000', file_b64: btoa('{}') } as T;
     case 'data_import_analyser': {
@@ -1584,7 +1702,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return {
         travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
         etablissements_added: bilan.ajoutes, etablissement_champs_modifies: bilan.champsModifies,
-        verifications_added: 0, controles_added: 0,
+        verifications_added: 0, controles_added: 0, competences_type_a_verifier: 0, peremptions_recalculees: 0,
         habilitations_mises_a_jour: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [],
       } as T;
     }

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { statusFromDate, statusToBadgeVariant } from '../status';
+import { competenceStatus, competenceStatusLabel, statusFromDate, statusToBadgeVariant } from '../status';
 
 describe('status', () => {
   beforeEach(() => {
@@ -9,6 +9,38 @@ describe('status', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  // Aujourd'hui : 15/05/2026 (cf. beforeEach).
+  describe('competenceStatus', () => {
+    it('competenceStatus_nonValideeSansPeremption_retourneNull', () => {
+      expect(competenceStatus(0, null, 3)).toBeNull();
+      expect(competenceStatus(undefined, undefined, 3)).toBeNull();
+    });
+
+    it('competenceStatus_desactiveeAPeremptionPassee_retourneEnRetard', () => {
+      expect(competenceStatus(0, '2026-05-14', 3)).toBe('en_retard');
+    });
+
+    it('competenceStatus_nonValideePeremptionFuture_retourneNull', () => {
+      expect(competenceStatus(0, '2027-05-15', 3)).toBeNull();
+    });
+
+    it('competenceStatus_valideePermanente_retourneValide', () => {
+      expect(competenceStatus(1, null, 3)).toBe('valide');
+    });
+
+    it('competenceStatus_valideeDansLeDelaiAlerte_retourneAPrevoir', () => {
+      expect(competenceStatus(1, '2026-07-01', 3)).toBe('a_prevoir');
+    });
+
+    it('competenceStatus_valideePeremptionAujourdhui_retourneEnRetard', () => {
+      expect(competenceStatus(1, '2026-05-15', 3)).toBe('en_retard');
+    });
+
+    it('competenceStatusLabel_statuts_libellesFrancais', () => {
+      expect(competenceStatusLabel).toEqual({ valide: 'Valide', a_prevoir: 'À renouveler', en_retard: 'Expirée' });
+    });
   });
 
   describe('statusFromDate', () => {

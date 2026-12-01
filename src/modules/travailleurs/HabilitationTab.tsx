@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useFocusTrap } from '../../lib/useFocusTrap';
 import { useNavigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -11,9 +12,10 @@ import { DateInput, FormError, FormField, Input } from '../../components/ui';
 import { addMonthsIso, formatDateFr, isValidIsoDate, todayIso, validateDate } from '../../lib/dates';
 import { getErrorMessage } from '../../lib/errors';
 import { effectiveAlertDelay, useAlertDelayConfig, type HabItemType } from '../../lib/alertDelays';
-import { Activity, ArrowUpRight, ChevronRight, GraduationCap, X, Check, Monitor, Search, Users, Star } from 'lucide-react';
+import { Activity, ArrowUpRight, ChevronRight, GraduationCap, X, Monitor, Search, Users, Star } from 'lucide-react';
 import type { Habilitation } from '../../types/domain';
 import CompetencesAppareilSubsheet from './CompetencesAppareilSubsheet';
+import CompetenceCard from './CompetenceCard';
 
 interface HabilitationTabProps {
   travailleurId: number;
@@ -26,6 +28,8 @@ interface EditingGeneralComp {
   competenceRefId: number;
   libelle: string;
   isValidated: boolean;
+  /** Validée ou expirée : « Invalider » la repasse à « Non validée ». */
+  canInvalidate: boolean;
 }
 
 interface PendingAlerte {
@@ -43,6 +47,8 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
   const [selectedAppareilIds, setSelectedAppareilIds] = useState<number[]>([]);
   const [appareilSearchQuery, setAppareilSearchQuery] = useState('');
   const [editingGeneralComp, setEditingGeneralComp] = useState<EditingGeneralComp | null>(null);
+  const generalDialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(generalDialogRef, editingGeneralComp !== null);
   const [editGeneralDate, setEditGeneralDate] = useState('');
   const [generalDateTouched, setGeneralDateTouched] = useState(false);
   const [generalSaveError, setGeneralSaveError] = useState<string | null>(null);
@@ -50,6 +56,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
   const closeModal = useCallback(() => setEditingModal(null), []);
   const [pendingAlerte, setPendingAlerte] = useState<PendingAlerte | null>(null);
   const [isPropagating, setIsPropagating] = useState(false);
+  const [isAddingAppareils, setIsAddingAppareils] = useState(false);
 
   const { data: habStatus } = useQuery({
     queryKey: ['habilitation', travailleurId],
@@ -110,10 +117,18 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
   );
   const competencesGenerales = competenceRefs.filter(c => c.propre_appareil === 0);
 
+  // Décision C3 : un travailleur sans appareil n'est pas tenu aux compétences générales.
+  const generalesExigees = travailleurAppareils.length > 0;
+
   const validatedGeneralCount = competencesGenerales.filter(ref => {
     const comp = generalCompetences.find(c => c.competence_ref_id === ref.id);
     const st = competenceStatus(comp?.validated, comp?.date_peremption, ref.duree_alerte_mois);
     return st === 'valide' || st === 'a_prevoir';
+  }).length;
+
+  const aRenouvelerGeneralCount = competencesGenerales.filter(ref => {
+    const comp = generalCompetences.find(c => c.competence_ref_id === ref.id);
+    return competenceStatus(comp?.validated, comp?.date_peremption, ref.duree_alerte_mois) === 'a_prevoir';
   }).length;
 
   const handleUpdateHabilitation = async (
@@ -174,7 +189,8 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
   const handleClickGeneralCompetence = (competenceRefId: number, libelle: string) => {
     const existing = generalCompetences.find(c => c.competence_ref_id === competenceRefId);
     const isValidated = existing?.validated === 1;
-    setEditingGeneralComp({ competenceRefId, libelle, isValidated });
+    const canInvalidate = competenceStatus(existing?.validated, existing?.date_peremption, 0) !== null;
+    setEditingGeneralComp({ competenceRefId, libelle, isValidated, canInvalidate });
     // Préremplissage : date existante, sinon date du jour.
     setEditGeneralDate(isValidated ? (existing?.date_validation || todayIso()) : todayIso());
     setGeneralDateTouched(false);
@@ -235,6 +251,9 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     try {
       await api.travailleurAppareil.remove(travailleurId, appareilId);
       queryClient.invalidateQueries({ queryKey: ['travailleurAppareils', travailleurId] });
+      queryClient.invalidateQueries({ queryKey: ['competence', travailleurId] });
+      // `requis` des compétences générales dépend des appareils du travailleur (C3).
+      queryClient.invalidateQueries({ queryKey: ['competenceGeneral', travailleurId] });
       queryClient.invalidateQueries({ queryKey: ['habilitation', travailleurId] });
     } catch (err) {
       toast.error(getErrorMessage(err, 'Impossible de retirer l\'appareil'));
@@ -242,16 +261,25 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
   };
 
   const handleAddAppareils = async () => {
-    if (selectedAppareilIds.length === 0) return;
+    if (selectedAppareilIds.length === 0 || isAddingAppareils) return;
+    setIsAddingAppareils(true);
     try {
       for (const appareilId of selectedAppareilIds) {
         await api.travailleurAppareil.add(travailleurId, appareilId);
+        // Ajouté : retiré de la sélection (il quitte la liste ; après un échec partiel, seuls
+        // les appareils restants restent cochés).
+        setSelectedAppareilIds((ids) => ids.filter((id) => id !== appareilId));
       }
-      queryClient.invalidateQueries({ queryKey: ['travailleurAppareils', travailleurId] });
-      queryClient.invalidateQueries({ queryKey: ['habilitation', travailleurId] });
-      setSelectedAppareilIds([]);
     } catch (err) {
       toast.error(getErrorMessage(err, 'Impossible d\'ajouter l\'appareil'));
+    } finally {
+      setIsAddingAppareils(false);
+      // Relu même après un échec partiel : les appareils déjà ajoutés sont affichés.
+      queryClient.invalidateQueries({ queryKey: ['travailleurAppareils', travailleurId] });
+      queryClient.invalidateQueries({ queryKey: ['competence', travailleurId] });
+      // `requis` des compétences générales dépend des appareils du travailleur (C3).
+      queryClient.invalidateQueries({ queryKey: ['competenceGeneral', travailleurId] });
+      queryClient.invalidateQueries({ queryKey: ['habilitation', travailleurId] });
     }
   };
 
@@ -486,7 +514,9 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
                   <Monitor size={13} className="text-textMuted flex-shrink-0" />
                   <span>{appareil.designation}</span>
                   <button
+                    type="button"
                     onClick={() => handleRemoveAppareil(appareil.id)}
+                    aria-label={`Retirer ${appareil.designation}`}
                     className="ml-0.5 inline-flex items-center justify-center w-4 h-4 rounded-full text-textMuted hover:text-danger hover:bg-dangerBg transition-colors"
                     title="Retirer cet appareil"
                   >
@@ -553,7 +583,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
 
                 <button
                   onClick={handleAddAppareils}
-                  disabled={selectedAppareilIds.length === 0}
+                  disabled={selectedAppareilIds.length === 0 || isAddingAppareils}
                   className="w-full px-3 py-2 bg-accent text-white rounded text-[13px] font-semibold hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-opacity"
                 >
                   Ajouter {selectedAppareilIds.length > 0 ? `(${selectedAppareilIds.length} sélectionné${selectedAppareilIds.length > 1 ? 's' : ''})` : ''}
@@ -577,63 +607,38 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
                 <div></div>
                 <div className="flex items-center gap-2">
                   <span className="text-textMuted text-xs mono">
-                    {validatedGeneralCount}/{competencesGenerales.length}
+                    {validatedGeneralCount}/{competencesGenerales.length}{aRenouvelerGeneralCount > 0 && ` · ${aRenouvelerGeneralCount} à renouveler`}
                   </span>
-                  <Badge variant={
-                    validatedGeneralCount === competencesGenerales.length ? 'ok' :
-                    validatedGeneralCount > 0 ? 'warn' : 'neutral'
-                  }>
-                    {validatedGeneralCount === competencesGenerales.length ? 'Validé' :
-                     validatedGeneralCount > 0 ? 'Partielle' : 'Non validée'}
-                  </Badge>
+                  {generalesExigees ? (
+                    <Badge variant={
+                      validatedGeneralCount === competencesGenerales.length ? 'ok' :
+                      validatedGeneralCount > 0 ? 'warn' : 'neutral'
+                    }>
+                      {validatedGeneralCount === competencesGenerales.length ? 'Complète' :
+                       validatedGeneralCount > 0 ? 'Partielle' : 'Non validée'}
+                    </Badge>
+                  ) : (
+                    <Badge variant="neutral">Non exigées</Badge>
+                  )}
                 </div>
               </div>
 
+              {!generalesExigees && (
+                <p className="text-[12.5px] text-textMuted">
+                  Les compétences générales sont exigées dès qu'un appareil est assigné.
+                </p>
+              )}
+
               <div className="grid grid-cols-2 gap-1">
-                {competencesGenerales.map((ref) => {
-                  const competence = generalCompetences.find(c => c.competence_ref_id === ref.id);
-                  const compSt = competenceStatus(competence?.validated, competence?.date_peremption, ref.duree_alerte_mois);
-
-                  const cardClass = compSt === null
-                    ? 'bg-surface border-border hover:border-textMuted'
-                    : compSt === 'en_retard' ? 'bg-dangerBg border-dangerBorder'
-                    : compSt === 'a_prevoir' ? 'bg-warnBg border-warnBorder'
-                    : 'bg-okBg border-okBorder';
-
-                  const checkboxClass = compSt === null
-                    ? 'bg-white border-borderStrong'
-                    : compSt === 'en_retard' ? 'bg-danger border-danger'
-                    : compSt === 'a_prevoir' ? 'bg-warn border-warn'
-                    : 'bg-ok border-ok';
-
-                  const textClass = compSt === null
-                    ? 'text-text'
-                    : compSt === 'en_retard' ? 'font-semibold text-danger'
-                    : compSt === 'a_prevoir' ? 'font-semibold text-warn'
-                    : 'font-semibold text-ok';
-
-                  return (
-                    <button
-                      key={ref.id}
-                      onClick={() => handleClickGeneralCompetence(ref.id, ref.libelle)}
-                      className={`flex items-center gap-3 px-3 py-2.5 rounded border-1 transition-colors cursor-pointer ${cardClass}`}
-                    >
-                      <div className={`w-5 h-5 rounded-[3px] border-[1.5px] flex-shrink-0 flex items-center justify-center ${checkboxClass}`}>
-                        {compSt !== null && <Check size={10} className="text-white" strokeWidth={3} />}
-                      </div>
-                      <div className="flex-1 min-w-0 text-left">
-                        <div className={`text-xs ${textClass}`}>
-                          {ref.libelle}
-                        </div>
-                        {compSt !== null && competence?.date_validation && (
-                          <div className="text-xs text-textMuted mt-0.5">
-                            {formatDate(competence.date_validation)}
-                          </div>
-                        )}
-                      </div>
-                    </button>
-                  );
-                })}
+                {competencesGenerales.map((ref) => (
+                  <CompetenceCard
+                    key={ref.id}
+                    libelle={ref.libelle}
+                    alertMonths={ref.duree_alerte_mois}
+                    competence={generalCompetences.find(c => c.competence_ref_id === ref.id)}
+                    onClick={() => handleClickGeneralCompetence(ref.id, ref.libelle)}
+                  />
+                ))}
               </div>
             </>
           )}
@@ -669,12 +674,12 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
 
       {editingGeneralComp && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-surface rounded-lg shadow-lg w-80 p-6">
+          <div ref={generalDialogRef} role="dialog" aria-modal="true" aria-label="Validation de la compétence" className="bg-surface rounded-lg shadow-lg w-80 p-6">
             <div className="flex items-center justify-between mb-1">
               <h2 className="text-lg font-semibold">
                 {editingGeneralComp.isValidated ? 'Modifier la validation' : 'Valider la compétence'}
               </h2>
-              <button onClick={() => setEditingGeneralComp(null)} className="text-textMuted hover:text-text">
+              <button type="button" onClick={() => setEditingGeneralComp(null)} className="text-textMuted hover:text-text" aria-label="Fermer">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -696,7 +701,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
               </FormField>
               <FormError>{generalSaveError}</FormError>
               <div className="flex gap-2 justify-end mt-2">
-                {editingGeneralComp.isValidated && (
+                {editingGeneralComp.canInvalidate && (
                   <Button type="button" variant="dangerGhost" onClick={handleInvalidateGeneralComp} disabled={isSavingGeneral}>
                     Invalider
                   </Button>

@@ -90,6 +90,12 @@ export interface CompetenceRef {
   duree_alerte_mois: number;
 }
 
+/** Compétence propre à l'appareil requise pour un appareil (table appareil_competence_ref). */
+export interface AppareilCompetenceLink {
+  appareil_id: number;
+  competence_ref_id: number;
+}
+
 export interface CompetenceTravailleur {
   id: number;
   travailleur_id: number;
@@ -98,6 +104,8 @@ export interface CompetenceTravailleur {
   date_validation: string | null;
   validated: number;
   date_peremption: string | null;
+  /** Appareil encore affecté au travailleur, exigeant encore la compétence, toujours propre à l'appareil (calculé par le backend). */
+  requis?: boolean;
 }
 
 export interface Appareil {
@@ -165,6 +173,8 @@ export interface CompetenceTravailleurGeneral {
   date_validation: string | null;
   date_peremption: string | null;
   validated: number;
+  /** Compétence encore générale et travailleur affecté à au moins un appareil (calculé par le backend, décision C3). */
+  requis?: boolean;
 }
 
 export interface ExportEncryptedResult {
@@ -184,6 +194,10 @@ export interface ImportResultExtended {
   etablissement_champs_modifies: number;
   verifications_added: number;
   controles_added: number;
+  /** Compétences d'un ancien export importées sans type connu (à vérifier). */
+  competences_type_a_verifier: number;
+  /** Validations de compétences dont la péremption a été recalculée avec la durée de validité de ce poste. */
+  peremptions_recalculees?: number;
   /** Appareils du fichier dont le numéro est pris en base par un autre appareil (ou refusés). */
   appareils_non_rattaches: string[];
   /** Contrôles, vérifications, compétences et affectations de ces appareils, non importés. */

@@ -87,6 +87,13 @@ pub struct CompetenceRef {
     pub duree_alerte_mois: i64,
 }
 
+/// Lien « compétence propre à l'appareil requise pour cet appareil » (table appareil_competence_ref).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppareilCompetenceLink {
+    pub appareil_id: i64,
+    pub competence_ref_id: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompetenceTravailleur {
     pub id: i64,
@@ -96,6 +103,8 @@ pub struct CompetenceTravailleur {
     pub date_validation: Option<String>,
     pub validated: i64,
     pub date_peremption: Option<String>,
+    /// Appareil encore affecté au travailleur et exigeant encore la compétence (calculé, non stocké).
+    pub requis: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -185,4 +194,7 @@ pub struct CompetenceTravailleurGeneral {
     pub date_validation: Option<String>,
     pub date_peremption: Option<String>,
     pub validated: i64,
+    /// Compétence encore générale et travailleur affecté à au moins un appareil (calculé).
+    #[serde(default)]
+    pub requis: bool,
 }

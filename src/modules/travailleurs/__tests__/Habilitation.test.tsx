@@ -262,7 +262,7 @@ describe('HabilitationTab — saisie des dates', () => {
 
   it('affiche les dates au format JJ/MM/AAAA dans la liste des items', async () => {
     await openItem('Formation RP travailleurs')
-    expect(screen.getAllByText('15/01/2024').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText(/15\/01\/2024/).length).toBeGreaterThanOrEqual(1)
   })
 
   it('refuse une date de réalisation dans le futur (dosimétrie passive)', async () => {
@@ -315,5 +315,143 @@ describe('HabilitationTab — saisie des dates', () => {
 
     expect(await screen.findByText(/doit être postérieure à la date de visite \(01\/06\/2024\)/)).toBeInTheDocument()
     expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('habilitation_update', expect.anything())
+  })
+})
+
+describe('HabilitationTab — appareils du travailleur', () => {
+  const appelsCompetencesGenerales = () =>
+    vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'competence_general_get_for_travailleur').length
+
+  const ouvrirHabilitation = async (attendu: () => Promise<unknown>) => {
+    const user = userEvent.setup()
+    renderWithProviders(<TravailleurFiche />, { route: '/travailleurs/1' })
+    const boutons = await screen.findAllByRole('button')
+    const onglet = boutons.find(b => b.textContent?.includes('Habilitation'))
+    await user.click(onglet!)
+    await attendu()
+    await waitFor(() => expect(appelsCompetencesGenerales()).toBeGreaterThan(0))
+    return user
+  }
+
+  it('relit les compétences générales après le retrait d\'un appareil (requis selon les appareils)', async () => {
+    const user = await ouvrirHabilitation(() => screen.findByTitle('Retirer cet appareil'))
+    const avant = appelsCompetencesGenerales()
+
+    await user.click(screen.getByTitle('Retirer cet appareil'))
+
+    await waitFor(() => expect(appelsCompetencesGenerales()).toBeGreaterThan(avant))
+  })
+
+  it('relit les compétences générales après l\'ajout d\'un appareil (requis selon les appareils)', async () => {
+    const parDefaut = vi.mocked(invoke).getMockImplementation()!
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
+      cmd === 'travailleur_appareil_list' ? [] : parDefaut(cmd, args as never))
+    try {
+      const user = await ouvrirHabilitation(() => screen.findByPlaceholderText('Rechercher un appareil...'))
+      const avant = appelsCompetencesGenerales()
+
+      await user.click(screen.getAllByRole('checkbox')[0])
+      await user.click(screen.getByRole('button', { name: /^Ajouter \(/ }))
+
+      await waitFor(() => expect(appelsCompetencesGenerales()).toBeGreaterThan(avant))
+    } finally {
+      vi.mocked(invoke).mockImplementation(parDefaut)
+    }
+  })
+  it('relit les compétences générales même si l\'ajout d\'un des appareils échoue', async () => {
+    const parDefaut = vi.mocked(invoke).getMockImplementation()!
+    let ajouts = 0
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'travailleur_appareil_list') return []
+      if (cmd === 'appareil_list') return [...mockAppareils, { ...mockAppareils[0], id: 2, designation: 'Second appareil' }]
+      if (cmd === 'travailleur_appareil_add') {
+        ajouts += 1
+        if (ajouts === 2) throw new Error('refusé')
+      }
+      return parDefaut(cmd, args as never)
+    })
+    try {
+      const user = await ouvrirHabilitation(() => screen.findByPlaceholderText('Rechercher un appareil...'))
+      const avant = appelsCompetencesGenerales()
+
+      const cases = screen.getAllByRole('checkbox')
+      await user.click(cases[0])
+      await user.click(cases[1])
+      await user.click(screen.getByRole('button', { name: /^Ajouter \(/ }))
+
+      await waitFor(() => expect(appelsCompetencesGenerales()).toBeGreaterThan(avant))
+      expect(ajouts).toBe(2)
+    } finally {
+      vi.mocked(invoke).mockImplementation(parDefaut)
+    }
+  })
+  it('ne garde cochés que les appareils non ajoutés après un échec partiel', async () => {
+    const parDefaut = vi.mocked(invoke).getMockImplementation()!
+    let ajouts = 0
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'travailleur_appareil_list') return []
+      if (cmd === 'appareil_list') return [...mockAppareils, { ...mockAppareils[0], id: 2, designation: 'Second appareil' }]
+      if (cmd === 'travailleur_appareil_add') {
+        ajouts += 1
+        if (ajouts === 2) throw new Error('refusé')
+      }
+      return parDefaut(cmd, args as never)
+    })
+    try {
+      const user = await ouvrirHabilitation(() => screen.findByPlaceholderText('Rechercher un appareil...'))
+      const cases = screen.getAllByRole('checkbox')
+      await user.click(cases[0])
+      await user.click(cases[1])
+
+      await user.click(screen.getByRole('button', { name: /^Ajouter \(2/ }))
+
+      expect(await screen.findByRole('button', { name: /^Ajouter \(1/ })).toBeInTheDocument()
+    } finally {
+      vi.mocked(invoke).mockImplementation(parDefaut)
+    }
+  })
+
+  it('sans appareil : compétences générales « Non exigées » avec une note (décision C3)', async () => {
+    const parDefaut = vi.mocked(invoke).getMockImplementation()!
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
+      cmd === 'travailleur_appareil_list' ? [] : parDefaut(cmd, args as never))
+    try {
+      await ouvrirHabilitation(() => screen.findByPlaceholderText('Rechercher un appareil...'))
+      expect(await screen.findByText('Non exigées')).toBeInTheDocument()
+      expect(screen.getByText(/exigées dès qu'un appareil est assigné/)).toBeInTheDocument()
+      expect(screen.queryByText('Partielle')).not.toBeInTheDocument()
+    } finally {
+      vi.mocked(invoke).mockImplementation(parDefaut)
+    }
+  })
+
+  it('avec un appareil : pas de note « Non exigées », bouton de retrait nommé par sa désignation', async () => {
+    await ouvrirHabilitation(() => screen.findByTitle('Retirer cet appareil'))
+    expect(screen.queryByText('Non exigées')).not.toBeInTheDocument()
+    const retrait = screen.getByTitle('Retirer cet appareil')
+    expect(retrait).toHaveAttribute('type', 'button')
+    expect(retrait).toHaveAccessibleName(`Retirer ${mockAppareils[0].designation}`)
+  })
+
+  it('un double clic sur « Ajouter » ajoute une seule fois l appareil', async () => {
+    const parDefaut = vi.mocked(invoke).getMockImplementation()!
+    let ajouts = 0
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'travailleur_appareil_list') return []
+      if (cmd === 'travailleur_appareil_add') {
+        ajouts += 1
+        await new Promise(r => setTimeout(r, 30))
+      }
+      return parDefaut(cmd, args as never)
+    })
+    try {
+      const user = await ouvrirHabilitation(() => screen.findByPlaceholderText('Rechercher un appareil...'))
+      await user.click(screen.getAllByRole('checkbox')[0])
+      const ajouter = screen.getByRole('button', { name: /^Ajouter \(/ })
+      await user.dblClick(ajouter)
+      await waitFor(() => expect(ajouts).toBe(1))
+    } finally {
+      vi.mocked(invoke).mockImplementation(parDefaut)
+    }
   })
 })

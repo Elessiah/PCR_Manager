@@ -14,13 +14,14 @@ import { statusFromDate, statusToBadgeVariant, type StatusColor } from '../../li
 import { ETAB_STATUS_LABELS, etablissementEcheances, etablissementLabel } from '../../lib/etablissementEcheances';
 import { useEtablissement } from '../../hooks/useEtablissement';
 import { useMidnightRefresh } from '../../hooks/useMidnightRefresh';
-import { addMonthsIso, formatDateFr, todayIso } from '../../lib/dates';
+import { formatDateFr, todayIso } from '../../lib/dates';
 import { verificationDeadline } from '../../lib/deadlines';
 import { habilitationItemStatuses, useAlertDelayConfig, type HabItemType } from '../../lib/alertDelays';
 import { relativeDayLabel } from '../../lib/relativeDays';
 import { currentCycleLabels, filterCurrentCycles, isRealise } from '../../lib/cqCycles';
 import { ALERT_MONTHS, appareilGlobalStatus } from '../../lib/appareilStatus';
 import { FieldError, FieldHint, FormError } from '../../components/ui/FormField';
+import { competenceStatus } from '../../lib/status';
 import {
   IMPORT_CODE_EXAMPLE,
   IMPORT_MAX_LABEL,
@@ -391,28 +392,30 @@ export default function Dashboard() {
     let competencesWarn = 0;
 
     const checkCompetenceExpiry = (
-      comp: { validated: number; date_peremption: string | null; competence_ref_id: number }
+      comp: { validated: number; date_peremption: string | null; competence_ref_id: number },
+      propreAppareil: 0 | 1,
     ) => {
-      if (comp.validated !== 1 || !comp.date_peremption) return;
       const compRef = competenceRefs.find(r => r.id === comp.competence_ref_id);
-      if (!compRef) return;
-      const peremption = comp.date_peremption.slice(0, 10);
-      const alerteSeuil = addMonthsIso(peremption, -compRef.duree_alerte_mois);
-      const today = todayIso();
-      // Le jour même de la péremption compte comme échu (cf. statusFromDate).
-      if (today >= peremption) {
+      // Une validation d'un type que la compétence n'a plus (générale ↔ par appareil) est conservée
+      // en base mais masquée dans l'Habilitation : elle n'est pas comptée non plus.
+      if (!compRef || compRef.propre_appareil !== propreAppareil) return;
+      // Même statut que l'onglet Habilitation : une compétence désactivée à sa péremption reste « expirée ».
+      const st = competenceStatus(comp.validated, comp.date_peremption, compRef.duree_alerte_mois);
+      if (st === 'en_retard') {
         competencesDanger++;
-      } else if (today >= alerteSeuil) {
+      } else if (st === 'a_prevoir') {
         competencesWarn++;
       }
     };
 
     competencesGeneralesQueries.forEach((query) => {
-      (query.data || []).forEach((comp: CompetenceTravailleurGeneral) => checkCompetenceExpiry(comp));
+      // Comme competenceDeadlines : sans appareil (décision C3), une compétence générale n'est pas exigée.
+      (query.data || []).forEach((comp: CompetenceTravailleurGeneral) => { if (comp.requis !== false) checkCompetenceExpiry(comp, 0); });
     });
 
     competencesAppareilQueries.forEach((query) => {
-      (query.data || []).forEach((comp: CompetenceTravailleur) => checkCompetenceExpiry(comp));
+      // Comme competenceDeadlines : une validation par appareil qui n'est plus exigée ne compte pas.
+      (query.data || []).forEach((comp: CompetenceTravailleur) => { if (comp.requis !== false) checkCompetenceExpiry(comp, 1); });
     });
 
     // Habilitations : délai d'alerte par item, comme la page Actions et la fiche travailleur ;
@@ -586,10 +589,10 @@ export default function Dashboard() {
     await qc.invalidateQueries({ queryKey: ['habilitation'] });
     await qc.invalidateQueries({ queryKey: ['habilitationRaw'] });
     await qc.invalidateQueries({ queryKey: ['competenceGeneral'] });
-    await qc.invalidateQueries({ queryKey: ['competences'] });
-    await qc.invalidateQueries({ queryKey: ['competence'] });
-    await qc.invalidateQueries({ queryKey: ['competenceRefs'] });
     await qc.invalidateQueries({ queryKey: ['travailleurAppareils'] });
+    for (const key of ['competence', 'competenceRefs', 'competences', 'competence_list', 'appareilCompetenceLinks', 'appareilCompetences']) {
+      await qc.invalidateQueries({ queryKey: [key] });
+    }
   };
 
   useEffect(() => {
@@ -1235,6 +1238,12 @@ export default function Dashboard() {
                   {importSuccess.competences_added > 0 && (
                     <p>{importSuccess.competences_added} compétence(s) importée(s)</p>
                   )}
+                  {importSuccess.competences_type_a_verifier > 0 && (
+                    <p>{importSuccess.competences_type_a_verifier} compétence(s) d'un ancien export dont le type (générale ou propre à l'appareil) n'a pas pu être confirmé : vérifiez leur type dans la page Compétences.</p>
+                  )}
+                  {(importSuccess.peremptions_recalculees ?? 0) > 0 && (
+                    <p>{importSuccess.peremptions_recalculees} validation(s) de compétence dont la date de péremption a été recalculée avec la durée de validité de ce poste : vérifiez leur statut dans l'onglet Habilitation.</p>
+                  )}
                   {importSuccess.habilitations_added > 0 && (
                     <p>{importSuccess.habilitations_added} habilitation(s) importée(s)</p>
                   )}
@@ -1302,7 +1311,7 @@ export default function Dashboard() {
                 {(importSuccess.dates_non_reprises?.length ?? 0) > 0 && (
                   <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">
-                      Date(s) non reprise(s) : {importSuccess.dates_non_reprises.join(', ')}
+                      Date(s) non reprise(s) pour : {importSuccess.dates_non_reprises.join(', ')}
                     </p>
                     <p>
                       Le fichier contient pour ce(s) travailleur(s) une date d'habilitation ou de compétence invalide, incohérente, ou dans le futur alors qu'une autre date est déjà saisie ici : elle n'a pas été reprise (la date de cette base est gardée, une valeur invalide est laissée vide).
