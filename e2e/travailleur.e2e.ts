@@ -5,13 +5,15 @@
  *     téléphone court → messages sous les champs, la modale reste ouverte
  *  2. Correction → création ; la fiche affiche la date en JJ/MM/AAAA
  *  3. Modification : NSS à clé fausse refusé, puis NSS valide → affiché groupé
- *  4. Échap ferme la modale sans enregistrer
+ *  4. Début d'activité tapé caractère par caractère (JJ/MM/AAAA, jour inexistant refusé)
+ *  5. Échap ferme la modale sans enregistrer
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { Page } from 'puppeteer';
 import {
   clickButton,
   clickRow,
+  field,
   waitForFieldValue,
   fill,
   fillAndBlur,
@@ -118,6 +120,39 @@ describe('Travailleur — formulaires et erreurs (E2E)', { timeout: 180_000 }, (
     await waitForReadField(page, 'Numéro sécurité sociale', `1 85 03 75 123 456 ${NSS_KEY}`);
     expect(await readField(page, 'Lieu de naissance')).toBe('Lyon');
     expect(await readField(page, 'Date de naissance')).toBe('25/03/1985');
+  });
+
+  it("saisie du début d'activité caractère par caractère : jamais de plantage, JJ/MM/AAAA partout (lot B)", async () => {
+    await clickButton(page, 'Modifier', { exact: true });
+    await waitForText(page, 'Modifier le travailleur');
+    await fill(page, "Date de début d'activité", '');
+
+    // Chaque frappe : la saisie partielle reste affichée telle quelle, « / » insérés.
+    const attendus = ['0', '02', '02/1', '02/11', '02/11/2', '02/11/20', '02/11/201', '02/11/2016'];
+    const el = await field(page, "Date de début d'activité");
+    await el.focus();
+    for (const [i, touche] of [...'02112016'].entries()) {
+      await page.keyboard.type(touche);
+      await waitForFieldValue(page, "Date de début d'activité", attendus[i]);
+    }
+    // Frappes au-delà de 10 caractères ignorées.
+    await page.keyboard.type('99');
+    await waitForFieldValue(page, "Date de début d'activité", '02/11/2016');
+
+    // Jour inexistant : message en français sous le champ, modale ouverte.
+    await fill(page, "Date de début d'activité", '31022016');
+    await pressEnterIn(page, "Date de début d'activité");
+    await waitForFieldError(page, "Date de début d'activité", "n'existe pas dans le calendrier");
+    await waitForText(page, 'Modifier le travailleur');
+
+    await fill(page, "Date de début d'activité", '02112016');
+    await waitForNoFieldError(page, "Date de début d'activité");
+    await pressEnterIn(page, "Date de début d'activité");
+    await waitForModalClosed(page);
+
+    await waitForReadField(page, "Date de début d'activité", '02/11/2016');
+    expect(await readField(page, 'Date de naissance')).toBe('25/03/1985');
+    await waitForText(page, 'Depuis 2016');
   });
 
   it('Échap ferme la modale de modification sans enregistrer', async () => {

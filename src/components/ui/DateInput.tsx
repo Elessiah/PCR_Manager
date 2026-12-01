@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Calendar } from 'lucide-react';
 import { cn } from '../../lib/cn';
-import { isoToFr, isValidIsoDate, maskFrDate, parseFrDate } from '../../lib/dates';
+import { isoToFr, isValidIsoDate, maskFrDate, normalizeDateValue, parseFrDate } from '../../lib/dates';
 import { Input } from './FormField';
 
 export interface DateInputProps
@@ -29,7 +29,10 @@ export interface DateInputProps
  */
 export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
   ({ value, onChange, invalid, min, max, showPicker = true, className, onBlur, placeholder, disabled, ...rest }, ref) => {
-    const [text, setText] = useState(() => (isValidIsoDate(value) ? isoToFr(value) : value ?? ''));
+    const [text, setText] = useState(() => {
+      const n = normalizeDateValue(value);
+      return n ? isoToFr(n) : value ?? '';
+    });
     const pickerRef = useRef<HTMLInputElement>(null);
 
     // Synchronise quand la valeur change de l'extérieur (reset du formulaire, préremplissage…).
@@ -38,6 +41,15 @@ export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
         if (parseFrDate(text) !== value) setText(isoToFr(value));
       } else if (!value) {
         if (text !== '') setText('');
+      } else {
+        // Valeur enregistrée dans un ancien format (« 2016/11/02 », « 1976-04-12 00:00:00 ») :
+        // affichée en JJ/MM/AAAA et remontée en ISO, pour que l'enregistrement l'accepte.
+        // Une saisie en cours n'est jamais concernée : complète, elle est déjà émise en ISO.
+        const n = normalizeDateValue(value);
+        if (n) {
+          setText(isoToFr(n));
+          onChange(n);
+        }
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [value]);
@@ -45,7 +57,7 @@ export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
     const emit = (t: string) => {
       const iso = parseFrDate(t);
       // Ne pas émettre l'ISO tant que l'année n'est pas complète (évite « 15/03/19 » → 2019).
-      const complete = /\d{4}\s*$/.test(t) || /^\d{4}-/.test(t);
+      const complete = /\d{4}\s*$/.test(t) || normalizeDateValue(t) !== null;
       if (!t.trim()) onChange('');
       else if (iso && complete) onChange(iso);
       else onChange(t);

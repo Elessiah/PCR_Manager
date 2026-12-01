@@ -191,3 +191,61 @@ describe('FormField', () => {
     expect(screen.getByLabelText(/Date de naissance/)).toHaveClass('border-danger');
   });
 });
+
+describe('DateInput — valeurs enregistrées dans un ancien format (lot B)', () => {
+  it('DateInput_legacyYearFirstValue_displaysFrAndEmitsIso', async () => {
+    const onValue = vi.fn();
+    render(<Harness initial="2016/11/02" onValue={onValue} />);
+    expect(screen.getByLabelText('date')).toHaveValue('02/11/2016');
+    await waitFor(() => expect(onValue).toHaveBeenLastCalledWith('2016-11-02'));
+  });
+
+  it('DateInput_isoWithTimeValue_displaysFrAndEmitsIso', async () => {
+    const onValue = vi.fn();
+    render(<Harness initial="1976-04-12 00:00:00" onValue={onValue} />);
+    expect(screen.getByLabelText('date')).toHaveValue('12/04/1976');
+    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent('1976-04-12'));
+  });
+
+  it('DateInput_unreadableStoredValue_shownRawWithoutEmit', () => {
+    const onValue = vi.fn();
+    render(<Harness initial="abc" onValue={onValue} />);
+    expect(screen.getByLabelText('date')).toHaveValue('abc');
+    expect(onValue).not.toHaveBeenCalled();
+  });
+
+  it('DateInput_typedCharByChar_isoOnlyOnceYearComplete', async () => {
+    const onValue = vi.fn();
+    render(<Harness onValue={onValue} />);
+    const input = screen.getByLabelText('date');
+    await userEvent.type(input, '1503198');
+    expect(onValue.mock.calls.map(c => c[0])).toEqual(['1', '15', '15/0', '15/03', '15/03/1', '15/03/19', '15/03/198']);
+    await userEvent.type(input, '5');
+    expect(onValue).toHaveBeenLastCalledWith('1985-03-15');
+  });
+
+  it('DateInput_typedBeyondTenChars_staysTenChars', async () => {
+    render(<Harness />);
+    const input = screen.getByLabelText('date');
+    await userEvent.type(input, '150319851234');
+    expect(input).toHaveValue('15/03/1985');
+    expect(screen.getByTestId('value')).toHaveTextContent('1985-03-15');
+  });
+
+  it('DateInput_typedInvalidDay_frenchValidationMessage', async () => {
+    render(<Harness />);
+    await userEvent.type(screen.getByLabelText('date'), '31022024');
+    const v = screen.getByTestId('value').textContent ?? '';
+    expect(validateDate(v)).toMatch(/n'existe pas dans le calendrier/);
+  });
+
+  it('DateInput_pastedYearFirst_emitsIsoAndShowsFrOnBlur', async () => {
+    render(<Harness />);
+    const input = screen.getByLabelText('date');
+    input.focus();
+    await userEvent.paste('2016/11/02');
+    await waitFor(() => expect(screen.getByTestId('value')).toHaveTextContent('2016-11-02'));
+    fireEvent.blur(input);
+    expect(input).toHaveValue('02/11/2016');
+  });
+});

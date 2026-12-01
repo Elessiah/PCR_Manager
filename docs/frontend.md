@@ -91,8 +91,17 @@ Utilisée par tous les composants pour composer les classes Tailwind dynamiqueme
 | `KpiTile` | `label`, `value`, `footer` | Tuiles de KPI |
 | `Tabs` / `TabList` / `Tab` / `TabPanel` | — | Onglets |
 | `PillFilter` | — | Filtres en pilules |
+| `DateInput` | `value` (ISO), `onChange`, `min`, `max` | **Seule** saisie de date de l'app : tapée en JJ/MM/AAAA, émise en ISO |
 
 Tous les composants utilisent `React.forwardRef` et acceptent `className` pour surcharge.
+
+### Dates (src/lib/dates.ts)
+
+Toute date est **affichée et saisie en JJ/MM/AAAA**, **enregistrée en ISO `AAAA-MM-JJ`** (fichiers d'import/export inchangés, ISO). Pas de `<input type="date">` visible (ordre jour/mois dépendant de la langue du système) ni de `toLocaleDateString`.
+
+- Saisie : `<DateInput>` + `validateDate(value, rules)` (messages en français). Les « / » s'insèrent pendant la frappe ; l'ISO n'est émis qu'une fois l'année complète.
+- Affichage : `formatDateFr(iso, fallback)` / `isoToFr(iso)`. Aucun calcul de fuseau : la date écrite est affichée telle quelle.
+- Valeurs héritées (anciennes versions, fichiers importés : « 2016/11/02 », « 1976-04-12 00:00:00 », « 02/11/2016 ») : `normalizeDateValue` les ramène en ISO ; l'affichage les montre en JJ/MM/AAAA et `<DateInput>` les remonte en ISO pour que l'enregistrement les accepte.
 
 ## Layout
 

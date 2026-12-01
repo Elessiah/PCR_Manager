@@ -17,9 +17,11 @@ Décisions (2026-11-30) :
 
 ## Lot B — Formats de date (fix)
 
-- [ ] **B1 · Fiche travailleur : date de naissance** actuellement au format `1976-04-12` → afficher et saisir en JJ/MM/AAAA.
-- [ ] **B2 · Fiche travailleur : début d'activité** actuellement au format `2016/11/02` → afficher et saisir en JJ/MM/AAAA.
-- [ ] **B3 · Harmonisation** : un seul composant/utilitaire de date pour tous les champs date de l'app (fiches, modales, listes, exports affichés), même format JJ/MM/AAAA. Import/export de données inchangés (ISO).
+- [x] **B1 · Fiche travailleur : date de naissance** actuellement au format `1976-04-12` → afficher et saisir en JJ/MM/AAAA.
+- [x] **B2 · Fiche travailleur : début d'activité** actuellement au format `2016/11/02` → afficher et saisir en JJ/MM/AAAA.
+- [x] **B3 · Harmonisation** : un seul composant/utilitaire de date pour tous les champs date de l'app (fiches, modales, listes, exports affichés), même format JJ/MM/AAAA. Import/export de données inchangés (ISO).
+  - Fait : saisie unique `DateInput` + utilitaires `src/lib/dates.ts` (`formatDateFr`, `normalizeDateValue`) ; les dates enregistrées dans un ancien format (« 2016/11/02 », « 1976-04-12 00:00:00 », « 02/11/2016 ») s'affichent en JJ/MM/AAAA et sont réenregistrées en ISO à la prochaine modification de la fiche.
+  - décision requise : ces valeurs héritées restent telles quelles en base tant que la fiche n'est pas modifiée, et l'import d'une sauvegarde recopie les dates du travailleur (naissance, début d'activité) sans les normaliser. Faut-il les convertir en ISO à l'import et par une migration (valeur illisible → laissée telle quelle et signalée) ?
 
 ## Lot C — Compétences requises (feat)
 

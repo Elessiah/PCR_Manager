@@ -24,15 +24,42 @@ export function isValidIsoDate(s: string | null | undefined): boolean {
   return isRealDate(Number(m[1]), Number(m[2]), Number(m[3]));
 }
 
-/** ISO (AAAA-MM-JJ, éventuellement suivi d'une heure) → JJ/MM/AAAA. Retourne '' si vide/invalide. */
-export function isoToFr(iso: string | null | undefined): string {
-  if (!iso) return '';
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
-  if (!m) return '';
-  return `${m[3]}/${m[2]}/${m[1]}`;
+/**
+ * Date enregistrée → ISO AAAA-MM-JJ, ou null si absente / illisible.
+ * Tolère les valeurs héritées (anciennes versions, fichiers importés) : espaces autour,
+ * heure après la date (« 1976-04-12 00:00:00 », « 1976-04-12T00:00:00Z » : seule la date
+ * écrite est gardée, sans conversion de fuseau), séparateurs « / » ou « . » en ordre
+ * année-mois-jour (« 2016/11/02 »), ou JJ/MM/AAAA (« 02/11/2016 »). Année sur 4 chiffres
+ * obligatoire : une valeur ambiguë ou inexistante (31/04) renvoie null.
+ */
+export function normalizeDateValue(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const s = value.trim();
+  if (!s) return null;
+  let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:$|[ T]\d)/.exec(s);
+  if (m) {
+    const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    return isRealDate(y, mo, d) ? `${y}-${pad(mo)}-${pad(d)}` : null;
+  }
+  m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/.exec(s);
+  if (m) {
+    const [d, mo, y] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    return isRealDate(y, mo, d) ? `${y}-${pad(mo)}-${pad(d)}` : null;
+  }
+  return null;
 }
 
-/** Affichage lecture seule : JJ/MM/AAAA, ou `fallback` (défaut '—') si absent. Ne dépend pas du fuseau horaire. */
+/**
+ * Date enregistrée → JJ/MM/AAAA (voir `normalizeDateValue` pour les formats tolérés).
+ * Retourne '' si vide ou illisible.
+ */
+export function isoToFr(iso: string | null | undefined): string {
+  const n = normalizeDateValue(iso);
+  if (!n) return '';
+  return `${n.slice(8, 10)}/${n.slice(5, 7)}/${n.slice(0, 4)}`;
+}
+
+/** Affichage lecture seule : JJ/MM/AAAA, ou `fallback` (défaut '—') si absent ou illisible. Ne dépend pas du fuseau horaire. */
 export function formatDateFr(iso: string | null | undefined, fallback = '—'): string {
   return isoToFr(iso) || fallback;
 }
@@ -46,6 +73,9 @@ export function parseFrDate(input: string): string | null {
   const s = input.trim();
   if (!s) return null;
   if (isValidIsoDate(s)) return s;
+  // Date complète déjà écrite AAAA/MM/JJ, JJ/MM/AAAA… (collage, valeur héritée).
+  const normalized = normalizeDateValue(s);
+  if (normalized) return normalized;
 
   let d: number, mo: number, y: number;
   const digitsOnly = s.replace(/\D/g, '');
@@ -76,6 +106,9 @@ function expandYear(yy: number): number {
  * « 1503 » → « 15/03 », « 15031985 » → « 15/03/1985 ».
  */
 export function maskFrDate(raw: string): string {
+  // Date collée année en tête (« 2016/11/02 », « 2016-11-02 ») : gardée telle quelle,
+  // normalisée à la sortie du champ (le masque la transformerait en « 20/16/1102 »).
+  if (/^\s*\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\s*$/.test(raw)) return raw.trim();
   // L'utilisateur a tapé ses propres séparateurs (ex. 1/3/85 ou 15-03-1985) :
   // on respecte sa saisie, elle sera interprétée et normalisée à la sortie du champ.
   if (/[^\d/]/.test(raw) || /(^|\/)\d?\//.test(raw)) return raw.slice(0, 10);
