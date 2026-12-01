@@ -2,7 +2,7 @@
 
 ## Pré-requis
 
-- **Node.js** ≥ 22.12.0 (requis par Vitest 5 ; la CI utilise Node 24)
+- **Node.js** 22.12+, 24 ou ≥ 26 (requis par Vitest 5 ; la CI utilise Node 24)
 - **npm** ≥ 9.0.0
 - **Rust** stable (installer via [rustup](https://rustup.rs/))
 - Cibles de build :
