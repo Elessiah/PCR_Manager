@@ -385,4 +385,29 @@ describe('HabilitationTab — appareils du travailleur', () => {
       vi.mocked(invoke).mockImplementation(parDefaut)
     }
   })
+  it('ne garde cochés que les appareils non ajoutés après un échec partiel', async () => {
+    const parDefaut = vi.mocked(invoke).getMockImplementation()!
+    let ajouts = 0
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'travailleur_appareil_list') return []
+      if (cmd === 'appareil_list') return [...mockAppareils, { ...mockAppareils[0], id: 2, designation: 'Second appareil' }]
+      if (cmd === 'travailleur_appareil_add') {
+        ajouts += 1
+        if (ajouts === 2) throw new Error('refusé')
+      }
+      return parDefaut(cmd, args as never)
+    })
+    try {
+      const user = await ouvrirHabilitation(() => screen.findByPlaceholderText('Rechercher un appareil...'))
+      const cases = screen.getAllByRole('checkbox')
+      await user.click(cases[0])
+      await user.click(cases[1])
+
+      await user.click(screen.getByRole('button', { name: /^Ajouter \(2/ }))
+
+      expect(await screen.findByRole('button', { name: /^Ajouter \(1/ })).toBeInTheDocument()
+    } finally {
+      vi.mocked(invoke).mockImplementation(parDefaut)
+    }
+  })
 })

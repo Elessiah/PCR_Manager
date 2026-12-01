@@ -261,8 +261,10 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     try {
       for (const appareilId of selectedAppareilIds) {
         await api.travailleurAppareil.add(travailleurId, appareilId);
+        // Ajouté : retiré de la sélection (il quitte la liste ; après un échec partiel, seuls
+        // les appareils restants restent cochés).
+        setSelectedAppareilIds((ids) => ids.filter((id) => id !== appareilId));
       }
-      setSelectedAppareilIds([]);
     } catch (err) {
       toast.error(getErrorMessage(err, 'Impossible d\'ajouter l\'appareil'));
     } finally {

@@ -1425,10 +1425,11 @@ fn importer_payload(
     // une validation désactivée à sa propre péremption. (péremption, statut recalculé ou None).
     let aujourd_hui = aujourd_hui_import.as_str();
     let mut peremptions_recalculees = 0usize;
-    let peremption_ici = |l: &serde_json::Value, du_fichier: Option<String>| -> (Option<String>, Option<i64>) {
+    let peremption_ici = |l: &serde_json::Value, du_fichier: Option<String>| -> (Option<String>, Option<i64>, bool) {
         let validation = date_facultative(&l["date_validation"]).flatten();
         // Une validation invalidée à la main (non validée, sans péremption) le reste.
-        let statut_valide = entier_facultatif(&l["validated"], 0..=1).is_some();
+        // Statut absent, nul ou invalide : non repris (non validée, comme sans recalcul).
+        let statut_valide = matches!(entier_facultatif(&l["validated"], 0..=1), Some(Some(_)));
         let a_recalculer = competences.recalcule_peremption(l["competence_ref_id"].as_i64())
             && (l["validated"].as_i64() == Some(1) || du_fichier.is_some());
         match (a_recalculer, validation, competence_base(l)) {
@@ -1436,11 +1437,11 @@ fn importer_payload(
                 Ok(p) => {
                     let valide = p.as_deref().is_none_or(|p| p > aujourd_hui);
                     // Statut du fichier invalide (non repris, signalé) : la ligne reste non validée.
-                    (p, statut_valide.then_some(i64::from(valide)))
+                    (p, statut_valide.then_some(i64::from(valide)), true)
                 }
-                Err(_) => (du_fichier, None),
+                Err(_) => (du_fichier, None, false),
             },
-            _ => (du_fichier, None),
+            _ => (du_fichier, None, false),
         }
     };
 
@@ -1469,7 +1470,7 @@ fn importer_payload(
             continue;
         }
         let (nouvelle, invalide) = competence_nouvelle(ct);
-        let (peremption_nouvelle, statut_ici) = peremption_ici(ct, nouvelle.2.clone());
+        let (peremption_nouvelle, statut_ici, recalculee) = peremption_ici(ct, nouvelle.2.clone());
         let rows = tx.execute(
             "INSERT OR IGNORE INTO competence_travailleur \
              (id, travailleur_id, appareil_id, competence_ref_id, \
@@ -1488,7 +1489,7 @@ fn importer_payload(
         if rows > 0 && invalide {
             dates_non_reprises.insert(nom_travailleur(ct));
         }
-        if rows > 0 && statut_ici.is_some() && peremption_nouvelle != nouvelle.2 {
+        if rows > 0 && recalculee && peremption_nouvelle != nouvelle.2 {
             peremptions_recalculees += 1;
         }
         // Validation plus récente : date valide et passée, statut (0 / 1) et péremption
@@ -1513,7 +1514,7 @@ fn importer_payload(
             && let Some((validation, validated, peremption)) = acceptee
         {
             let peremption_fichier = peremption.clone();
-            let (peremption, statut_ici) = peremption_ici(ct, peremption);
+            let (peremption, statut_ici, recalculee) = peremption_ici(ct, peremption);
             let n = tx.execute(
                 "UPDATE competence_travailleur SET date_validation = ?4, validated = COALESCE(?5, validated), \
                  date_peremption = ?6 WHERE travailleur_id IS ?1 AND appareil_id IS ?2 AND competence_ref_id IS ?3 \
@@ -1527,7 +1528,7 @@ fn importer_payload(
                     peremption,
                 ],
             ).map_err(fail())?;
-            if n > 0 && statut_ici.is_some() && peremption != peremption_fichier {
+            if n > 0 && recalculee && peremption != peremption_fichier {
                 peremptions_recalculees += 1;
             }
         }
@@ -1548,7 +1549,7 @@ fn importer_payload(
             continue;
         }
         let (nouvelle, invalide) = competence_nouvelle(ctg);
-        let (peremption_nouvelle, statut_ici) = peremption_ici(ctg, nouvelle.2.clone());
+        let (peremption_nouvelle, statut_ici, recalculee) = peremption_ici(ctg, nouvelle.2.clone());
         let rows = tx.execute(
             "INSERT OR IGNORE INTO competence_travailleur_general \
              (id, travailleur_id, competence_ref_id, date_validation, \
@@ -1566,7 +1567,7 @@ fn importer_payload(
         if rows > 0 && invalide {
             dates_non_reprises.insert(nom_travailleur(ctg));
         }
-        if rows > 0 && statut_ici.is_some() && peremption_nouvelle != nouvelle.2 {
+        if rows > 0 && recalculee && peremption_nouvelle != nouvelle.2 {
             peremptions_recalculees += 1;
         }
         let acceptee = competence_acceptee(ctg);
@@ -1587,14 +1588,14 @@ fn importer_payload(
             && let Some((validation, validated, peremption)) = acceptee
         {
             let peremption_fichier = peremption.clone();
-            let (peremption, statut_ici) = peremption_ici(ctg, peremption);
+            let (peremption, statut_ici, recalculee) = peremption_ici(ctg, peremption);
             let n = tx.execute(
                 "UPDATE competence_travailleur_general SET date_validation = ?3, validated = COALESCE(?4, validated), \
                  date_peremption = ?5 WHERE travailleur_id IS ?1 AND competence_ref_id IS ?2 \
                  AND (NULLIF(TRIM(date_validation), '') IS NULL OR substr(TRIM(date_validation), 1, 10) < ?3)",
                 rusqlite::params![ctg["travailleur_id"].as_i64(), competence_base(ctg), validation, statut_ici.or(validated), peremption],
             ).map_err(fail())?;
-            if n > 0 && statut_ici.is_some() && peremption != peremption_fichier {
+            if n > 0 && recalculee && peremption != peremption_fichier {
                 peremptions_recalculees += 1;
             }
         }
@@ -2990,14 +2991,27 @@ fn est_diacritique(c: char) -> bool {
 /// latines et les signes isolés jusqu'à U+0362 (saisie décomposée) ; les autres écritures
 /// (cyrillique, grec…) gardent leurs accents ici : deux libellés qui n'en diffèrent que par là
 /// sont deux compétences à l'import (la page refusera d'enregistrer l'une sans la renommer).
+/// Libellé de seuls signes (« · », « ^ »), suffixé ou non par un import (« · (générale) 2 ») :
+/// les signes sont gardés, sans quoi il serait vide ou réduit au suffixe, sans racine pour
+/// retrouver sa copie au nouvel import.
 fn libelle_normalise(libelle: &str) -> String {
-    let sans_accent: String = libelle
-        .to_lowercase()
-        .chars()
-        .filter(|c| !est_diacritique(*c))
-        .map(|c| *SANS_ACCENT.get(&c).unwrap_or(&c))
-        .collect();
-    sans_accent.split_whitespace().collect::<Vec<_>>().join(" ")
+    let normaliser = |retirer_signes: bool| -> String {
+        let sans_accent: String = libelle
+            .to_lowercase()
+            .chars()
+            .filter(|c| !retirer_signes || !est_diacritique(*c))
+            .map(|c| *SANS_ACCENT.get(&c).unwrap_or(&c))
+            .collect();
+        sans_accent.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let normalise = normaliser(true);
+    let sans_numero = normalise
+        .rsplit_once(' ')
+        .filter(|(_, n)| n.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(normalise.as_str(), |(avant, _)| avant);
+    let sans_racine = normalise.is_empty() || ["(generale)", "(propre a l'appareil)"].contains(&sans_numero);
+    let avec_signes = if sans_racine { normaliser(false) } else { String::new() };
+    if sans_racine && avec_signes != normalise { avec_signes } else { normalise }
 }
 
 /// Libellé comparé en gardant les accents (casse et blancs ignorés) : départage deux
@@ -3025,9 +3039,8 @@ fn racine_libelle(normalise: &str) -> &str {
         .map(|(avant, _)| avant);
     for t in [0, 1] {
         let suffixe = libelle_normalise(suffixe_type(t));
-        let suffixe = format!(" {suffixe}");
         for l in [Some(normalise), sans_numero].into_iter().flatten() {
-            if let Some(r) = l.strip_suffix(suffixe.as_str()).filter(|r| !r.is_empty()) {
+            if let Some(r) = l.strip_suffix(format!(" {suffixe}").as_str()).filter(|r| !r.is_empty()) {
                 return r;
             }
         }
@@ -3173,6 +3186,131 @@ fn type_fichier(c: &serde_json::Value) -> Option<i64> {
     c["propre_appareil"].as_i64().filter(|p| matches!(p, 0 | 1))
 }
 
+/// Compétence de la base candidate au rattachement : id, type, libellé normalisé, libellé aux
+/// accents près.
+type CandidateLibelle = (i64, i64, String, String);
+
+/// Rattachement par libellé des lignes du fichier (rang → id et type en base), décidé pour tout
+/// le fichier avant l'import, dans l'ordre `lignes` (par id) : l'ordre du fichier ne change rien.
+/// Une compétence de la base n'est rattachée qu'à un seul id du fichier, et un id du fichier qu'à
+/// une seule compétence de la base (deux compétences du fichier ne fusionnent jamais). Type du
+/// fichier toujours exigé quand il est donné. Tours successifs :
+/// 0. même id et même libellé normalisé ; ou même id et même racine quand aucune compétence de
+///    la base ne porte le libellé normalisé du fichier (copie suffixée créée par un import de cet
+///    id : son historique reste le sien même si l'autre poste a créé depuis un libellé égal à
+///    celui de la copie) ;
+/// 1. même libellé normalisé et type déduit ; 2. même racine et type déduit ;
+/// 3. même libellé normalisé ; 4. même racine.
+///
+/// Préférence dans un tour : type déduit, libellé identique aux accents près, même id, plus petit
+/// id. Candidates indexées (temps quasi linéaire, même pour 10 000 libellés de même racine).
+fn rattacher_par_libelle(
+    competences: &[serde_json::Value],
+    lignes: &[usize],
+    base: &[CandidateLibelle],
+    indices: &IndicesTypes,
+) -> std::collections::HashMap<usize, (i64, i64)> {
+    use std::collections::{BTreeSet, HashMap, HashSet};
+    type Index = HashMap<(String, i64), BTreeSet<i64>>;
+    let (mut exact, mut normalise, mut racine): (Index, Index, Index) = Default::default();
+    let mut par_id: HashMap<i64, &CandidateLibelle> = HashMap::new();
+    for cand in base {
+        let (j, t, nb, xb) = cand;
+        exact.entry((xb.clone(), *t)).or_default().insert(*j);
+        normalise.entry((nb.clone(), *t)).or_default().insert(*j);
+        racine.entry((racine_libelle(nb).to_string(), *t)).or_default().insert(*j);
+        par_id.insert(*j, cand);
+    }
+
+    struct Ligne {
+        k: usize,
+        id: Option<i64>,
+        types: Vec<i64>,
+        type_deduit: Option<i64>,
+        n: String,
+        x: String,
+        racine: String,
+        reserve: bool,
+    }
+    let lignes: Vec<Ligne> = lignes
+        .iter()
+        .filter_map(|&k| {
+            let c = &competences[k];
+            let libelle = libelle_fichier(c)?;
+            let id = c["id"].as_i64();
+            let type_fichier = type_fichier(c);
+            let types = type_fichier.map_or(vec![0, 1], |t| vec![t]);
+            let n = libelle_normalise(libelle);
+            let racine_n = racine_libelle(&n).to_string();
+            // Même id et même racine, aucun libellé normalisé égal en base (types admis).
+            let reserve = id.and_then(|i| par_id.get(&i)).is_some_and(|(_, t, nb, _)| {
+                types.contains(t)
+                    && racine_libelle(nb) == racine_n
+                    && types.iter().all(|t| normalise.get(&(n.clone(), *t)).is_none_or(BTreeSet::is_empty))
+            });
+            Some(Ligne {
+                k,
+                id,
+                type_deduit: type_fichier.or_else(|| deduire_type(id, indices, true)),
+                types,
+                x: libelle_exact(libelle),
+                racine: racine_n,
+                n,
+                reserve,
+            })
+        })
+        .collect();
+
+    let mut rattachements: HashMap<usize, (i64, i64)> = HashMap::new();
+    let mut ids_rattaches: HashSet<i64> = HashSet::new();
+    let mut prises: HashSet<i64> = HashSet::new();
+    for tour in 0..5 {
+        for l in &lignes {
+            if rattachements.contains_key(&l.k) || l.id.is_some_and(|i| ids_rattaches.contains(&i)) {
+                continue;
+            }
+            let choisie: Option<(i64, i64)> = if tour == 0 {
+                l.id.and_then(|i| par_id.get(&i))
+                    .filter(|(j, t, nb, _)| !prises.contains(j) && l.types.contains(t) && (*nb == l.n || l.reserve))
+                    .map(|(j, t, _, _)| (*j, *t))
+            } else {
+                let (index, cle) = if matches!(tour, 1 | 3) { (&normalise, &l.n) } else { (&racine, &l.racine) };
+                // Meilleure candidate d'un ensemble : même id si présent, sinon plus petit id.
+                let meilleure = |s: Option<&BTreeSet<i64>>| -> Option<i64> {
+                    let s = s?;
+                    l.id.filter(|i| s.contains(i)).or_else(|| s.first().copied())
+                };
+                l.types
+                    .iter()
+                    .filter(|t| !matches!(tour, 1 | 2) || l.type_deduit.is_none_or(|td| td == **t))
+                    .filter_map(|&t| {
+                        let (j, autre_libelle) = match meilleure(exact.get(&(l.x.clone(), t))) {
+                            Some(j) => (j, false),
+                            None => (meilleure(index.get(&(cle.clone(), t)))?, true),
+                        };
+                        Some(((l.type_deduit.is_some_and(|td| td != t), autre_libelle, Some(j) != l.id, j), t))
+                    })
+                    .min()
+                    .map(|((_, _, _, j), t)| (j, t))
+            };
+            if let Some((j, t)) = choisie {
+                let (_, _, nb, xb) = par_id[&j];
+                for (index, cle) in [(&mut exact, xb.clone()), (&mut normalise, nb.clone()), (&mut racine, racine_libelle(nb).to_string())] {
+                    if let Some(s) = index.get_mut(&(cle, t)) {
+                        s.remove(&j);
+                    }
+                }
+                prises.insert(j);
+                if let Some(i) = l.id {
+                    ids_rattaches.insert(i);
+                }
+                rattachements.insert(l.k, (j, t));
+            }
+        }
+    }
+    rattachements
+}
+
 /// Importe les compétences de référence (dans la transaction d'import).
 /// - Une compétence de la base qui a le même libellé (et le même type quand le fichier le donne)
 ///   est réutilisée, quel que soit son id : un nouvel import du même fichier ne crée pas de doublon.
@@ -3228,11 +3366,9 @@ fn importer_competences(
         lignes.into_iter().filter(|(id, libelle)| est_libelle_initial(*id, libelle)).map(|(id, _)| id).collect()
     };
 
-    // Compétences de la base avant l'import (hors initiales intactes), par racine du libellé
-    // normalisé (`racine_libelle`) : candidates au rattachement par libellé, avec leur type, leur
-    // libellé normalisé et leur libellé aux accents près.
-    type CandidateLibelle = (i64, i64, String, String);
-    let mut base: std::collections::HashMap<String, Vec<CandidateLibelle>> = std::collections::HashMap::new();
+    // Compétences de la base avant l'import (hors initiales intactes) : candidates au
+    // rattachement par libellé (`rattacher_par_libelle`).
+    let mut base: Vec<CandidateLibelle> = Vec::new();
     {
         let mut stmt = tx
             .prepare("SELECT id, libelle, propre_appareil FROM competence_ref ORDER BY id")
@@ -3243,10 +3379,7 @@ fn importer_competences(
             .collect::<Result<Vec<_>, _>>()
             .map_err(err())?;
         for (id, libelle, type_) in lignes.into_iter().filter(|(id, _, _)| !intactes.contains(id)) {
-            let normalise = libelle_normalise(&libelle);
-            base.entry(racine_libelle(&normalise).to_string())
-                .or_default()
-                .push((id, type_, normalise, libelle_exact(&libelle)));
+            base.push((id, type_, libelle_normalise(&libelle), libelle_exact(&libelle)));
         }
     }
 
@@ -3275,52 +3408,19 @@ fn importer_competences(
     // jusqu'à 50 lignes par id) ne les fait pas ignorer.
     let mut resolues: std::collections::HashSet<i64> = std::collections::HashSet::new();
 
-    // Rattachement par libellé, décidé pour tout le fichier avant l'import (l'ordre des lignes ne
-    // change rien) : une compétence de la base n'est rattachée qu'à un seul id du fichier (deux
-    // compétences du fichier ne fusionnent jamais). Tours successifs : même id et même libellé
-    // normalisé ; même libellé normalisé et type déduit ; même racine (`racine_libelle` :
-    // suffixes de type et numéros donnés par un import ignorés, dans les deux sens) et type
-    // déduit ; même libellé normalisé ; même racine. Type du fichier exigé quand il est donné.
-    // Préférence dans un tour : type déduit, libellé identique aux accents près, même id, plus
-    // petit id.
-    let mut rattachements: std::collections::HashMap<usize, (i64, i64)> = std::collections::HashMap::new();
-    {
-        let mut pris_par: std::collections::HashMap<i64, Option<i64>> = std::collections::HashMap::new();
-        let mut lignes: Vec<usize> = (0..competences.len()).collect();
-        lignes.sort_by_key(|k| (competences[*k]["id"].as_i64(), *k));
-        for tour in 0..5 {
-            for &k in &lignes {
-                let c = &competences[k];
-                let Some(libelle) = libelle_fichier(c).filter(|_| !rattachements.contains_key(&k)) else {
-                    continue;
-                };
-                let id = c["id"].as_i64();
-                let type_fichier = type_fichier(c);
-                let type_deduit = type_fichier.or_else(|| deduire_type(id, &indices, true));
-                let (n, x) = (libelle_normalise(libelle), libelle_exact(libelle));
-                let choisie = base
-                    .get(racine_libelle(&n))
-                    .into_iter()
-                    .flatten()
-                    .filter(|(j, t, nb, _)| {
-                        type_fichier.is_none_or(|tf| tf == *t)
-                            && pris_par.get(j).is_none_or(|p| p.is_some() && *p == id)
-                            && (tour != 0 || Some(*j) == id)
-                            && (!matches!(tour, 0 | 1 | 3) || *nb == n)
-                            && (!matches!(tour, 1 | 2) || type_deduit.is_none_or(|td| td == *t))
-                    })
-                    .min_by_key(|(j, t, _, xb)| (type_deduit.is_some_and(|td| td != *t), *xb != x, Some(*j) != id, *j))
-                    .map(|(j, t, _, _)| (*j, *t));
-                if let Some((j, t)) = choisie {
-                    pris_par.insert(j, id);
-                    rattachements.insert(k, (j, t));
-                }
-            }
-        }
-    }
+    // Lignes du fichier triées par id (puis rang) : rattachement, import et libellés attribués ne
+    // dépendent pas de l'ordre des lignes ; la première ligne d'un id décide pour cet id.
+    let mut lignes: Vec<usize> = (0..competences.len()).collect();
+    lignes.sort_by_key(|k| (competences[*k]["id"].as_i64(), *k));
+    let rattachements = rattacher_par_libelle(competences, &lignes, &base, &indices);
 
-    for (k, c) in competences.iter().enumerate() {
+    for &k in &lignes {
+        let c = &competences[k];
         let id = c["id"].as_i64();
+        // Id déjà rattaché ou importé par une ligne précédente : une seule décision par id.
+        if id.is_some_and(|i| resolues.contains(&i)) {
+            continue;
+        }
         let Some(libelle) = libelle_fichier(c) else {
             eprintln!("[import] compétence sans libellé ignorée (id {id:?})");
             if let Some(i) = id {
@@ -3486,6 +3586,9 @@ fn importer_competences(
             res.type_a_verifier += 1;
         }
     }
+
+    // Un id importé ou rattaché par une autre de ses lignes garde ses validations et liens.
+    res.ignorees.retain(|i| !resolues.contains(i));
 
     // Les compétences initiales encore décalées reprennent leur place si elle est libre, sinon
     // passent en fin de liste.
@@ -4574,6 +4677,130 @@ mod tests {
 
         assert!(!res.est_ignoree(Some(30)));
         assert_eq!(libelle_competence(&cible, 30), "·");
+    }
+
+    #[test]
+    fn importer_competences_libelle_de_signes_copie_suffixee_reimport_ne_duplique_pas() {
+        let mut cible = db_neuve();
+        cible.execute("INSERT INTO competence_ref (id, libelle, ordre, propre_appareil) VALUES (10, '·', 10, 1)", []).unwrap();
+        let fichier = vec![json!({"id": 30, "libelle": "·", "ordre": 30, "propre_appareil": 0})];
+        let premier = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let apres_premier = nb_competences(&cible);
+
+        let second = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+
+        assert_eq!(libelle_competence(&cible, premier.id_en_base(Some(30)).unwrap()), "· (générale)");
+        assert_eq!(nb_competences(&cible), apres_premier);
+        assert_eq!(second.id_en_base(Some(30)), premier.id_en_base(Some(30)));
+    }
+
+    #[test]
+    fn importer_competences_copie_de_meme_id_garde_son_historique_malgre_libelle_egal_cree_ailleurs() {
+        let mut cible = db_neuve();
+        cible.execute_batch(
+            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil) VALUES (10, 'X', 10, 1);
+             INSERT INTO competence_ref (id, libelle, ordre, propre_appareil) VALUES (15, 'X (générale)', 50, 0);",
+        ).unwrap();
+        let fichier = vec![
+            json!({"id": 15, "libelle": "X", "ordre": 15, "propre_appareil": 0}),
+            json!({"id": 16, "libelle": "X (générale)", "ordre": 16, "propre_appareil": 0}),
+        ];
+
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+
+        assert_eq!(res.id_en_base(Some(15)), Some(15));
+        assert_ne!(res.id_en_base(Some(16)), Some(15));
+    }
+
+    #[test]
+    fn importer_payload_competence_statut_absent_peremption_recalculee_reste_non_validee() {
+        let sans_statut = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "date_peremption": "2026-01-15"});
+
+        let (cible, _) = importer_validation_radio_pro(Some(36), 12, sans_statut);
+
+        assert_eq!(validation_radio_pro(&cible), (0, Some("2028-01-15".to_string())));
+    }
+
+    #[test]
+    fn importer_payload_competence_statut_invalide_peremption_recalculee_comptee() {
+        let statut_invalide = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": "1", "date_peremption": "2026-01-15"});
+
+        let (_, res) = importer_validation_radio_pro(Some(36), 12, statut_invalide);
+
+        assert_eq!(res.peremptions_recalculees, 1);
+    }
+
+    fn base_a_et_b() -> rusqlite::Connection {
+        let cible = db_neuve();
+        cible.execute_batch(
+            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil) VALUES (10, 'A', 10, 0);
+             INSERT INTO competence_ref (id, libelle, ordre, propre_appareil) VALUES (11, 'B', 11, 0);",
+        ).unwrap();
+        cible
+    }
+
+    #[test]
+    fn importer_competences_meme_id_deux_lignes_un_seul_rattachement() {
+        let mut cible = base_a_et_b();
+        let fichier = vec![
+            json!({"id": 5, "libelle": "B", "ordre": 5, "propre_appareil": 0}),
+            json!({"id": 5, "libelle": "A", "ordre": 5, "propre_appareil": 0}),
+            json!({"id": 7, "libelle": "A", "ordre": 7, "propre_appareil": 0}),
+        ];
+
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+
+        assert_eq!(res.id_en_base(Some(5)), Some(11), "la première ligne de l'id décide");
+        assert_eq!(res.id_en_base(Some(7)), Some(10), "la compétence A reste libre pour un autre id");
+    }
+
+    #[test]
+    fn importer_competences_meme_id_deux_lignes_ordre_inverse_meme_resultat() {
+        let mut cible = base_a_et_b();
+        let fichier = vec![
+            json!({"id": 7, "libelle": "A", "ordre": 7, "propre_appareil": 0}),
+            json!({"id": 5, "libelle": "B", "ordre": 5, "propre_appareil": 0}),
+            json!({"id": 5, "libelle": "A", "ordre": 5, "propre_appareil": 0}),
+        ];
+
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+
+        assert_eq!(res.id_en_base(Some(5)), Some(11));
+        assert_eq!(res.id_en_base(Some(7)), Some(10));
+    }
+
+    fn importer_seed_renomme(fichier: &[serde_json::Value]) -> String {
+        let mut cible = db_neuve();
+        importer_comp_complet(&mut cible, fichier, &[], &[], &[]);
+        libelle_competence(&cible, 12)
+    }
+
+    #[test]
+    fn importer_competences_libelles_crees_independants_de_l_ordre_des_lignes() {
+        let seed = json!({"id": 2, "libelle": "Foo", "ordre": 2, "propre_appareil": 1});
+        let copie = json!({"id": 12, "libelle": COMPETENCES_INITIALES[1], "ordre": 12, "propre_appareil": 1});
+
+        let copie_d_abord = importer_seed_renomme(&[copie.clone(), seed.clone()]);
+        let seed_d_abord = importer_seed_renomme(&[seed, copie]);
+
+        assert_eq!(copie_d_abord, COMPETENCES_INITIALES[1]);
+        assert_eq!(seed_d_abord, COMPETENCES_INITIALES[1]);
+    }
+
+    #[test]
+    fn importer_competences_dix_mille_libelles_de_meme_racine_rapide_sans_doublon() {
+        let mut cible = db_neuve();
+        let fichier: Vec<serde_json::Value> = (100..10_100)
+            .map(|i| json!({"id": i, "libelle": format!("X (générale) {i}"), "ordre": i, "propre_appareil": 0}))
+            .collect();
+        importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let apres_premier = nb_competences(&cible);
+        let debut = std::time::Instant::now();
+
+        importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+
+        assert!(debut.elapsed() < std::time::Duration::from_secs(20), "{:?}", debut.elapsed());
+        assert_eq!(nb_competences(&cible), apres_premier);
     }
 
     #[test]
