@@ -56,6 +56,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
   const closeModal = useCallback(() => setEditingModal(null), []);
   const [pendingAlerte, setPendingAlerte] = useState<PendingAlerte | null>(null);
   const [isPropagating, setIsPropagating] = useState(false);
+  const [isAddingAppareils, setIsAddingAppareils] = useState(false);
 
   const { data: habStatus } = useQuery({
     queryKey: ['habilitation', travailleurId],
@@ -115,6 +116,9 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     a => !assignedSet.has(a.id)
   );
   const competencesGenerales = competenceRefs.filter(c => c.propre_appareil === 0);
+
+  // Décision C3 : un travailleur sans appareil n'est pas tenu aux compétences générales.
+  const generalesExigees = travailleurAppareils.length > 0;
 
   const validatedGeneralCount = competencesGenerales.filter(ref => {
     const comp = generalCompetences.find(c => c.competence_ref_id === ref.id);
@@ -257,7 +261,8 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
   };
 
   const handleAddAppareils = async () => {
-    if (selectedAppareilIds.length === 0) return;
+    if (selectedAppareilIds.length === 0 || isAddingAppareils) return;
+    setIsAddingAppareils(true);
     try {
       for (const appareilId of selectedAppareilIds) {
         await api.travailleurAppareil.add(travailleurId, appareilId);
@@ -268,6 +273,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     } catch (err) {
       toast.error(getErrorMessage(err, 'Impossible d\'ajouter l\'appareil'));
     } finally {
+      setIsAddingAppareils(false);
       // Relu même après un échec partiel : les appareils déjà ajoutés sont affichés.
       queryClient.invalidateQueries({ queryKey: ['travailleurAppareils', travailleurId] });
       queryClient.invalidateQueries({ queryKey: ['competence', travailleurId] });
@@ -508,7 +514,9 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
                   <Monitor size={13} className="text-textMuted flex-shrink-0" />
                   <span>{appareil.designation}</span>
                   <button
+                    type="button"
                     onClick={() => handleRemoveAppareil(appareil.id)}
+                    aria-label={`Retirer ${appareil.designation}`}
                     className="ml-0.5 inline-flex items-center justify-center w-4 h-4 rounded-full text-textMuted hover:text-danger hover:bg-dangerBg transition-colors"
                     title="Retirer cet appareil"
                   >
@@ -575,7 +583,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
 
                 <button
                   onClick={handleAddAppareils}
-                  disabled={selectedAppareilIds.length === 0}
+                  disabled={selectedAppareilIds.length === 0 || isAddingAppareils}
                   className="w-full px-3 py-2 bg-accent text-white rounded text-[13px] font-semibold hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-opacity"
                 >
                   Ajouter {selectedAppareilIds.length > 0 ? `(${selectedAppareilIds.length} sélectionné${selectedAppareilIds.length > 1 ? 's' : ''})` : ''}
@@ -601,15 +609,25 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
                   <span className="text-textMuted text-xs mono">
                     {validatedGeneralCount}/{competencesGenerales.length}{aRenouvelerGeneralCount > 0 && ` · ${aRenouvelerGeneralCount} à renouveler`}
                   </span>
-                  <Badge variant={
-                    validatedGeneralCount === competencesGenerales.length ? 'ok' :
-                    validatedGeneralCount > 0 ? 'warn' : 'neutral'
-                  }>
-                    {validatedGeneralCount === competencesGenerales.length ? 'Complète' :
-                     validatedGeneralCount > 0 ? 'Partielle' : 'Non validée'}
-                  </Badge>
+                  {generalesExigees ? (
+                    <Badge variant={
+                      validatedGeneralCount === competencesGenerales.length ? 'ok' :
+                      validatedGeneralCount > 0 ? 'warn' : 'neutral'
+                    }>
+                      {validatedGeneralCount === competencesGenerales.length ? 'Complète' :
+                       validatedGeneralCount > 0 ? 'Partielle' : 'Non validée'}
+                    </Badge>
+                  ) : (
+                    <Badge variant="neutral">Non exigées</Badge>
+                  )}
                 </div>
               </div>
+
+              {!generalesExigees && (
+                <p className="text-[12.5px] text-textMuted">
+                  Les compétences générales sont exigées dès qu'un appareil est assigné.
+                </p>
+              )}
 
               <div className="grid grid-cols-2 gap-1">
                 {competencesGenerales.map((ref) => (

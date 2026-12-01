@@ -1311,7 +1311,7 @@ export default function Dashboard() {
                 {(importSuccess.dates_non_reprises?.length ?? 0) > 0 && (
                   <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">
-                      Date(s) non reprise(s) : {importSuccess.dates_non_reprises.join(', ')}
+                      Date(s) non reprise(s) pour : {importSuccess.dates_non_reprises.join(', ')}
                     </p>
                     <p>
                       Le fichier contient pour ce(s) travailleur(s) une date d'habilitation ou de compétence invalide, incohérente, ou dans le futur alors qu'une autre date est déjà saisie ici : elle n'a pas été reprise (la date de cette base est gardée, une valeur invalide est laissée vide).

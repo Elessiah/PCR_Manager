@@ -281,13 +281,16 @@ function CompetenceModal({
                   ))}
                 </div>
               )}
-              {removedAppareils.length > 0 && (
-                <p className="text-[12px] leading-snug text-textSoft" role="status">
-                  Les validations déjà saisies pour{' '}
-                  {designationsAppareils(appareils, removedAppareils).join(', ')} sont conservées : elles ne sont
-                  plus exigées et seront retrouvées si vous cochez de nouveau l'appareil.
-                </p>
-              )}
+              {/* Zone live toujours présente : un message inséré après coup n'est pas toujours annoncé. */}
+              <div role="status" aria-live="polite">
+                {removedAppareils.length > 0 && (
+                  <p className="text-[12px] leading-snug text-textSoft">
+                    S'il en existe, les validations déjà saisies pour{' '}
+                    {designationsAppareils(appareils, removedAppareils).join(', ')} sont conservées : elles ne sont
+                    plus exigées et seront retrouvées si vous cochez de nouveau l'appareil.
+                  </p>
+                )}
+              </div>
             </Field>
           )}
           <Field>

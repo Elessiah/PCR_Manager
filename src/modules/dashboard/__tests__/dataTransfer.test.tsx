@@ -384,7 +384,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
   it("signale les travailleurs dont une date n'a pas été reprise", async () => {
     const alerte = await importerAvec({ dates_non_reprises: ['Jean Dupont'] });
 
-    expect(alerte).toHaveTextContent('Date(s) non reprise(s) : Jean Dupont');
+    expect(alerte).toHaveTextContent('Date(s) non reprise(s) pour : Jean Dupont');
     expect(alerte).toHaveTextContent('Vérifiez-la depuis la fiche du travailleur, sur les deux postes.');
   });
 

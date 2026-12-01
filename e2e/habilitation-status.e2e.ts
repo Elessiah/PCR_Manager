@@ -48,7 +48,7 @@ async function basculerAppareilConcerne(page: Page, verifierInfo: boolean) {
       ?.querySelector('input[type="checkbox"]:not(:disabled)') ?? null,
   );
   await (appareilBox.asElement() as ElementHandle<Element>).click();
-  if (verifierInfo) await waitForText(page, 'Les validations déjà saisies pour Scanographe E2E sont conservées');
+  if (verifierInfo) await waitForText(page, 'validations déjà saisies pour Scanographe E2E sont conservées');
   await clickButton(page, 'Enregistrer', { exact: true });
   await waitForModalClosed(page);
 }

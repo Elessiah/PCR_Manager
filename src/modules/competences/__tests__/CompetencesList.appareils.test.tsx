@@ -97,7 +97,7 @@ describe('CompetencesList — appareils concernés', () => {
     const user = await openEdit('Mise sous tension');
     await waitFor(() => expect(appareilBox('Arceau')).toBeChecked());
     await user.click(appareilBox('Arceau'));
-    expect(screen.getByRole('status')).toHaveTextContent('Les validations déjà saisies pour Arceau sont conservées');
+    expect(screen.getByRole('status')).toHaveTextContent('validations déjà saisies pour Arceau sont conservées');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
     await waitFor(() => expect(calls('appareil_competence_update_links')).toEqual([{ competenceRefId: 1, ajouts: [], retraits: [11] }]));

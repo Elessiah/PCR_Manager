@@ -410,4 +410,48 @@ describe('HabilitationTab — appareils du travailleur', () => {
       vi.mocked(invoke).mockImplementation(parDefaut)
     }
   })
+
+  it('sans appareil : compétences générales « Non exigées » avec une note (décision C3)', async () => {
+    const parDefaut = vi.mocked(invoke).getMockImplementation()!
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
+      cmd === 'travailleur_appareil_list' ? [] : parDefaut(cmd, args as never))
+    try {
+      await ouvrirHabilitation(() => screen.findByPlaceholderText('Rechercher un appareil...'))
+      expect(await screen.findByText('Non exigées')).toBeInTheDocument()
+      expect(screen.getByText(/exigées dès qu'un appareil est assigné/)).toBeInTheDocument()
+      expect(screen.queryByText('Partielle')).not.toBeInTheDocument()
+    } finally {
+      vi.mocked(invoke).mockImplementation(parDefaut)
+    }
+  })
+
+  it('avec un appareil : pas de note « Non exigées », bouton de retrait nommé par sa désignation', async () => {
+    await ouvrirHabilitation(() => screen.findByTitle('Retirer cet appareil'))
+    expect(screen.queryByText('Non exigées')).not.toBeInTheDocument()
+    const retrait = screen.getByTitle('Retirer cet appareil')
+    expect(retrait).toHaveAttribute('type', 'button')
+    expect(retrait).toHaveAccessibleName(`Retirer ${mockAppareils[0].designation}`)
+  })
+
+  it('un double clic sur « Ajouter » ajoute une seule fois l appareil', async () => {
+    const parDefaut = vi.mocked(invoke).getMockImplementation()!
+    let ajouts = 0
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'travailleur_appareil_list') return []
+      if (cmd === 'travailleur_appareil_add') {
+        ajouts += 1
+        await new Promise(r => setTimeout(r, 30))
+      }
+      return parDefaut(cmd, args as never)
+    })
+    try {
+      const user = await ouvrirHabilitation(() => screen.findByPlaceholderText('Rechercher un appareil...'))
+      await user.click(screen.getAllByRole('checkbox')[0])
+      const ajouter = screen.getByRole('button', { name: /^Ajouter \(/ })
+      await user.dblClick(ajouter)
+      await waitFor(() => expect(ajouts).toBe(1))
+    } finally {
+      vi.mocked(invoke).mockImplementation(parDefaut)
+    }
+  })
 })
