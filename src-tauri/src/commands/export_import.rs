@@ -644,6 +644,7 @@ pub async fn data_import_encrypted(
     file_b64: String,
     code: String,
     choix_etablissement: Option<Vec<crate::commands::import_etablissement::ChoixEtablissement>>,
+    appariement_vu: Option<Vec<Option<i64>>>,
 ) -> Result<ImportResultExtended, String> {
     auth_totp::ensure_authenticated(&session)?;
     let payload = lire_fichier_import(&file_b64, &code)?;
@@ -651,7 +652,7 @@ pub async fn data_import_encrypted(
     let mut conn = state.get()?;
     let tx = conn.transaction().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
 
-    let resultat = importer_payload(&tx, &payload, choix_etablissement.as_deref().unwrap_or(&[]))?;
+    let resultat = importer_payload(&tx, &payload, choix_etablissement.as_deref().unwrap_or(&[]), appariement_vu.as_deref())?;
     tx.commit().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     Ok(resultat)
 }
@@ -662,6 +663,7 @@ fn importer_payload(
     tx: &rusqlite::Connection,
     payload: &ExportPayload,
     choix: &[crate::commands::import_etablissement::ChoixEtablissement],
+    appariement_vu: Option<&[Option<i64>]>,
 ) -> Result<ImportResultExtended, String> {
     // Bornes vérifiées avant toute écriture (établissements compris).
     let bornes = verifier_bornes(payload)?;
@@ -679,7 +681,7 @@ fn importer_payload(
     // travailleurs et appareils du fichier sont rattachés à l'établissement correspondant de
     // la base, jamais à un autre établissement qui porterait le même id.
     let bilan_etablissements =
-        crate::commands::import_etablissement::importer_etablissements(tx, &payload.etablissements, choix)?;
+        crate::commands::import_etablissement::importer_etablissements(tx, &payload.etablissements, choix, appariement_vu)?;
     let etablissements_base = &bilan_etablissements.correspondances;
     // Établissement de la base d'une ligne du fichier. Un établissement absent de la liste du
     // fichier (ancien export) garde son id ; un établissement refusé (donnée invalide) n'en a
@@ -3004,7 +3006,7 @@ mod tests {
 
     /// Import d'un fichier complet (`fichier_complet`).
     fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Result<ImportResultExtended, String> {
-        super::importer_payload(tx, &fichier_complet(tx, payload), &[])
+        super::importer_payload(tx, &fichier_complet(tx, payload), &[], None)
     }
 
     #[test]
@@ -6566,7 +6568,7 @@ mod tests {
 
     fn importer_brut(conn: &mut rusqlite::Connection, payload: &ExportPayload) -> ImportResultExtended {
         let tx = conn.transaction().unwrap();
-        let resultat = super::importer_payload(&tx, payload, &[]).unwrap();
+        let resultat = super::importer_payload(&tx, payload, &[], None).unwrap();
         tx.commit().unwrap();
         resultat
     }

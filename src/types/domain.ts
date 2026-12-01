@@ -228,6 +228,9 @@ export interface ConflitEtablissement {
 /** Résultat de `data_import_analyser` (rien n'est écrit). */
 export interface AnalyseImport {
   conflits_etablissement: ConflitEtablissement[];
+  /** Appariement vu à l'analyse (id de l'établissement existant par ligne du fichier, sinon null) :
+   *  renvoyé à la confirmation, l'import est refusé s'il a changé depuis. */
+  appariement_etablissements?: Array<number | null>;
 }
 
 /** Champs pour lesquels l'utilisateur garde la valeur importée (les autres conflits gardent la valeur actuelle). */

@@ -7,6 +7,8 @@ import {
   IMPORT_MAX_BYTES,
   cleanImportCode,
   formatImportCode,
+  ETABLISSEMENT_MODIFIE,
+  estEtablissementModifie,
   importErrorMessage,
   validateImportCode,
   validateImportFile,
@@ -34,6 +36,12 @@ describe('dataTransfer helpers', () => {
     Object.defineProperty(big, 'size', { value: IMPORT_MAX_BYTES + 1 });
     expect(validateImportFile(big)).toMatch(/trop volumineux.*52 Mo/);
     expect(validateImportFile(new File(['x'], 'export.pcrexp'))).toBeNull();
+  });
+
+  it('estEtablissementModifie_messageDuRust_detecte', () => {
+    expect(estEtablissementModifie(ETABLISSEMENT_MODIFIE)).toBe(true);
+    expect(estEtablissementModifie(new Error(ETABLISSEMENT_MODIFIE))).toBe(true);
+    expect(estEtablissementModifie("Import interrompu, aucune donnée n'a été modifiée : choix incohérent")).toBe(false);
   });
 
   it('reformule les erreurs backend de l\'import', () => {
@@ -180,6 +188,29 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
     expect(await screen.findByText(/choix incohérent/)).toBeInTheDocument();
     expect(screen.getByTestId('import-conflits')).toBeInTheDocument();
+  });
+
+  it('import_sansConflits_envoieAppariementVu', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_analyser') return { conflits_etablissement: [], appariement_etablissements: [1, null] };
+      if (cmd === 'data_import_encrypted') return resultat;
+      return [];
+    });
+    await lancerImport();
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    expect((importCalls()[0][1] as { appariementVu: unknown }).appariementVu).toEqual([1, null]);
+  });
+
+  it('import_confirmerConflits_envoieAppariementVu', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_analyser') return { conflits_etablissement: conflits, appariement_etablissements: [1] };
+      if (cmd === 'data_import_encrypted') return resultat;
+      return [];
+    });
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    expect((importCalls()[0][1] as { appariementVu: unknown }).appariementVu).toEqual([1]);
   });
 
   it('import_etablissementModifieDepuisAnalyse_retourFormulaireFichierEtCodeConserves', async () => {

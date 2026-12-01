@@ -28,6 +28,7 @@ import {
   exportErrorMessage,
   formatImportCode,
   importErrorMessage,
+  estEtablissementModifie,
   validateImportCode,
   validateImportFile,
 } from './dataTransfer';
@@ -111,7 +112,7 @@ export default function Dashboard() {
   const [importFileError, setImportFileError] = useState<string | null>(null);
   const [importCodeError, setImportCodeError] = useState<string | null>(null);
   // Étape « conflits » : fichier déjà lu et analysé, en attente des choix de l'utilisateur.
-  const [importConflits, setImportConflits] = useState<{ fileB64: string; code: string; conflits: ConflitEtablissement[] } | null>(null);
+  const [importConflits, setImportConflits] = useState<{ fileB64: string; code: string; conflits: ConflitEtablissement[]; appariement?: Array<number | null> } | null>(null);
   const [importAnnule, setImportAnnule] = useState(false);
 
   // Close menu on outside click
@@ -558,8 +559,13 @@ export default function Dashboard() {
   };
 
   /** Seconde étape : import effectif (une seule transaction côté Rust), avec les choix de l'utilisateur. */
-  const appliquerImport = async (fileB64: string, code: string, choixEtablissement: ChoixEtablissement[]) => {
-    const result = await api.data.importEncrypted({ fileB64, code, choixEtablissement });
+  const appliquerImport = async (
+    fileB64: string,
+    code: string,
+    choixEtablissement: ChoixEtablissement[],
+    appariementVu: Array<number | null> | undefined,
+  ) => {
+    const result = await api.data.importEncrypted({ fileB64, code, choixEtablissement, appariementVu });
     setImportSuccess(result);
     resetImportForm();
 
@@ -580,14 +586,13 @@ export default function Dashboard() {
     setImportLoading(true);
     setImportError('');
     try {
-      await appliquerImport(importConflits.fileB64, importConflits.code, choix);
+      await appliquerImport(importConflits.fileB64, importConflits.code, choix, importConflits.appariement);
     } catch (err) {
       // L'étape reste affichée : l'utilisateur peut corriger ses choix (rien n'a été écrit).
       // Établissement modifié depuis l'analyse : les différences affichées sont périmées,
       // retour au formulaire (fichier et code conservés) pour relancer l'analyse.
-      const msg = importErrorMessage(err);
-      if (/modifié depuis l'affichage des différences/i.test(msg)) setImportConflits(null);
-      setImportError(msg);
+      if (estEtablissementModifie(err)) setImportConflits(null);
+      setImportError(importErrorMessage(err));
     } finally {
       setImportLoading(false);
     }
@@ -633,10 +638,10 @@ export default function Dashboard() {
           // celui de ce poste, l'utilisateur choisit champ par champ avant tout import.
           const analyse = await api.data.analyseImport({ fileB64, code });
           if (analyse.conflits_etablissement.length > 0) {
-            setImportConflits({ fileB64, code, conflits: analyse.conflits_etablissement });
+            setImportConflits({ fileB64, code, conflits: analyse.conflits_etablissement, appariement: analyse.appariement_etablissements });
             return;
           }
-          await appliquerImport(fileB64, code, []);
+          await appliquerImport(fileB64, code, [], analyse.appariement_etablissements);
         } catch (err) {
           const msg = importErrorMessage(err);
           setImportError(msg);

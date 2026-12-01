@@ -18,6 +18,7 @@ import type {
 } from '../../types/domain';
 import { normalizeNss, validateNss, normalizeSiret, validateSiret, validateEmail, validateCodePostal, validatePhone, normalizePhone } from '../formats';
 import { STATUTS_JURIDIQUES, validateSiteInternet } from '../../modules/etablissement/validation';
+import { ETABLISSEMENT_MODIFIE } from '../../modules/dashboard/dataTransfer';
 import { addMonthsIso, isValidIsoDate, todayIso } from '../dates';
 import { irsnEcheanceParDefaut } from '../etablissementEcheances';
 import { aDesDonnees, dateSaisie, dateVide, externeDate, isInterne, isRealise, latestExterne, NOTE_ANCIEN_REALISE, observationsEnregistrees } from '../cqCycles';
@@ -583,7 +584,7 @@ const normeSiretImport = (v: unknown) => {
  *  SIRET non contradictoire ; sinon créé (id du fichier s'il est libre, sinon nouvel id). */
 export function apparierEtablissementsMock(fichier: EtabFichier[]): Array<{ e: EtabFichier; cible: CibleImport }> {
   const lignes = sansDoublons(fichier);
-  const base = etablissements.map(x => ({
+  const base: Array<{ id: number; denomination: string | null; siret: string | null; existant: boolean }> = etablissements.map(x => ({
     id: x.id, denomination: nomAppariementImport(x.denomination), siret: normeSiretImport(x.siret), existant: true,
   }));
   let prochain = Math.max(0, ...base.map(b => b.id), ...lignes.flatMap(e => (typeof e.id === 'number' ? [e.id] : []))) + 1;
@@ -591,12 +592,15 @@ export function apparierEtablissementsMock(fichier: EtabFichier[]): Array<{ e: E
   const fusionnes = new Set<number>();
   return lignes.map(e => {
     const denomination = nomAppariementImport(e.denomination);
+    const nomVide = typeof e.denomination === 'string' && normeTexteImport(e.denomination) === null;
     const siret = normeSiretImport(e.siret);
     const contradictoire = (sb: string | null) => siret !== null && sb !== null && sb !== siret;
+    // Nom vide : seulement un établissement présent avant l'import et pas encore apparié.
     const correspondant = unDeChaqueCote && !contradictoire(base[0].siret)
       ? base[0]
       : base.find(b => siret !== null && b.siret === siret)
-        ?? base.find(b => denomination !== null && b.denomination === denomination && (siret === null || b.siret === null));
+        ?? base.find(b => denomination !== null && b.denomination === denomination && (siret === null || b.siret === null)
+          && (!nomVide || (b.existant && !fusionnes.has(b.id))));
     let cible: CibleImport;
     if (correspondant) {
       cible = correspondant.existant && !fusionnes.has(correspondant.id)
@@ -607,7 +611,8 @@ export function apparierEtablissementsMock(fichier: EtabFichier[]): Array<{ e: E
       cible = { type: 'refuse' };
     } else {
       const id = typeof e.id === 'number' && !base.some(b => b.id === e.id) ? e.id : prochain++;
-      base.push({ id, denomination, siret, existant: false });
+      // Créé sans nom : jamais retrouvé par son nom par une ligne suivante du fichier.
+      base.push({ id, denomination: nomVide ? null : denomination, siret, existant: false });
       cible = { type: 'nouveau', id };
     }
     return { e, cible };
@@ -647,7 +652,12 @@ export function analyserImportEtablissements(fichier: EtabFichier[]) {
 /** Miroir de DENOMINATION_PAR_DEFAUT (Rust) : établissement du fichier au nom vide. */
 export const DENOMINATION_PAR_DEFAUT = 'Établissement importé (sans dénomination)';
 /** Miroir de ETABLISSEMENT_MODIFIE (Rust). */
-export const ETABLISSEMENT_MODIFIE = "Import interrompu, aucune donnée n'a été modifiée : l'établissement a été modifié depuis l'affichage des différences. Relancez l'import pour voir les valeurs à jour.";
+export { ETABLISSEMENT_MODIFIE };
+
+/** Miroir de appariement_vu (Rust) : id de l'établissement existant par ligne retenue, sinon null. */
+export function appariementVuMock(fichier: EtabFichier[]): Array<number | null> {
+  return apparierEtablissementsMock(fichier).map(({ cible }) => (cible.type === 'existant' ? cible.id : null));
+}
 
 type ChoixImportMock = {
   etablissementId: number;
@@ -659,9 +669,15 @@ type ChoixImportMock = {
 export function importerEtablissementsMock(
   fichier: EtabFichier[],
   choix: ChoixImportMock[],
+  appariementVu?: Array<number | null>,
 ): { ajoutes: number; champsModifies: number } {
   // Vérification avant toute écriture (une transaction en Rust).
   const appariement = apparierEtablissementsMock(fichier);
+  // Appariement différent de celui de l'analyse : refus, comme en Rust.
+  if (appariementVu !== undefined) {
+    const actuel = appariement.map(({ cible }) => (cible.type === 'existant' ? cible.id : null));
+    if (JSON.stringify(actuel) !== JSON.stringify(appariementVu)) fail(ETABLISSEMENT_MODIFIE);
+  }
   // Différences vues pour un établissement que le fichier ne désigne plus comme existant
   // (SIRET ou nom modifié, supprimé, autre établissement ajouté) : refus, comme en Rust.
   const existants = new Set(appariement.flatMap(({ cible }) => (cible.type === 'existant' ? [cible.id] : [])));
@@ -1495,12 +1511,16 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return { code: 'DEV-0000', file_b64: btoa('{}') } as T;
     case 'data_import_analyser': {
       const fichier = lireFichierImportMock(a?.fileB64);
-      return { conflits_etablissement: fichier ? analyserImportEtablissements(fichier) : [] } as T;
+      return {
+        conflits_etablissement: fichier ? analyserImportEtablissements(fichier) : [],
+        appariement_etablissements: fichier ? appariementVuMock(fichier) : [],
+      } as T;
     }
     case 'data_import_encrypted': {
       const fichier = lireFichierImportMock(a?.fileB64);
       const choix = (a?.choixEtablissement as ChoixImportMock[] | undefined) ?? [];
-      const bilan = fichier ? importerEtablissementsMock(fichier, choix) : { ajoutes: 0, champsModifies: 0 };
+      const appariementVu = a?.appariementVu as Array<number | null> | undefined;
+      const bilan = fichier ? importerEtablissementsMock(fichier, choix, appariementVu) : { ajoutes: 0, champsModifies: 0 };
       return {
         travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
         etablissements_added: bilan.ajoutes, etablissement_champs_modifies: bilan.champsModifies,

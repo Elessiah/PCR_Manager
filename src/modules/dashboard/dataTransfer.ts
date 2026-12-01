@@ -69,6 +69,14 @@ function rawMessage(err: unknown): string {
   return '';
 }
 
+/** Miroir de ETABLISSEMENT_MODIFIE (Rust, import_etablissement.rs ; texte vérifié par un test Rust). */
+export const ETABLISSEMENT_MODIFIE = "Import interrompu, aucune donnée n'a été modifiée : l'établissement a été modifié depuis l'affichage des différences. Relancez l'import pour voir les valeurs à jour.";
+
+/** Refus de l'import : établissement modifié depuis l'analyse (différences affichées périmées). */
+export function estEtablissementModifie(err: unknown): boolean {
+  return rawMessage(err).includes(ETABLISSEMENT_MODIFIE);
+}
+
 /** Erreurs renvoyées par `data_import_encrypted`, reformulées avec la marche à suivre. */
 export function importErrorMessage(err: unknown): string {
   const m = rawMessage(err);

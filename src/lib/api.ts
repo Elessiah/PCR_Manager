@@ -352,11 +352,18 @@ export const api = {
         fileB64: input.fileB64,
         code: input.code,
       }),
-    importEncrypted: (input: { fileB64: string; code: string; choixEtablissement?: ChoixEtablissement[] }) =>
+    importEncrypted: (input: {
+      fileB64: string;
+      code: string;
+      choixEtablissement?: ChoixEtablissement[];
+      /** `AnalyseImport.appariement_etablissements` : refus si l'appariement a changé depuis. */
+      appariementVu?: Array<number | null>;
+    }) =>
       invoke<ImportResultExtended>('data_import_encrypted', {
         fileB64: input.fileB64,
         code: input.code,
         choixEtablissement: input.choixEtablissement ?? [],
+        ...(input.appariementVu ? { appariementVu: input.appariementVu } : {}),
       }),
   },
 

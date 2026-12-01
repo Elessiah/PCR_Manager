@@ -221,3 +221,25 @@ describe('devMockInvoke — import établissement (revue data-integrity 3)', () 
     expect(await nbEtabs()).toBe(1);
   });
 });
+
+describe('devMockInvoke — import établissement (revue data-integrity 4)', () => {
+  const nbEtabs = async () => (await mock.devMockInvoke<Etablissement[]>('etablissement_list', {})).length;
+
+  it('importer_deuxLignesNomVideSansSiret_deuxEtablissementsCrees', async () => {
+    const r = await importer(fichier([{ id: 5, denomination: '' }, { id: 6, denomination: '' }]));
+    expect(r.etablissements_added).toBe(2);
+    expect(await nbEtabs()).toBe(3);
+  });
+
+  it('analyser_renvoieAppariementParLigne', async () => {
+    const r = await analyser(fichier([{ id: 1, denomination: 'Clinique Saint-Exupéry [DEV]' }, { id: 7, denomination: 'Autre' }]));
+    expect(r.appariement_etablissements).toEqual([1, null]);
+  });
+
+  it('importer_appariementVuDifferent_refuseSansEcrire', async () => {
+    const f = fichier([{ id: 1, denomination: 'Clinique Saint-Exupéry [DEV]' }, { id: 7, denomination: 'Autre' }]);
+    await expect(mock.devMockInvoke('data_import_encrypted', { fileB64: f, code: 'AB3KD7XQ2M', choixEtablissement: [], appariementVu: [null, null] }))
+      .rejects.toThrow(mock.ETABLISSEMENT_MODIFIE);
+    expect(await nbEtabs()).toBe(1);
+  });
+});
