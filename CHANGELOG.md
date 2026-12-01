@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.1.0](https://github.com/Elessiah/PCR_Manager/compare/v1.0.2...v1.1.0) (2026-12-01)
+
+
+### Nouveautés
+
+* **competences:** compétences dans l'habilitation, retirées de la fiche appareil ([#83](https://github.com/Elessiah/PCR_Manager/issues/83)) ([98a9466](https://github.com/Elessiah/PCR_Manager/commit/98a946692f901f2bb2c014174c76793741059adb))
+* **etablissement:** numéro d'enregistrement et inventaire IRSN avec rappels ([#82](https://github.com/Elessiah/PCR_Manager/issues/82)) ([d6a588f](https://github.com/Elessiah/PCR_Manager/commit/d6a588fbce438bc1f8d76f05c35ff65260aaf82d))
+
+
+### Corrections
+
+* **dates:** dates affichées et saisies en JJ/MM/AAAA, y compris les valeurs héritées ([#85](https://github.com/Elessiah/PCR_Manager/issues/85)) ([21cd179](https://github.com/Elessiah/PCR_Manager/commit/21cd179cdc80d6eeb14fe23f59be44c41569178f))
+* saisie des CQ internes, 3 CQ internes par cycle, données CQ héritées et dates à compléter ([#80](https://github.com/Elessiah/PCR_Manager/issues/80)) ([5840f66](https://github.com/Elessiah/PCR_Manager/commit/5840f66cfa9731f28cb58dd600de91fdde771064))
+
 ## [1.0.2](https://github.com/Elessiah/PCR_Manager/compare/v1.0.1...v1.0.2) (2026-11-30)
 
 
