@@ -123,7 +123,7 @@ pub struct AnalyseImport {
     pub conflits_etablissement: Vec<ConflitEtablissement>,
     /// Appariement vu à l'analyse (voir `appariement_vu`) : renvoyé à la confirmation, l'import
     /// est refusé s'il a changé depuis.
-    pub appariement_etablissements: Vec<Option<i64>>,
+    pub appariement_etablissements: Vec<String>,
 }
 
 /// Choix de l'utilisateur : champs (noms de colonne) pour lesquels la valeur importée remplace
@@ -455,11 +455,14 @@ pub fn apparier_etablissements<'a>(
         .fold(0, i64::max)
         + 1;
     let un_de_chaque_cote = fichier.len() == 1 && base.len() == 1;
+    let nom_par_defaut = Some(DENOMINATION_PAR_DEFAUT.to_lowercase());
     let mut fusionnes = std::collections::HashSet::new();
     let mut resultat = Vec::with_capacity(fichier.len());
     for e in fichier {
         let (denomination, siret) = (nom_appariement(e["denomination"].as_str()), norme_siret(e["siret"].as_str()));
-        let nom_vide = e["denomination"].as_str().is_some_and(|d| norme_texte(Some(d)).is_none());
+        // Sans nom : dénomination vide, ou nom par défaut qu'un import précédent lui a donné
+        // (fichier réexporté depuis un autre poste).
+        let nom_vide = denomination == nom_par_defaut;
         let siret_contradictoire = |s: &Option<String>| siret.is_some() && s.is_some() && *s != siret;
         let correspondant = if un_de_chaque_cote && !base.first().is_some_and(|b| siret_contradictoire(&b.2)) {
             base.first()
@@ -498,15 +501,37 @@ pub fn apparier_etablissements<'a>(
     Ok(resultat)
 }
 
-/// Appariement tel que vu à l'analyse : pour chaque ligne retenue du fichier (dans l'ordre),
-/// l'id de l'établissement existant auquel elle correspond, sinon `None`.
-fn existants_par_ligne(appariement: &[(&serde_json::Value, Cible)]) -> Vec<Option<i64>> {
-    appariement.iter().map(|(_, c)| if let Cible::Existant(id) = c { Some(*id) } else { None }).collect()
+/// Appariement tel que vu à l'analyse, une entrée par ligne retenue du fichier (dans l'ordre) :
+/// `existant:<id>:<valeurs actuelles>` (établissement de la base complété par cette ligne, avec
+/// ses valeurs : tout changement depuis l'analyse est détecté), `rattache:<id>` (établissement
+/// de la base déjà complété par une ligne précédente), `rattache-ligne:<k>` (créé par la ligne
+/// `k` du fichier), `nouveau` (créé) ou `refuse`. Lecture seule.
+fn signature_appariement(conn: &rusqlite::Connection, appariement: &[(&serde_json::Value, Cible)]) -> Result<Vec<String>, String> {
+    let mut crees = std::collections::HashMap::new();
+    let mut signature = Vec::with_capacity(appariement.len());
+    for (k, (_, cible)) in appariement.iter().enumerate() {
+        signature.push(match *cible {
+            Cible::Existant(id) => {
+                let valeurs = serde_json::to_string(&valeurs_actuelles(conn, id)?).unwrap_or_default();
+                format!("existant:{id}:{valeurs}")
+            }
+            Cible::Rattache(id) => match crees.get(&id) {
+                Some(ligne) => format!("rattache-ligne:{ligne}"),
+                None => format!("rattache:{id}"),
+            },
+            Cible::Nouveau(id) => {
+                crees.insert(id, k);
+                "nouveau".to_string()
+            }
+            Cible::Refuse => "refuse".to_string(),
+        });
+    }
+    Ok(signature)
 }
 
 /// Appariement des établissements du fichier à la base (lecture seule), pour `AnalyseImport`.
-pub fn appariement_vu(conn: &rusqlite::Connection, etablissements: &[serde_json::Value]) -> Result<Vec<Option<i64>>, String> {
-    Ok(existants_par_ligne(&apparier_etablissements(conn, etablissements)?))
+pub fn appariement_vu(conn: &rusqlite::Connection, etablissements: &[serde_json::Value]) -> Result<Vec<String>, String> {
+    signature_appariement(conn, &apparier_etablissements(conn, etablissements)?)
 }
 
 /// Liste les conflits de tous les établissements du fichier (lecture seule).
@@ -591,14 +616,15 @@ pub fn importer_etablissements(
     tx: &rusqlite::Connection,
     etablissements: &[serde_json::Value],
     choix: &[ChoixEtablissement],
-    appariement_analyse: Option<&[Option<i64>]>,
+    appariement_analyse: Option<&[String]>,
 ) -> Result<BilanEtablissements, String> {
     let mut bilan = BilanEtablissements::default();
     let appariement = apparier_etablissements(tx, etablissements)?;
-    // Appariement différent de celui de l'analyse (établissement renommé, ajouté ou supprimé
-    // depuis) : une ligne vue comme nouvelle serait fusionnée sans que l'utilisateur l'ait vu,
-    // ou l'inverse. Refus avant toute écriture.
-    if appariement_analyse.is_some_and(|vu| vu != existants_par_ligne(&appariement).as_slice()) {
+    // Appariement différent de celui de l'analyse (établissement renommé, ajouté, supprimé ou
+    // modifié depuis) : une ligne vue comme nouvelle serait fusionnée, ou rattachée ailleurs,
+    // sans que l'utilisateur l'ait vu, ou l'inverse. Refus avant toute écriture.
+    let signature = appariement_analyse.map(|_| signature_appariement(tx, &appariement)).transpose()?;
+    if appariement_analyse.is_some_and(|vu| Some(vu) != signature.as_deref()) {
         return Err(ETABLISSEMENT_MODIFIE.to_string());
     }
     // Différences vues pour un établissement que le fichier ne désigne plus comme existant
@@ -1446,7 +1472,7 @@ mod tests {
         let mut conn = deux_etabs_en_base();
         let etabs = [json!({"id": 7, "denomination": "Cabinet Nouveau", "ville": "Lyon"})];
         let vu = appariement_vu(&conn, &etabs).unwrap();
-        assert_eq!(vu, vec![None]);
+        assert_eq!(vu, vec!["nouveau".to_string()]);
         // Renommé dans une autre fenêtre après l'analyse : la ligne serait fusionnée sans avoir été vue.
         conn.execute("UPDATE etablissement SET denomination = 'Cabinet Nouveau' WHERE id = 2", []).unwrap();
 
@@ -1465,7 +1491,8 @@ mod tests {
         let mut conn = deux_etabs_en_base();
         let etabs = [json!({"id": 2, "denomination": "Cabinet Voisin", "ville": "Lyon"}), json!({"id": 7, "denomination": "Autre"})];
         let vu = appariement_vu(&conn, &etabs).unwrap();
-        assert_eq!(vu, vec![Some(2), None]);
+        assert!(vu[0].starts_with("existant:2:"));
+        assert_eq!(vu[1], "nouveau");
 
         let tx = conn.transaction().unwrap();
         let bilan = importer_etablissements(&tx, &etabs, &[], Some(&vu)).unwrap();
@@ -1483,5 +1510,102 @@ mod tests {
         let fin = debut + ts[debut..].find("\";").unwrap();
 
         assert_eq!(&ts[debut..fin], ETABLISSEMENT_MODIFIE);
+    }
+
+    // ── Revue data-integrity cycle 5 ─────────────────────────────────────────
+
+    #[test]
+    fn apparier_deux_lignes_nom_par_defaut_sans_siret_deux_nouveaux() {
+        let conn = deux_etabs_en_base();
+        let etabs = [
+            json!({"id": 5, "denomination": DENOMINATION_PAR_DEFAUT}),
+            json!({"id": 6, "denomination": DENOMINATION_PAR_DEFAUT}),
+        ];
+
+        let appariement = apparier_etablissements(&conn, &etabs).unwrap();
+
+        assert_eq!(appariement[0].1, Cible::Nouveau(5));
+        assert_eq!(appariement[1].1, Cible::Nouveau(6));
+    }
+
+    #[test]
+    fn apparier_nom_vide_puis_nom_par_defaut_pas_fusionnes() {
+        let conn = deux_etabs_en_base();
+        let etabs = [json!({"id": 5, "denomination": ""}), json!({"id": 6, "denomination": DENOMINATION_PAR_DEFAUT})];
+
+        let appariement = apparier_etablissements(&conn, &etabs).unwrap();
+
+        assert_eq!(appariement[0].1, Cible::Nouveau(5));
+        assert_eq!(appariement[1].1, Cible::Nouveau(6));
+    }
+
+    #[test]
+    fn apparier_nom_par_defaut_etablissement_par_defaut_en_base_existant() {
+        let conn = deux_etabs_en_base();
+        conn.execute("INSERT INTO etablissement (id, denomination) VALUES (3, ?1)", [DENOMINATION_PAR_DEFAUT]).unwrap();
+        let etabs = [json!({"id": 9, "denomination": DENOMINATION_PAR_DEFAUT})];
+
+        let appariement = apparier_etablissements(&conn, &etabs).unwrap();
+
+        assert_eq!(appariement[0].1, Cible::Existant(3));
+    }
+
+    #[test]
+    fn importer_rattache_devenu_nouveau_refuse_sans_ecrire() {
+        let mut conn = deux_etabs_en_base();
+        let etabs = [
+            json!({"id": 1, "denomination": "Clinique Locale", "siret": SIRET_A}),
+            json!({"id": 8, "denomination": "Clinique Locale", "ville": "Lyon"}),
+        ];
+        let vu = appariement_vu(&conn, &etabs).unwrap();
+        assert_eq!(vu[1], "rattache:1");
+        // Renommé après l'analyse : la 2e ligne serait créée à part sans que l'utilisateur l'ait vu.
+        conn.execute("UPDATE etablissement SET denomination = 'Clinique Locale SA' WHERE id = 1", []).unwrap();
+
+        let tx = conn.transaction().unwrap();
+        let resultat = importer_etablissements(&tx, &etabs, &[], Some(&vu));
+        drop(tx);
+
+        assert_eq!(resultat.unwrap_err(), ETABLISSEMENT_MODIFIE);
+        assert_eq!(nb_etabs(&conn), 2);
+    }
+
+    #[test]
+    fn importer_existant_sans_conflit_modifie_depuis_analyse_refuse() {
+        let mut conn = deux_etabs_en_base();
+        let etabs = [json!({"id": 2, "denomination": "Cabinet Voisin", "telephone": "0612345678"})];
+        let vu = appariement_vu(&conn, &etabs).unwrap();
+        conn.execute("UPDATE etablissement SET ville = 'Lyon' WHERE id = 2", []).unwrap();
+
+        let tx = conn.transaction().unwrap();
+        let resultat = importer_etablissements(&tx, &etabs, &[], Some(&vu));
+        drop(tx);
+
+        assert_eq!(resultat.unwrap_err(), ETABLISSEMENT_MODIFIE);
+        let telephone: Option<String> = conn.query_row("SELECT telephone FROM etablissement WHERE id = 2", [], |r| r.get(0)).unwrap();
+        assert_eq!(telephone, None);
+    }
+
+    #[test]
+    fn appariement_vu_rattache_a_une_ligne_creee_signature_rattache_ligne() {
+        let conn = deux_etabs_en_base();
+        let etabs = [
+            json!({"id": 7, "denomination": "Nouveau Cabinet", "siret": SIRET_B}),
+            json!({"id": 8, "denomination": "Nouveau Cabinet bis", "siret": SIRET_B}),
+        ];
+
+        let vu = appariement_vu(&conn, &etabs).unwrap();
+
+        assert_eq!(vu, vec!["nouveau".to_string(), "rattache-ligne:0".to_string()]);
+    }
+
+    #[test]
+    fn appariement_vu_denomination_absente_refuse() {
+        let conn = deux_etabs_en_base();
+        let etabs = [json!({"id": 7, "ville": "Lyon"})];
+
+        let vu = appariement_vu(&conn, &etabs).unwrap();
+
+        assert_eq!(vu, vec!["refuse".to_string()]);
     }
 }

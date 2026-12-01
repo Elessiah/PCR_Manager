@@ -592,7 +592,8 @@ export function apparierEtablissementsMock(fichier: EtabFichier[]): Array<{ e: E
   const fusionnes = new Set<number>();
   return lignes.map(e => {
     const denomination = nomAppariementImport(e.denomination);
-    const nomVide = typeof e.denomination === 'string' && normeTexteImport(e.denomination) === null;
+    // Sans nom : vide, ou nom par défaut donné par un import précédent (fichier réexporté).
+    const nomVide = denomination === DENOMINATION_PAR_DEFAUT.toLowerCase();
     const siret = normeSiretImport(e.siret);
     const contradictoire = (sb: string | null) => siret !== null && sb !== null && sb !== siret;
     // Nom vide : seulement un établissement présent avant l'import et pas encore apparié.
@@ -654,9 +655,32 @@ export const DENOMINATION_PAR_DEFAUT = 'Établissement importé (sans dénominat
 /** Miroir de ETABLISSEMENT_MODIFIE (Rust). */
 export { ETABLISSEMENT_MODIFIE };
 
-/** Miroir de appariement_vu (Rust) : id de l'établissement existant par ligne retenue, sinon null. */
-export function appariementVuMock(fichier: EtabFichier[]): Array<number | null> {
-  return apparierEtablissementsMock(fichier).map(({ cible }) => (cible.type === 'existant' ? cible.id : null));
+/** Miroir de signature_appariement (Rust) : par ligne retenue, `existant:<id>:<valeurs actuelles>`,
+ *  `rattache:<id>`, `rattache-ligne:<k>` (créé par la ligne k), `nouveau` ou `refuse`. */
+function signatureAppariementMock(appariement: Array<{ e: EtabFichier; cible: CibleImport }>): string[] {
+  const crees = new Map<number, number>();
+  return appariement.map(({ cible }, k) => {
+    switch (cible.type) {
+      case 'existant': {
+        const existant = etablissements.find(x => x.id === cible.id);
+        return `existant:${cible.id}:${JSON.stringify(existant ? valeursActuelles(existant) : null)}`;
+      }
+      case 'rattache': {
+        const ligne = crees.get(cible.id);
+        return ligne === undefined ? `rattache:${cible.id}` : `rattache-ligne:${ligne}`;
+      }
+      case 'nouveau':
+        crees.set(cible.id, k);
+        return 'nouveau';
+      default:
+        return 'refuse';
+    }
+  });
+}
+
+/** Miroir de appariement_vu (Rust). */
+export function appariementVuMock(fichier: EtabFichier[]): string[] {
+  return signatureAppariementMock(apparierEtablissementsMock(fichier));
 }
 
 type ChoixImportMock = {
@@ -669,15 +693,12 @@ type ChoixImportMock = {
 export function importerEtablissementsMock(
   fichier: EtabFichier[],
   choix: ChoixImportMock[],
-  appariementVu?: Array<number | null>,
+  appariementVu: string[],
 ): { ajoutes: number; champsModifies: number } {
   // Vérification avant toute écriture (une transaction en Rust).
   const appariement = apparierEtablissementsMock(fichier);
   // Appariement différent de celui de l'analyse : refus, comme en Rust.
-  if (appariementVu !== undefined) {
-    const actuel = appariement.map(({ cible }) => (cible.type === 'existant' ? cible.id : null));
-    if (JSON.stringify(actuel) !== JSON.stringify(appariementVu)) fail(ETABLISSEMENT_MODIFIE);
-  }
+  if (JSON.stringify(signatureAppariementMock(appariement)) !== JSON.stringify(appariementVu)) fail(ETABLISSEMENT_MODIFIE);
   // Différences vues pour un établissement que le fichier ne désigne plus comme existant
   // (SIRET ou nom modifié, supprimé, autre établissement ajouté) : refus, comme en Rust.
   const existants = new Set(appariement.flatMap(({ cible }) => (cible.type === 'existant' ? [cible.id] : [])));
@@ -1519,8 +1540,10 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'data_import_encrypted': {
       const fichier = lireFichierImportMock(a?.fileB64);
       const choix = (a?.choixEtablissement as ChoixImportMock[] | undefined) ?? [];
-      const appariementVu = a?.appariementVu as Array<number | null> | undefined;
-      const bilan = fichier ? importerEtablissementsMock(fichier, choix, appariementVu) : { ajoutes: 0, champsModifies: 0 };
+      // Obligatoire, comme le paramètre de la commande Rust.
+      const appariementVu = a?.appariementVu;
+      if (!Array.isArray(appariementVu)) fail('invalid args `appariementVu` for command `data_import_encrypted`: missing required key appariementVu');
+      const bilan = fichier ? importerEtablissementsMock(fichier, choix, appariementVu as string[]) : { ajoutes: 0, champsModifies: 0 };
       return {
         travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
         etablissements_added: bilan.ajoutes, etablissement_champs_modifies: bilan.champsModifies,

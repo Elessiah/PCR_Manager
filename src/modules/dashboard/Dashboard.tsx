@@ -29,6 +29,7 @@ import {
   formatImportCode,
   importErrorMessage,
   estEtablissementModifie,
+  ETABLISSEMENTS_MODIFIES_PENDANT_IMPORT,
   validateImportCode,
   validateImportFile,
 } from './dataTransfer';
@@ -112,7 +113,7 @@ export default function Dashboard() {
   const [importFileError, setImportFileError] = useState<string | null>(null);
   const [importCodeError, setImportCodeError] = useState<string | null>(null);
   // Étape « conflits » : fichier déjà lu et analysé, en attente des choix de l'utilisateur.
-  const [importConflits, setImportConflits] = useState<{ fileB64: string; code: string; conflits: ConflitEtablissement[]; appariement?: Array<number | null> } | null>(null);
+  const [importConflits, setImportConflits] = useState<{ fileB64: string; code: string; conflits: ConflitEtablissement[]; appariement: string[] } | null>(null);
   const [importAnnule, setImportAnnule] = useState(false);
 
   // Close menu on outside click
@@ -563,7 +564,7 @@ export default function Dashboard() {
     fileB64: string,
     code: string,
     choixEtablissement: ChoixEtablissement[],
-    appariementVu: Array<number | null> | undefined,
+    appariementVu: string[],
   ) => {
     const result = await api.data.importEncrypted({ fileB64, code, choixEtablissement, appariementVu });
     setImportSuccess(result);
@@ -643,7 +644,9 @@ export default function Dashboard() {
           }
           await appliquerImport(fileB64, code, [], analyse.appariement_etablissements);
         } catch (err) {
-          const msg = importErrorMessage(err);
+          // Refus « modifié depuis l'analyse » sans étape de différences : aucune différence n'a
+          // été affichée, message sans « différences ».
+          const msg = estEtablissementModifie(err) ? ETABLISSEMENTS_MODIFIES_PENDANT_IMPORT : importErrorMessage(err);
           setImportError(msg);
           if (/code incorrect/i.test(msg)) document.getElementById('import-code')?.focus();
         } finally {

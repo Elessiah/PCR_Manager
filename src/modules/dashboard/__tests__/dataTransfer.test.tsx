@@ -8,6 +8,7 @@ import {
   cleanImportCode,
   formatImportCode,
   ETABLISSEMENT_MODIFIE,
+  ETABLISSEMENTS_MODIFIES_PENDANT_IMPORT,
   estEtablissementModifie,
   importErrorMessage,
   validateImportCode,
@@ -192,25 +193,36 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
 
   it('import_sansConflits_envoieAppariementVu', async () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
-      if (cmd === 'data_import_analyser') return { conflits_etablissement: [], appariement_etablissements: [1, null] };
+      if (cmd === 'data_import_analyser') return { conflits_etablissement: [], appariement_etablissements: ['existant:1:[]', 'nouveau'] };
       if (cmd === 'data_import_encrypted') return resultat;
       return [];
     });
     await lancerImport();
     expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
-    expect((importCalls()[0][1] as { appariementVu: unknown }).appariementVu).toEqual([1, null]);
+    expect((importCalls()[0][1] as { appariementVu: unknown }).appariementVu).toEqual(['existant:1:[]', 'nouveau']);
   });
 
   it('import_confirmerConflits_envoieAppariementVu', async () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
-      if (cmd === 'data_import_analyser') return { conflits_etablissement: conflits, appariement_etablissements: [1] };
+      if (cmd === 'data_import_analyser') return { conflits_etablissement: conflits, appariement_etablissements: ['existant:1:[]'] };
       if (cmd === 'data_import_encrypted') return resultat;
       return [];
     });
     const user = await lancerImport();
     await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
     expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
-    expect((importCalls()[0][1] as { appariementVu: unknown }).appariementVu).toEqual([1]);
+    expect((importCalls()[0][1] as { appariementVu: unknown }).appariementVu).toEqual(['existant:1:[]']);
+  });
+
+  it('import_sansConflitsEtablissementModifie_messageSansDifferences', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_analyser') return { conflits_etablissement: [], appariement_etablissements: ['nouveau'] };
+      if (cmd === 'data_import_encrypted') throw ETABLISSEMENT_MODIFIE;
+      return [];
+    });
+    await lancerImport();
+    expect(await screen.findByText(ETABLISSEMENTS_MODIFIES_PENDANT_IMPORT)).toBeInTheDocument();
+    expect(screen.queryByText(/depuis l'affichage des différences/)).not.toBeInTheDocument();
   });
 
   it('import_etablissementModifieDepuisAnalyse_retourFormulaireFichierEtCodeConserves', async () => {

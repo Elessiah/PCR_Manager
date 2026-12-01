@@ -644,7 +644,8 @@ pub async fn data_import_encrypted(
     file_b64: String,
     code: String,
     choix_etablissement: Option<Vec<crate::commands::import_etablissement::ChoixEtablissement>>,
-    appariement_vu: Option<Vec<Option<i64>>>,
+    // Obligatoire : l'import passe toujours par `data_import_analyser`.
+    appariement_vu: Vec<String>,
 ) -> Result<ImportResultExtended, String> {
     auth_totp::ensure_authenticated(&session)?;
     let payload = lire_fichier_import(&file_b64, &code)?;
@@ -652,7 +653,7 @@ pub async fn data_import_encrypted(
     let mut conn = state.get()?;
     let tx = conn.transaction().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
 
-    let resultat = importer_payload(&tx, &payload, choix_etablissement.as_deref().unwrap_or(&[]), appariement_vu.as_deref())?;
+    let resultat = importer_payload(&tx, &payload, choix_etablissement.as_deref().unwrap_or(&[]), Some(&appariement_vu))?;
     tx.commit().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     Ok(resultat)
 }
@@ -663,7 +664,7 @@ fn importer_payload(
     tx: &rusqlite::Connection,
     payload: &ExportPayload,
     choix: &[crate::commands::import_etablissement::ChoixEtablissement],
-    appariement_vu: Option<&[Option<i64>]>,
+    appariement_vu: Option<&[String]>,
 ) -> Result<ImportResultExtended, String> {
     // Bornes vérifiées avant toute écriture (établissements compris).
     let bornes = verifier_bornes(payload)?;
