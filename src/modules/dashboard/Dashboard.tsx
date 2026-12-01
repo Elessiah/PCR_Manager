@@ -1166,6 +1166,18 @@ export default function Dashboard() {
                   </div>
                 )}
 
+                {(importSuccess.verifications_a_verifier?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                    <p className="font-semibold">
+                      Vérification(s) à vérifier : {importSuccess.verifications_a_verifier.join(', ')}
+                    </p>
+                    <p>
+                      Cette vérification a été modifiée sur l'autre poste (date, réalisé par, organisme ou observations différents). Elle a été conservée telle quelle dans cette base.
+                      {' '}Vérifiez-la et corrigez-la au besoin depuis la fiche de l'appareil.
+                    </p>
+                  </div>
+                )}
+
                 <button
                   onClick={() => {
                     setImportModalOpen(false);
