@@ -1241,6 +1241,9 @@ export default function Dashboard() {
                   {importSuccess.competences_type_a_verifier > 0 && (
                     <p>{importSuccess.competences_type_a_verifier} compétence(s) d'un ancien export dont le type (générale ou propre à l'appareil) n'a pas pu être confirmé : vérifiez leur type dans la page Compétences.</p>
                   )}
+                  {(importSuccess.peremptions_recalculees ?? 0) > 0 && (
+                    <p>{importSuccess.peremptions_recalculees} validation(s) de compétence dont la date de péremption a été recalculée avec la durée de validité de ce poste : vérifiez leur statut dans l'onglet Habilitation.</p>
+                  )}
                   {importSuccess.habilitations_added > 0 && (
                     <p>{importSuccess.habilitations_added} habilitation(s) importée(s)</p>
                   )}

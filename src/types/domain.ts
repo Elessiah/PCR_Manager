@@ -196,6 +196,8 @@ export interface ImportResultExtended {
   controles_added: number;
   /** Compétences d'un ancien export importées sans type connu (à vérifier). */
   competences_type_a_verifier: number;
+  /** Validations de compétences dont la péremption a été recalculée avec la durée de validité de ce poste. */
+  peremptions_recalculees?: number;
   /** Appareils du fichier dont le numéro est pris en base par un autre appareil (ou refusés). */
   appareils_non_rattaches: string[];
   /** Contrôles, vérifications, compétences et affectations de ces appareils, non importés. */

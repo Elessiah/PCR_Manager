@@ -1669,7 +1669,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return {
         travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
         etablissements_added: bilan.ajoutes, etablissement_champs_modifies: bilan.champsModifies,
-        verifications_added: 0, controles_added: 0, competences_type_a_verifier: 0,
+        verifications_added: 0, controles_added: 0, competences_type_a_verifier: 0, peremptions_recalculees: 0,
         habilitations_mises_a_jour: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [],
       } as T;
     }

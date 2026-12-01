@@ -536,4 +536,20 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     expect(await screen.findByText(/2 compétence\(s\) importée\(s\)/)).toBeInTheDocument();
     expect(screen.getByText(/1 compétence\(s\) d'un ancien export dont le type .*n'a pas pu être confirmé : vérifiez leur type dans la page Compétences/)).toBeInTheDocument();
   });
+
+  it('signale les validations de compétences dont la péremption a été recalculée', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_encrypted') {
+        return { travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
+          etablissements_added: 0, verifications_added: 0, controles_added: 0, competences_type_a_verifier: 0, peremptions_recalculees: 3 };
+      }
+      return [];
+    });
+    const user = await openImport();
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+
+    expect(await screen.findByText(/3 validation\(s\) de compétence dont la date de péremption a été recalculée avec la durée de validité de ce poste/)).toBeInTheDocument();
+  });
 });

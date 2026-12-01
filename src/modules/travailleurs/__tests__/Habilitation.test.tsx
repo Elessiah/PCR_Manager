@@ -317,3 +317,45 @@ describe('HabilitationTab — saisie des dates', () => {
     expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('habilitation_update', expect.anything())
   })
 })
+
+describe('HabilitationTab — appareils du travailleur', () => {
+  const appelsCompetencesGenerales = () =>
+    vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'competence_general_get_for_travailleur').length
+
+  const ouvrirHabilitation = async (attendu: () => Promise<unknown>) => {
+    const user = userEvent.setup()
+    renderWithProviders(<TravailleurFiche />, { route: '/travailleurs/1' })
+    const boutons = await screen.findAllByRole('button')
+    const onglet = boutons.find(b => b.textContent?.includes('Habilitation'))
+    await user.click(onglet!)
+    await attendu()
+    await waitFor(() => expect(appelsCompetencesGenerales()).toBeGreaterThan(0))
+    return user
+  }
+
+  it('relit les compétences générales après le retrait d\'un appareil (requis selon les appareils)', async () => {
+    const user = await ouvrirHabilitation(() => screen.findByTitle('Retirer cet appareil'))
+    const avant = appelsCompetencesGenerales()
+
+    await user.click(screen.getByTitle('Retirer cet appareil'))
+
+    await waitFor(() => expect(appelsCompetencesGenerales()).toBeGreaterThan(avant))
+  })
+
+  it('relit les compétences générales après l\'ajout d\'un appareil (requis selon les appareils)', async () => {
+    const parDefaut = vi.mocked(invoke).getMockImplementation()!
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
+      cmd === 'travailleur_appareil_list' ? [] : parDefaut(cmd, args as never))
+    try {
+      const user = await ouvrirHabilitation(() => screen.findByPlaceholderText('Rechercher un appareil...'))
+      const avant = appelsCompetencesGenerales()
+
+      await user.click(screen.getAllByRole('checkbox')[0])
+      await user.click(screen.getByRole('button', { name: /^Ajouter \(/ }))
+
+      await waitFor(() => expect(appelsCompetencesGenerales()).toBeGreaterThan(avant))
+    } finally {
+      vi.mocked(invoke).mockImplementation(parDefaut)
+    }
+  })
+})
