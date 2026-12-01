@@ -2,7 +2,7 @@
 
 ## Pré-requis
 
-- **Node.js** ≥ 18.0.0
+- **Node.js** ≥ 22.12.0 (requis par Vitest 5 ; la CI utilise Node 24)
 - **npm** ≥ 9.0.0
 - **Rust** stable (installer via [rustup](https://rustup.rs/))
 - Cibles de build :
@@ -101,7 +101,7 @@ Paramètres clés :
 
 Fichier : `vite.config.ts`
 
-- **Version** : Vite 5
+- **Version** : Vite 7
 - **Plugin React** : `@vitejs/plugin-react` pour JSX
 - **Dev server** :
   - Port : `1420`
@@ -227,7 +227,7 @@ Le disque d'installation (`*.dmg`) :
 ## Stack technique
 
 - **Frontend** : React 18 + TypeScript + Tailwind
-- **Build** : Vite 5
+- **Build** : Vite 7
 - **Desktop** : Tauri 2
 - **Backend Rust** : SQLCipher (SQLite chiffré), Serde, WebAuthn
 - **Tests** : Vitest + Testing Library

@@ -4,7 +4,7 @@
 
 Le projet utilise la pile de test suivante pour le frontend :
 
-- **Vitest 1.1.0** — test runner Vite-natif avec support des modules ES
+- **Vitest 5** — test runner Vite-natif avec support des modules ES
 - **@testing-library/react 14.2.0** — utilitaires de test orientés user interactions
 - **jsdom 24.0.0** — environnement DOM léger sans navigateur
 

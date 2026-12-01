@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  NODE_VERSION: '20'
+  NODE_VERSION: '24'
   CARGO_TERM_COLOR: always
   # Les échéances réglementaires dépendent du fuseau : on teste dans celui des utilisateurs.
   TZ: Europe/Paris
