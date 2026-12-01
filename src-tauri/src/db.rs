@@ -168,9 +168,9 @@ pub fn rekey_db(conn: &Connection, new_key: &str) -> Result<()> {
 /// Génère une clé DB aléatoire (32 octets → 64 chars hex).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn generate_db_key() -> String {
-    use rand::RngCore;
+    use rand::{RngCore, TryRngCore};
     let mut bytes = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    rand::rngs::OsRng.unwrap_err().fill_bytes(&mut bytes);
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
 

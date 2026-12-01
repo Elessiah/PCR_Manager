@@ -9,11 +9,9 @@ export default defineConfig({
     testTimeout: 180_000,
     hookTimeout: 45_000,
     // Un seul worker pour partager l'état du navigateur entre tests
+    // (Vitest 4+ : `poolOptions.forks.singleFork` est remplacé par ces deux options.)
     pool: 'forks',
-    poolOptions: {
-      forks: {
-        singleFork: true,
-      },
-    },
+    maxWorkers: 1,
+    isolate: false,
   },
 });
