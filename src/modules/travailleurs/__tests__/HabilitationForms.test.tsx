@@ -239,7 +239,10 @@ describe('HabilitationTab — visite médicale', () => {
     await user.click(itemRow('Visite médicale'))
     if (mode === 'directe') await user.click(screen.getByLabelText(/Date de péremption directe/))
     const date = screen.getByLabelText(/^Date de visite/)
+    // Préremplissage terminé avant d'effacer (CI lente : sinon il peut écraser la saisie).
+    await waitFor(() => expect(date).toHaveValue(existant?.visite_medicale_date ? '01/09/2025' : ''))
     await user.clear(date)
+    await waitFor(() => expect(date).toHaveValue(''))
     for (let i = 0; i < FRAPPES.length; i++) {
       await user.type(date, FRAPPES[i])
       expect(screen.getByLabelText(/^Date de visite/)).toHaveValue(ATTENDU[i])
