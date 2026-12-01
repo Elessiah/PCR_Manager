@@ -947,6 +947,7 @@ fn importer_payload(
         &lignes_retenues(&payload.appareils_competences_ref, false, true),
     )?;
     competences_added += competences.ajoutees;
+    lignes_non_importees += competences.doublons;
     // Compétence de la base d'une ligne du fichier.
     let competence_base = |ligne: &serde_json::Value| competences.id_en_base(ligne["competence_ref_id"].as_i64());
     // Compétence de la liste du fichier refusée (donnée invalide), ou absente de la liste du
@@ -1425,11 +1426,12 @@ fn importer_payload(
     // une validation désactivée à sa propre péremption. (péremption, statut recalculé ou None).
     let aujourd_hui = aujourd_hui_import.as_str();
     let mut peremptions_recalculees = 0usize;
-    // Statut écrit sur une validation de la base remplacée par celle du fichier : péremption
-    // recalculée → le statut qui la suit, non validée si le fichier n'en donne pas (comme une
-    // nouvelle ligne) ; sinon celui du fichier, absent → celui de la base gardé.
+    // Statut écrit sur une validation de la base remplacée par celle du fichier (dates du
+    // fichier) : péremption recalculée → le statut qui la suit, sinon celui du fichier ; absent
+    // ou invalide → non validée, comme une nouvelle ligne (jamais le statut de la base sur les
+    // dates du fichier).
     let statut_recalcule = |statut_ici: Option<i64>, recalculee: bool, du_fichier: Option<i64>| {
-        if recalculee { Some(statut_ici.unwrap_or(0)) } else { du_fichier }
+        if recalculee { statut_ici.unwrap_or(0) } else { du_fichier.unwrap_or(0) }
     };
     let peremption_ici = |l: &serde_json::Value, du_fichier: Option<String>| -> (Option<String>, Option<i64>, bool) {
         let validation = date_facultative(&l["date_validation"]).flatten();
@@ -1522,7 +1524,7 @@ fn importer_payload(
             let peremption_fichier = peremption.clone();
             let (peremption, statut_ici, recalculee) = peremption_ici(ct, peremption);
             let n = tx.execute(
-                "UPDATE competence_travailleur SET date_validation = ?4, validated = COALESCE(?5, validated), \
+                "UPDATE competence_travailleur SET date_validation = ?4, validated = ?5, \
                  date_peremption = ?6 WHERE travailleur_id IS ?1 AND appareil_id IS ?2 AND competence_ref_id IS ?3 \
                  AND (NULLIF(TRIM(date_validation), '') IS NULL OR substr(TRIM(date_validation), 1, 10) < ?4)",
                 rusqlite::params![
@@ -1596,7 +1598,7 @@ fn importer_payload(
             let peremption_fichier = peremption.clone();
             let (peremption, statut_ici, recalculee) = peremption_ici(ctg, peremption);
             let n = tx.execute(
-                "UPDATE competence_travailleur_general SET date_validation = ?3, validated = COALESCE(?4, validated), \
+                "UPDATE competence_travailleur_general SET date_validation = ?3, validated = ?4, \
                  date_peremption = ?5 WHERE travailleur_id IS ?1 AND competence_ref_id IS ?2 \
                  AND (NULLIF(TRIM(date_validation), '') IS NULL OR substr(TRIM(date_validation), 1, 10) < ?3)",
                 rusqlite::params![
@@ -2963,6 +2965,9 @@ struct CompetencesImportees {
     /// validité différente : la péremption de leurs validations est recalculée avec la durée de
     /// la base (comme une validation saisie sur ce poste).
     peremption_a_recalculer: std::collections::HashSet<i64>,
+    /// Lignes du fichier écartées parce qu'une ligne précédente de même id (avec libellé) a été
+    /// retenue : comptées « ligne(s) du fichier non importée(s) ».
+    doublons: usize,
 }
 
 impl CompetencesImportees {
@@ -3031,8 +3036,9 @@ fn sans_accents(libelle: &str, retirer_signes: bool) -> String {
 }
 
 /// Libellé comparé comme le contrôle de doublon de la page Compétences (`normalizeLibelle`,
-/// signes retirés même d'un libellé de seuls signes) : un libellé attribué par l'import n'est
-/// jamais refusé ensuite comme doublon par la page.
+/// signes retirés même d'un libellé de seuls signes) pour les lettres latines : un libellé
+/// attribué par l'import n'est pas refusé ensuite comme doublon par la page, sauf s'il ne diffère
+/// d'un autre que par les accents d'une autre écriture (grec, cyrillique…, voir `libelle_normalise`).
 fn libelle_page(libelle: &str) -> String {
     sans_accents(libelle, true)
 }
@@ -3449,7 +3455,12 @@ fn importer_competences(
             }
             return false;
         }
-        id.is_none_or(|i| ids_vus.insert(i))
+        let retenue = id.is_none_or(|i| ids_vus.insert(i));
+        if !retenue {
+            eprintln!("[import] compétence en double ignorée (id {id:?})");
+            res.doublons += 1;
+        }
+        retenue
     });
     let rattachements = rattacher_par_libelle(competences, &lignes, &base, &indices);
 
@@ -4770,6 +4781,111 @@ mod tests {
         let (_, res) = importer_validation_radio_pro(Some(36), 12, statut_invalide);
 
         assert_eq!(res.peremptions_recalculees, 1);
+    }
+
+    /// Base : validation générale de « Radio pro » (id 20, durée `duree_base`) au 2024-01-01
+    /// de statut `statut_base` ; import d'une validation plus récente du fichier (compétence 30,
+    /// durée `duree_fichier`).
+    fn remplacer_validation_radio_pro(
+        duree_base: i64,
+        statut_base: i64,
+        duree_fichier: i64,
+        validation: serde_json::Value,
+    ) -> rusqlite::Connection {
+        let mut cible = db_avec_validations();
+        cible.execute(
+            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil, duree_validite_mois) VALUES (20, 'Radio pro', 20, 0, ?1)",
+            [duree_base],
+        ).unwrap();
+        cible.execute(
+            "INSERT INTO competence_travailleur_general (id, travailleur_id, competence_ref_id, date_validation, date_peremption, validated)              VALUES (2, 1, 20, '2024-01-01', '2027-01-01', ?1)",
+            [statut_base],
+        ).unwrap();
+        let fichier = vec![json!({"id": 30, "libelle": "Radio pro", "ordre": 30, "propre_appareil": 0, "duree_validite_mois": duree_fichier})];
+        importer_comp_tout(&mut cible, &fichier, &[], &[validation], &[]);
+        cible
+    }
+
+    #[test]
+    fn importer_payload_competence_maj_sans_statut_ni_peremption_duree_differente_non_validee() {
+        let sans_statut = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15"});
+
+        let cible = remplacer_validation_radio_pro(36, 1, 12, sans_statut);
+
+        assert_eq!(validation_radio_pro(&cible), (0, None));
+    }
+
+    #[test]
+    fn importer_payload_competence_maj_meme_duree_sans_statut_non_validee() {
+        let sans_statut = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "date_peremption": "2099-01-15"});
+
+        let cible = remplacer_validation_radio_pro(36, 1, 36, sans_statut);
+
+        assert_eq!(validation_radio_pro(&cible), (0, Some("2099-01-15".to_string())));
+    }
+
+    #[test]
+    fn importer_payload_competence_maj_meme_duree_statut_valide_repris() {
+        let validee = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 1, "date_peremption": "2099-01-15"});
+
+        let cible = remplacer_validation_radio_pro(36, 0, 36, validee);
+
+        assert_eq!(validation_radio_pro(&cible), (1, Some("2099-01-15".to_string())));
+    }
+
+    #[test]
+    fn importer_payload_competence_appareil_maj_sans_statut_non_validee() {
+        let mut cible = db_avec_validations();
+        cible.execute_batch(
+            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil) VALUES (40, 'Radio app', 40, 1);
+             INSERT INTO competence_travailleur (id, travailleur_id, appareil_id, competence_ref_id, date_validation, validated)
+                 VALUES (2, 1, 1, 40, '2024-01-01', 1);",
+        ).unwrap();
+        let cree_le: String = cible.query_row("SELECT created_at FROM appareil WHERE id = 1", [], |r| r.get(0)).unwrap();
+        let payload = ExportPayload {
+            etablissements: vec![json!({"id": 1, "denomination": "E"})],
+            travailleurs: vec![json!({"id": 1, "etablissement_id": 1, "nom": "A", "prenom": "B"})],
+            appareils: vec![json!({"id": 1, "etablissement_id": 1, "designation": "App", "created_at": cree_le})],
+            competences: vec![json!({"id": 40, "libelle": "Radio app", "ordre": 40, "propre_appareil": 1})],
+            competences_travailleur: vec![json!({"id": 9, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 40, "date_validation": "2025-01-15"})],
+            ..payload_vide()
+        };
+
+        importer_tout(&mut cible, &payload);
+
+        let ligne: (String, i64) = cible.query_row(
+            "SELECT date_validation, validated FROM competence_travailleur WHERE travailleur_id = 1 AND appareil_id = 1 AND competence_ref_id = 40",
+            [], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap();
+        assert_eq!(ligne, ("2025-01-15".to_string(), 0));
+    }
+
+    #[test]
+    fn importer_payload_competence_meme_id_deux_libelles_seconde_ligne_comptee_non_importee() {
+        let mut cible = db_avec_validations();
+        let avant = nb_competences(&cible);
+        let fichier = vec![
+            json!({"id": 30, "libelle": "Radio", "ordre": 30, "propre_appareil": 0}),
+            json!({"id": 30, "libelle": "Scanner", "ordre": 31, "propre_appareil": 0}),
+        ];
+
+        let res = importer_comp_tout(&mut cible, &fichier, &[], &[], &[]);
+
+        assert_eq!(res.lignes_non_importees, 1);
+        assert_eq!(nb_competences(&cible), avant + 1);
+    }
+
+    #[test]
+    fn importer_competences_meme_id_ligne_sans_libelle_pas_comptee_en_doublon() {
+        let mut cible = base_a_et_b();
+        let fichier = vec![
+            json!({"id": 30, "libelle": "Radio", "ordre": 30, "propre_appareil": 0}),
+            json!({"id": 30, "ordre": 31, "propre_appareil": 0}),
+        ];
+
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+
+        assert_eq!(res.doublons, 0);
     }
 
     fn base_a_et_b() -> rusqlite::Connection {
