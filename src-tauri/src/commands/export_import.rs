@@ -3146,6 +3146,84 @@ fn ordre_fichier(c: &serde_json::Value) -> Option<i64> {
     c["ordre"].as_i64().filter(|o| (1..=ORDRE_MAX).contains(o))
 }
 
+/// Base dont un `ordre` est hors de 1..=ORDRE_MAX ou non entier (import d'un fichier modifié
+/// fait avant ces bornes) : les compétences sont renumérotées 1..n dans leur ordre actuel, pour
+/// que le décalage temporaire de l'import ne déborde jamais (débordement → `ordre` décimal,
+/// illisible par `competence_list`). Rien ne change sinon. Deux passes (`ordre` est UNIQUE) :
+/// toutes les lignes passent d'abord sur une plage libre (sous 1, sinon au-delà d'ORDRE_MAX).
+fn normaliser_ordres_competences(tx: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let hors_bornes: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM competence_ref
+                       WHERE typeof(ordre) <> 'integer' OR ordre < 1 OR ordre > ?1)",
+        [ORDRE_MAX],
+        |r| r.get(0),
+    )?;
+    if !hors_bornes {
+        return Ok(());
+    }
+    let ids: Vec<i64> = {
+        let mut stmt = tx.prepare("SELECT id FROM competence_ref ORDER BY ordre, id")?;
+        stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let n = ids.len() as i64;
+    let occupee = |debut: i64, fin: i64| -> rusqlite::Result<bool> {
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM competence_ref WHERE ordre BETWEEN ?1 AND ?2)",
+            [debut, fin],
+            |r| r.get(0),
+        )
+    };
+    // Plage libre de n valeurs : sous 1 en descendant, sinon au-delà d'ORDRE_MAX en montant ; à
+    // chaque essai la plage passe au-delà d'une valeur prise (au plus n + 1 essais par sens).
+    let mut plage: Option<i64> = None;
+    let mut fin = 0i64;
+    while let Some(debut) = fin.checked_sub(n - 1) {
+        if !occupee(debut, fin)? {
+            plage = Some(debut);
+            break;
+        }
+        let min: i64 = tx.query_row(
+            "SELECT CAST(MIN(ordre) AS INTEGER) FROM competence_ref WHERE ordre BETWEEN ?1 AND ?2",
+            [debut, fin],
+            |r| r.get(0),
+        )?;
+        match min.checked_sub(1) {
+            Some(f) => fin = f,
+            None => break,
+        }
+    }
+    if plage.is_none() {
+        let mut debut = ORDRE_MAX + 1;
+        while let Some(fin) = debut.checked_add(n - 1) {
+            if !occupee(debut, fin)? {
+                plage = Some(debut);
+                break;
+            }
+            let max: i64 = tx.query_row(
+                "SELECT CAST(MAX(ordre) AS INTEGER) FROM competence_ref WHERE ordre BETWEEN ?1 AND ?2",
+                [debut, fin],
+                |r| r.get(0),
+            )?;
+            match max.checked_add(1) {
+                Some(d) => debut = d,
+                None => break,
+            }
+        }
+    }
+    let Some(debut) = plage else {
+        // Aucune plage libre (base impossible à atteindre en pratique) : inchangée ; au pire
+        // l'import échoue sans rien écrire (transaction annulée), sans plantage.
+        return Ok(());
+    };
+    for (rang, id) in ids.iter().enumerate() {
+        tx.execute("UPDATE competence_ref SET ordre = ?2 WHERE id = ?1", [*id, debut + rang as i64])?;
+    }
+    for (rang, id) in ids.iter().enumerate() {
+        tx.execute("UPDATE competence_ref SET ordre = ?2 WHERE id = ?1", [*id, rang as i64 + 1])?;
+    }
+    Ok(())
+}
+
 /// Type d'une compétence d'un ancien export (sans `propre_appareil`), déduit de ses validations :
 /// validations par appareil seules → propre (1), générales seules → générale (0), les deux → le
 /// type de la validation la plus récente. Sans validation : propre si un appareil y est lié.
@@ -3206,9 +3284,28 @@ fn indices_types(
 }
 
 /// Libellé d'une compétence du fichier, sans les blancs du début et de la fin ; absent ou vide
-/// (blancs seuls) : `None`, refusé comme à la saisie (`competence_create`).
+/// (blancs seuls) : `None`, refusé comme à la saisie (`competence_create`). Plus long que
+/// `TEXTE_IMPORT_MAX` ou avec un caractère de contrôle (fichier modifié) : `None` aussi, comme
+/// les autres textes importés (`texte_importe`).
 fn libelle_fichier(c: &serde_json::Value) -> Option<&str> {
-    c["libelle"].as_str().map(str::trim).filter(|l| !l.is_empty())
+    c["libelle"]
+        .as_str()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && crate::validators::texte_importe_valide(l))
+}
+
+/// Description d'une compétence du fichier : `Some(valeur)` à reprendre (null ou blancs seuls :
+/// `Some(None)`) ; absente, non textuelle, plus longue que `TEXTE_IMPORT_MAX` ou avec un
+/// caractère de contrôle (fichier modifié) : `None`, traitée comme absente.
+fn description_fichier(c: &serde_json::Value) -> Option<Option<String>> {
+    match c.get("description")? {
+        serde_json::Value::Null => Some(None),
+        serde_json::Value::String(d) => match d.trim() {
+            "" => Some(None),
+            t => crate::validators::texte_importe(t).map(Some),
+        },
+        _ => None,
+    }
 }
 
 /// Type d'une compétence du fichier (0 générale, 1 propre à l'appareil) ; absent ou invalide : `None`.
@@ -3419,6 +3516,7 @@ fn importer_competences(
     // Décalage temporaire de `ordre` (colonne UNIQUE) qui libère la place des compétences initiales
     // intactes : au-delà de tout ordre de la base et du fichier, et de toutes les places de fin de
     // liste que l'import peut attribuer.
+    normaliser_ordres_competences(tx).map_err(err())?;
     let decalage: i64 = {
         let max_base: i64 = tx
             .query_row("SELECT COALESCE(MAX(ordre), 0) FROM competence_ref", [], |r| r.get(0))
@@ -3450,7 +3548,7 @@ fn importer_competences(
     lignes.retain(|&k| {
         let id = competences[k]["id"].as_i64();
         if libelle_fichier(&competences[k]).is_none() {
-            eprintln!("[import] compétence sans libellé ignorée (id {id:?})");
+            eprintln!("[import] compétence sans libellé valide ignorée (id {id:?})");
             if let Some(i) = id {
                 res.ignorees.insert(i);
             }
@@ -3495,6 +3593,7 @@ fn importer_competences(
         };
         let type_inconnu = type_deduit.is_none();
         let ordre = ordre_fichier(c);
+        let description = description_fichier(c);
 
         let en_base: Option<(String, i64)> = match id {
             Some(i) => tx
@@ -3559,8 +3658,8 @@ fn importer_competences(
                     rusqlite::params![
                         i,
                         libelle,
-                        c.get("description").is_some(),
-                        c["description"].as_str(),
+                        description.is_some(),
+                        description.clone().flatten(),
                         type_deduit,
                         duree_validite_reprise,
                         duree_validite,
@@ -3615,7 +3714,7 @@ fn importer_competences(
                 libelle,
                 ordre_pris,
                 ordre,
-                c["description"].as_str(),
+                description.flatten(),
                 type_deduit,
                 duree_validite,
                 duree_alerte,
@@ -8901,5 +9000,160 @@ mod tests {
         let statut: String = dst.query_row("SELECT statut FROM controle_qualite WHERE id = 7", [], |r| r.get(0)).unwrap();
         assert_eq!(statut, "planifie");
         assert_eq!(resultat.controles_a_verifier, vec!["App — contrôle externe — 15/03/2025".to_string()]);
+    }
+
+    // ── Textes et ordres importés (revue sécurité cycle 1) ──────────────────
+
+    #[test]
+    fn description_fichier_absente_ou_non_textuelle_non_reprise() {
+        assert_eq!(description_fichier(&json!({"libelle": "A"})), None);
+        assert_eq!(description_fichier(&json!({"description": 12})), None);
+    }
+
+    #[test]
+    fn description_fichier_null_ou_blancs_reprise_vide() {
+        assert_eq!(description_fichier(&json!({"description": null})), Some(None));
+        assert_eq!(description_fichier(&json!({"description": "   "})), Some(None));
+    }
+
+    #[test]
+    fn description_fichier_500_caracteres_reprise() {
+        let d = "d".repeat(crate::validators::TEXTE_IMPORT_MAX);
+
+        assert_eq!(description_fichier(&json!({"description": d.clone()})), Some(Some(d)));
+    }
+
+    #[test]
+    fn description_fichier_trop_longue_ou_controle_non_reprise() {
+        let d = "d".repeat(crate::validators::TEXTE_IMPORT_MAX + 1);
+
+        assert_eq!(description_fichier(&json!({"description": d})), None);
+        assert_eq!(description_fichier(&json!({"description": "a\nb"})), None);
+    }
+
+    #[test]
+    fn libelle_fichier_500_caracteres_accepte() {
+        let l = "l".repeat(crate::validators::TEXTE_IMPORT_MAX);
+        let c = json!({"libelle": l.clone()});
+
+        assert_eq!(libelle_fichier(&c), Some(l.as_str()));
+    }
+
+    #[test]
+    fn libelle_fichier_trop_long_ou_controle_refuse() {
+        let l = "l".repeat(crate::validators::TEXTE_IMPORT_MAX + 1);
+
+        assert_eq!(libelle_fichier(&json!({"libelle": l})), None);
+        assert_eq!(libelle_fichier(&json!({"libelle": "a\u{0}b"})), None);
+    }
+
+    #[test]
+    fn importer_competences_libelle_trop_long_ignore() {
+        let mut cible = db_neuve();
+        let fichier = vec![json!({"id": 20, "libelle": "x".repeat(501), "ordre": 20, "propre_appareil": 1})];
+
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+
+        assert_eq!(res.ajoutees, 0);
+        assert!(res.ignorees.contains(&20));
+        let n: i64 = cible.query_row("SELECT COUNT(*) FROM competence_ref WHERE id = 20", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn importer_competences_description_invalide_insere_sans_description() {
+        let mut cible = db_neuve();
+        let fichier = vec![json!({"id": 20, "libelle": "Nouvelle", "ordre": 20, "propre_appareil": 1,
+            "description": "ligne 1\u{7}ligne 2"})];
+
+        importer_comp(&mut cible, &fichier, &[], &[]);
+
+        let actual: Option<String> = cible.query_row("SELECT description FROM competence_ref WHERE id = 20", [], |r| r.get(0)).unwrap();
+        assert_eq!(actual, None);
+    }
+
+    #[test]
+    fn importer_competences_description_invalide_garde_celle_de_la_competence_initiale() {
+        let mut cible = db_neuve();
+        let fichier = vec![json!({"id": 1, "libelle": "Radioprotection", "ordre": 1, "propre_appareil": 1,
+            "description": "d".repeat(501)})];
+
+        importer_comp(&mut cible, &fichier, &[], &[]);
+
+        let actual: (String, Option<String>) = cible
+            .query_row("SELECT libelle, description FROM competence_ref WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(actual, ("Radioprotection".to_string(), None));
+    }
+
+    fn ordres(conn: &rusqlite::Connection) -> Vec<(i64, String)> {
+        let mut stmt = conn.prepare("SELECT id, CAST(ordre AS TEXT) || ':' || typeof(ordre) FROM competence_ref ORDER BY id").unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+    }
+
+    #[test]
+    fn normaliser_ordres_competences_bornes_respectees_ne_change_rien() {
+        let cible = db_neuve();
+        let avant = ordres(&cible);
+
+        normaliser_ordres_competences(&cible).unwrap();
+
+        assert_eq!(ordres(&cible), avant);
+    }
+
+    #[test]
+    fn normaliser_ordres_competences_ordre_enorme_renumerote_dans_l_ordre() {
+        let cible = db_neuve();
+        cible.execute("INSERT INTO competence_ref (id, libelle, ordre) VALUES (20, 'Vieille', 9223372036854775000)", []).unwrap();
+        cible.execute("UPDATE competence_ref SET ordre = 1000 WHERE id = 1", []).unwrap();
+
+        normaliser_ordres_competences(&cible).unwrap();
+
+        let actual: Vec<i64> = cible
+            .prepare("SELECT id FROM competence_ref ORDER BY ordre").unwrap()
+            .query_map([], |r| r.get(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(actual, vec![2, 3, 4, 5, 6, 7, 8, 9, 1, 20]);
+        let max: i64 = cible.query_row("SELECT MAX(ordre) FROM competence_ref", [], |r| r.get(0)).unwrap();
+        assert_eq!(max, 10);
+    }
+
+    #[test]
+    fn normaliser_ordres_competences_ordre_negatif_et_reel_renumerote() {
+        let cible = db_neuve();
+        cible.execute("INSERT INTO competence_ref (id, libelle, ordre) VALUES (20, 'Négative', -5)", []).unwrap();
+        cible.execute("INSERT INTO competence_ref (id, libelle, ordre) VALUES (21, 'Réelle', 2.5)", []).unwrap();
+
+        normaliser_ordres_competences(&cible).unwrap();
+
+        let actual: Vec<(i64, String)> = ordres(&cible).into_iter().filter(|(id, _)| [1, 2, 3, 20, 21].contains(id)).collect();
+        assert_eq!(actual, vec![
+            (1, "2:integer".to_string()),
+            (2, "3:integer".to_string()),
+            (3, "5:integer".to_string()),
+            (20, "1:integer".to_string()),
+            (21, "4:integer".to_string()),
+        ]);
+    }
+
+    #[test]
+    fn importer_competences_ordre_enorme_en_base_import_reussit_ordres_entiers() {
+        let mut cible = db_neuve();
+        cible.execute("INSERT INTO competence_ref (id, libelle, ordre) VALUES (20, 'Vieille', 9223372036854775000)", []).unwrap();
+        let fichier = vec![
+            json!({"id": 1, "libelle": "Une", "ordre": 2, "propre_appareil": 1}),
+            json!({"id": 2, "libelle": "Deux", "ordre": 1, "propre_appareil": 1}),
+        ];
+
+        let tx = cible.transaction().unwrap();
+        let actual = importer_competences(&tx, &fichier, &[], &[], &[]);
+        tx.commit().unwrap();
+
+        assert!(actual.is_ok(), "{:?}", actual.err());
+        let hors_bornes: i64 = cible
+            .query_row("SELECT COUNT(*) FROM competence_ref WHERE typeof(ordre) <> 'integer' OR ordre NOT BETWEEN 1 AND ?1", [ORDRE_MAX], |r| r.get(0))
+            .unwrap();
+        assert_eq!(hors_bornes, 0);
+        assert_eq!(definition(&cible, 1).0, "Une");
+        assert_eq!(definition(&cible, 2).0, "Deux");
     }
 }

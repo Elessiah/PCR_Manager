@@ -265,6 +265,33 @@ function fail(message: string): never {
   throw new MockCommandError(message);
 }
 
+/** `valider_statut_competence` (validators.rs) : 0 ou 1 ; absent → 0 (non validée). */
+function statutCompetence(v: unknown): number {
+  const validated = (v as number | undefined) ?? 0;
+  if (validated !== 0 && validated !== 1) {
+    fail('Statut de compétence invalide : validée ou non validée attendu. Rechargez la page.');
+  }
+  return validated;
+}
+
+/** `LIENS_COMPETENCE_MAX` (validators.rs). */
+const LIENS_COMPETENCE_MAX = 10_000;
+
+/** `valider_liens_competence` (validators.rs) : mêmes contrôles, mêmes messages. */
+function validerLiensCompetence(competenceRefId: number, ajouts: number[], retraits: number[]): void {
+  const msg = "Impossible d'enregistrer les appareils concernés";
+  if (ajouts.length > LIENS_COMPETENCE_MAX || retraits.length > LIENS_COMPETENCE_MAX) {
+    fail(`${msg} : trop d'appareils en une seule fois (${LIENS_COMPETENCE_MAX} au plus).`);
+  }
+  const positif = (id: number) => Number.isInteger(id) && id >= 1;
+  if (!positif(competenceRefId) || ![...ajouts, ...retraits].every(positif)) {
+    fail(`${msg} : identifiant invalide. Rechargez la page.`);
+  }
+  if (retraits.some(id => ajouts.includes(id))) {
+    fail(`${msg} : un même appareil est à la fois ajouté et retiré. Rechargez la page.`);
+  }
+}
+
 const ANNEE_MIN = 1900;
 const ANNEE_MAX = 2200;
 
@@ -1301,7 +1328,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       const key = `${a?.travailleurId}_${a?.appareilId}_${a?.competenceRefId}`;
       const existing = competencesTravailleur.get(key);
       const dv = optDate('Date de validation', a?.dateValidation);
-      const validated = (a?.validated as number) ?? 0;
+      const validated = statutCompetence(a?.validated);
       competencesTravailleur.set(key, {
         id: existing?.id ?? newId(),
         travailleur_id: a?.travailleurId as number,
@@ -1332,7 +1359,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       const key = `${a?.travailleurId}_${a?.competenceRefId}`;
       const existing = competencesTravailleurGeneral.get(key);
       const dv = optDate('Date de validation', a?.dateValidation);
-      const validated = (a?.validated as number) ?? 0;
+      const validated = statutCompetence(a?.validated);
       competencesTravailleurGeneral.set(key, {
         id: existing?.id ?? newId(),
         travailleur_id: a?.travailleurId as number,
@@ -1394,6 +1421,12 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'appareil_competence_update_links': {
       // Comme maj_liens_competence (une transaction) : tout est appliqué d'un coup.
       const cId = a?.competenceRefId as number;
+      validerLiensCompetence(cId, (a?.ajouts as number[] | undefined) ?? [], (a?.retraits as number[] | undefined) ?? []);
+      // Comme verifier_competence_liable : un appareil n'est coché que pour une compétence propre.
+      const refLiee = competenceRefs.find(c => c.id === cId);
+      if (((a?.ajouts as number[] | undefined) ?? []).length > 0 && refLiee && refLiee.propre_appareil !== 1) {
+        fail("Impossible d'enregistrer les appareils concernés : la compétence n'est plus propre à l'appareil. Rechargez la page.");
+      }
       // Clé étrangère côté Rust : seul un ajout vers un id inconnu échoue (et annule tout, retraits
       // compris) ; sans ajout, les retraits d'une compétence inconnue ne suppriment rien.
       const ajouts = (a?.ajouts as number[] | undefined) ?? [];

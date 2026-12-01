@@ -232,4 +232,35 @@ describe('dev mock — péremption des compétences', () => {
 
     expect(status.details.competences_ok).toBe(false);
   });
+
+  it('competence_set et competence_general_set refusent un statut hors 0/1 (valider_statut_competence)', async () => {
+    const msg = 'Statut de compétence invalide : validée ou non validée attendu. Rechargez la page.';
+
+    await expect(devMockInvoke('competence_set', { travailleurId: 881, appareilId: 1, competenceRefId: 1, dateValidation: null, validated: 2 }))
+      .rejects.toContain(msg);
+    await expect(devMockInvoke('competence_general_set', { travailleurId: 881, competenceRefId: 2, dateValidation: null, validated: -1 }))
+      .rejects.toContain(msg);
+  });
+
+  it('appareil_competence_update_links refuse un identifiant non positif', async () => {
+    await expect(devMockInvoke('appareil_competence_update_links', { competenceRefId: 1, ajouts: [0], retraits: [] }))
+      .rejects.toContain("Impossible d'enregistrer les appareils concernés : identifiant invalide. Rechargez la page.");
+  });
+
+  it('appareil_competence_update_links refuse un appareil à la fois ajouté et retiré', async () => {
+    const appareil = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'Ajout retrait S1', utilisationPartagee: 0 });
+
+    await expect(devMockInvoke('appareil_competence_update_links', { competenceRefId: 1, ajouts: [appareil], retraits: [appareil] }))
+      .rejects.toContain("Impossible d'enregistrer les appareils concernés : un même appareil est à la fois ajouté et retiré. Rechargez la page.");
+  });
+
+  it('appareil_competence_update_links refuse de cocher un appareil pour une compétence générale, sans créer de lien', async () => {
+    const generale = await devMockInvoke<{ id: number }>('competence_ref_create', { libelle: 'Générale liens S1', ordre: 961, propreAppareil: 0, dureeValiditeMois: null, dureeAlerteMois: 3 });
+    const appareil = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'Générale liens S1', utilisationPartagee: 0 });
+
+    await expect(devMockInvoke('appareil_competence_update_links', { competenceRefId: generale.id, ajouts: [appareil], retraits: [] }))
+      .rejects.toContain("Impossible d'enregistrer les appareils concernés : la compétence n'est plus propre à l'appareil. Rechargez la page.");
+    const liens = await devMockInvoke<AppareilCompetenceLink[]>('appareil_competence_links', {});
+    expect(liens.filter(l => l.competence_ref_id === generale.id)).toEqual([]);
+  });
 });

@@ -111,8 +111,9 @@ pub async fn competence_set(
     session: tauri::State<'_, auth_totp::SessionState>,
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
-    eprintln!("[AUDIT] competence_set travailleur_id={} appareil_id={}", travailleur_id, appareil_id);
     auth_totp::ensure_authenticated(&session)?;
+    eprintln!("[AUDIT] competence_set travailleur_id={} appareil_id={}", travailleur_id, appareil_id);
+    crate::validators::valider_statut_competence(validated)?;
     let date_validation = crate::validators::opt_date_field("Date de validation", date_validation)?;
     let conn = state.get()?;
 
@@ -196,6 +197,7 @@ pub async fn competence_general_set(
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
+    crate::validators::valider_statut_competence(validated)?;
     let date_validation = crate::validators::opt_date_field("Date de validation", date_validation)?;
     let conn = state.get()?;
 
@@ -321,11 +323,32 @@ pub async fn appareil_competence_update_links(
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
     let mut conn = state.get()?;
+    crate::validators::valider_liens_competence(competence_ref_id, &ajouts, &retraits)?;
+    verifier_competence_liable(&conn, competence_ref_id, &ajouts)?;
     maj_liens_competence(&mut conn, competence_ref_id, &ajouts, &retraits).map_err(crate::validators::db_err(
         "Impossible d'enregistrer les appareils concernés",
         "conflit de données.",
         "un appareil ou la compétence n'existe plus. Rechargez la page.",
     ))
+}
+
+/// Un appareil n'est coché que pour une compétence existante et propre à l'appareil : un lien
+/// vers une compétence générale serait ignoré (`verify_competences_ok`, `requis`) sans que
+/// l'utilisateur le sache. Les retraits seuls restent permis (nettoyage d'anciens liens).
+fn verifier_competence_liable(conn: &rusqlite::Connection, competence_ref_id: i64, ajouts: &[i64]) -> Result<(), String> {
+    use rusqlite::OptionalExtension;
+    if ajouts.is_empty() {
+        return Ok(());
+    }
+    let type_: Option<i64> = conn
+        .query_row("SELECT propre_appareil FROM competence_ref WHERE id = ?1", [competence_ref_id], |r| r.get(0))
+        .optional()
+        .map_err(crate::validators::db_err("Impossible d'enregistrer les appareils concernés", "", ""))?;
+    match type_ {
+        None => Err("Impossible d'enregistrer les appareils concernés : un appareil ou la compétence n'existe plus. Rechargez la page.".to_string()),
+        Some(1) => Ok(()),
+        Some(_) => Err("Impossible d'enregistrer les appareils concernés : la compétence n'est plus propre à l'appareil. Rechargez la page.".to_string()),
+    }
 }
 
 /// Tout ou rien. Décision C4 (30/11/2026) : le retrait d'un lien ne supprime jamais les
@@ -842,5 +865,44 @@ mod tests {
             ))
             .unwrap_err();
         assert_eq!(err, "Impossible de créer la compétence : une compétence porte déjà ce numéro d'ordre. Choisissez un autre numéro.");
+    }
+
+    // ── verifier_competence_liable (revue sécurité cycle 1) ─────────────────
+
+    #[test]
+    fn verifier_competence_liable_competence_propre_avec_ajouts_accepte() {
+        let conn = setup_db();
+
+        let actual = verifier_competence_liable(&conn, 1, &[1]);
+
+        assert_eq!(actual, Ok(()));
+    }
+
+    #[test]
+    fn verifier_competence_liable_competence_generale_avec_ajouts_refuse() {
+        let conn = setup_db();
+        conn.execute("UPDATE competence_ref SET propre_appareil = 0 WHERE id = 1", []).unwrap();
+
+        let actual = verifier_competence_liable(&conn, 1, &[1]).unwrap_err();
+
+        assert_eq!(actual, "Impossible d'enregistrer les appareils concernés : la compétence n'est plus propre à l'appareil. Rechargez la page.");
+    }
+
+    #[test]
+    fn verifier_competence_liable_competence_inconnue_avec_ajouts_refuse() {
+        let conn = setup_db();
+
+        let actual = verifier_competence_liable(&conn, 999, &[1]).unwrap_err();
+
+        assert_eq!(actual, "Impossible d'enregistrer les appareils concernés : un appareil ou la compétence n'existe plus. Rechargez la page.");
+    }
+
+    #[test]
+    fn verifier_competence_liable_sans_ajout_accepte_meme_generale_ou_inconnue() {
+        let conn = setup_db();
+        conn.execute("UPDATE competence_ref SET propre_appareil = 0 WHERE id = 1", []).unwrap();
+
+        assert_eq!(verifier_competence_liable(&conn, 1, &[]), Ok(()));
+        assert_eq!(verifier_competence_liable(&conn, 999, &[]), Ok(()));
     }
 }
