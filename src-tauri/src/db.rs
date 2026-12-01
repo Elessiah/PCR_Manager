@@ -259,6 +259,22 @@ pub(crate) fn convertir_dates_heritees(conn: &Connection) -> Result<BilanDates> 
 }
 
 pub(crate) fn convertir_dates_heritees_au(conn: &Connection, aujourd_hui: &str) -> Result<BilanDates> {
+    // Point de sauvegarde propre : en cas d'erreur, conversions annulées et triggers
+    // `updated_at` restaurés, même si l'appelant n'a pas ouvert de transaction.
+    conn.execute_batch("SAVEPOINT convertir_dates_heritees")?;
+    match convertir_dates_heritees_sans_retour(conn, aujourd_hui) {
+        Ok(bilan) => {
+            conn.execute_batch("RELEASE convertir_dates_heritees")?;
+            Ok(bilan)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK TO convertir_dates_heritees; RELEASE convertir_dates_heritees");
+            Err(e)
+        }
+    }
+}
+
+fn convertir_dates_heritees_sans_retour(conn: &Connection, aujourd_hui: &str) -> Result<BilanDates> {
     let mut triggers = Vec::new();
     for nom in TRIGGERS_UPDATED_AT {
         let sql: Option<String> = conn
@@ -288,7 +304,19 @@ pub(crate) fn convertir_dates_heritees_au(conn: &Connection, aujourd_hui: &str) 
                         if *table == "controle_qualite" {
                             bilan.cq_convertis.insert(id);
                         }
-                        if *col == "date_peremption" && table.starts_with("competence_travailleur") && desactivee_par_comparaison_texte(&valeur, &iso, aujourd_hui) {
+                        if *col == "date_peremption"
+                            && table.starts_with("competence_travailleur")
+                            && desactivee_par_comparaison_texte(&valeur, &iso, aujourd_hui)
+                            && validation_atteinte(
+                                conn.query_row(&format!("SELECT date_validation FROM {table} WHERE id = ?1"), [id], |r| {
+                                    r.get::<_, Option<String>>(0)
+                                })
+                                .optional()?
+                                .flatten()
+                                .as_deref(),
+                                aujourd_hui,
+                            )
+                        {
                             bilan.competences_revalidees += conn.execute(
                                 &format!("UPDATE {table} SET validated = 1 WHERE id = ?1 AND validated = 0"),
                                 [id],
@@ -332,6 +360,16 @@ pub(crate) fn convertir_dates_heritees_au(conn: &Connection, aujourd_hui: &str) 
 /// le jour où elle l'a fait), alors que la date convertie (`iso`) est à venir. « 30/12/2027 »,
 /// « 2027/03/15 » ou « 2027-03-15 00:00:00 » n'ont jamais été lues atteintes : une telle
 /// compétence désactivée l'a été pour une autre raison et n'est jamais revalidée.
+/// Vrai si la compétence a réellement été validée : date de validation lisible
+/// (`date_heritee_en_iso`) et atteinte. Condition de toute revalidation (migration 6,
+/// import) : une compétence jamais validée (validation absente, illisible ou à venir) n'est
+/// jamais marquée validée, quelle que soit sa péremption.
+pub(crate) fn validation_atteinte(date_validation: Option<&str>, aujourd_hui: &str) -> bool {
+    date_validation
+        .and_then(crate::commands::export_import::date_heritee_en_iso)
+        .is_some_and(|d| d.as_str() <= aujourd_hui)
+}
+
 pub(crate) fn desactivee_par_comparaison_texte(brute: &str, iso: &str, aujourd_hui: &str) -> bool {
     brute <= aujourd_hui && iso > aujourd_hui
 }
@@ -1436,5 +1474,78 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert!(fk.is_empty(), "violations de clés étrangères : {fk:?}");
+    }
+
+    // ── Lot B, revue sécurité 1 : revalidation sans validation, point de sauvegarde ──
+
+    fn poser_validation_900(conn: &Connection, validation: Option<&str>) {
+        for table in ["competence_travailleur", "competence_travailleur_general"] {
+            conn.execute(&format!("UPDATE {table} SET date_validation = ?1 WHERE id = 900"), [validation]).unwrap();
+        }
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_competence_sans_date_validation_reste_desactivee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_competences_900(&conn, "15/03/2027", 0);
+        poser_validation_900(&conn, None);
+
+        let bilan = convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert_eq!(validated_competences_900(&conn), (0, 0));
+        assert_eq!(bilan.competences_revalidees, 0);
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_competence_validation_a_venir_reste_desactivee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_competences_900(&conn, "15/03/2027", 0);
+        poser_validation_900(&conn, Some("2027-01-01"));
+
+        convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert_eq!(validated_competences_900(&conn), (0, 0));
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_competence_validation_ancien_format_passee_revalidee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_competences_900(&conn, "15/03/2027", 0);
+        poser_validation_900(&conn, Some("15/03/2025"));
+
+        convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert_eq!(validated_competences_900(&conn), (1, 1));
+    }
+
+    #[test]
+    fn validation_atteinte_aujourdhui_vrai_illisible_faux() {
+        assert!(validation_atteinte(Some(AUJ), AUJ));
+        assert!(!validation_atteinte(Some("2026-12-02"), AUJ));
+        assert!(!validation_atteinte(Some("validée"), AUJ));
+        assert!(!validation_atteinte(None, AUJ));
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_erreur_hors_transaction_annulee_et_triggers_restaures() {
+        let (conn, _dir) = base_v5_avec_dates("2016/11/02");
+        conn.execute_batch("ALTER TABLE competence_travailleur_general RENAME TO competence_travailleur_general_x;").unwrap();
+        assert!(conn.is_autocommit());
+
+        let resultat = convertir_dates_heritees_au(&conn, AUJ);
+
+        assert!(resultat.is_err());
+        assert!(conn.is_autocommit());
+        let triggers: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name IN ('trg_etablissement_updated', 'trg_travailleur_updated', 'trg_habilitation_updated')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(triggers, 3);
+        let naissance: String =
+            conn.query_row("SELECT date_naissance FROM travailleur WHERE id = 900", [], |r| r.get(0)).unwrap();
+        assert_eq!(naissance, "2016/11/02");
     }
 }

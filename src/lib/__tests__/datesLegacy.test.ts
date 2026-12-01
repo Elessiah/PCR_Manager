@@ -177,3 +177,39 @@ describe('echeancesFromEtablissement — dates héritées', () => {
     expect(values.irsn_date_echeance).toBe('');
   });
 });
+
+// Lot B, revue sécurité 1 : seule une vraie heure suit la date, longueur bornée, pas de ReDoS.
+describe('normalizeDateValue — sécurité', () => {
+  it('normalizeDateValue_freeTextAfterDate_returnsNull', () => {
+    expect(normalizeDateValue('2016-11-02 2e passage, voir rapport')).toBeNull();
+  });
+
+  it('normalizeDateValue_digitsNotATime_returnsNull', () => {
+    expect(normalizeDateValue('1976-04-12 9xyz')).toBeNull();
+  });
+
+  it('normalizeDateValue_timeWithoutSeconds_returnsDate', () => {
+    expect(normalizeDateValue('2016-11-02 10:30')).toBe('2016-11-02');
+  });
+
+  it('normalizeDateValue_threeDigitOffset_returnsNull', () => {
+    expect(normalizeDateValue('2026-11-30T10:00+011')).toBeNull();
+  });
+
+  it('normalizeDateValue_64Chars_returnsDate', () => {
+    expect(normalizeDateValue('2016/11/02'.padEnd(64))).toBe('2016-11-02');
+  });
+
+  it('normalizeDateValue_65Chars_returnsNull', () => {
+    expect(normalizeDateValue('2016/11/02'.padEnd(65))).toBeNull();
+  });
+
+  it('normalizeDateValue_longDigitRun_returnsNullQuickly', () => {
+    const start = performance.now();
+
+    const result = normalizeDateValue('2016-11-02 1' + '1'.repeat(50_000));
+
+    expect(result).toBeNull();
+    expect(performance.now() - start).toBeLessThan(100);
+  });
+});

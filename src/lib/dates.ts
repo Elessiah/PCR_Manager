@@ -38,9 +38,16 @@ export function isValidIsoDate(s: string | null | undefined): boolean {
  */
 export function normalizeDateValue(value: string | null | undefined): string | null {
   if (!value) return null;
+  // Une date enregistrée tient en moins de 40 caractères : texte plus long illisible.
+  if (value.length > 64) return null;
   const s = value.trim();
   if (!s) return null;
-  let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:$|[ Tt]\d)/.exec(s);
+  // Seule une vraie heure (fuseau facultatif) suit la date : « 2016-11-02 2e passage » est
+  // illisible, jamais tronquée. Expression ancrée, sans quantificateur imbriqué (pas de ReDoS).
+  let m =
+    /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ Tt]\d{1,2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:[Zz]|[+-]\d{2}(?::?\d{2})?)?)?$/.exec(
+      s,
+    );
   if (m) {
     const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
     return isRealDate(y, mo, d) ? `${y}-${pad(mo)}-${pad(d)}` : null;

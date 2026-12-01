@@ -694,7 +694,10 @@ fn normaliser_dates_fichier_au(payload: &mut ExportPayload, aujourd_hui: &str) {
                     let revalider = *champ == "date_peremption"
                         && v.as_str().is_some_and(|brute| crate::db::desactivee_par_comparaison_texte(brute, &iso, aujourd_hui));
                     *v = serde_json::Value::String(iso);
-                    if revalider && ligne.get("validated").and_then(|x| x.as_i64()) == Some(0) {
+                    if revalider
+                        && ligne.get("validated").and_then(|x| x.as_i64()) == Some(0)
+                        && crate::db::validation_atteinte(ligne.get("date_validation").and_then(|x| x.as_str()), aujourd_hui)
+                    {
                         ligne.insert("validated".into(), serde_json::json!(1));
                     }
                 }
@@ -1800,6 +1803,11 @@ fn meme_travailleur(fichier: &serde_json::Value, base: &serde_json::Value) -> bo
 /// affichait avant la migration 6 ; le résultat ne dépend pas du fuseau du poste. Blancs
 /// autour retirés comme `String.prototype.trim` (U+FEFF compris).
 pub(crate) fn date_enregistree_iso(v: &str) -> Option<String> {
+    // Une date enregistrée, même avec heure et fuseau, tient en moins de 40 caractères : une
+    // valeur plus longue (texte libre, fichier fabriqué) est illisible, sans autre calcul.
+    if v.len() > LONGUEUR_MAX_DATE {
+        return None;
+    }
     let s = v.trim_matches(crate::commands::controle_qualite::blanc);
     if s.is_empty() {
         return None;
@@ -1821,10 +1829,12 @@ pub(crate) fn date_enregistree_iso(v: &str) -> Option<String> {
         Some(i) => (&s[..i], Some(&s[i + 1..])),
         None => (s, None),
     };
-    if heure.is_some_and(|h| !h.starts_with(|c: char| c.is_ascii_digit())) {
+    // Seule une vraie heure suit la date : « 2016-11-02 2e passage, voir rapport » est
+    // illisible (laissée telle quelle, jamais tronquée).
+    if heure.is_some_and(|h| !heure_lisible(h)) {
         return None;
     }
-    let parties: Vec<&str> = date.split(est_sep).collect();
+    let parties: Vec<&str> = date.splitn(4, est_sep).collect();
     if parties.len() != 3 || !parties.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) {
         return None;
     }
@@ -1835,6 +1845,63 @@ pub(crate) fn date_enregistree_iso(v: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Longueur maximale (octets) d'une date enregistrée lisible, heure et fuseau compris.
+const LONGUEUR_MAX_DATE: usize = 64;
+
+/// Heure après une date enregistrée, miroir de `normalizeDateValue` (src/lib/dates.ts) :
+/// `H[H]:MM[:SS[.f…]]` puis fuseau facultatif `Z`, `±HH`, `±HHMM` ou `±HH:MM`. Forme seule
+/// (24:00 ou :60 acceptés, la date écrite est gardée).
+fn heure_lisible(h: &str) -> bool {
+    fn chiffres(b: &[u8], i: &mut usize, min: usize, max: usize) -> bool {
+        let n = b[*i..].iter().take(max).take_while(|c| c.is_ascii_digit()).count();
+        *i += n;
+        n >= min
+    }
+    let b = h.as_bytes();
+    let mut i = 0;
+    let suivant = |i: usize, c: u8| b.get(i) == Some(&c);
+    if !chiffres(b, &mut i, 1, 2) || !suivant(i, b':') {
+        return false;
+    }
+    i += 1;
+    if !chiffres(b, &mut i, 2, 2) {
+        return false;
+    }
+    if suivant(i, b':') {
+        i += 1;
+        if !chiffres(b, &mut i, 2, 2) {
+            return false;
+        }
+        if suivant(i, b'.') {
+            i += 1;
+            if !chiffres(b, &mut i, 1, 9) {
+                return false;
+            }
+        }
+    }
+    if suivant(i, b'Z') || suivant(i, b'z') {
+        i += 1;
+    } else if suivant(i, b'+') || suivant(i, b'-') {
+        i += 1;
+        if !chiffres(b, &mut i, 2, 2) {
+            return false;
+        }
+        if suivant(i, b':') {
+            i += 1;
+            if !chiffres(b, &mut i, 2, 2) {
+                return false;
+            }
+        } else {
+            let debut = i;
+            chiffres(b, &mut i, 0, 2);
+            if i - debut == 1 {
+                return false;
+            }
+        }
+    }
+    i == b.len()
 }
 
 /// Date enregistrée dans un ancien format → ISO `AAAA-MM-JJ`, si elle est lisible
@@ -7286,8 +7353,10 @@ mod tests {
     #[test]
     fn normaliser_dates_fichier_au_competence_peremption_future_ancien_format_revalidee() {
         let mut payload = payload_vide();
-        payload.competences_travailleur = vec![json!({"id": 1, "date_peremption": "15/03/2027", "validated": 0})];
-        payload.competences_travailleur_general = vec![json!({"id": 1, "date_peremption": "15/03/2027", "validated": 0})];
+        payload.competences_travailleur =
+            vec![json!({"id": 1, "date_validation": "15/03/2025", "date_peremption": "15/03/2027", "validated": 0})];
+        payload.competences_travailleur_general =
+            vec![json!({"id": 1, "date_validation": "15/03/2025", "date_peremption": "15/03/2027", "validated": 0})];
 
         normaliser_dates_fichier_au(&mut payload, "2026-12-01");
 
@@ -9527,5 +9596,110 @@ mod tests {
         assert_eq!(hors_bornes, 0);
         assert_eq!(definition(&cible, 1).0, "Une");
         assert_eq!(definition(&cible, 2).0, "Deux");
+    }
+
+    // ── Lot B, revue sécurité 1 : heure réelle seulement, longueur bornée, revalidation ──
+
+    #[test]
+    fn date_enregistree_iso_texte_libre_apres_date_none() {
+        assert_eq!(date_enregistree_iso("2016-11-02 2e passage, voir rapport"), None);
+    }
+
+    #[test]
+    fn date_enregistree_iso_chiffres_qui_ne_sont_pas_une_heure_none() {
+        assert_eq!(date_enregistree_iso("1976-04-12 9xyz"), None);
+    }
+
+    #[test]
+    fn date_enregistree_iso_heure_sans_secondes_lue() {
+        assert_eq!(date_enregistree_iso("2016-11-02 10:30").as_deref(), Some("2016-11-02"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_fuseau_compact_lu() {
+        assert_eq!(date_enregistree_iso("1976-04-11T23:00:00+0100").as_deref(), Some("1976-04-11"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_fuseau_heure_seule_lu() {
+        assert_eq!(date_enregistree_iso("1976-04-11T23:00:00+01").as_deref(), Some("1976-04-11"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_fuseau_a_trois_chiffres_none() {
+        assert_eq!(date_enregistree_iso("2026-11-30T10:00+011"), None);
+    }
+
+    #[test]
+    fn date_enregistree_iso_fraction_de_dix_chiffres_none() {
+        assert_eq!(date_enregistree_iso("2026-11-30T10:00:00.0123456789Z"), None);
+    }
+
+    #[test]
+    fn date_enregistree_iso_64_octets_lue() {
+        let v = format!("{:<64}", "2016/11/02");
+
+        assert_eq!(date_enregistree_iso(&v).as_deref(), Some("2016-11-02"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_65_octets_none() {
+        let v = format!("{:<65}", "2016/11/02");
+
+        assert_eq!(date_enregistree_iso(&v), None);
+    }
+
+    #[test]
+    fn date_enregistree_iso_millions_de_separateurs_none() {
+        assert_eq!(date_enregistree_iso(&"-".repeat(5_000_000)), None);
+    }
+
+    #[test]
+    fn date_enregistree_iso_multioctet_apres_date_sans_panique() {
+        assert_eq!(date_enregistree_iso("2016-11-02 1é:00"), None);
+        assert_eq!(date_enregistree_iso("2016-11-02T10:0é"), None);
+    }
+
+    #[test]
+    fn normaliser_dates_fichier_au_competence_sans_date_validation_reste_desactivee() {
+        let mut payload = payload_vide();
+        payload.competences_travailleur = vec![json!({"id": 1, "date_peremption": "15/03/2027", "validated": 0})];
+
+        normaliser_dates_fichier_au(&mut payload, "2026-12-01");
+
+        assert_eq!(payload.competences_travailleur[0]["validated"], 0);
+    }
+
+    #[test]
+    fn normaliser_dates_fichier_au_competence_validation_illisible_reste_desactivee() {
+        let mut payload = payload_vide();
+        payload.competences_travailleur =
+            vec![json!({"id": 1, "date_validation": "oui", "date_peremption": "15/03/2027", "validated": 0})];
+
+        normaliser_dates_fichier_au(&mut payload, "2026-12-01");
+
+        assert_eq!(payload.competences_travailleur[0]["validated"], 0);
+    }
+
+    #[test]
+    fn normaliser_dates_fichier_au_competence_validation_a_venir_reste_desactivee() {
+        let mut payload = payload_vide();
+        payload.competences_travailleur =
+            vec![json!({"id": 1, "date_validation": "02/12/2026", "date_peremption": "15/03/2027", "validated": 0})];
+
+        normaliser_dates_fichier_au(&mut payload, "2026-12-01");
+
+        assert_eq!(payload.competences_travailleur[0]["validated"], 0);
+    }
+
+    #[test]
+    fn normaliser_dates_fichier_au_competence_validation_aujourdhui_revalidee() {
+        let mut payload = payload_vide();
+        payload.competences_travailleur =
+            vec![json!({"id": 1, "date_validation": "01/12/2026", "date_peremption": "15/03/2027", "validated": 0})];
+
+        normaliser_dates_fichier_au(&mut payload, "2026-12-01");
+
+        assert_eq!(payload.competences_travailleur[0]["validated"], 1);
     }
 }
