@@ -350,7 +350,7 @@ pub async fn data_export_encrypted(
     // Vérifications
     let mut stmt = conn
         .prepare(
-            "SELECT id, appareil_id, type, date_realisation, realise_par, organisme, observations \
+            "SELECT id, appareil_id, type, date_realisation, realise_par, organisme, observations, created_at \
              FROM verification_technique",
         )
         .map_err(|e| e.to_string())?;
@@ -365,6 +365,7 @@ pub async fn data_export_encrypted(
                 "realise_par": row.get::<_, Option<String>>(4)?,
                 "organisme": row.get::<_, Option<String>>(5)?,
                 "observations": row.get::<_, Option<String>>(6)?,
+                "created_at": row.get::<_, Option<String>>(7)?,
             }))
         })
         .map_err(|e| e.to_string())?
@@ -1039,10 +1040,13 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
     // type et jour de réalisation est la même (pas de copie au réimport) : son réalisé par,
     // son organisme et ses observations sont complétés s'ils manquent (ou remplacés par le
     // texte du fichier qui le prolonge). Chaque ligne de la base n'est reconnue qu'une fois,
-    // quel que soit l'ordre du fichier, et seulement par une ligne dont les textes (réalisé
-    // par, organisme, observations) ne la contredisent pas (égaux, absents d'un côté, ou l'un
-    // prolonge l'autre) : d'abord celle de mêmes textes, puis celle de même id (les ids sont
-    // propres à chaque poste : un indice, jamais une preuve), puis une ligne compatible. Deux
+    // quel que soit l'ordre du fichier : d'abord par la ligne de même horodatage de création
+    // (la même fiche, exportée puis reprise par l'import : corrigée sur un poste, elle reste
+    // une seule vérification, textes de la base gardés), puis seulement par une ligne dont les
+    // textes (réalisé par, organisme, observations) ne la contredisent pas (égaux, absents
+    // d'un côté, ou l'un prolonge l'autre) : celle de mêmes textes, puis celle de même id (les
+    // ids sont propres à chaque poste : un indice, jamais une preuve), puis les autres lignes
+    // compatibles, appariées au maximum (l'ordre du fichier ne change pas le résultat). Deux
     // vérifications le même jour (contrôle puis contre-contrôle) restent deux lignes, et les
     // notes de l'une ne complètent jamais l'autre. Sinon importée, sous son id s'il est libre,
     // sinon sous un nouvel id.
@@ -1057,7 +1061,7 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
             _ => true,
         })
     };
-    let mut candidats_verifications: Vec<Vec<(i64, TextesVerification)>> = Vec::new();
+    let mut candidats_verifications: Vec<Vec<(i64, Option<String>, TextesVerification)>> = Vec::new();
     for v in &payload.verifications {
         if appareil_ignore(v) {
             candidats_verifications.push(Vec::new());
@@ -1065,7 +1069,7 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
         }
         let meme_jour = tx
             .prepare(
-                "SELECT id, realise_par, organisme, observations FROM verification_technique WHERE appareil_id IS ?1 \
+                "SELECT id, created_at, realise_par, organisme, observations FROM verification_technique WHERE appareil_id IS ?1 \
                  AND type IS ?2 AND substr(TRIM(date_realisation), 1, 10) IS ?3 ORDER BY id",
             )
             .and_then(|mut st| {
@@ -1074,10 +1078,11 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
                     |r| {
                         Ok((
                             r.get(0)?,
+                            horodatage(&json!(r.get::<_, Option<String>>(1)?)),
                             textes_verification(
-                                r.get::<_, Option<String>>(1)?.as_deref(),
                                 r.get::<_, Option<String>>(2)?.as_deref(),
                                 r.get::<_, Option<String>>(3)?.as_deref(),
+                                r.get::<_, Option<String>>(4)?.as_deref(),
                             ),
                         ))
                     },
@@ -1089,25 +1094,52 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
     }
     let mut verification_reconnue: Vec<Option<i64>> = vec![None; payload.verifications.len()];
     let mut verifications_reconnues = std::collections::HashSet::new();
+    let textes_fichier = |v: &serde_json::Value| textes_verification(v["realise_par"].as_str(), v["organisme"].as_str(), v["observations"].as_str());
     for passe in 0..3 {
         for (i, v) in payload.verifications.iter().enumerate() {
             if verification_reconnue[i].is_some() {
                 continue;
             }
-            let fichier = textes_verification(v["realise_par"].as_str(), v["organisme"].as_str(), v["observations"].as_str());
-            let trouvee = candidats_verifications[i].iter().find(|(id, base)| {
+            let fichier = textes_fichier(v);
+            let creee = horodatage(&v["created_at"]);
+            let trouvee = candidats_verifications[i].iter().find(|(id, creation, base)| {
                 !verifications_reconnues.contains(id)
                     && match passe {
-                        0 => *base == fichier,
-                        1 => Some(*id) == v["id"].as_i64() && compatibles(base, &fichier),
-                        _ => compatibles(base, &fichier),
+                        0 => creee.is_some() && *creation == creee,
+                        1 => *base == fichier,
+                        _ => Some(*id) == v["id"].as_i64() && compatibles(base, &fichier),
                     }
             });
-            if let Some((id, _)) = trouvee {
+            if let Some((id, _, _)) = trouvee {
                 verification_reconnue[i] = Some(*id);
                 verifications_reconnues.insert(*id);
             }
         }
+    }
+    // Lignes compatibles restantes : appariement maximal (chemins augmentants), pour que
+    // l'ordre du fichier ne change pas le nombre de vérifications reconnues.
+    let aretes: Vec<Vec<i64>> = payload
+        .verifications
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            if verification_reconnue[i].is_some() {
+                return Vec::new();
+            }
+            let fichier = textes_fichier(v);
+            candidats_verifications[i]
+                .iter()
+                .filter(|(id, _, base)| !verifications_reconnues.contains(id) && compatibles(base, &fichier))
+                .map(|(id, _, _)| *id)
+                .collect()
+        })
+        .collect();
+    let mut attribution = std::collections::HashMap::new();
+    for i in 0..aretes.len() {
+        apparier(i, &aretes, &mut attribution, &mut std::collections::HashSet::new());
+    }
+    for (id, i) in attribution {
+        verification_reconnue[i] = Some(id);
     }
     for (i, v) in payload.verifications.iter().enumerate() {
         if appareil_ignore(v) {
@@ -1127,8 +1159,13 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
             let [realise_par, organisme, observations] =
                 [(&base[0], "realise_par"), (&base[1], "organisme"), (&base[2], "observations")].map(|(b, c)| {
                     let fichier = v[c].as_str().map(str::trim).filter(|t| !t.is_empty());
+                    // Blancs réduits comme pour l'appariement : un retour à la ligne en base ne
+                    // fait pas perdre la suite saisie sur l'autre poste.
+                    let blancs = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
                     match (b.as_deref().map(str::trim).filter(|t| !t.is_empty()), fichier) {
-                        (Some(b), Some(f)) if f.chars().count() > b.chars().count() && suite_de(f, b) => Some(f.to_string()),
+                        (Some(b), Some(f)) if blancs(f).chars().count() > blancs(b).chars().count() && suite_de(&blancs(f), &blancs(b)) => {
+                            Some(f.to_string())
+                        }
                         (None, Some(f)) => Some(f.to_string()),
                         _ => b.clone(),
                     }
@@ -1142,8 +1179,8 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
         }
         let rows = tx.execute(
             "INSERT OR IGNORE INTO verification_technique \
-             (id, appareil_id, type, date_realisation, realise_par, organisme, observations) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+             (id, appareil_id, type, date_realisation, realise_par, organisme, observations, created_at) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,COALESCE(?8, datetime('now')))",
             rusqlite::params![
                 id_libre("verification_technique", v["id"].as_i64())?,
                 v["appareil_id"].as_i64(),
@@ -1152,6 +1189,7 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
                 v["realise_par"].as_str(),
                 v["organisme"].as_str(),
                 v["observations"].as_str(),
+                horodatage(&v["created_at"]),
             ],
         ).map_err(fail())?;
         verifications_added += rows;
@@ -1336,23 +1374,59 @@ fn meme_travailleur(fichier: &serde_json::Value, base: &serde_json::Value) -> bo
             && !identifiants(false))
 }
 
+/// Appariement maximal (algorithme de Kuhn) : cherche pour la ligne `i` une ligne de la base
+/// parmi `aretes[i]`, en déplaçant au besoin une ligne déjà appariée vers une autre de ses
+/// lignes possibles. `attribution` : id de la base -> ligne du fichier.
+fn apparier(
+    i: usize,
+    aretes: &[Vec<i64>],
+    attribution: &mut std::collections::HashMap<i64, usize>,
+    vus: &mut std::collections::HashSet<i64>,
+) -> bool {
+    for &id in &aretes[i] {
+        if !vus.insert(id) {
+            continue;
+        }
+        let libre = match attribution.get(&id).copied() {
+            None => true,
+            Some(j) => apparier(j, aretes, attribution, vus),
+        };
+        if libre {
+            attribution.insert(id, i);
+            return true;
+        }
+    }
+    false
+}
+
 /// Un identifiant personnel du travailleur `champ` renseigné des deux côtés désigne-t-il la
 /// même personne ? `None` : absent d'un côté, ou non comparable. Seuls les chiffres et les
-/// lettres comptent (« 1 80 01-75… », casse ignorée). N° de sécurité sociale : les 13
-/// premiers caractères (la clé de 2 chiffres est saisie ou non selon le poste). ADELI/RPPS :
-/// le même champ reçoit un n° ADELI (9 chiffres) ou un n° RPPS (11 chiffres) ; deux numéros
-/// de longueurs différentes ne sont pas du même registre, donc ni égaux ni contradictoires.
+/// lettres comptent (« 1 80 01-75… », casse ignorée), et ils doivent être égaux, avec deux
+/// seules exceptions de forme exacte : un NIR de 13 caractères (chiffres, 2A/2B) et le même
+/// suivi de sa clé de 2 chiffres sont égaux ; un n° ADELI (9 chiffres) et un n° RPPS (11
+/// chiffres), saisis dans le même champ, ne sont ni égaux ni contradictoires. Toute autre
+/// différence (longueurs 10 et 11, préfixe « NIR » d'une ancienne saisie) contredit : deux
+/// personnes différentes ne sont jamais rendues égales par la normalisation.
 fn meme_identifiant(champ: &str, fichier: &serde_json::Value, base: &serde_json::Value) -> Option<bool> {
     let norme = |v: &serde_json::Value| {
         let s: String = v.as_str()?.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_uppercase).collect();
-        let s = if champ == "numero_securite_sociale" { s.chars().take(13).collect() } else { s };
         (!s.is_empty()).then_some(s)
     };
     let (a, b) = (norme(fichier)?, norme(base)?);
-    if champ == "numero_adeli_rpps" && a.chars().count() != b.chars().count() {
-        return None;
+    let (court, long) = if a.len() <= b.len() { (&a, &b) } else { (&b, &a) };
+    let chiffres = |s: &str| s.bytes().all(|c| c.is_ascii_digit());
+    match champ {
+        "numero_adeli_rpps" if (court.len(), long.len()) == (9, 11) && chiffres(court) && chiffres(long) => None,
+        "numero_securite_sociale"
+            if (court.len(), long.len()) == (13, 15)
+                && court.bytes().all(|c| c.is_ascii_digit() || c == b'A' || c == b'B')
+                && long.is_ascii()
+                && chiffres(&long[13..]) =>
+        {
+            Some(long[..13] == **court)
+        }
+        _ => Some(a == b),
     }
-    Some(a == b)
 }
 
 /// Horodatage de création d'une fiche du fichier (AAAA-MM-JJ HH:MM:SS), repris à l'import ;
@@ -4858,5 +4932,174 @@ mod tests {
         importer_tout(&mut dst, &payload);
 
         assert_eq!(competence_ref_ajoutee(&dst).0, 1);
+    }
+
+    // ── Cycle 19 : identifiants de forme exacte, vérifications appariées au maximum et par horodatage ──
+
+    #[test]
+    fn meme_identifiant_adeli_10_et_rpps_11_contradictoire() {
+        assert_eq!(meme_identifiant("numero_adeli_rpps", &json!("7512345678"), &json!("10001234567")), Some(false));
+    }
+
+    #[test]
+    fn meme_identifiant_9_avec_lettre_et_11_chiffres_contradictoire() {
+        assert_eq!(meme_identifiant("numero_adeli_rpps", &json!("75123456A"), &json!("10001234567")), Some(false));
+    }
+
+    #[test]
+    fn meme_identifiant_nir_prefixe_lettres_jumeaux_contradictoire() {
+        assert_eq!(
+            meme_identifiant("numero_securite_sociale", &json!("NIR 2 95 03 75 112 001 xx"), &json!("NIR 2 95 03 75 112 002 yy")),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn meme_identifiant_nir_corse_2a_avec_et_sans_cle_egal() {
+        assert_eq!(meme_identifiant("numero_securite_sociale", &json!("2 95 03 2A 112 001 47"), &json!("295032a112001")), Some(true));
+    }
+
+    #[test]
+    fn meme_identifiant_nir_13_et_15_debut_different_contradictoire() {
+        assert_eq!(meme_identifiant("numero_securite_sociale", &json!("295037511200147"), &json!("2950375112002")), Some(false));
+    }
+
+    #[test]
+    fn meme_identifiant_nir_deux_cles_differentes_contradictoire() {
+        assert_eq!(meme_identifiant("numero_securite_sociale", &json!("295037511200147"), &json!("295037511200148")), Some(false));
+    }
+
+    #[test]
+    fn meme_travailleur_matrice_identifiants_regles_ecrites() {
+        // (cas, fichier, base, attendu) : règle « travailleurs » de docs/business-logic.md.
+        let cas = [
+            (
+                "homonymes, ADELI de 10 et RPPS de 11 chiffres, sans date de naissance",
+                json!({"nom": "Dupont", "prenom": "Jean", "numero_adeli_rpps": "10001234567"}),
+                json!({"nom": "Dupont", "prenom": "Jean", "date_naissance": "1980-01-01", "numero_adeli_rpps": "7512345678"}),
+                false,
+            ),
+            (
+                "jumeaux, NIR d'une ancienne saisie préfixée, prénoms différents",
+                json!({"nom": "Martin", "prenom": "Léa", "date_naissance": "1995-03-01", "numero_securite_sociale": "NIR 2 95 03 75 112 001 47"}),
+                json!({"nom": "Martin", "prenom": "Zoé", "date_naissance": "1995-03-01", "numero_securite_sociale": "NIR 2 95 03 75 112 002 18"}),
+                false,
+            ),
+            (
+                "même personne, ADELI sur un poste et RPPS sur l'autre",
+                json!({"nom": "Dupont", "prenom": "Jean", "date_naissance": "1980-01-01", "numero_adeli_rpps": "10001234567"}),
+                json!({"nom": "Dupont", "prenom": "Jean", "date_naissance": "1980-01-01", "numero_adeli_rpps": "751234567"}),
+                true,
+            ),
+            (
+                "prénom corrigé, NIR avec et sans clé",
+                json!({"nom": "Martin", "prenom": "Léa", "date_naissance": "1995-03-01", "numero_securite_sociale": "2 95 03 75 112 001 47"}),
+                json!({"nom": "Martin", "prenom": "Lea-Marie", "date_naissance": "1995-03-01", "numero_securite_sociale": "2950375112001"}),
+                true,
+            ),
+            (
+                "prénom corrigé sans identifiant commun",
+                json!({"nom": "Martin", "prenom": "Léa", "date_naissance": "1995-03-01"}),
+                json!({"nom": "Martin", "prenom": "Lea-Marie", "date_naissance": "1995-03-01"}),
+                false,
+            ),
+        ];
+
+        for (nom, fichier, base, attendu) in cas {
+            assert_eq!(meme_travailleur(&fichier, &base), attendu, "{nom}");
+        }
+    }
+
+    fn verification_textes(id: i64, realise_par: Option<&str>, organisme: Option<&str>) -> serde_json::Value {
+        json!({"id": id, "appareil_id": 1, "type_": "annuelle_interne", "date_realisation": "2026-03-01", "realise_par": realise_par, "organisme": organisme})
+    }
+
+    fn base_dupont_et_apave() -> rusqlite::Connection {
+        let dst = db_avec_appareil();
+        dst.execute_batch(
+            "INSERT INTO verification_technique (id, appareil_id, type, date_realisation, realise_par) VALUES (5, 1, 'annuelle_interne', '2026-03-01', 'Dupont');
+             INSERT INTO verification_technique (id, appareil_id, type, date_realisation, organisme) VALUES (6, 1, 'annuelle_interne', '2026-03-01', 'Apave');",
+        ).unwrap();
+        dst
+    }
+
+    #[test]
+    fn importer_payload_verification_x_puis_y_toutes_reconnues() {
+        let mut dst = base_dupont_et_apave();
+        let mut payload = payload_vide();
+        payload.verifications = vec![
+            verification_textes(40, Some("Dupont"), Some("Apave")),
+            verification_textes(41, Some("Dupont"), Some("Bureau Veritas")),
+        ];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert_eq!(resultat.verifications_added, 0);
+        assert_eq!(compter(&dst, "verification_technique"), 2);
+    }
+
+    #[test]
+    fn importer_payload_verification_y_puis_x_toutes_reconnues() {
+        let mut dst = base_dupont_et_apave();
+        let mut payload = payload_vide();
+        payload.verifications = vec![
+            verification_textes(41, Some("Dupont"), Some("Bureau Veritas")),
+            verification_textes(40, Some("Dupont"), Some("Apave")),
+        ];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert_eq!(resultat.verifications_added, 0);
+        assert_eq!(compter(&dst, "verification_technique"), 2);
+    }
+
+    #[test]
+    fn importer_payload_verification_meme_horodatage_texte_corrige_reconnue() {
+        let mut dst = db_avec_appareil();
+        dst.execute(
+            "INSERT INTO verification_technique (id, appareil_id, type, date_realisation, organisme, created_at) \
+             VALUES (12, 1, 'annuelle_interne', '2026-03-01', 'Apave', '2026-03-01 09:00:00')",
+            [],
+        ).unwrap();
+        let mut payload = payload_vide();
+        let mut corrigee = verification_textes(12, None, Some("Bureau Veritas"));
+        corrigee["created_at"] = json!("2026-03-01 09:00:00");
+        payload.verifications = vec![corrigee];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        let organisme: String = dst.query_row("SELECT organisme FROM verification_technique WHERE id = 12", [], |r| r.get(0)).unwrap();
+        assert_eq!(resultat.verifications_added, 0);
+        assert_eq!(organisme, "Apave");
+    }
+
+    #[test]
+    fn importer_payload_verification_ajoutee_garde_son_horodatage() {
+        let mut dst = db_avec_appareil();
+        let mut payload = payload_vide();
+        let mut ligne = verification_textes(12, Some("Dupont"), None);
+        ligne["created_at"] = json!("2026-03-01 09:00:00");
+        payload.verifications = vec![ligne];
+
+        importer_tout(&mut dst, &payload);
+
+        let creee: String = dst.query_row("SELECT created_at FROM verification_technique WHERE id = 12", [], |r| r.get(0)).unwrap();
+        assert_eq!(creee, "2026-03-01 09:00:00");
+    }
+
+    #[test]
+    fn importer_payload_verification_texte_prolonge_retour_ligne_remplace() {
+        let mut dst = db_avec_appareil();
+        dst.execute(
+            "INSERT INTO verification_technique (id, appareil_id, type, date_realisation, observations) VALUES (12, 1, 'annuelle_interne', '2026-03-01', ?1)",
+            ["Fuite\njoint"],
+        ).unwrap();
+        let mut payload = payload_vide();
+        payload.verifications = vec![verification(3, None, Some("Fuite joint, réparé le 02/03"))];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert_eq!(resultat.verifications_added, 0);
+        assert_eq!(observations_verifications(&dst), vec![Some("Fuite joint, réparé le 02/03".to_string())]);
     }
 }

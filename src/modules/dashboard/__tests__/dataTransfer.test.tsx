@@ -141,7 +141,8 @@ describe('Dashboard — modale d\'import', () => {
     expect(alerte).toHaveTextContent("2 ligne(s) liée(s) (habilitations, compétences, affectations) n'ont pas été importées");
     expect(alerte).toHaveTextContent('nom corrigé sur un poste sans aucun de ces numéros identique des deux côtés');
     expect(alerte).toHaveTextContent('le même numéro de sécurité sociale, ADELI/RPPS, de suivi médical ou de porteur de dosimètre)');
-    expect(alerte).toHaveTextContent('corrigez tout numéro (sécurité sociale, ADELI/RPPS, suivi médical, porteur de dosimètre) saisi différemment sur les deux postes, puis refaites l');
+    expect(alerte).toHaveTextContent("corrigez un numéro (sécurité sociale, ADELI/RPPS, suivi médical, porteur de dosimètre) qui diffère d'un poste à l'autre");
+    expect(alerte).toHaveTextContent('un n° ADELI face à un n° RPPS, ou un n° de sécurité sociale avec ou sans sa clé, ne diffèrent pas : ne les modifiez pas');
   });
 
   it("annonce les habilitations mises à jour par des dates plus récentes", async () => {
