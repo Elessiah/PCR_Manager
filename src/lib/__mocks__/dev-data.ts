@@ -150,26 +150,21 @@ loadStore();
 
 const newId = () => nextId++;
 
+// Miroirs de check_date_with_months / check_date_within_years / check_date_not_expired
+// (habilitation.rs) : jour local du Mac, date ISO réelle exigée, fin de mois bornée
+// (31/01 + 1 mois = 29/02), date pas dans le futur. Aucun calcul de fuseau.
+function checkDateWithMonths(dateStr: string, months: number): boolean {
+  if (!isValidIsoDate(dateStr)) return false;
+  const today = todayIso();
+  return dateStr <= today && today <= addMonthsIso(dateStr, months);
+}
+
 function checkDateWithinYears(dateStr: string, years: number): boolean {
-  const date = new Date(dateStr);
-  if (isNaN(date.getTime())) return false;
-  const deadline = new Date(date);
-  deadline.setFullYear(deadline.getFullYear() + years);
-  return new Date() <= deadline;
+  return checkDateWithMonths(dateStr, 12 * years);
 }
 
 function checkDateNotExpired(dateStr: string): boolean {
-  const date = new Date(dateStr);
-  if (isNaN(date.getTime())) return false;
-  return new Date() <= date;
-}
-
-function checkDateWithMonths(dateStr: string, months: number): boolean {
-  const date = new Date(dateStr);
-  if (isNaN(date.getTime())) return false;
-  const deadline = new Date(date);
-  deadline.setMonth(deadline.getMonth() + months);
-  return new Date() <= deadline;
+  return isValidIsoDate(dateStr) && todayIso() <= dateStr;
 }
 
 // Péremption d'une validation (comme calc_date_peremption côté Rust) : null si non validée ou sans durée.

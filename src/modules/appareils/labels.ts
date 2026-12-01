@@ -1,7 +1,7 @@
 // Libellés lisibles des valeurs fermées (CHECK SQL) du module appareils,
 // et petits utilitaires partagés par les formulaires du module.
 import { useEffect } from 'react';
-import { addMonthsIso } from '../../lib/dates';
+import { addMonthsIso, jourIso } from '../../lib/dates';
 import { latestExterne as latestExterneCq } from '../../lib/cqCycles';
 
 export const APPAREIL_TYPES = [
@@ -25,9 +25,12 @@ export function verificationPeriodMonths(type: string): number {
   return type === 'triennale_externe' ? 36 : 12;
 }
 
-/** Prochaine échéance d'une vérification : réalisation + 12 mois (annuelle) ou + 36 mois (triennale). */
+/**
+ * Prochaine échéance d'une vérification : réalisation + 12 mois (annuelle) ou + 36 mois (triennale).
+ * Jour lu par `jourIso`, comme `verificationDeadline` (tableau de bord, barre latérale, cloche).
+ */
 export function nextVerificationDue(type: string, dateRealisation: string): string {
-  return addMonthsIso(dateRealisation, verificationPeriodMonths(type));
+  return addMonthsIso(jourIso(dateRealisation), verificationPeriodMonths(type));
 }
 
 /** Ferme une modale avec la touche Échap. */

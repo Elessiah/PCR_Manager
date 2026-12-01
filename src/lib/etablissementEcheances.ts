@@ -44,6 +44,8 @@ export const ETAB_STATUS_LABELS: Readonly<Record<StatusColor, string>> = {
  * l'échéance) ou si l'échéance dépasserait ANNEE_MAX (elle serait refusée à l'enregistrement).
  */
 export function irsnEcheanceParDefaut(dateEnvoi: string | null | undefined): string | null {
+  // Borne basse propre à l'écran (proposition par défaut) : côté Rust, `opt_date_field` refuse
+  // déjà une date d'envoi hors ANNEE_MIN–ANNEE_MAX avant `irsn_echeance_par_defaut`.
   if (!dateEnvoi || !isValidIsoDate(dateEnvoi) || Number(dateEnvoi.slice(0, 4)) < ANNEE_MIN) return null;
   const echeance = addMonthsIso(dateEnvoi, IRSN_VALIDITE_MOIS);
   return Number(echeance.slice(0, 4)) > ANNEE_MAX ? null : echeance;

@@ -153,3 +153,28 @@ describe('addMonthsIso — dates héritées', () => {
     expect(addMonthsIso('illisible', 12)).toBe('illisible');
   });
 });
+
+describe('addMonthsIso — jour inexistant et fin de mois', () => {
+  it('addMonthsIso_jourInexistant_returnsValueUnchanged', async () => {
+    const { addMonthsIso } = await import('../dates');
+    // Le backend refuse « 2025-02-30 » : jamais ramené au 28/02 (échéance « valide » inventée).
+    expect(addMonthsIso('2025-02-30', 24)).toBe('2025-02-30');
+  });
+
+  it('addMonthsIso_finDeMois_borneAuDernierJour', async () => {
+    const { addMonthsIso } = await import('../dates');
+    expect(addMonthsIso('2024-02-29', 12)).toBe('2025-02-28');
+    expect(addMonthsIso('2024-01-31', 1)).toBe('2024-02-29');
+  });
+});
+
+describe('nextVerificationDue — même lecture que verificationDeadline', () => {
+  it('nextVerificationDue_dateHeriteeAvecHeure_lueCommeVerificationDeadline', async () => {
+    const { nextVerificationDue } = await import('../../modules/appareils/labels');
+    const { verificationDeadline } = await import('../deadlines');
+    const dateRealisation = '02/11/2025 10:00';
+
+    expect(nextVerificationDue('annuelle_interne', dateRealisation)).toBe('2026-11-02');
+    expect(verificationDeadline({ type_: 'annuelle_interne', date_realisation: dateRealisation })).toBe('2026-11-02');
+  });
+});

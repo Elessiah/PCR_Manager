@@ -69,21 +69,25 @@ export default function AppareilsList() {
   const getVerificationStatus = (appareilId: number) => {
     const annual = getNextVerificationDue(appareilId, 'annuelle_interne');
     const triennial = getNextVerificationDue(appareilId, 'triennale_externe');
-    const earliest = [annual, triennial].filter(Boolean).sort()[0];
-    const status = statusFromDate(earliest, 3);
-    // Même règle que la fiche : une vérification jamais saisie empêche d'afficher « À jour ».
-    if (status === 'valide' && (!annual || !triennial)) return 'incomplet';
-    return status;
+    if (!annual && !triennial) return 'non_applicable';
+    // Pire des deux statuts, comme la fiche et le tableau de bord : une vérification jamais
+    // saisie ou à la date illisible empêche d'afficher « À jour ».
+    const statuses = [statusFromDate(annual, 3), statusFromDate(triennial, 3)];
+    if (statuses.includes('en_retard')) return 'en_retard';
+    if (statuses.includes('a_prevoir')) return 'a_prevoir';
+    if (statuses.includes('non_applicable')) return 'incomplet';
+    return 'valide';
   };
 
   const getNextControleQualite = (appareilId: number) => {
     // Cycle courant uniquement : les internes des anciens cycles et les orphelins sont ignorés.
     // Ses internes et son externe s'il n'est pas réalisé (ancienne saisie), comme la fiche.
     const cycle = splitCqCycles(controles.filter(c => c.appareil_id === appareilId)).current;
-    const nonRealises = (cycle ? [cycle.externe, ...cycle.internes] : [])
-      .filter(c => !isRealise(c))
-      .sort((a, b) => jourIso(a.date_echeance).localeCompare(jourIso(b.date_echeance)));
-    // Un CQ en retard l'emporte sur le prochain à venir (sinon la colonne paraîtrait à jour).
+    const nonRealises = (cycle ? [cycle.externe, ...cycle.internes] : []).filter(c => !isRealise(c));
+    // La plus proche échéance lisible : un CQ en retard l'emporte sur le prochain à venir, et
+    // une échéance illisible (« 2026-02-30 ») ne masque jamais un CQ en retard.
+    const lisibles = nonRealises.map(c => jourDeTri(c.date_echeance)).filter(Boolean).sort();
+    if (lisibles.length > 0) return lisibles[0];
     return nonRealises[0] ? jourIso(nonRealises[0].date_echeance) : null;
   };
 

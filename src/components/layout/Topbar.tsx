@@ -35,6 +35,12 @@ export default function Topbar() {
     staleTime: 60_000,
   });
 
+  const { data: appareils = [] } = useQuery<Appareil[]>({
+    queryKey: ['appareils'],
+    queryFn: () => api.appareil.list(),
+    staleTime: 60_000,
+  });
+
   const { data: travailleurs = [] } = useQuery<Travailleur[]>({
     queryKey: ['travailleurs'],
     queryFn: () => api.travailleur.list(),
@@ -141,13 +147,16 @@ export default function Topbar() {
       });
     });
 
-    // Compétences expirées (la bibliothèque est l'unique source du libellé).
+    // Compétences expirées (la bibliothèque est l'unique source du libellé ; nom de l'appareil
+    // pour une compétence propre à un appareil, comme la page Actions).
+    // Réponse absente ou mal formée tolérée, comme competenceDeadlines.
+    const appareilMap = new Map((Array.isArray(appareils) ? appareils : []).map((a) => [a.id, a]));
     travailleurs.forEach((t, idx) => {
       competenceDeadlines(
         competenceRefs,
         competencesGeneralesQueries[idx]?.data ?? [],
         competencesAppareilQueries[idx]?.data ?? [],
-        () => undefined,
+        (appareilId) => appareilMap.get(appareilId)?.designation,
       ).forEach((c) => {
         if (statusFromDate(c.deadline, c.alertMonths) === 'en_retard') {
           items.push({
@@ -167,7 +176,7 @@ export default function Topbar() {
     });
 
     return items;
-  }, [verifications, controleQualites, travailleurs, habilitationQueries, competenceRefs, competencesGeneralesQueries, competencesAppareilQueries, etablissement, jour]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [verifications, controleQualites, travailleurs, habilitationQueries, competenceRefs, competencesGeneralesQueries, competencesAppareilQueries, appareils, etablissement, jour]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const count = retardActions.length;
 
