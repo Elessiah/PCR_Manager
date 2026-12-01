@@ -358,4 +358,31 @@ describe('HabilitationTab — appareils du travailleur', () => {
       vi.mocked(invoke).mockImplementation(parDefaut)
     }
   })
+  it('relit les compétences générales même si l\'ajout d\'un des appareils échoue', async () => {
+    const parDefaut = vi.mocked(invoke).getMockImplementation()!
+    let ajouts = 0
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'travailleur_appareil_list') return []
+      if (cmd === 'appareil_list') return [...mockAppareils, { ...mockAppareils[0], id: 2, designation: 'Second appareil' }]
+      if (cmd === 'travailleur_appareil_add') {
+        ajouts += 1
+        if (ajouts === 2) throw new Error('refusé')
+      }
+      return parDefaut(cmd, args as never)
+    })
+    try {
+      const user = await ouvrirHabilitation(() => screen.findByPlaceholderText('Rechercher un appareil...'))
+      const avant = appelsCompetencesGenerales()
+
+      const cases = screen.getAllByRole('checkbox')
+      await user.click(cases[0])
+      await user.click(cases[1])
+      await user.click(screen.getByRole('button', { name: /^Ajouter \(/ }))
+
+      await waitFor(() => expect(appelsCompetencesGenerales()).toBeGreaterThan(avant))
+      expect(ajouts).toBe(2)
+    } finally {
+      vi.mocked(invoke).mockImplementation(parDefaut)
+    }
+  })
 })

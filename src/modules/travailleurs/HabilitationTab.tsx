@@ -262,14 +262,16 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
       for (const appareilId of selectedAppareilIds) {
         await api.travailleurAppareil.add(travailleurId, appareilId);
       }
+      setSelectedAppareilIds([]);
+    } catch (err) {
+      toast.error(getErrorMessage(err, 'Impossible d\'ajouter l\'appareil'));
+    } finally {
+      // Relu même après un échec partiel : les appareils déjà ajoutés sont affichés.
       queryClient.invalidateQueries({ queryKey: ['travailleurAppareils', travailleurId] });
       queryClient.invalidateQueries({ queryKey: ['competence', travailleurId] });
       // `requis` des compétences générales dépend des appareils du travailleur (C3).
       queryClient.invalidateQueries({ queryKey: ['competenceGeneral', travailleurId] });
       queryClient.invalidateQueries({ queryKey: ['habilitation', travailleurId] });
-      setSelectedAppareilIds([]);
-    } catch (err) {
-      toast.error(getErrorMessage(err, 'Impossible d\'ajouter l\'appareil'));
     }
   };
 
