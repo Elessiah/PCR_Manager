@@ -171,7 +171,7 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
     await fillDate(page, 'Date de réalisation', addMonthsIso(TODAY, -4));
     await pressEnterIn(page, 'Date de réalisation');
     await waitForModalClosed(page);
-    await waitForText(page, 'Marquer effectué');
+    await waitForText(page, 'Saisir la réalisation');
   }, 180_000);
 
   afterAll(async () => {

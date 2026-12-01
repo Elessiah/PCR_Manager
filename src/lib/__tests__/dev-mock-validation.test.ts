@@ -83,18 +83,19 @@ describe('devMockInvoke — contrôle qualité externe (miroir du trigger trg_ge
     expect(echeances).toEqual(['2027-02-28', '2027-05-30', '2027-08-30']);
   });
 
-  it('un CQ interne créé à la main ne génère rien', async () => {
+  it('un CQ interne ne se crée pas à la main (exactement 3 internes par cycle)', async () => {
     const appareilId = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'Arceau CQ 2', utilisationPartagee: 0 });
-    await devMockInvoke('controle_qualite_create', { appareilId, type: 'partiel_interne', dateEcheance: '2025-04-15', statut: 'planifie' });
+    await expect(devMockInvoke('controle_qualite_create', { appareilId, type: 'partiel_interne', dateEcheance: '2025-04-15', statut: 'planifie' }))
+      .rejects.toMatch(/planifiés automatiquement/);
     const all = await devMockInvoke<ControleQualite[]>('controle_qualite_list');
-    expect(all.filter(c => c.appareil_id === appareilId)).toHaveLength(1);
+    expect(all.filter(c => c.appareil_id === appareilId)).toHaveLength(0);
   });
 
   it("refuse un CQ sans date d'échéance ; supprimer un externe supprime ses internes non réalisés", async () => {
     await expect(devMockInvoke('controle_qualite_create', { appareilId: 1, type: 'externe', statut: 'realise' }))
       .rejects.toMatch(/^La date d'échéance est obligatoire/);
     const appareilId = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'Arceau CQ 3', utilisationPartagee: 0 });
-    const externeId = await devMockInvoke<number>('controle_qualite_create', { appareilId, type: 'externe', dateEcheance: '2025-01-15', statut: 'realise' });
+    const externeId = await devMockInvoke<number>('controle_qualite_create', { appareilId, type: 'externe', dateEcheance: '2025-01-15', dateRealisation: '2025-01-15', statut: 'realise' });
     await devMockInvoke('controle_qualite_delete', { id: externeId });
     const all = await devMockInvoke<ControleQualite[]>('controle_qualite_list');
     expect(all.filter(c => c.appareil_id === appareilId)).toHaveLength(0);

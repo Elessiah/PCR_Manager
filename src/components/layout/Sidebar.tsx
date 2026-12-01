@@ -1,4 +1,5 @@
 import { LayoutDashboard, Building2, Users, Wrench, ListChecks, BookOpen, LogOut } from 'lucide-react';
+import { filterCurrentCycles, isRealise } from '../../lib/cqCycles';
 import { NavLink, useNavigate } from 'react-router';
 import { useQuery, useQueries } from '@tanstack/react-query';
 import { useAuth } from '../../context/AuthContext';
@@ -122,8 +123,8 @@ export default function Sidebar() {
     });
 
     // Contrôles qualité non réalisés
-    controleQualites.forEach((cq) => {
-      if (cq.statut === 'realise') return;
+    filterCurrentCycles(controleQualites).forEach((cq) => {
+      if (isRealise(cq)) return;
       track(cq.date_echeance);
     });
 

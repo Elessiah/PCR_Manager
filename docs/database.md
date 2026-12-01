@@ -10,13 +10,20 @@ Les PRAGMA essentiels sont activés au schéma :
 
 ## Migrations
 
-Les migrations sont gérées via `run_migrations()` (db.rs ligne 29), qui exécute le fichier `src-tauri/migrations/V1__initial.sql` lors du premier démarrage. Un suivi est maintenu dans la table `__migrations`, empêchant les ré-exécutions.
+Les migrations sont gérées par `run_migrations()` (`src-tauri/src/db.rs`) : `src/schema.sql` (idempotent, `IF NOT EXISTS`) est exécuté à chaque ouverture, puis les migrations numérotées s'appliquent selon `PRAGMA user_version`, chacune dans sa transaction. Une migration appliquée ne se modifie jamais : on en ajoute une nouvelle.
+
+| Version | Contenu |
+|---------|---------|
+| 1 | `competence_travailleur.competence_ref_id` en `ON DELETE CASCADE` (recréation de la table) |
+| 2 | Colonnes `delai_alerte_*` de `habilitation` + table `habilitation_config` |
+| 3 | Nettoyage des CQ internes en double créés par l'ancien formulaire (jamais un contrôle réalisé) |
+| 4 | Statut ⇔ date des CQ hérités (`normaliser_statuts_cq`) : « Réalisé » sans date d'un interne du cycle courant, sur un jalon du trigger libre → `planifie` (observation « Ancienne saisie « Réalisé » sans date… » si vide), date passée sans statut → `realise`, `en_retard` avant l'échéance → `planifie`. Cas ambigus laissés tels quels et listés dans le journal (`[migration 4]`). Même normalisation en fin d'import, limitée aux lignes importées. |
 
 Les évolutions de schéma suivantes sont appliquées par `run_migrations()` (db.rs) selon `PRAGMA user_version` :
 
 | Version | Contenu |
 |---------|---------|
-| 5 | `etablissement` : colonnes `numero_enregistrement`, `enregistrement_date_echeance`, `irsn_date_envoi`, `irsn_date_echeance` (ajoutées seulement si absentes : sans effet sur une base neuve créée par `schema.sql`, aucune perte de données). `user_version` ne passe à 5 que si la base est déjà en version 4 (migration 4 du lot A) : tant que celle-ci n'est pas livrée, la version reste à 3 et la migration 5, idempotente, se rejoue sans effet. |
+| 5 | `etablissement` : colonnes `numero_enregistrement`, `enregistrement_date_echeance`, `irsn_date_envoi`, `irsn_date_echeance` (ajoutées seulement si absentes : sans effet sur une base neuve créée par `schema.sql`, aucune perte de données). Appliquée après la migration 4 ; `user_version` ne passe à 5 que si la base est en version 4. |
 
 ## Tables
 

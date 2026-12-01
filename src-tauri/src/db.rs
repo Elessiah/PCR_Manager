@@ -294,13 +294,32 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
         tx.commit().context("Migration 3 : commit")?;
     }
 
+    if user_version < 4 {
+        // Migration 4 : statut ⇔ date des CQ hérités (ancien formulaire libre, imports).
+        // Un CQ « Réalisé » sans date de réalisation repasse « Planifié » (re-saisissable),
+        // une date sans le statut devient « Réalisé », un « En retard » avant l'échéance
+        // redevient « Planifié ». Les cas ambigus restent tels quels (voir la fonction).
+        let tx = conn.transaction().context("Migration 4 : begin")?;
+        let bilan = crate::commands::controle_qualite::normaliser_statuts_cq(
+            &tx,
+            &crate::commands::controle_qualite::aujourd_hui(),
+        )
+        .context("Migration 4 : normalisation statut / date des contrôles qualité")?;
+        if bilan.corriges > 0 || !bilan.laisses.is_empty() {
+            eprintln!(
+                "[migration 4] {} contrôle(s) qualité corrigé(s), incohérents laissés tels quels : {:?}",
+                bilan.corriges, bilan.laisses
+            );
+        }
+        tx.pragma_update(None, "user_version", 4i64)
+            .context("Migration 4 : user_version")?;
+        tx.commit().context("Migration 4 : commit")?;
+    }
+
     if user_version < 5 {
         // Migration 5 (lot D) : numéro d'enregistrement et inventaire IRSN de l'établissement.
-        // La migration 4 (lot A, normalisation des CQ) doit s'exécuter avant : on ne passe
-        // user_version à 5 que si la base est déjà en version 4. Sinon (version 4 absente du
-        // binaire), les colonnes sont ajoutées mais la version reste inchangée, pour que la
-        // migration 4 s'applique quand elle sera livrée ; l'ajout des colonnes étant
-        // idempotent, la migration 5 se rejoue alors sans effet.
+        // Exécutée après la migration 4 (bloc ci-dessus) : user_version ne passe à 5 que si la
+        // base est en version 4 (garde conservée ; l'ajout des colonnes est idempotent).
         let tx = conn.transaction().context("Migration 5 : begin")?;
         for col in ETABLISSEMENT_COLONNES_V5 {
             ajouter_colonne_si_absente(&tx, "etablissement", col, "TEXT")
@@ -499,9 +518,8 @@ mod tests {
         assert_eq!(count(&conn), 3);
     }
 
-    /// Version finale après `run_migrations` : 3 tant que la migration 4 (lot A) n'est pas
-    /// dans le binaire (la migration 5 ne doit pas la faire sauter), 5 une fois le lot A fusionné.
-    const VERSION_ATTENDUE: i64 = 3;
+    /// Version finale après `run_migrations` : migration 4 (lot A) puis migration 5 (lot D).
+    const VERSION_ATTENDUE: i64 = 5;
 
     /// Base antérieure au lot D : table `etablissement` sans les colonnes de la migration 5.
     fn base_v3_sans_colonnes_lot_d(conn: &mut Connection) {
@@ -607,6 +625,42 @@ mod tests {
     fn test_ajouter_colonne_si_absente_remonte_les_erreurs() {
         let (conn, _dir) = create_test_db().expect("Failed to create test DB");
         assert!(ajouter_colonne_si_absente(&conn, "table_inexistante", "x", "TEXT").is_err());
+    }
+
+    #[test]
+    fn test_migration_4_aligne_statut_et_date_des_cq() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("Failed to run migrations");
+        // Base v1.0.2 (user_version 3) avec des CQ hérités incohérents.
+        conn.execute_batch(
+            "PRAGMA user_version = 3;
+             INSERT OR IGNORE INTO etablissement (id, denomination) VALUES (1, 'Etab');
+             INSERT OR IGNORE INTO appareil (id, etablissement_id, designation, utilisation_partagee) VALUES (900, 1, 'App', 0);
+             INSERT INTO controle_qualite (id, appareil_id, type, date_realisation, date_echeance, statut)
+                 VALUES (900, 900, 'externe', '2020-01-15', '2020-01-15', 'realise');
+             UPDATE controle_qualite SET statut = 'realise' WHERE controle_externe_id = 900 AND date_echeance = '2020-04-15';
+             UPDATE controle_qualite SET date_realisation = '2020-07-10' WHERE controle_externe_id = 900 AND date_echeance = '2020-07-15';
+             INSERT INTO controle_qualite (id, appareil_id, type, date_echeance, statut)
+                 VALUES (950, 900, 'externe', '2099-01-01', 'en_retard');",
+        ).unwrap();
+        let statut = |conn: &Connection, sql: &str| -> (String, Option<String>) {
+            conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+        };
+
+        run_migrations(&mut conn).expect("Failed to re-run migrations");
+
+        assert_eq!(
+            statut(&conn, "SELECT statut, date_realisation FROM controle_qualite WHERE controle_externe_id = 900 AND date_echeance = '2020-04-15'"),
+            ("planifie".to_string(), None),
+            "« Réalisé » sans date : re-saisissable",
+        );
+        assert_eq!(
+            statut(&conn, "SELECT statut, date_realisation FROM controle_qualite WHERE controle_externe_id = 900 AND date_echeance = '2020-07-15'"),
+            ("realise".to_string(), Some("2020-07-10".to_string())),
+        );
+        assert_eq!(statut(&conn, "SELECT statut, date_realisation FROM controle_qualite WHERE id = 950").0, "planifie");
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, VERSION_ATTENDUE);
     }
 
     #[test]

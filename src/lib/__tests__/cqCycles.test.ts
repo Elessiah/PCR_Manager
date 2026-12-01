@@ -1,10 +1,18 @@
 import { describe, it, expect } from 'vitest';
 import {
+  aDesDonnees,
   currentCycleControles,
+  dateACompleter,
+  dateAVerifier,
+  dateSaisie,
+  externeDate,
+  NOTE_ANCIEN_REALISE,
+  observationsEnregistrees,
   cycleMilestoneMonths,
   cycleOffsetMonths,
   filterCurrentCycles,
   interneLabel,
+  isRealise,
   latestExterne,
   splitCqCycles,
 } from '../cqCycles';
@@ -131,6 +139,8 @@ describe('currentCycleControles / filterCurrentCycles', () => {
 describe('libellés de cycle', () => {
   it("décalage brut en mois depuis la date de l'externe (fin de mois bornée)", () => {
     expect(cycleOffsetMonths(ext(1, '2025-11-30'), { date_echeance: '2026-02-28' })).toBe(3);
+    // Date de réalisation vide (héritée) : repli sur l'échéance.
+    expect(cycleOffsetMonths({ date_echeance: '2026-01-15', date_realisation: '' }, { date_echeance: '2026-04-15' })).toBe(3);
   });
 
   it('jalons 3 / 6 / 9 mois calculés dans le cycle (deux partiels distincts)', () => {
@@ -149,5 +159,91 @@ describe('libellés de cycle', () => {
     expect(cycleMilestoneMonths(p9, { externe: e, internes: [p9] })).toBe(9);
     expect(interneLabel(p9)).toBe('Contrôle qualité partiel interne');
     expect(cycleMilestoneMonths(p9, null)).toBeNull();
+  });
+});
+
+describe('données héritées (anciennes versions)', () => {
+  it('isRealise : statut « realise » ou date de réalisation saisie (comme le backend)', () => {
+    expect(isRealise({ statut: 'realise', date_realisation: null })).toBe(true);
+    expect(isRealise({ statut: 'en_retard', date_realisation: '2026-05-02' })).toBe(true);
+    expect(isRealise({ statut: 'planifie', date_realisation: '' })).toBe(false);
+    expect(isRealise({ statut: 'planifie' })).toBe(false);
+  });
+
+  it('cycle courant = externe réalisé le plus récent, pas un ancien externe planifié à échéance future', () => {
+    const ancienPlanifie: ControleQualite = { ...ext(1, '2026-12-15'), date_realisation: null, statut: 'planifie' };
+    const reel = ext(10, '2026-11-30');
+    const { current, history } = splitCqCycles([ancienPlanifie, reel, ...cycle(10, '2027-02-28', '2027-05-30', '2027-08-30')]);
+    expect(current?.externe.id).toBe(10);
+    expect(current?.internes).toHaveLength(3);
+    expect(history.map(h => h.externe.id)).toEqual([1]);
+  });
+});
+
+describe('aDesDonnees', () => {
+  it('aucun champ, null ou blancs : faux', () => {
+    expect(aDesDonnees({})).toBe(false);
+    expect(aDesDonnees({ realise_par: null, organisme: '', observations: '   ' })).toBe(false);
+  });
+
+  it.each(['realise_par', 'organisme', 'observations'])('%s saisi : vrai', champ => {
+    expect(aDesDonnees({ [champ]: 'Dr X' })).toBe(true);
+  });
+});
+
+describe('dateACompleter / dateAVerifier (H3)', () => {
+  it('« Réalisé » sans date ou date blanche : à compléter', () => {
+    expect(dateACompleter({ statut: 'realise', date_realisation: null })).toBe(true);
+    expect(dateACompleter({ statut: 'realise' })).toBe(true);
+    expect(dateACompleter({ statut: 'realise', date_realisation: '  ' })).toBe(true);
+  });
+
+  it('daté ou non réalisé : rien à compléter', () => {
+    expect(dateACompleter({ statut: 'realise', date_realisation: '2026-05-02' })).toBe(false);
+    expect(dateACompleter({ statut: 'planifie', date_realisation: null })).toBe(false);
+  });
+
+  it("date strictement postérieure à aujourd'hui : à vérifier", () => {
+    expect(dateAVerifier({ date_realisation: '2026-12-01' }, '2026-11-30')).toBe(true);
+    expect(dateAVerifier({ date_realisation: '2026-11-30' }, '2026-11-30')).toBe(false);
+    expect(dateAVerifier({ date_realisation: '2026-01-01T10:00:00' }, '2026-11-30')).toBe(false);
+    expect(dateAVerifier({ date_realisation: null }, '2026-11-30')).toBe(false);
+  });
+});
+
+describe('dateSaisie (cycle 6)', () => {
+  it('date absente ou faite de blancs : null', () => {
+    expect(dateSaisie(null)).toBeNull();
+    expect(dateSaisie(' \t\n')).toBeNull();
+  });
+
+  it('date saisie : jour AAAA-MM-JJ', () => {
+    expect(dateSaisie('2026-03-05T10:00:00')).toBe('2026-03-05');
+  });
+
+  it("dateAVerifier : une date faite de blancs n'est pas à vérifier", () => {
+    expect(dateAVerifier({ date_realisation: '   ' }, '2026-11-30')).toBe(false);
+  });
+});
+
+describe('dates faites de blancs et consigne de la migration 4 (cycle 5)', () => {
+  it('isRealise : un planifié dont la date est faite de blancs n\'est pas réalisé', () => {
+    expect(isRealise({ statut: 'planifie', date_realisation: ' \t' })).toBe(false);
+  });
+
+  it('externeDate : une date faite de blancs retombe sur l\'échéance', () => {
+    expect(externeDate({ ...ext(1, '2026-01-15'), date_realisation: '  ' })).toBe('2026-01-15');
+  });
+
+  it('observationsEnregistrees : la consigne disparaît seulement quand le contrôle est « Réalisé »', () => {
+    expect(observationsEnregistrees('realise', NOTE_ANCIEN_REALISE)).toBeNull();
+    expect(observationsEnregistrees('planifie', NOTE_ANCIEN_REALISE)).toBe(NOTE_ANCIEN_REALISE);
+    expect(observationsEnregistrees('realise', 'Conforme')).toBe('Conforme');
+  });
+});
+
+describe('dates entourées de blancs (cycle 8)', () => {
+  it('externeDate : une date de réalisation entourée de blancs donne le jour', () => {
+    expect(externeDate({ ...ext(1, '2026-01-15'), date_realisation: ' 2026-01-14 ' })).toBe('2026-01-14');
   });
 });

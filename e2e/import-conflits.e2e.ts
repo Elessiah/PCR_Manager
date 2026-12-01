@@ -1,10 +1,11 @@
 /**
  * E2E : import d'une sauvegarde dont l'établissement diffère de celui du poste.
  *
- *  - l'analyse affiche l'étape « conflits » : seuls les champs différents (dénomination, SIRET) ;
+ *  - même SIRET : c'est l'établissement du poste (règles d'appariement de l'import) ;
+ *  - l'analyse affiche l'étape « conflits » : seuls les champs différents (dénomination, adresse) ;
  *    le site internet, vide sur le poste, n'est pas demandé ;
- *  - on prend la dénomination importée, on garde le SIRET actuel, puis « Confirmer l'import » ;
- *  - la fiche établissement montre la nouvelle dénomination, l'ancien SIRET et le site complété.
+ *  - on prend la dénomination importée, on garde l'adresse actuelle, puis « Confirmer l'import » ;
+ *  - la fiche établissement montre la nouvelle dénomination, l'ancienne adresse et le site complété.
  *
  * Le mock navigateur ne déchiffre pas : le fichier .pcrexp est ici le JSON en clair
  * `{ "etablissements": [...] }` (voir lireFichierImportMock dans src/lib/__mocks__/dev-data.ts).
@@ -25,7 +26,8 @@ import {
 } from './helpers';
 
 const DENOMINATION_IMPORTEE = 'Clinique Importée E2E';
-const SIRET_IMPORTE = '44332108900007';
+const SIRET_POSTE = '12345678900015';
+const ADRESSE_IMPORTEE = '1 avenue Importée E2E';
 const SITE_IMPORTE = 'www.import-e2e.fr';
 
 describe('Import — conflits avec l\'établissement existant (E2E)', { timeout: 180_000 }, () => {
@@ -41,7 +43,8 @@ describe('Import — conflits avec l\'établissement existant (E2E)', { timeout:
       etablissements: [{
         id: 1,
         denomination: DENOMINATION_IMPORTEE,
-        siret: SIRET_IMPORTE,
+        siret: SIRET_POSTE,
+        adresse: ADRESSE_IMPORTEE,
         ville: 'Paris',
         site_internet: SITE_IMPORTE,
       }],
@@ -69,7 +72,7 @@ describe('Import — conflits avec l\'établissement existant (E2E)', { timeout:
     await page.waitForSelector('[data-testid="import-conflits"]');
     const champs = await page.$$eval('[data-testid="import-conflits"] tr[data-champ]', rows =>
       rows.map(r => r.getAttribute('data-champ')));
-    expect(champs).toEqual(['denomination', 'siret']);
+    expect(champs).toEqual(['denomination', 'adresse']);
 
     await page.click('input[aria-label="Dénomination : prendre la valeur importée"]');
     await clickButton(page, "Confirmer l'import", { exact: true });
@@ -80,7 +83,7 @@ describe('Import — conflits avec l\'établissement existant (E2E)', { timeout:
     await goto(page, '/etablissement');
     await waitForText(page, DENOMINATION_IMPORTEE);
     await waitForText(page, SITE_IMPORTE);
-    const texte = await page.evaluate(() => document.body.innerText.replace(/\s/g, ''));
-    expect(texte).not.toContain(SIRET_IMPORTE);
+    const texte = await page.evaluate(() => document.body.innerText);
+    expect(texte).not.toContain(ADRESSE_IMPORTEE);
   });
 });

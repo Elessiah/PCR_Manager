@@ -2,7 +2,8 @@
 //
 // Un CQ externe ouvre un cycle de 3 CQ internes (partiel +3 mois, complet +6,
 // partiel +9) rattachés par `controle_externe_id`. Règles métier :
-//  - cycle courant = CQ externe le plus récent (date_echeance max, puis id max)
+//  - cycle courant = CQ externe réalisé le plus récent (date de réalisation, à
+//    défaut d'échéance, max, puis id max) ; à défaut, l'externe planifié le plus récent
 //    + les internes qui pointent vers lui. Seul ce cycle compte dans les statuts,
 //    compteurs et actions ;
 //  - les cycles plus anciens forment l'historique (du plus récent au plus ancien) :
@@ -44,18 +45,66 @@ export function isInterne(c: Pick<ControleQualite, 'type_'>): boolean {
   return c.type_ === 'partiel_interne' || c.type_ === 'complet_interne';
 }
 
-export function isRealise(c: Pick<ControleQualite, 'statut'>): boolean {
-  return c.statut === 'realise';
+/** Réalisé = statut « realise » OU date de réalisation saisie (même définition que le
+ *  backend, macro `non_realise!` : d'anciennes lignes ont une date sans le statut). */
+export function isRealise(c: Pick<ControleQualite, 'statut'> & { date_realisation?: string | null }): boolean {
+  return c.statut === 'realise' || !dateVide(c.date_realisation);
+}
+
+/** Date de réalisation absente ou faite de blancs (même règle que le backend). */
+export function dateVide(d: string | null | undefined): boolean {
+  return !(d ?? '').trim();
+}
+
+/** Date de réalisation saisie (AAAA-MM-JJ), ou null si absente / faite de blancs. */
+export function dateSaisie(d: string | null | undefined): string | null {
+  return dateVide(d) ? null : d!.trim().slice(0, 10);
+}
+
+/** Observation posée par la migration 4 sur un interne « Réalisé » sans date repassé
+ *  planifié (miroir de NOTE_ANCIEN_REALISE, Rust) : une consigne, pas un résultat. */
+export const NOTE_ANCIEN_REALISE = 'Ancienne saisie « Réalisé » sans date de réalisation : saisir la date de réalisation.';
+
+/** Observations enregistrées avec un statut : la consigne NOTE_ANCIEN_REALISE disparaît dès
+ *  que le contrôle est « Réalisé » (miroir de observations_enregistrees, Rust). */
+export function observationsEnregistrees(statut: string, observations: string | null): string | null {
+  return statut === 'realise' && (observations ?? '').trim() === NOTE_ANCIEN_REALISE ? null : observations;
+}
+
+/** « Réalisé » sans date de réalisation (ancienne saisie, laissée telle quelle par la
+ *  migration 4) : la PCR doit saisir la date. N'est jamais « en retard » ni compté dans les
+ *  compteurs d'actions. */
+export function dateACompleter(c: Pick<ControleQualite, 'statut'> & { date_realisation?: string | null }): boolean {
+  return c.statut === 'realise' && dateVide(c.date_realisation);
+}
+
+/** Date de réalisation dans le futur (faute de frappe ou contrôle à venir ?) : à vérifier.
+ *  `today` = date du jour ISO (AAAA-MM-JJ). */
+export function dateAVerifier(c: { date_realisation?: string | null }, today: string): boolean {
+  const d = dateSaisie(c.date_realisation);
+  return !!d && d > today;
+}
+
+/** Contrôle renseigné : « réalisé par », organisme ou observations saisis. Un interne non
+ *  réalisé mais renseigné (ligne héritée) est conservé, détaché, quand on supprime son CQ
+ *  externe (même règle que supprimer_controle_qualite, Rust). */
+export function aDesDonnees(c: { realise_par?: string | null; organisme?: string | null; observations?: string | null }): boolean {
+  return [c.realise_par, c.organisme, c.observations].some(v => (v ?? '').trim() !== '');
 }
 
 /** Date effective d'un CQ externe : réalisation, à défaut échéance. */
 export function externeDate(c: CqLike): string {
-  return (c.date_realisation ?? c.date_echeance).slice(0, 10);
+  return dateSaisie(c.date_realisation) ?? c.date_echeance.trim().slice(0, 10);
 }
 
-/** Ordre « plus récent d'abord » des CQ externes : date d'échéance décroissante, puis id décroissant. */
+/** Ordre « plus récent d'abord » des CQ externes : les réalisés d'abord (un externe se
+ *  saisit réalisé ; un externe « planifié » est un reste de l'ancien formulaire libre et ne
+ *  doit pas masquer l'externe réellement réalisé), puis date effective (réalisation, à
+ *  défaut échéance) décroissante, puis id décroissant. */
 function compareExterneDesc(a: CqLike, b: CqLike): number {
-  return b.date_echeance.localeCompare(a.date_echeance) || b.id - a.id;
+  return Number(isRealise(b)) - Number(isRealise(a))
+    || externeDate(b).localeCompare(externeDate(a))
+    || b.id - a.id;
 }
 
 function compareInterneAsc(a: CqLike, b: CqLike): number {
@@ -121,7 +170,7 @@ export function filterCurrentCycles<T extends CqLike & Pick<ControleQualite, 'ap
   return controles.filter(c => kept.has(c));
 }
 
-/** CQ externe le plus récent (date d'échéance, puis id). */
+/** CQ externe de référence : réalisé d'abord, puis date de réalisation (à défaut échéance) la plus récente, puis id. */
 export function latestExterne<T extends CqLike>(controles: T[]): T | undefined {
   return controles.filter(c => c.type_ === 'externe').sort(compareExterneDesc)[0];
 }
@@ -131,7 +180,7 @@ type InterneDates = Pick<ControleQualite, 'type_' | 'date_echeance'>;
 
 /** Décalage brut en mois entre la date de l'externe et l'échéance d'un interne, ou null. */
 export function cycleOffsetMonths(externe: ExterneDates, interne: Pick<ControleQualite, 'date_echeance'>): number | null {
-  const [ey, em] = (externe.date_realisation ?? externe.date_echeance).slice(0, 7).split('-').map(Number);
+  const [ey, em] = (dateVide(externe.date_realisation) ? externe.date_echeance : externe.date_realisation!).slice(0, 7).split('-').map(Number);
   const [iy, im] = interne.date_echeance.slice(0, 7).split('-').map(Number);
   if ([ey, em, iy, im].some(n => !Number.isFinite(n))) return null;
   const diff = (iy - ey) * 12 + (im - em);
@@ -164,4 +213,21 @@ export function interneLabel(
   const base = interne.type_ === 'complet_interne' ? 'Contrôle qualité complet interne' : 'Contrôle qualité partiel interne';
   const months = cycleMilestoneMonths(interne, cycle);
   return months ? `${base} (${months} mois)` : base;
+}
+
+/**
+ * Libellés des CQ des cycles courants (multi-appareils), pour le tableau de bord et la
+ * page Actions : « Contrôle qualité externe » ou « … interne (3 | 6 | 9 mois) ».
+ */
+export function currentCycleLabels<T extends CqLike & Pick<ControleQualite, 'appareil_id'>>(controles: T[]): Map<number, string> {
+  const byAppareil = new Map<number, T[]>();
+  for (const c of controles) byAppareil.set(c.appareil_id, [...(byAppareil.get(c.appareil_id) ?? []), c]);
+  const labels = new Map<number, string>();
+  for (const list of byAppareil.values()) {
+    const { current } = splitCqCycles(list);
+    if (!current) continue;
+    labels.set(current.externe.id, 'Contrôle qualité externe');
+    for (const i of current.internes) labels.set(i.id, interneLabel(i, current));
+  }
+  return labels;
 }

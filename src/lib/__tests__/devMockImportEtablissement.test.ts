@@ -25,14 +25,13 @@ const SIRET_B = '44332108900007';
 
 describe('devMockInvoke — data_import_analyser', () => {
   it('analyser_valeursDifferentes_listeLesConflitsSeulement', async () => {
-    const f = fichier([{ id: 1, denomination: 'Clinique Importée', siret: SIRET_B, ville: ' Paris ', site_internet: 'www.a.fr' }]);
+    const f = fichier([{ id: 1, denomination: 'Clinique Importée', siret: '12345678900015', ville: ' Paris ', site_internet: 'www.a.fr' }]);
     const r = await analyser(f);
     expect(r.conflits_etablissement).toEqual([{
       etablissement_id: 1,
       denomination: 'Clinique Saint-Exupéry [DEV]',
       champs: [
         { champ: 'denomination', libelle: 'Dénomination', est_date: false, groupe: null, valeur_actuelle: 'Clinique Saint-Exupéry [DEV]', valeur_importee: 'Clinique Importée' },
-        { champ: 'siret', libelle: 'SIRET', est_date: false, groupe: null, valeur_actuelle: '12345678900015', valeur_importee: SIRET_B },
       ],
     }]);
   });
@@ -48,7 +47,8 @@ describe('devMockInvoke — data_import_analyser', () => {
   });
 
   it('analyser_etablissementNouveau_aucunConflit', async () => {
-    const r = await analyser(fichier([{ id: 7, denomination: 'Autre' }]));
+    // SIRET renseignés des deux côtés et différents : un autre établissement (règle du lot A).
+    const r = await analyser(fichier([{ id: 1, denomination: 'Autre', siret: SIRET_B }]));
     expect(r.conflits_etablissement).toEqual([]);
   });
 });
@@ -63,7 +63,7 @@ describe('devMockInvoke — data_import_encrypted (établissement)', () => {
   });
 
   it('importer_champChoisi_remplace', async () => {
-    const f = fichier([{ id: 1, denomination: 'Clinique Importée', siret: SIRET_B }]);
+    const f = fichier([{ id: 1, denomination: 'Clinique Importée', siret: '12345678900015' }]);
     await importer(f, [{ etablissementId: 1, champsImportes: ['denomination'] }]);
     const e = await etab();
     expect(e.denomination).toBe('Clinique Importée');
@@ -110,10 +110,42 @@ describe('devMockInvoke — data_import_encrypted (établissement)', () => {
   });
 
   it('importer_etablissementNouveau_ajoute', async () => {
-    const r = await importer(fichier([{ id: 7, denomination: 'Autre', numero_enregistrement: 'N-7' }]));
+    const r = await importer(fichier([{ id: 7, denomination: 'Autre', siret: SIRET_B, numero_enregistrement: 'N-7' }]));
     expect(r.etablissements_added).toBe(1);
     const e = await mock.devMockInvoke<Etablissement>('etablissement_get', { id: 7 });
     expect(e.numero_enregistrement).toBe('N-7');
+  });
+
+  // ── Appariement commun à l'analyse et à l'import (miroir de apparier_etablissements) ──
+
+  it('importer_unDeChaqueCoteSiretContradictoire_nouveauSousNouvelId', async () => {
+    const f = fichier([{ id: 1, denomination: 'Clinique Saint-Exupéry [DEV]', siret: SIRET_B, adresse: '9 rue Neuve' }]);
+    expect((await analyser(f)).conflits_etablissement).toEqual([]);
+    const r = await importer(f, [{ etablissementId: 1, champsImportes: ['adresse'] }]);
+    expect(r.etablissements_added).toBe(1);
+    expect((await etab()).siret).toBe('12345678900015');
+    const liste = await mock.devMockInvoke<Etablissement[]>('etablissement_list', {});
+    expect(liste.find(e => e.siret === SIRET_B)?.id).not.toBe(1);
+  });
+
+  it('importer_idFichierDifferentMemeSiret_conflitSurIdBase', async () => {
+    const f = fichier([{ id: 9, denomination: 'Clinique Renommée', siret: '12345678900015' }]);
+    const a = await analyser(f);
+    expect(a.conflits_etablissement.map(c => c.etablissement_id)).toEqual([1]);
+    const r = await importer(f, [{ etablissementId: 1, champsImportes: ['denomination'] }]);
+    expect(r.etablissements_added).toBe(0);
+    expect((await etab()).denomination).toBe('Clinique Renommée');
+  });
+
+  it('importer_deuxLignesMemeEtablissement_secondeSansFusion', async () => {
+    const f = fichier([
+      { id: 1, denomination: 'Clinique Saint-Exupéry [DEV]', siret: '12345678900015', site_internet: 'www.a.fr' },
+      { id: 2, denomination: 'Clinique Importée', siret: '12345678900015', telephone: '01 23 45 67 89' },
+    ]);
+    expect((await analyser(f)).conflits_etablissement).toEqual([]);
+    const r = await importer(f);
+    expect(r.etablissements_added).toBe(0);
+    expect((await etab()).denomination).toBe('Clinique Saint-Exupéry [DEV]');
   });
 
   it('importer_fichierIllisible_rienImporte', async () => {
