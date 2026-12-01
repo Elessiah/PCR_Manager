@@ -213,6 +213,36 @@ fn decrypt_payload(file_b64: &str, code: &str) -> Result<ExportPayload, String> 
     Ok(payload)
 }
 
+/// Validations de compétences par appareil exportées : toutes les lignes, y compris celles
+/// conservées sans lien `appareil_competence_ref` après le retrait d'un appareil concerné
+/// (décision C4) ; l'import les reprend telles quelles.
+fn exporter_competences_travailleur(conn: &rusqlite::Connection) -> Result<Vec<serde_json::Value>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, travailleur_id, appareil_id, competence_ref_id, \
+             date_validation, validated, date_peremption FROM competence_travailleur",
+        )
+        .map_err(|e| e.to_string())?;
+
+    let competences_travailleur: Vec<serde_json::Value> = stmt
+        .query_map([], |row| {
+            Ok(json!({
+                "id": row.get::<_, i64>(0)?,
+                "travailleur_id": row.get::<_, i64>(1)?,
+                "appareil_id": row.get::<_, i64>(2)?,
+                "competence_ref_id": row.get::<_, i64>(3)?,
+                "date_validation": row.get::<_, Option<String>>(4)?,
+                "validated": row.get::<_, i64>(5)?,
+                "date_peremption": row.get::<_, Option<String>>(6)?,
+            }))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    Ok(competences_travailleur)
+}
+
 /// Référentiel des compétences exporté : portée (générale ou propre à un appareil), durée
 /// de validité et délai d'alerte compris (repris à l'import).
 fn exporter_competences(conn: &rusqlite::Connection) -> Result<Vec<serde_json::Value>, String> {
@@ -432,29 +462,9 @@ pub async fn data_export_encrypted(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
 
-    // Compétences travailleur
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, travailleur_id, appareil_id, competence_ref_id, \
-             date_validation, validated, date_peremption FROM competence_travailleur",
-        )
-        .map_err(|e| e.to_string())?;
-
-    let competences_travailleur: Vec<serde_json::Value> = stmt
-        .query_map([], |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "travailleur_id": row.get::<_, i64>(1)?,
-                "appareil_id": row.get::<_, i64>(2)?,
-                "competence_ref_id": row.get::<_, i64>(3)?,
-                "date_validation": row.get::<_, Option<String>>(4)?,
-                "validated": row.get::<_, i64>(5)?,
-                "date_peremption": row.get::<_, Option<String>>(6)?,
-            }))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+    // Compétences travailleur (toutes, y compris celles conservées après le retrait d'un
+    // appareil concerné, décision C4)
+    let competences_travailleur = exporter_competences_travailleur(&conn)?;
 
     // Compétences travailleur général
     let mut stmt = conn
@@ -3708,6 +3718,30 @@ mod tests {
         let res = importer_payload(&tx, &payload).unwrap();
         tx.commit().unwrap();
         res
+    }
+
+    /// Décision C4 : une validation conservée après le retrait de l'appareil concerné (aucun
+    /// lien) est exportée et réimportée telle quelle, toujours sans lien.
+    #[test]
+    fn export_import_validation_conservee_sans_lien_aller_retour() {
+        let source = db_avec_validations();
+        source.execute_batch(
+            "UPDATE competence_travailleur SET date_validation = '2026-01-15', date_peremption = '2099-01-15';
+             DELETE FROM appareil_competence_ref;",
+        ).unwrap();
+        let competences = exporter_competences(&source).unwrap();
+        let par_appareil = exporter_competences_travailleur(&source).unwrap();
+        let mut cible = db_avec_validations();
+        cible.execute_batch("DELETE FROM competence_travailleur; DELETE FROM appareil_competence_ref;").unwrap();
+
+        importer_comp_tout(&mut cible, &competences, &par_appareil, &[], &[]);
+
+        let ligne: (i64, i64, Option<String>, i64, Option<String>) = cible.query_row(
+            "SELECT appareil_id, competence_ref_id, date_validation, validated, date_peremption FROM competence_travailleur",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        ).unwrap();
+        assert_eq!(ligne, (1, 1, Some("2026-01-15".to_string()), 1, Some("2099-01-15".to_string())));
+        assert_eq!(compter_comp(&cible, "appareil_competence_ref", 1), 0, "toujours sans lien");
     }
 
     #[test]

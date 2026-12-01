@@ -19,7 +19,7 @@ describe('dev mock — compétences requises par appareil', () => {
     ]);
   });
 
-  it('appareil_competence_remove supprime les validations de ce couple uniquement (comme le backend)', async () => {
+  it('appareil_competence_remove conserve les validations du couple, plus exigées (décision C4, comme le backend)', async () => {
     await devMockInvoke('appareil_competence_add', { appareilId: 911, competenceRefId: 1 });
     await devMockInvoke('appareil_competence_add', { appareilId: 911, competenceRefId: 2 });
     await devMockInvoke('competence_set', { travailleurId: 811, appareilId: 911, competenceRefId: 1, dateValidation: '2026-01-15', validated: 1 });
@@ -28,7 +28,7 @@ describe('dev mock — compétences requises par appareil', () => {
     await devMockInvoke('appareil_competence_remove', { appareilId: 911, competenceRefId: 1 });
 
     const restantes = await devMockInvoke<CompetenceTravailleur[]>('competence_get_for_travailleur', { travailleurId: 811 });
-    expect(restantes.map(c => c.competence_ref_id)).toEqual([2]);
+    expect(restantes.map(c => [c.competence_ref_id, c.requis])).toEqual([[1, false], [2, false]]);
   });
 
   it('appareil_competence_update_links ajoute et retire en un appel, sans toucher aux autres couples', async () => {
@@ -43,7 +43,25 @@ describe('dev mock — compétences requises par appareil', () => {
     const links = await devMockInvoke<AppareilCompetenceLink[]>('appareil_competence_links');
     expect(links.filter(l => l.appareil_id === retire || l.appareil_id === ajoute)).toEqual([{ appareil_id: ajoute, competence_ref_id: 1 }]);
     const restantes = await devMockInvoke<CompetenceTravailleur[]>('competence_get_for_travailleur', { travailleurId: 851 });
-    expect(restantes.map(c => c.competence_ref_id)).toEqual([2]);
+    expect(restantes.map(c => c.competence_ref_id)).toEqual([1, 2]);
+  });
+
+  it('appareil_competence_update_links recoche un appareil retiré : validation retrouvée telle quelle et de nouveau exigée', async () => {
+    const appareil = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'Recoché', utilisationPartagee: 0 });
+    const travailleur = await devMockInvoke<number>('travailleur_create', { etablissementId: 1, nom: 'Recoche', prenom: 'Test' });
+    await devMockInvoke('travailleur_appareil_add', { travailleurId: travailleur, appareilId: appareil });
+    await devMockInvoke('appareil_competence_add', { appareilId: appareil, competenceRefId: 1 });
+    await devMockInvoke('competence_set', { travailleurId: travailleur, appareilId: appareil, competenceRefId: 1, dateValidation: '2026-01-15', validated: 1 });
+    const avant = await devMockInvoke<CompetenceTravailleur[]>('competence_get_for_travailleur', { travailleurId: travailleur });
+
+    await devMockInvoke('appareil_competence_update_links', { competenceRefId: 1, ajouts: [], retraits: [appareil] });
+    const retiree = await devMockInvoke<CompetenceTravailleur[]>('competence_get_for_travailleur', { travailleurId: travailleur });
+    await devMockInvoke('appareil_competence_update_links', { competenceRefId: 1, ajouts: [appareil], retraits: [] });
+    const apres = await devMockInvoke<CompetenceTravailleur[]>('competence_get_for_travailleur', { travailleurId: travailleur });
+
+    expect(retiree.map(c => c.requis)).toEqual([false]);
+    expect(apres).toEqual(avant);
+    expect(apres.map(c => c.requis)).toEqual([true]);
   });
 
   it('appareil_competence_update_links refuse un appareil inconnu sans appliquer les retraits (comme la transaction Rust)', async () => {

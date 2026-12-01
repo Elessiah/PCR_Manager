@@ -92,29 +92,25 @@ describe('CompetencesList — appareils concernés', () => {
     expect(order.indexOf('competence_ref_update')).toBeLessThan(order.indexOf('appareil_competence_update_links'));
   });
 
-  it('modale_decocherUnAppareilLie_avertitPuisRetireLeLien', async () => {
+  it('modale_decocherUnAppareilLie_infoConservationPuisRetraitEnUnClic', async () => {
     setup([{ appareil_id: 11, competence_ref_id: 1 }]);
     const user = await openEdit('Mise sous tension');
     await waitFor(() => expect(appareilBox('Arceau')).toBeChecked());
     await user.click(appareilBox('Arceau'));
-    expect(screen.getByRole('alert')).toHaveTextContent('travailleurs sur Arceau seront supprimées');
+    expect(screen.getByRole('status')).toHaveTextContent('Les validations déjà saisies pour Arceau sont conservées');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
-    // Première validation : rien n'est supprimé tant que l'utilisateur n'a pas confirmé.
-    expect(calls('competence_ref_update')).toEqual([]);
-    expect(calls('appareil_competence_update_links')).toEqual([]);
-    await user.click(screen.getByRole('button', { name: 'Confirmer la suppression des validations' }));
     await waitFor(() => expect(calls('appareil_competence_update_links')).toEqual([{ competenceRefId: 1, ajouts: [], retraits: [11] }]));
+    expect(screen.queryByRole('button', { name: /Confirmer/ })).not.toBeInTheDocument();
   });
 
-  it('modale_confirmationSuppression_reinitialiseeSiOnRecocheLAppareil', async () => {
+  it('modale_recocherLAppareil_masqueLInfo', async () => {
     setup([{ appareil_id: 11, competence_ref_id: 1 }]);
     const user = await openEdit('Mise sous tension');
     await waitFor(() => expect(appareilBox('Arceau')).toBeChecked());
     await user.click(appareilBox('Arceau'));
-    await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
-    expect(screen.getByRole('button', { name: 'Confirmer la suppression des validations' })).toBeInTheDocument();
     await user.click(appareilBox('Arceau'));
-    expect(screen.getByRole('button', { name: 'Enregistrer' })).toBeInTheDocument();
+    expect(screen.queryByText(/sont conservées/)).not.toBeInTheDocument();
   });
 
   it('modale_ctrlN_neRemplacePasLeDialogueOuvert', async () => {
@@ -217,7 +213,6 @@ describe('CompetencesList — appareils concernés', () => {
     await user.click(appareilBox('Arceau'));
     await user.click(appareilBox('Scanner'));
     await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
-    await user.click(screen.getByRole('button', { name: 'Confirmer la suppression des validations' }));
     await waitFor(() => expect(calls('appareil_competence_update_links')).toEqual([{ competenceRefId: 1, ajouts: [10], retraits: [11] }]));
     expect(calls('appareil_competence_add')).toEqual([]);
     expect(calls('appareil_competence_remove')).toEqual([]);

@@ -318,8 +318,11 @@ pub async fn appareil_competence_update_links(
     ))
 }
 
-/// Tout ou rien : le retrait d'un lien supprime aussi les validations des travailleurs pour ce
-/// seul couple appareil + compétence (la compétence n'étant plus requise, cf. décision C4).
+/// Tout ou rien. Décision C4 (30/11/2026) : le retrait d'un lien ne supprime jamais les
+/// validations des travailleurs pour ce couple appareil + compétence. Elles sont conservées à
+/// part : plus exigées (`requis` faux, ignorées par `verify_competences_ok`), ni affichées ni
+/// comptées comme manquantes, exportées ; cocher de nouveau l'appareil les retrouve telles
+/// quelles.
 fn maj_liens_competence(
     conn: &mut rusqlite::Connection,
     competence_ref_id: i64,
@@ -336,10 +339,6 @@ fn maj_liens_competence(
     for appareil_id in retraits {
         tx.execute(
             "DELETE FROM appareil_competence_ref WHERE appareil_id = ?1 AND competence_ref_id = ?2",
-            rusqlite::params![appareil_id, competence_ref_id],
-        )?;
-        tx.execute(
-            "DELETE FROM competence_travailleur WHERE appareil_id = ?1 AND competence_ref_id = ?2",
             rusqlite::params![appareil_id, competence_ref_id],
         )?;
     }
@@ -530,38 +529,19 @@ mod tests {
     }
 
     #[test]
-    fn test_retrait_competence_appareil_supprime_validations_travailleur() {
-        let conn = setup_db();
-
-        let etab_id = {
-            conn.execute("INSERT INTO etablissement (denomination) VALUES (?1)", rusqlite::params!["Test"]).unwrap();
-            conn.last_insert_rowid()
-        };
-        let trav_id = {
-            conn.execute("INSERT INTO travailleur (etablissement_id, nom, prenom) VALUES (?1, ?2, ?3)", rusqlite::params![etab_id, "A", "B"]).unwrap();
-            conn.last_insert_rowid()
-        };
-        let app_id = {
-            conn.execute("INSERT INTO appareil (etablissement_id, designation) VALUES (?1, ?2)", rusqlite::params![etab_id, "App"]).unwrap();
-            conn.last_insert_rowid()
-        };
-        let comp_id = 1i64;
-
-        conn.execute("INSERT INTO appareil_competence_ref (appareil_id, competence_ref_id) VALUES (?1, ?2)", rusqlite::params![app_id, comp_id]).unwrap();
+    fn appareil_competence_remove_lien_retire_validation_conservee() {
+        let mut conn = setup_db();
+        let (trav, [app, _, _]) = setup_trois_appareils(&conn);
+        conn.execute("INSERT INTO appareil_competence_ref (appareil_id, competence_ref_id) VALUES (?1, 1)", [app]).unwrap();
         conn.execute(
-            "INSERT INTO competence_travailleur (travailleur_id, appareil_id, competence_ref_id, validated) VALUES (?1, ?2, ?3, 1)",
-            rusqlite::params![trav_id, app_id, comp_id],
+            "INSERT INTO competence_travailleur (travailleur_id, appareil_id, competence_ref_id, validated) VALUES (?1, ?2, 1, 1)",
+            [trav, app],
         ).unwrap();
 
-        // Simule appareil_competence_remove
-        conn.execute("DELETE FROM appareil_competence_ref WHERE appareil_id = ?1 AND competence_ref_id = ?2", rusqlite::params![app_id, comp_id]).unwrap();
-        conn.execute("DELETE FROM competence_travailleur WHERE appareil_id = ?1 AND competence_ref_id = ?2", rusqlite::params![app_id, comp_id]).unwrap();
+        maj_liens_competence(&mut conn, 1, &[], &[app]).unwrap();
 
-        let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM competence_travailleur WHERE appareil_id = ?1 AND competence_ref_id = ?2",
-            rusqlite::params![app_id, comp_id], |r| r.get(0),
-        ).unwrap();
-        assert_eq!(count, 0, "Le retrait d'une compétence d'un appareil doit supprimer les validations associées");
+        assert_eq!(liens_de(&conn, 1), Vec::<i64>::new());
+        assert_eq!(validations(&conn), vec![(app, 1)], "décision C4 : la validation est conservée");
     }
 
     /// Établissement + travailleur + 3 appareils ; renvoie (travailleur, [appareils]).
@@ -589,7 +569,7 @@ mod tests {
     }
 
     #[test]
-    fn maj_liens_competence_ajouts_et_retraits_supprime_seulement_les_validations_du_couple_retire() {
+    fn maj_liens_competence_ajouts_et_retraits_conserve_toutes_les_validations() {
         let mut conn = setup_db();
         let (trav, [a1, a2, a3]) = setup_trois_appareils(&conn);
         for app in [a1, a2] {
@@ -605,7 +585,50 @@ mod tests {
         maj_liens_competence(&mut conn, 1, &[a3], &[a1]).unwrap();
 
         assert_eq!(liens_de(&conn, 1), vec![a2, a3]);
-        assert_eq!(validations(&conn), vec![(a1, 2), (a2, 1)], "seule la validation (A1, compétence 1) est supprimée");
+        assert_eq!(validations(&conn), vec![(a1, 1), (a1, 2), (a2, 1)], "décision C4 : aucune validation supprimée");
+    }
+
+    /// Travailleur affecté à A1 qui exige la compétence 1, validée le 15/01/2026 (péremption 2099).
+    fn setup_validation_exigee(conn: &rusqlite::Connection) -> (i64, i64) {
+        let (trav, [a1, _, _]) = setup_trois_appareils(conn);
+        conn.execute("INSERT INTO travailleur_appareil (travailleur_id, appareil_id) VALUES (?1, ?2)", [trav, a1]).unwrap();
+        conn.execute("INSERT INTO appareil_competence_ref (appareil_id, competence_ref_id) VALUES (?1, 1)", [a1]).unwrap();
+        conn.execute(
+            "INSERT INTO competence_travailleur (travailleur_id, appareil_id, competence_ref_id, date_validation, validated, date_peremption)              VALUES (?1, ?2, 1, '2026-01-15', 1, '2099-01-15')",
+            [trav, a1],
+        ).unwrap();
+        (trav, a1)
+    }
+
+    #[test]
+    fn maj_liens_competence_retrait_validation_conservee_non_requise() {
+        let mut conn = setup_db();
+        let (trav, a1) = setup_validation_exigee(&conn);
+
+        maj_liens_competence(&mut conn, 1, &[], &[a1]).unwrap();
+
+        let requis: Vec<(i64, bool)> = list_competences_travailleur(&conn, trav).unwrap()
+            .into_iter().map(|c| (c.appareil_id, c.requis)).collect();
+        assert_eq!(requis, vec![(a1, false)]);
+        assert!(crate::commands::habilitation::verify_competences_ok(&conn, trav).unwrap(), "plus exigée : pas manquante");
+    }
+
+    #[test]
+    fn maj_liens_competence_recoche_apres_retrait_validation_retrouvee_telle_quelle() {
+        let mut conn = setup_db();
+        let (trav, a1) = setup_validation_exigee(&conn);
+        conn.execute("UPDATE competence_travailleur SET validated = 0", []).unwrap();
+
+        maj_liens_competence(&mut conn, 1, &[], &[a1]).unwrap();
+        assert!(crate::commands::habilitation::verify_competences_ok(&conn, trav).unwrap(), "non validée mais plus exigée");
+        maj_liens_competence(&mut conn, 1, &[a1], &[]).unwrap();
+
+        let c = list_competences_travailleur(&conn, trav).unwrap().remove(0);
+        assert_eq!(
+            (c.date_validation.as_deref(), c.validated, c.date_peremption.as_deref(), c.requis),
+            (Some("2026-01-15"), 0, Some("2099-01-15"), true),
+        );
+        assert!(!crate::commands::habilitation::verify_competences_ok(&conn, trav).unwrap(), "de nouveau exigée, non validée");
     }
 
     #[test]

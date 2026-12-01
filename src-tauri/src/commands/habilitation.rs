@@ -345,7 +345,7 @@ fn check_habilitation_bornes(
     Ok(())
 }
 
-fn verify_competences_ok(conn: &rusqlite::Connection, travailleur_id: i64) -> rusqlite::Result<bool> {
+pub(crate) fn verify_competences_ok(conn: &rusqlite::Connection, travailleur_id: i64) -> rusqlite::Result<bool> {
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     verify_competences_ok_au(conn, travailleur_id, &today)
 }

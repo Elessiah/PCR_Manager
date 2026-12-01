@@ -181,11 +181,11 @@ function competencePeremption(competenceRefId: number, validated: number, dateVa
 }
 
 // Comme le backend : retirer un lien supprime les validations des travailleurs pour ce seul couple.
+// Comme maj_liens_competence (décision C4) : seul le lien est retiré ; les validations des
+// travailleurs pour ce couple sont conservées (plus exigées, `requis` faux) et retrouvées telles
+// quelles si l'appareil est coché de nouveau.
 function retirerLienCompetence(appareilId: number, competenceRefId: number) {
   appareilCompetenceRefs.get(appareilId)?.delete(competenceRefId);
-  for (const [key, ct] of Array.from(competencesTravailleur.entries())) {
-    if (ct.appareil_id === appareilId && ct.competence_ref_id === competenceRefId) competencesTravailleur.delete(key);
-  }
 }
 
 // Comme desactiver_competences_perimees : une validation périmée passe à validated = 0, date conservée.

@@ -10,6 +10,8 @@
  *     (dates OK mais compétence requise non validée)
  *  4. Valide la compétence → « À jour » (régression : vacuous truth)
  *  5. Invalide la compétence → « Partielle »
+ *  6. Revalide, décoche l'appareil dans la page Compétences (un seul clic, validations
+ *     conservées : décision C4), le recoche → la validation est retrouvée, « À jour »
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { ElementHandle, Page } from 'puppeteer';
@@ -30,6 +32,35 @@ import {
   waitForText,
   type Session,
 } from './helpers';
+
+/** Page Compétences : coche ou décoche « Scanographe E2E » pour « Mise sous tension » et enregistre. */
+async function basculerAppareilConcerne(page: Page, verifierInfo: boolean) {
+  await goto(page, '/competences');
+  const editBtn = await page.waitForFunction(() => {
+    const tr = Array.from(document.querySelectorAll('tbody tr')).find(r => r.textContent?.includes('Mise sous tension'));
+    return Array.from(tr?.querySelectorAll('button') ?? []).find(b => b.textContent?.includes('Éditer')) ?? null;
+  });
+  await (editBtn.asElement() as ElementHandle<Element>).click();
+  await waitForText(page, 'Appareils concernés');
+  const appareilBox = await page.waitForFunction(() =>
+    Array.from(document.querySelectorAll('[role="group"][aria-label="Appareils concernés"] label'))
+      .find(l => l.textContent?.includes('Scanographe E2E'))
+      ?.querySelector('input[type="checkbox"]:not(:disabled)') ?? null,
+  );
+  await (appareilBox.asElement() as ElementHandle<Element>).click();
+  if (verifierInfo) await waitForText(page, 'Les validations déjà saisies pour Scanographe E2E sont conservées');
+  await clickButton(page, 'Enregistrer', { exact: true });
+  await waitForModalClosed(page);
+}
+
+/** Rouvre l'onglet Habilitation de « E2ETEST Hab ». */
+async function ouvrirHabilitation(page: Page) {
+  await goto(page, '/travailleurs');
+  await clickRow(page, 'E2ETEST');
+  await waitForText(page, 'Hab E2ETEST');
+  await clickButton(page, 'Habilitation', { exact: true });
+  await waitForText(page, "Items d'habilitation");
+}
 
 // ~6 mois avant aujourd'hui : dans toutes les plages de validité, hors seuils d'alerte.
 const VALID_DATE = addMonthsIso(todayIso(), -6);
@@ -148,5 +179,23 @@ describe('Habilitation — cycle complet du badge (E2E)', { timeout: 180_000 }, 
 
     await waitForHeaderBadge(page, 'Partielle');
     expect(await headerBadge(page)).toBe('Partielle');
+  });
+
+  it("revalide, décoche puis recoche l'appareil concerné → validation conservée, « À jour »", async () => {
+    await clickButton(page, 'Mise sous tension');
+    await waitForText(page, 'Date de validation');
+    await pressEnterIn(page, 'Date de validation');
+    await waitForModalClosed(page);
+    await waitForHeaderBadge(page, 'À jour');
+
+    await basculerAppareilConcerne(page, true);
+    await waitForText(page, 'Aucun appareil');
+    await basculerAppareilConcerne(page, false);
+    await waitForText(page, 'Appareils : Scanographe E2E');
+
+    await ouvrirHabilitation(page);
+    await waitForText(page, 'Compétences par appareil');
+    await waitForHeaderBadge(page, 'À jour');
+    expect(await headerBadge(page)).toBe('À jour');
   });
 });

@@ -174,8 +174,9 @@ function CompetenceModal({
         id = ref.id;
       }
       if (!propreAppareil || !linksLoaded) return;
-      // Diff sur les appareils affichés : seuls les retraits listés dans la confirmation sont
-      // envoyés (un lien absent de l'affichage n'est jamais supprimé), le tout en une transaction.
+      // Diff sur les appareils affichés : seuls les retraits affichés sont envoyés (un lien absent
+      // de l'affichage n'est jamais supprimé), le tout en une transaction. Les validations des
+      // travailleurs sont conservées (décision C4).
       const { added, removed } = diffAppareils(initialAppareils, appareilsChoisis);
       if (added.length > 0 || removed.length > 0) await api.appareil.competenceUpdateLinks(id, added, removed);
     },
@@ -190,10 +191,6 @@ function CompetenceModal({
   const isPending = saveMut.isPending;
   const dialogRef = useRef<HTMLDivElement>(null);
   useFocusTrap(dialogRef);
-  // Retirer un appareil supprime des validations : une seconde confirmation est demandée à l'enregistrement.
-  const [confirmRemoval, setConfirmRemoval] = useState(false);
-  const removalKey = removedAppareils.join(',');
-  useEffect(() => { setConfirmRemoval(false); }, [removalKey]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -204,10 +201,6 @@ function CompetenceModal({
       return;
     }
     setMutError(null);
-    if (removedAppareils.length > 0 && !confirmRemoval) {
-      setConfirmRemoval(true);
-      return;
-    }
     saveMut.mutate();
   };
 
@@ -289,10 +282,10 @@ function CompetenceModal({
                 </div>
               )}
               {removedAppareils.length > 0 && (
-                <p className="text-[12px] leading-snug text-warn" role="alert">
-                  Les validations de cette compétence déjà saisies pour les travailleurs sur{' '}
-                  {designationsAppareils(appareils, removedAppareils).join(', ')} seront supprimées. Cette action est
-                  irréversible.
+                <p className="text-[12px] leading-snug text-textSoft" role="status">
+                  Les validations déjà saisies pour{' '}
+                  {designationsAppareils(appareils, removedAppareils).join(', ')} sont conservées : elles ne sont
+                  plus exigées et seront retrouvées si vous cochez de nouveau l'appareil.
                 </p>
               )}
             </Field>
@@ -338,8 +331,8 @@ function CompetenceModal({
           <FormError>{mutError}</FormError>
           <div className="flex gap-2 justify-end pt-2">
             <Button type="button" variant="ghost" onClick={onClose}>Annuler</Button>
-            <Button type="submit" variant={confirmRemoval ? 'dangerGhost' : 'primary'} disabled={isPending}>
-              {isPending ? 'Enregistrement…' : confirmRemoval ? 'Confirmer la suppression des validations' : mode.type === 'create' ? 'Ajouter' : 'Enregistrer'}
+            <Button type="submit" variant="primary" disabled={isPending}>
+              {isPending ? 'Enregistrement…' : mode.type === 'create' ? 'Ajouter' : 'Enregistrer'}
             </Button>
           </div>
         </form>
