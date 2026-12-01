@@ -35,6 +35,24 @@ export function verificationDeadline(v: { type_: string; date_realisation: strin
 }
 
 /**
+ * Dernière vérification de chaque appareil et type (clé `appareil_id:type_`). Les jours sont
+ * comparés via `jourIso` : une date héritée (« 02/11/2016 », « 2016/11/02 ») n'est jamais lue
+ * au format américain ni en NaN, et le calcul ne dépend d'aucun fuseau. À égalité, la
+ * première vérification de la liste est gardée.
+ */
+export function latestVerifications<V extends { appareil_id: number; type_: string; date_realisation: string }>(
+  verifications: V[],
+): Map<string, V> {
+  const latest = new Map<string, V>();
+  for (const v of verifications) {
+    const key = `${v.appareil_id}:${v.type_}`;
+    const existing = latest.get(key);
+    if (!existing || jourIso(v.date_realisation) > jourIso(existing.date_realisation)) latest.set(key, v);
+  }
+  return latest;
+}
+
+/**
  * Visite médicale : date de péremption explicite > date + durée en mois > date + 12 mois.
  * Une durée à 0 ou null est traitée comme non renseignée (→ 12 mois).
  */

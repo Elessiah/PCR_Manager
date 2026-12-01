@@ -723,6 +723,12 @@ fn importer_payload(
     // jamais la fiche de la personne qui porte cet id en base.
     let mut travailleurs_rattaches = std::collections::HashSet::new();
     let mut travailleurs_non_rattaches = Vec::new();
+    // Dates du travailleur (naissance, début d'activité) écrites en ISO : une sauvegarde d'une
+    // ancienne version peut les porter dans un ancien format (« 2016/11/02 »,
+    // « 1976-04-12 00:00:00 »), converti comme par la migration 6 ; une valeur illisible est
+    // recopiée telle quelle (affichée et corrigeable sur la fiche, comme avant).
+    let date_travailleur =
+        |v: &serde_json::Value| v.as_str().map(|s| date_heritee_en_iso(s).unwrap_or_else(|| s.to_string()));
     for t in &payload.travailleurs {
         let rows = tx.execute(
             "INSERT OR IGNORE INTO travailleur \
@@ -738,11 +744,11 @@ fn importer_payload(
                 t["nom"].as_str(),
                 t["prenom"].as_str(),
                 t["sexe"].as_str(),
-                t["date_naissance"].as_str(),
+                date_travailleur(&t["date_naissance"]),
                 t["lieu_naissance"].as_str(),
                 t["pays_naissance"].as_str(),
                 t["fonction"].as_str(),
-                t["date_debut_activite"].as_str(),
+                date_travailleur(&t["date_debut_activite"]),
                 t["categorie_reglementaire"].as_str(),
                 t["numero_adeli_rpps"].as_str(),
                 t["email"].as_str(),
@@ -1780,6 +1786,14 @@ pub(crate) fn date_enregistree_iso(v: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Date enregistrée dans un ancien format → ISO `AAAA-MM-JJ`, si elle est lisible
+/// (`date_enregistree_iso`) et acceptée par la saisie (`validate_date` : jour existant, année
+/// 1900–2200). `None` : valeur à laisser telle quelle (absente, illisible, impossible). Règle
+/// unique de la migration 6 (`db::convertir_dates_heritees`) et de l'import des travailleurs.
+pub(crate) fn date_heritee_en_iso(v: &str) -> Option<String> {
+    date_enregistree_iso(v).filter(|d| crate::validators::validate_date(d).is_ok())
 }
 
 /// Plus grand identifiant accepté dans un fichier d'import (bien en deçà de `i64::MAX` : les
@@ -7126,6 +7140,86 @@ mod tests {
         assert_eq!(date_enregistree_iso("12/04/76"), None);
         assert_eq!(date_enregistree_iso("2016-11-02x"), None);
         assert_eq!(date_enregistree_iso(""), None);
+    }
+
+    // ── Lot B4 : dates héritées converties en ISO (règle de la migration 6) ──
+
+    #[test]
+    fn date_heritee_en_iso_annee_en_tete_avec_barres_convertie() {
+        assert_eq!(date_heritee_en_iso("2016/11/02").as_deref(), Some("2016-11-02"));
+    }
+
+    #[test]
+    fn date_heritee_en_iso_annee_1899_none() {
+        assert_eq!(date_heritee_en_iso("31/12/1899"), None);
+    }
+
+    #[test]
+    fn date_heritee_en_iso_annee_1900_convertie() {
+        assert_eq!(date_heritee_en_iso("01/01/1900").as_deref(), Some("1900-01-01"));
+    }
+
+    #[test]
+    fn date_heritee_en_iso_annee_2200_convertie() {
+        assert_eq!(date_heritee_en_iso("2200/12/31").as_deref(), Some("2200-12-31"));
+    }
+
+    #[test]
+    fn date_heritee_en_iso_annee_2201_none() {
+        assert_eq!(date_heritee_en_iso("2201/01/01"), None);
+    }
+
+    #[test]
+    fn date_heritee_en_iso_jour_impossible_none() {
+        assert_eq!(date_heritee_en_iso("31/02/2016"), None);
+    }
+
+    fn travailleur_fichier(date_naissance: &str, date_debut_activite: &str) -> serde_json::Value {
+        json!({"id": 50, "etablissement_id": 1, "nom": "Martin", "prenom": "Anne",
+               "date_naissance": date_naissance, "date_debut_activite": date_debut_activite})
+    }
+
+    fn dates_travailleur_50(conn: &rusqlite::Connection) -> (Option<String>, Option<String>) {
+        conn.query_row("SELECT date_naissance, date_debut_activite FROM travailleur WHERE id = 50", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn importer_payload_travailleur_dates_anciennes_ecrites_en_iso() {
+        let mut dst = db_avec_appareil();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![travailleur_fichier("1976-04-12 00:00:00", "2016/11/02")];
+
+        importer_tout(&mut dst, &payload);
+
+        assert_eq!(dates_travailleur_50(&dst), (Some("1976-04-12".into()), Some("2016-11-02".into())));
+    }
+
+    #[test]
+    fn importer_payload_travailleur_date_illisible_recopiee_telle_quelle() {
+        let mut dst = db_avec_appareil();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![travailleur_fichier("12/04/76", "31/02/2016")];
+
+        importer_tout(&mut dst, &payload);
+
+        assert_eq!(dates_travailleur_50(&dst), (Some("12/04/76".into()), Some("31/02/2016".into())));
+    }
+
+    #[test]
+    fn importer_payload_reimport_apres_conversion_meme_travailleur_sans_doublon() {
+        let mut dst = db_avec_appareil();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![travailleur_fichier("12/04/1976", "2016/11/02")];
+        importer_tout(&mut dst, &payload);
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert_eq!(resultat.travailleurs_added, 0);
+        assert!(resultat.travailleurs_non_rattaches.is_empty());
+        assert_eq!(compter(&dst, "travailleur"), 1);
     }
 
     #[test]

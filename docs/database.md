@@ -24,6 +24,7 @@ Les évolutions de schéma suivantes sont appliquées par `run_migrations()` (db
 | Version | Contenu |
 |---------|---------|
 | 5 | `etablissement` : colonnes `numero_enregistrement`, `enregistrement_date_echeance`, `irsn_date_envoi`, `irsn_date_echeance` (ajoutées seulement si absentes : sans effet sur une base neuve créée par `schema.sql`, aucune perte de données). Appliquée après la migration 4 ; `user_version` ne passe à 5 que si la base est en version 4. |
+| 6 | Dates enregistrées dans un ancien format (versions antérieures, fichiers importés : « 2016/11/02 », « 1976-04-12 00:00:00 », « 02/11/2016 »…) réécrites en ISO `AAAA-MM-JJ` dans toutes les colonnes de date (`COLONNES_DATES` dans db.rs : établissement, travailleur, habilitation, compétences, vérifications, contrôles qualité ; jamais les horodatages `created_at` / `updated_at`), par `convertir_dates_heritees` avec la règle unique `date_heritee_en_iso` (export_import.rs : `date_enregistree_iso` + `validate_date`). Une valeur déjà ISO, vide, NULL, non textuelle, illisible ou impossible (31/02, année hors 1900–2200) n'est jamais modifiée ni effacée ; seul le nombre de valeurs laissées par colonne est écrit dans le journal (`[migration 6]`, aucune valeur). `updated_at` est conservé (triggers retirés et recréés à l'identique dans la transaction). Idempotente. L'import applique la même règle aux dates du travailleur (naissance, début d'activité), une valeur illisible restant recopiée telle quelle. |
 
 ## Tables
 

@@ -4,7 +4,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { addMonthsIso } from '../dates';
-import { habilitationDeadlines, verificationDeadline, visiteMedicaleDeadline } from '../deadlines';
+import { habilitationDeadlines, latestVerifications, verificationDeadline, visiteMedicaleDeadline } from '../deadlines';
 import type { Habilitation } from '../../types/domain';
 
 function hab(overrides: Partial<Habilitation> = {}): Habilitation {
@@ -109,5 +109,49 @@ describe('habilitationDeadlines', () => {
       formationRpPatients: null,
       visiteMedicale: null,
     });
+  });
+});
+
+describe('latestVerifications (dates héritées, H4)', () => {
+  const verif = (id: number, date_realisation: string, appareil_id = 1, type_ = 'annuelle_interne') =>
+    ({ id, appareil_id, type_, date_realisation });
+
+  it('latestVerifications_legacyJjMmAaaa_pickedOverOlderIso', () => {
+    const latest = latestVerifications([verif(1, '2016-03-01'), verif(2, '02/11/2016')]);
+
+    expect(latest.get('1:annuelle_interne')?.id).toBe(2);
+  });
+
+  it('latestVerifications_olderLegacyJjMmAaaa_notPickedOverNewerIso', () => {
+    // « 12/01/2016 » (12 janvier) : new Date() le lisait 1er décembre, plus récent à tort.
+    const latest = latestVerifications([verif(1, '2016-03-01'), verif(2, '12/01/2016')]);
+
+    expect(latest.get('1:annuelle_interne')?.id).toBe(1);
+  });
+
+  it('latestVerifications_yearFirstLegacy_comparedByDay', () => {
+    const latest = latestVerifications([verif(1, '2016/11/02'), verif(2, '2016-06-30')]);
+
+    expect(latest.get('1:annuelle_interne')?.id).toBe(1);
+  });
+
+  it('latestVerifications_sameDayDifferentFormats_keepsFirst', () => {
+    const latest = latestVerifications([verif(1, '2016-11-02'), verif(2, '2016/11/02 00:00:00')]);
+
+    expect(latest.get('1:annuelle_interne')?.id).toBe(1);
+  });
+
+  it('latestVerifications_differentAppareilsAndTypes_keptSeparately', () => {
+    const latest = latestVerifications([
+      verif(1, '2020-01-01', 1, 'annuelle_interne'),
+      verif(2, '2021-01-01', 1, 'triennale_externe'),
+      verif(3, '2022-01-01', 2, 'annuelle_interne'),
+    ]);
+
+    expect([...latest.entries()].map(([k, v]) => [k, v.id])).toEqual([
+      ['1:annuelle_interne', 1],
+      ['1:triennale_externe', 2],
+      ['2:annuelle_interne', 3],
+    ]);
   });
 });

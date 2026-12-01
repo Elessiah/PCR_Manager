@@ -10,6 +10,7 @@
 
 import { statusFromDate } from './status';
 import { verificationDeadline } from './deadlines';
+import { jourIso } from './dates';
 import { splitCqCycles, isRealise, type CqLike } from './cqCycles';
 import type { VerificationTechnique } from '../types/domain';
 
@@ -20,7 +21,7 @@ export type AppareilGlobalStatus = 'valide' | 'a_prevoir' | 'en_retard' | 'incom
 function latestOfType(verifs: Pick<VerificationTechnique, 'type_' | 'date_realisation'>[], type: string) {
   return verifs
     .filter(v => v.type_ === type)
-    .sort((a, b) => b.date_realisation.localeCompare(a.date_realisation))[0];
+    .sort((a, b) => jourIso(b.date_realisation).localeCompare(jourIso(a.date_realisation)))[0];
 }
 
 /**

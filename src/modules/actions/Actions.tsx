@@ -12,8 +12,8 @@ import { Card } from '../../components/ui/Card';
 import { Table, THead, TBody, TR, TH, TD } from '../../components/ui/Table';
 import { Badge } from '../../components/ui/Badge';
 import { Dot } from '../../components/ui/Dot';
-import { formatDateFr } from '../../lib/dates';
-import { verificationDeadline } from '../../lib/deadlines';
+import { formatDateFr, jourIso } from '../../lib/dates';
+import { latestVerifications, verificationDeadline } from '../../lib/deadlines';
 import { ALERT_MONTHS } from '../../lib/appareilStatus';
 import { habilitationItemStatuses, useAlertDelayConfig } from '../../lib/alertDelays';
 import { relativeDayLabel } from '../../lib/relativeDays';
@@ -116,14 +116,7 @@ export default function Actions() {
     const appareilMap = new Map(appareils.map(a => [a.id, a]));
 
     // Vérifications techniques: seulement la plus récente par (appareil, type)
-    const latestVerifMap = new Map<string, typeof verifications[0]>();
-    verifications.forEach((v) => {
-      const key = `${v.appareil_id}:${v.type_}`;
-      const existing = latestVerifMap.get(key);
-      if (!existing || new Date(v.date_realisation) > new Date(existing.date_realisation)) {
-        latestVerifMap.set(key, v);
-      }
-    });
+    const latestVerifMap = latestVerifications(verifications);
 
     latestVerifMap.forEach((v) => {
       const appareil = appareilMap.get(v.appareil_id);
@@ -186,7 +179,7 @@ export default function Actions() {
         id: `cq-${cq.id}`,
         categorie: 'controle',
         libelle,
-        deadline: cq.date_echeance,
+        deadline: jourIso(cq.date_echeance),
         alertMonths: ALERT_MONTHS,
         cible: {
           type: 'appareil',
