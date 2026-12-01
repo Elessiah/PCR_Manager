@@ -230,12 +230,15 @@ const TRIGGERS_UPDATED_AT: &[&str] = &["trg_etablissement_updated", "trg_travail
 
 /// Bilan de `convertir_dates_heritees` : valeurs converties, et par colonne (`table.colonne`)
 /// le nombre de valeurs non vides laissées telles quelles (illisibles ou impossibles) ; ids
-/// des contrôles qualité dont une date a été convertie (statut à réaligner sur la date).
+/// des contrôles qualité dont une date a été convertie, et des internes rattachés à un externe
+/// converti (leur jalon dépend de son échéance) : statut à réaligner sur la date ; compétences
+/// revalidées.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct BilanDates {
     pub converties: usize,
     pub laissees: Vec<(String, usize)>,
     pub cq_convertis: std::collections::HashSet<i64>,
+    pub competences_revalidees: usize,
 }
 
 /// Migration 6 : réécrit en ISO `AAAA-MM-JJ` les dates enregistrées dans un ancien format
@@ -244,7 +247,17 @@ pub(crate) struct BilanDates {
 /// textuelle, illisible ou impossible (31/02, année hors 1900–2200) n'est jamais modifiée.
 /// Idempotente ; à exécuter dans une transaction (les triggers `updated_at`, retirés le temps
 /// de la conversion, sont recréés à l'identique).
+///
+/// Compétences : les anciennes versions comparaient une péremption « 15/03/2027 » en texte
+/// (« 1… » ≤ « 2026-… ») et la désactivaient à tort (`validated = 0`, date conservée). Une
+/// compétence dont la péremption convertie est postérieure à `aujourd_hui` et qui est
+/// désactivée est revalidée : une invalidation à la main efface la péremption
+/// (`competence_set`), elle n'est donc jamais concernée.
 pub(crate) fn convertir_dates_heritees(conn: &Connection) -> Result<BilanDates> {
+    convertir_dates_heritees_au(conn, &crate::commands::controle_qualite::aujourd_hui())
+}
+
+pub(crate) fn convertir_dates_heritees_au(conn: &Connection, aujourd_hui: &str) -> Result<BilanDates> {
     let mut triggers = Vec::new();
     for nom in TRIGGERS_UPDATED_AT {
         let sql: Option<String> = conn
@@ -274,9 +287,15 @@ pub(crate) fn convertir_dates_heritees(conn: &Connection) -> Result<BilanDates> 
                         if *table == "controle_qualite" {
                             bilan.cq_convertis.insert(id);
                         }
+                        if *col == "date_peremption" && table.starts_with("competence_travailleur") && iso.as_str() > aujourd_hui {
+                            bilan.competences_revalidees += conn.execute(
+                                &format!("UPDATE {table} SET validated = 1 WHERE id = ?1 AND validated = 0"),
+                                [id],
+                            )?;
+                        }
                     }
                     Some(_) => {}
-                    None if valeur.trim().is_empty() => {}
+                    None if valeur.chars().all(crate::commands::controle_qualite::blanc) => {}
                     None => laissees += 1,
                 }
             }
@@ -284,6 +303,16 @@ pub(crate) fn convertir_dates_heritees(conn: &Connection) -> Result<BilanDates> 
                 bilan.laissees.push((format!("{table}.{col}"), laissees));
             }
         }
+    }
+    if !bilan.cq_convertis.is_empty() {
+        // Internes d'un externe converti : la règle « Réalisé sans date » de la migration 4
+        // dépend de l'échéance de leur externe, qu'elle n'avait pas pu lire.
+        let internes: Vec<(i64, i64)> = conn
+            .prepare("SELECT id, controle_externe_id FROM controle_qualite WHERE controle_externe_id IS NOT NULL")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let externes = bilan.cq_convertis.clone();
+        bilan.cq_convertis.extend(internes.into_iter().filter(|(_, ext)| externes.contains(ext)).map(|(id, _)| id));
     }
     for sql in triggers {
         conn.execute_batch(&sql)?;
@@ -434,6 +463,12 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
             eprintln!(
                 "[migration 6] {} date(s) convertie(s) en AAAA-MM-JJ, illisibles laissées telles quelles : {:?}",
                 bilan.converties, bilan.laissees
+            );
+        }
+        if bilan.competences_revalidees > 0 {
+            eprintln!(
+                "[migration 6] {} compétence(s) désactivée(s) à tort (péremption à venir lue dans l'ancien format) revalidée(s)",
+                bilan.competences_revalidees
             );
         }
         // La migration 4 n'a pas pu lire ces dates : statut ⇔ date des CQ convertis réaligné
@@ -943,6 +978,111 @@ mod tests {
         for (colonne, valeur) in valeurs_colonnes_dates(&conn) {
             assert_eq!(valeur.as_deref(), Some("2016-11-02"), "{colonne}");
         }
+    }
+
+    // ── Lot B, revue données 1 : internes d'un externe converti, compétences désactivées à tort ──
+
+    const AUJ: &str = "2026-12-01";
+
+    /// Externe 901 (échéance `echeance_externe`) et son interne 950 (échéance ISO).
+    fn externe_et_interne(conn: &Connection, echeance_externe: &str) {
+        conn.execute_batch(
+            "INSERT INTO controle_qualite (id, appareil_id, type, date_echeance, statut) VALUES (901, 900, 'externe', '2025-03-15', 'planifie');
+             INSERT INTO controle_qualite (id, appareil_id, type, date_echeance, controle_externe_id, statut)
+                 VALUES (950, 900, 'partiel_interne', '2025-06-15', 901, 'realise');",
+        )
+        .unwrap();
+        conn.execute("UPDATE controle_qualite SET date_echeance = ?1 WHERE id = 901", [echeance_externe]).unwrap();
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_interne_d_un_externe_converti_dans_la_portee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        externe_et_interne(&conn, "15/03/2025");
+
+        let bilan = convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert!(bilan.cq_convertis.contains(&901));
+        assert!(bilan.cq_convertis.contains(&950));
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_interne_d_un_externe_non_converti_hors_portee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        externe_et_interne(&conn, "2025-03-15");
+
+        let bilan = convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert!(!bilan.cq_convertis.contains(&950));
+    }
+
+    fn poser_competences_900(conn: &Connection, peremption: &str, validated: i64) {
+        for table in ["competence_travailleur", "competence_travailleur_general"] {
+            conn.execute(
+                &format!("UPDATE {table} SET date_peremption = ?1, validated = ?2 WHERE id = 900"),
+                rusqlite::params![peremption, validated],
+            )
+            .unwrap();
+        }
+    }
+
+    fn validated_competences_900(conn: &Connection) -> (i64, i64) {
+        let v = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT validated FROM {table} WHERE id = 900"), [], |r| r.get(0)).unwrap()
+        };
+        (v("competence_travailleur"), v("competence_travailleur_general"))
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_competence_peremption_future_desactivee_revalidee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_competences_900(&conn, "15/03/2027", 0);
+
+        let bilan = convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert_eq!(validated_competences_900(&conn), (1, 1));
+        assert_eq!(bilan.competences_revalidees, 2);
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_competence_peremption_passee_reste_desactivee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_competences_900(&conn, "15/03/2025", 0);
+
+        let bilan = convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert_eq!(validated_competences_900(&conn), (0, 0));
+        assert_eq!(bilan.competences_revalidees, 0);
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_competence_peremption_aujourdhui_reste_desactivee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_competences_900(&conn, "01/12/2026", 0);
+
+        convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert_eq!(validated_competences_900(&conn), (0, 0));
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_competence_peremption_deja_iso_non_revalidee() {
+        let (conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_competences_900(&conn, "2027-03-15", 0);
+
+        convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert_eq!(validated_competences_900(&conn), (0, 0));
+    }
+
+    #[test]
+    fn migration_6_date_avec_fuseau_garde_la_date_ecrite() {
+        let (mut conn, _dir) = base_v5_avec_dates("2016-11-02");
+        poser_date_naissance_900(&conn, "1976-04-11T23:00:00.000Z");
+
+        run_migrations(&mut conn).expect("migration 6");
+
+        assert_eq!(date_naissance_900(&conn).as_deref(), Some("1976-04-11"));
     }
 
     #[test]

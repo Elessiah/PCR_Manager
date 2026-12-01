@@ -101,7 +101,7 @@ Toute date est **affichée et saisie en JJ/MM/AAAA**, **enregistrée en ISO `AAA
 
 - Saisie : `<DateInput>` + `validateDate(value, rules)` (messages en français). Les « / » s'insèrent pendant la frappe ; l'ISO n'est émis qu'une fois l'année complète.
 - Affichage : `formatDateFr(iso, fallback)` / `isoToFr(iso)`. Aucun calcul de fuseau : la date écrite est affichée telle quelle.
-- Valeurs héritées (anciennes versions, fichiers importés : « 2016/11/02 », « 1976-04-12 00:00:00 », « 02/11/2016 ») : `normalizeDateValue` les ramène en ISO ; l'affichage les montre en JJ/MM/AAAA et `<DateInput>` les remonte en ISO pour que l'enregistrement les accepte.
+- Valeurs héritées (anciennes versions, fichiers importés : « 2016/11/02 », « 1976-04-12 00:00:00 », « 02/11/2016 ») : `normalizeDateValue` les ramène en ISO (avec une heure, même suivie d'un fuseau, la date écrite est gardée, comme `date_enregistree_iso` en Rust pour la migration 6 et l'import) ; l'affichage les montre en JJ/MM/AAAA et `<DateInput>` les remonte en ISO pour que l'enregistrement les accepte.
 
 ## Layout
 

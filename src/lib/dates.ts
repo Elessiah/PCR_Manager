@@ -5,12 +5,6 @@
 // du système (macOS en anglais → MM/JJ/AAAA), ce qui provoquait des dates inversées.
 
 const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
-/**
- * Horodatage RFC 3339 avec fuseau explicite (Z ou ±hh:mm, secondes obligatoires), ex.
- * « 1976-04-11T23:00:00.000Z » : mêmes formes que `parse_from_rfc3339` côté Rust. Un décalage
- * « +0100 » n'en fait pas partie : la date écrite est gardée, comme en Rust.
- */
-const ZONED_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i;
 /** Bornes d'année du backend (`validators::ANNEE_MIN` / `ANNEE_MAX`, Rust). */
 export const ANNEE_MIN = 1900;
 export const ANNEE_MAX = 2200;
@@ -36,22 +30,16 @@ export function isValidIsoDate(s: string | null | undefined): boolean {
 /**
  * Date enregistrée → ISO AAAA-MM-JJ, ou null si absente / illisible.
  * Tolère les valeurs héritées (anciennes versions, fichiers importés) : espaces autour,
- * heure après la date (« 1976-04-12 00:00:00 » : la date écrite est gardée ; avec un fuseau
- * explicite, « 1976-04-11T23:00:00.000Z », c'est le jour local du poste, comme
- * `utcTimestampToLocalIso`), séparateurs « / » ou « . » en ordre année-mois-jour
- * (« 2016/11/02 »), ou JJ/MM/AAAA (« 02/11/2016 »). Année sur 4 chiffres obligatoire :
- * une valeur ambiguë ou inexistante (31/04) renvoie null.
- * Miroir de `date_enregistree_iso` (export_import.rs), qui compare les travailleurs à l'import.
+ * heure après la date (« 1976-04-12 00:00:00 », « 1976-04-11T23:00:00.000Z » : la date écrite
+ * est gardée, même avec un fuseau, sans calcul de fuseau), séparateurs « / » ou « . » en
+ * ordre année-mois-jour (« 2016/11/02 »), ou JJ/MM/AAAA (« 02/11/2016 »). Année sur 4
+ * chiffres obligatoire : une valeur ambiguë ou inexistante (31/04) renvoie null.
+ * Miroir de `date_enregistree_iso` (export_import.rs : migration 6, import).
  */
 export function normalizeDateValue(value: string | null | undefined): string | null {
   if (!value) return null;
   const s = value.trim();
   if (!s) return null;
-  if (ZONED_RE.test(s)) {
-    const dt = new Date(s.replace(' ', 'T'));
-    if (Number.isNaN(dt.getTime())) return null;
-    return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
-  }
   let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:$|[ T]\d)/.exec(s);
   if (m) {
     const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];

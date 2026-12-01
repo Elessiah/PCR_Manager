@@ -1,7 +1,7 @@
 // Lot B : dates enregistrées dans un ancien format (valeurs héritées, fichiers importés)
 // affichées et saisies en JJ/MM/AAAA. Indépendant du fuseau horaire (CI : UTC, New_York, Tokyo).
 import { describe, it, expect } from 'vitest';
-import { formatDateFr, isoToFr, maskFrDate, normalizeDateValue, parseFrDate, utcTimestampToLocalIso, validateDate } from '../dates';
+import { formatDateFr, isoToFr, maskFrDate, normalizeDateValue, parseFrDate, validateDate } from '../dates';
 import { echeancesFromEtablissement } from '../../modules/etablissement/echeancesValidation';
 import type { Etablissement } from '../../types/domain';
 import { travailleurToValues } from '../../modules/travailleurs/travailleurForm';
@@ -24,13 +24,28 @@ describe('normalizeDateValue', () => {
     expect(normalizeDateValue('2026-11-30T23:30:00')).toBe('2026-11-30');
   });
 
-  it('normalizeDateValue_utcNoonTimestamp_localDaySameInEveryCiTimezone', () => {
-    // 12:00 UTC : même jour à UTC, New_York (07:00), Paris (13:00) et Tokyo (21:00).
+  it('normalizeDateValue_utcNoonTimestamp_keepsWrittenDate', () => {
     expect(normalizeDateValue('2026-11-30T12:00:00.000Z')).toBe('2026-11-30');
   });
 
-  it('normalizeDateValue_zonedTimestamp_matchesUtcTimestampToLocalIso', () => {
-    expect(normalizeDateValue('1976-04-11T23:00:00Z')).toBe(utcTimestampToLocalIso('1976-04-11 23:00:00'));
+  // Revue données 1 : date écrite gardée avec un fuseau (affichage d'avant la migration 6,
+  // même règle que Rust), jamais le jour local du poste.
+  it('normalizeDateValue_zonedUtcLateEvening_keepsWrittenDate', () => {
+    expect(normalizeDateValue('1976-04-11T23:00:00Z')).toBe('1976-04-11');
+    expect(normalizeDateValue('2026-11-30T00:30:00+14:00')).toBe('2026-11-30');
+  });
+
+  it('normalizeDateValue_zonedImpossibleDay_returnsNull', () => {
+    expect(normalizeDateValue('2026-02-30T00:00:00Z')).toBeNull();
+    expect(formatDateFr('2026-02-30T00:00:00Z')).toBe('2026-02-30T00:00:00Z');
+  });
+
+  it('normalizeDateValue_hour24_keepsWrittenDate', () => {
+    expect(normalizeDateValue('2026-11-30T24:00:00Z')).toBe('2026-11-30');
+  });
+
+  it('normalizeDateValue_bomPrefixed_returnsIso', () => {
+    expect(normalizeDateValue('\uFEFF2016/11/02')).toBe('2016-11-02');
   });
 
   it('normalizeDateValue_spacesDotsSingleDigits_paddedIso', () => {
