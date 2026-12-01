@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders, screen, waitFor } from '../../../test/test-utils';
 import { invoke } from '@tauri-apps/api/core';
@@ -168,7 +169,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
   it('import_confirmerAvecChoix_envoieLesChoixEtAfficheLeBilan', async () => {
     mockImport(conflits);
     const user = await lancerImport();
-    await user.click(await screen.findByLabelText('Dénomination : prendre la valeur importée'));
+    await user.click(await screen.findByLabelText(/^Dénomination : prendre la valeur importée/));
     await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
     expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
     expect(screen.getByText("1 champ(s) de l'établissement mis à jour")).toBeInTheDocument();
@@ -239,6 +240,60 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     await user.click(screen.getByRole('button', { name: 'Importer' }));
     expect(await screen.findByTestId('import-conflits')).toBeInTheDocument();
     expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'data_import_analyser')).toHaveLength(2);
+  });
+
+  it('import_refusEtablissementModifie_texteSansPrefixeGenerique', async () => {
+    mockImport(conflits, () => { throw ETABLISSEMENT_MODIFIE; });
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
+    const alerte = await screen.findByRole('alert');
+    expect(alerte).toHaveTextContent(ETABLISSEMENT_MODIFIE);
+    expect(alerte).not.toHaveTextContent("L'import a échoué");
+  });
+
+  it('import_retourAuFormulaire_fichierConserveIndiqueEtFocusSurLeChampFichier', async () => {
+    mockImport(conflits);
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Annuler l'import" }));
+    expect(screen.getByText(/Fichier sélectionné : export\.pcrexp \(conservé/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Fichier d'export/)).toHaveFocus();
+  });
+
+  it('import_choisirUnNouveauFichier_retireLaMentionConserve', async () => {
+    mockImport(conflits);
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Annuler l'import" }));
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01yyyy'], 'autre.pcrexp'));
+    expect(screen.getByText('Fichier sélectionné : autre.pcrexp')).toBeInTheDocument();
+  });
+
+  it('import_etapeConflits_titreFocaliseEtModaleAccessible', async () => {
+    mockImport(conflits);
+    await lancerImport();
+    const titre = await screen.findByRole('heading', { name: /valeurs différentes/ });
+    expect(titre).toHaveFocus();
+    expect(screen.getByRole('dialog', { name: 'Importer les données' })).toHaveAttribute('aria-modal', 'true');
+  });
+
+  it('import_annuler_statutAnnonceDansUnConteneurPermanent', async () => {
+    mockImport(conflits);
+    const user = await lancerImport();
+    expect(screen.getByRole('status')).toBeEmptyDOMElement();
+    await user.click(await screen.findByRole('button', { name: "Annuler l'import" }));
+    expect(screen.getByRole('status')).toHaveTextContent("aucune donnée n'a été modifiée");
+  });
+
+  it('import_succes_invalideAussiLesCompetences', async () => {
+    const spy = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
+    mockImport(conflits);
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    const cles = spy.mock.calls.map(([f]) => JSON.stringify((f as { queryKey?: unknown })?.queryKey));
+    for (const k of ['competences', 'competence', 'competenceRefs', 'competenceGeneral']) {
+      expect(cles).toContain(JSON.stringify([k]));
+    }
+    spy.mockRestore();
   });
 
   it("signale les appareils non rattachés et les lignes non importées", async () => {

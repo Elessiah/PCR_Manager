@@ -69,18 +69,18 @@ describe('ImportConflitsEtablissement', () => {
 
   it('confirmer_valeurImporteeChoisie_envoieLeChamp', async () => {
     const { onConfirm, user } = renderStep();
-    await user.click(screen.getByLabelText('Dénomination : prendre la valeur importée'));
+    await user.click(screen.getByLabelText(/^Dénomination : prendre la valeur importée/));
     await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
     expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ etablissementId: 1, champsImportes: ['denomination'] })]);
   });
 
   it('choix_champDeGroupe_basculeToutLeGroupe', async () => {
     const { onConfirm, user } = renderStep();
-    await user.click(screen.getByLabelText("Numéro d'enregistrement : prendre la valeur importée"));
-    expect(screen.getByLabelText("Date d'échéance du numéro d'enregistrement : prendre la valeur importée")).toBeChecked();
-    await user.click(screen.getByLabelText("Date d'échéance du numéro d'enregistrement : garder la valeur actuelle"));
-    expect(screen.getByLabelText("Numéro d'enregistrement : garder la valeur actuelle")).toBeChecked();
-    await user.click(screen.getByLabelText("Numéro d'enregistrement : prendre la valeur importée"));
+    await user.click(screen.getByLabelText(/^Numéro d'enregistrement : prendre la valeur importée/));
+    expect(screen.getByLabelText(/^Date d'échéance du numéro d'enregistrement : prendre la valeur importée/)).toBeChecked();
+    await user.click(screen.getByLabelText(/^Date d'échéance du numéro d'enregistrement : garder la valeur actuelle/));
+    expect(screen.getByLabelText(/^Numéro d'enregistrement : garder la valeur actuelle/)).toBeChecked();
+    await user.click(screen.getByLabelText(/^Numéro d'enregistrement : prendre la valeur importée/));
     await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
     expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ etablissementId: 1, champsImportes: ['numero_enregistrement', 'enregistrement_date_echeance'] })]);
   });
@@ -113,7 +113,36 @@ describe('ImportConflitsEtablissement', () => {
   it('affichage_dateEtValeurVide_formatFrancais', () => {
     renderStep();
     expect(screen.getByText('15/01/2027')).toBeInTheDocument();
-    expect(screen.getAllByText('(vide)')).toHaveLength(2);
+    expect(screen.getAllByText(/^\(vide\)/)).toHaveLength(2);
+  });
+
+  it('affichage_valeurImporteeVideSurValeurLocale_signaleLEffacement', () => {
+    renderStep();
+    expect(screen.getByText('(vide) : la valeur actuelle serait effacée')).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Date d'échéance du numéro d'enregistrement : prendre la valeur importée, \(vide\) : la valeur actuelle serait effacée/)).toBeInTheDocument();
+    // Valeur locale vide : rien n'est effacé, pas d'avertissement.
+    expect(screen.getByText('(vide)')).toBeInTheDocument();
+  });
+
+  it('accessibilite_nomDesChoix_contientLaValeurAffichee', () => {
+    renderStep();
+    expect(screen.getByLabelText('Dénomination : garder la valeur actuelle, Clinique Locale')).toBeChecked();
+    expect(screen.getByLabelText('Dénomination : prendre la valeur importée, Clinique Importée')).not.toBeChecked();
+    expect(screen.getByLabelText("Date d'échéance de l'inventaire IRSN : prendre la valeur importée, 15/01/2027")).toBeInTheDocument();
+  });
+
+  it('accessibilite_titreDeLEtape_recoitLeFocus', () => {
+    renderStep();
+    expect(screen.getByRole('heading', { name: 'Établissement : valeurs différentes' })).toHaveFocus();
+  });
+
+  it('clavier_flecheSurLesRadios_changeLeChoixDuChamp', async () => {
+    const { onConfirm, user } = renderStep();
+    await user.click(screen.getByLabelText(/^Dénomination : garder la valeur actuelle/));
+    await user.keyboard('{ArrowDown}');
+    expect(screen.getByLabelText(/^Dénomination : prendre la valeur importée/)).toBeChecked();
+    await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
+    expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ champsImportes: ['denomination'] })]);
   });
 
   it('affichage_erreur_messageVisible', () => {

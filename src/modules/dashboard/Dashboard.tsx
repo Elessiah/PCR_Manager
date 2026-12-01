@@ -29,6 +29,7 @@ import {
   formatImportCode,
   importErrorMessage,
   estEtablissementModifie,
+  ETABLISSEMENT_MODIFIE,
   ETABLISSEMENTS_MODIFIES_PENDANT_IMPORT,
   validateImportCode,
   validateImportFile,
@@ -106,6 +107,10 @@ export default function Dashboard() {
   // Import modal
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [importFile, setImportFile] = useState<File | null>(null);
+  // Fichier gardé en mémoire alors que le champ natif est vide (retour de l'étape « conflits »).
+  const [importFichierConserve, setImportFichierConserve] = useState(false);
+  // Retour de l'étape « conflits » : le focus va au champ fichier (le bouton précédent a disparu).
+  const retourFormulaire = useRef(false);
   const [importCode, setImportCode] = useState('');
   const [importLoading, setImportLoading] = useState(false);
   const [importError, setImportError] = useState<string>('');
@@ -537,6 +542,7 @@ export default function Dashboard() {
   const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0] ?? null;
     setImportFile(file);
+    setImportFichierConserve(false);
     setImportError('');
     // Vérification immédiate (extension, taille) dès la sélection du fichier.
     setImportFileError(file ? validateImportFile(file) : null);
@@ -557,6 +563,7 @@ export default function Dashboard() {
     setImportCodeError(null);
     setImportConflits(null);
     setImportAnnule(false);
+    setImportFichierConserve(false);
   };
 
   /** Seconde étape : import effectif (une seule transaction côté Rust), avec les choix de l'utilisateur. */
@@ -579,8 +586,18 @@ export default function Dashboard() {
     await qc.invalidateQueries({ queryKey: ['habilitation'] });
     await qc.invalidateQueries({ queryKey: ['habilitationRaw'] });
     await qc.invalidateQueries({ queryKey: ['competenceGeneral'] });
+    await qc.invalidateQueries({ queryKey: ['competences'] });
+    await qc.invalidateQueries({ queryKey: ['competence'] });
+    await qc.invalidateQueries({ queryKey: ['competenceRefs'] });
     await qc.invalidateQueries({ queryKey: ['travailleurAppareils'] });
   };
+
+  useEffect(() => {
+    if (importModalOpen && !importConflits && retourFormulaire.current) {
+      retourFormulaire.current = false;
+      document.getElementById('import-file')?.focus();
+    }
+  }, [importModalOpen, importConflits]);
 
   const handleConfirmConflits = async (choix: ChoixEtablissement[]) => {
     if (!importConflits || importLoading) return;
@@ -592,8 +609,14 @@ export default function Dashboard() {
       // L'étape reste affichée : l'utilisateur peut corriger ses choix (rien n'a été écrit).
       // Établissement modifié depuis l'analyse : les différences affichées sont périmées,
       // retour au formulaire (fichier et code conservés) pour relancer l'analyse.
-      if (estEtablissementModifie(err)) setImportConflits(null);
-      setImportError(importErrorMessage(err));
+      if (estEtablissementModifie(err)) {
+        setImportConflits(null);
+        setImportFichierConserve(true);
+        setImportError(ETABLISSEMENT_MODIFIE);
+        retourFormulaire.current = true;
+      } else {
+        setImportError(importErrorMessage(err));
+      }
     } finally {
       setImportLoading(false);
     }
@@ -603,6 +626,8 @@ export default function Dashboard() {
     setImportConflits(null);
     setImportError('');
     setImportAnnule(true);
+    setImportFichierConserve(true);
+    retourFormulaire.current = true;
   };
 
   const handleImport = async (e?: React.FormEvent) => {
@@ -678,7 +703,7 @@ export default function Dashboard() {
         </div>
         <button
           onClick={() => qc.invalidateQueries()}
-          className="px-4 py-2 text-xs font-semibold bg-accent text-white rounded-md hover:bg-accentDark"
+          className="px-4 py-2 text-xs font-semibold bg-accent text-white rounded-md hover:bg-accentHover"
         >
           Réessayer
         </button>
@@ -755,7 +780,7 @@ export default function Dashboard() {
               )}
             </div>
 
-            <button onClick={() => qc.invalidateQueries()} className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold text-white bg-accent hover:bg-accentDark border border-accentBorder rounded-md">
+            <button onClick={() => qc.invalidateQueries()} className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold text-white bg-accent hover:bg-accentHover border border-accentBorder rounded-md">
               <RefreshCw size={14} />
               Actualiser
             </button>
@@ -1020,7 +1045,7 @@ export default function Dashboard() {
                 <button
                   onClick={handleGenerateExport}
                   disabled={exportLoading}
-                  className="w-full px-4 py-2.5 bg-accent hover:bg-accentDark text-white text-xs font-semibold rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="w-full px-4 py-2.5 bg-accent hover:bg-accentHover text-white text-xs font-semibold rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {exportLoading ? 'Génération...' : 'Générer l\'export'}
                 </button>
@@ -1066,7 +1091,7 @@ export default function Dashboard() {
                 <div>
                   <button
                     onClick={handleDownloadExportFile}
-                    className="w-full px-4 py-2.5 bg-accent hover:bg-accentDark text-white text-xs font-semibold rounded-md"
+                    className="w-full px-4 py-2.5 bg-accent hover:bg-accentHover text-white text-xs font-semibold rounded-md"
                   >
                     Télécharger le fichier
                   </button>
@@ -1090,9 +1115,13 @@ export default function Dashboard() {
 
       {/* Import Modal */}
       {importModalOpen && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+        <div role="dialog" aria-modal="true" aria-labelledby="import-titre" className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           <div className={`bg-surface rounded-lg shadow-lg ${importConflits ? 'max-w-2xl' : 'max-w-md'} w-full p-6 max-h-[90vh] overflow-y-auto`}>
-            <h2 className="text-lg font-semibold mb-4">Importer les données</h2>
+            <h2 id="import-titre" className="text-lg font-semibold mb-4">Importer les données</h2>
+            {/* Conteneur permanent : le texte est ajouté après coup, donc annoncé par les lecteurs d'écran. */}
+            <p role="status" className={importAnnule ? 'text-xs text-textMuted mb-3' : 'sr-only'} data-testid="import-annule">
+              {importAnnule ? "Import annulé : aucune donnée n'a été modifiée." : ''}
+            </p>
 
             {importConflits && !importSuccess ? (
               <ImportConflitsEtablissement
@@ -1112,11 +1141,6 @@ export default function Dashboard() {
                   vous choisissez champ par champ celle à garder avant que rien ne soit enregistré.
                   Rien n'est supprimé, ni les documents joints.
                 </p>
-                {importAnnule && (
-                  <p role="status" className="text-xs text-textMuted" data-testid="import-annule">
-                    Import annulé : aucune donnée n'a été modifiée.
-                  </p>
-                )}
                 <FormError>{importError || null}</FormError>
 
                 <div className="flex flex-col gap-1.5">
@@ -1137,7 +1161,7 @@ export default function Dashboard() {
                   ) : (
                     <FieldHint id="import-file-hint">
                       {importFile
-                        ? `Fichier sélectionné : ${importFile.name}`
+                        ? `Fichier sélectionné : ${importFile.name}${importFichierConserve ? ' (conservé : inutile de le choisir à nouveau)' : ''}`
                         : `Fichier créé via « Données › Exporter (chiffré) », ex. pcr-export-20250315.pcrexp (${IMPORT_MAX_LABEL} max).`}
                     </FieldHint>
                   )}
@@ -1173,7 +1197,7 @@ export default function Dashboard() {
                 <button
                   type="submit"
                   disabled={importLoading}
-                  className="w-full px-4 py-2.5 bg-accent hover:bg-accentDark text-white text-xs font-semibold rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="w-full px-4 py-2.5 bg-accent hover:bg-accentHover text-white text-xs font-semibold rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {importLoading ? 'Import en cours…' : 'Importer'}
                 </button>
@@ -1226,7 +1250,7 @@ export default function Dashboard() {
                 </div>
 
                 {(importSuccess.appareils_non_rattaches?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">
                       Appareil(s) non rattaché(s) : {importSuccess.appareils_non_rattaches.join(', ')}
                     </p>
@@ -1239,7 +1263,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.travailleurs_non_rattaches?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">
                       Travailleur(s) non rattaché(s) : {importSuccess.travailleurs_non_rattaches.join(', ')}
                     </p>
@@ -1252,7 +1276,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.lignes_orphelines ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">
                       {importSuccess.lignes_orphelines} ligne(s) du fichier non importée(s)
                     </p>
@@ -1264,7 +1288,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.appareils_hors_limites?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">
                       Appareil(s) aux contrôles ou vérifications trop nombreux : {importSuccess.appareils_hors_limites.join(', ')}
                     </p>
@@ -1276,7 +1300,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.dates_non_reprises?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">
                       Date(s) non reprise(s) : {importSuccess.dates_non_reprises.join(', ')}
                     </p>
@@ -1288,7 +1312,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.externes_planifies_en_double?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">
                       Contrôle(s) externe(s) en double : {importSuccess.externes_planifies_en_double.join(', ')}
                     </p>
@@ -1300,7 +1324,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.controles_a_verifier?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">
                       Contrôle(s) à vérifier : {importSuccess.controles_a_verifier.join(', ')}
                     </p>
@@ -1312,7 +1336,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.verifications_a_verifier?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">
                       Vérification(s) à vérifier : {importSuccess.verifications_a_verifier.join(', ')}
                     </p>
@@ -1329,7 +1353,7 @@ export default function Dashboard() {
                     setImportModalOpen(false);
                     setImportSuccess(null);
                   }}
-                  className="w-full px-4 py-2.5 bg-accent hover:bg-accentDark text-white text-xs font-semibold rounded-md"
+                  className="w-full px-4 py-2.5 bg-accent hover:bg-accentHover text-white text-xs font-semibold rounded-md"
                 >
                   Fermer
                 </button>

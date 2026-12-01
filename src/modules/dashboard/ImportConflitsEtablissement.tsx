@@ -2,7 +2,7 @@
 // Pour chaque champ différent, l'utilisateur garde la valeur actuelle (par défaut) ou prend la
 // valeur importée, comme une résolution de conflit git. Rien n'est écrit avant la confirmation.
 // Les valeurs importées invalides (validateurs de la fiche) ne sont jamais proposées par le Rust.
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { FormError } from '../../components/ui/FormField';
 import { isoToFr } from '../../lib/dates';
 import type {
@@ -35,9 +35,30 @@ export function choixEtablissement(
   }));
 }
 
-function Valeur({ champ, valeur }: { champ: ChampConflitEtablissement; valeur: string | null }) {
-  if (valeur === null) return <span className="italic text-textMuted">(vide)</span>;
-  return <span className="break-words">{champ.est_date ? isoToFr(valeur) : valeur}</span>;
+/** Texte affiché (et annoncé) d'une valeur. */
+function texteValeur(champ: ChampConflitEtablissement, valeur: string | null): string {
+  if (valeur === null) return '(vide)';
+  return champ.est_date ? isoToFr(valeur) : valeur;
+}
+
+/** Valeur importée vide alors qu'une valeur locale existe : la retenir l'efface. */
+function efface(champ: ChampConflitEtablissement): boolean {
+  return champ.valeur_importee === null && champ.valeur_actuelle !== null;
+}
+
+const SUFFIXE_EFFACE = ' : la valeur actuelle serait effacée';
+
+/** Nom accessible d'un choix : contient le texte visible (valeur) pour comparer actuelle et importée. */
+function nomChoix(champ: ChampConflitEtablissement, importer: boolean): string {
+  if (!importer) return `${champ.libelle} : garder la valeur actuelle, ${texteValeur(champ, champ.valeur_actuelle)}`;
+  return `${champ.libelle} : prendre la valeur importée, ${texteValeur(champ, champ.valeur_importee)}${efface(champ) ? SUFFIXE_EFFACE : ''}`;
+}
+
+function Valeur({ champ, valeur, avertir }: { champ: ChampConflitEtablissement; valeur: string | null; avertir?: boolean }) {
+  if (valeur === null) {
+    return <span className="italic text-textMuted">(vide){avertir ? SUFFIXE_EFFACE : ''}</span>;
+  }
+  return <span className="break-words">{texteValeur(champ, valeur)}</span>;
 }
 
 interface Props {
@@ -51,6 +72,9 @@ interface Props {
 export function ImportConflitsEtablissement({ conflits, loading, error, onConfirm, onCancel }: Props) {
   // Clés `${id}:${champ}` des champs où la valeur importée est retenue (par défaut : aucun).
   const [importes, setImportes] = useState<Set<string>>(() => new Set());
+  // Le focus passe sur le titre de l'étape à son affichage (le bouton précédent a disparu).
+  const titreRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { titreRef.current?.focus(); }, []);
 
   const choisir = (cles: string[], importer: boolean) => {
     setImportes(prev => {
@@ -77,7 +101,9 @@ export function ImportConflitsEtablissement({ conflits, loading, error, onConfir
 
   return (
     <form noValidate onSubmit={handleSubmit} className="space-y-4" data-testid="import-conflits">
-      <h3 className="text-sm font-semibold">Établissement : valeurs différentes</h3>
+      <h3 ref={titreRef} tabIndex={-1} className="text-sm font-semibold outline-none">
+        Établissement : valeurs différentes
+      </h3>
       <p className="text-xs text-textSoft">
         La sauvegarde contient des informations différentes de celles de ce poste. Pour chaque champ, choisissez
         la valeur à garder (par défaut : la valeur actuelle). Le numéro d'enregistrement et sa date d'échéance,
@@ -124,7 +150,7 @@ export function ImportConflitsEtablissement({ conflits, loading, error, onConfir
                             checked={!importe}
                             disabled={loading}
                             onChange={() => choisir(liees, false)}
-                            aria-label={`${ch.libelle} : garder la valeur actuelle`}
+                            aria-label={nomChoix(ch, false)}
                             className="mt-0.5"
                           />
                           <Valeur champ={ch} valeur={ch.valeur_actuelle} />
@@ -138,10 +164,10 @@ export function ImportConflitsEtablissement({ conflits, loading, error, onConfir
                             checked={importe}
                             disabled={loading}
                             onChange={() => choisir(liees, true)}
-                            aria-label={`${ch.libelle} : prendre la valeur importée`}
+                            aria-label={nomChoix(ch, true)}
                             className="mt-0.5"
                           />
-                          <Valeur champ={ch} valeur={ch.valeur_importee} />
+                          <Valeur champ={ch} valeur={ch.valeur_importee} avertir={efface(ch)} />
                         </label>
                       </td>
                     </tr>
@@ -156,7 +182,7 @@ export function ImportConflitsEtablissement({ conflits, loading, error, onConfir
       <button
         type="submit"
         disabled={loading}
-        className="w-full px-4 py-2.5 bg-accent hover:bg-accentDark text-white text-xs font-semibold rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
+        className="w-full px-4 py-2.5 bg-accent hover:bg-accentHover text-white text-xs font-semibold rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
       >
         {loading ? 'Import en cours…' : 'Confirmer l\'import'}
       </button>

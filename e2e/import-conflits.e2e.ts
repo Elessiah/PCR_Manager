@@ -74,7 +74,7 @@ describe('Import — conflits avec l\'établissement existant (E2E)', { timeout:
       rows.map(r => r.getAttribute('data-champ')));
     expect(champs).toEqual(['denomination', 'adresse']);
 
-    await page.click('input[aria-label="Dénomination : prendre la valeur importée"]');
+    await page.click('input[aria-label^="Dénomination : prendre la valeur importée"]');
     await clickButton(page, "Confirmer l'import", { exact: true });
     await waitForText(page, 'Import réussi');
     await waitForText(page, "2 champ(s) de l'établissement mis à jour");
