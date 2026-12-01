@@ -97,6 +97,21 @@ export function todayIso(): string {
   return `${n.getFullYear()}-${pad(n.getMonth() + 1)}-${pad(n.getDate())}`;
 }
 
+/**
+ * Horodatage UTC stocké par SQLite (`datetime('now')` : « AAAA-MM-JJ HH:MM:SS ») → date
+ * ISO dans le fuseau local (Europe/Paris sur le Mac). Ex. 2026-11-30 23:30:00 → 2026-12-01.
+ * Retourne null si la valeur est vide ou illisible.
+ */
+export function utcTimestampToLocalIso(ts: string | null | undefined): string | null {
+  if (!ts) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(ts);
+  if (!m) return null;
+  const [, y, mo, d, h = '0', mi = '0', se = '0'] = m;
+  const date = new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(se)));
+  if (Number.isNaN(date.getTime())) return null;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
 /** Ajoute des mois à une date ISO (utile pour proposer une date d'échéance). */
 export function addMonthsIso(iso: string, months: number): string {
   const m = ISO_RE.exec(iso);

@@ -11,6 +11,8 @@ import { PageHead } from '../../components/ui/PageHead';
 import { Table, THead, TBody, TR, TH, TD } from '../../components/ui/Table';
 import { api } from '../../lib/api';
 import { statusFromDate, statusToBadgeVariant, type StatusColor } from '../../lib/status';
+import { ETAB_STATUS_LABELS, etablissementEcheances, etablissementLabel } from '../../lib/etablissementEcheances';
+import { useEtablissement } from '../../hooks/useEtablissement';
 import { useMidnightRefresh } from '../../hooks/useMidnightRefresh';
 import { addMonthsIso, formatDateFr, todayIso } from '../../lib/dates';
 import { verificationDeadline } from '../../lib/deadlines';
@@ -26,15 +28,19 @@ import {
   exportErrorMessage,
   formatImportCode,
   importErrorMessage,
+  estEtablissementModifie,
+  ETABLISSEMENT_MODIFIE,
+  ETABLISSEMENTS_MODIFIES_PENDANT_IMPORT,
   validateImportCode,
   validateImportFile,
 } from './dataTransfer';
-import type { ControleQualite, Habilitation, VerificationTechnique,HabilitationStatus, CompetenceTravailleurGeneral, CompetenceTravailleur, ImportResultExtended } from '../../types/domain';
-import { RefreshCw, FileCheck, CheckCircle, ShieldCheck, Activity, Zap, Database, ChevronDown, GraduationCap, X } from 'lucide-react';
+import type { ControleQualite, Habilitation, VerificationTechnique,HabilitationStatus, CompetenceTravailleurGeneral, CompetenceTravailleur, ImportResultExtended, ChoixEtablissement, ConflitEtablissement } from '../../types/domain';
+import { ImportConflitsEtablissement } from './ImportConflitsEtablissement';
+import { RefreshCw, FileCheck, CheckCircle, ShieldCheck, Activity, Zap, Database, ChevronDown, GraduationCap, X, Building2 } from 'lucide-react';
 
 // Mêmes catégories / libellés / seuils que la page Actions (src/modules/actions/Actions.tsx) :
 // 3 mois pour les appareils, délai par item (travailleur > établissement > défaut) pour les habilitations.
-type ActionCategory = 'verification' | 'controle' | 'formation' | 'visite_med' | 'dosimetrie';
+type ActionCategory = 'verification' | 'controle' | 'formation' | 'visite_med' | 'dosimetrie' | 'etablissement';
 
 const TYPE_LABELS: Record<ActionCategory, string> = {
   verification: 'Vérification',
@@ -42,6 +48,7 @@ const TYPE_LABELS: Record<ActionCategory, string> = {
   formation: 'Formation',
   visite_med: 'Visite médicale',
   dosimetrie: 'Dosimétrie',
+  etablissement: 'Établissement',
 };
 
 const STATUS_LABELS = {
@@ -68,10 +75,16 @@ interface Action {
   /** Délai d'alerte « À prévoir » (mois). */
   alertMonths: number;
   cible: {
-    type: 'appareil' | 'travailleur';
+    type: 'appareil' | 'travailleur' | 'etablissement';
     id: number;
     label: string;
   };
+}
+
+/** Fiche cible d'une échéance prioritaire. */
+function actionUrl(cible: Action['cible']): string {
+  if (cible.type === 'etablissement') return '/etablissement';
+  return cible.type === 'travailleur' ? `/travailleurs/${cible.id}` : `/appareils/${cible.id}`;
 }
 
 export default function Dashboard() {
@@ -79,7 +92,7 @@ export default function Dashboard() {
   const qc = useQueryClient();
   const dataMenuRef = useRef<HTMLDivElement>(null);
 
-  useMidnightRefresh();
+  const jour = useMidnightRefresh();
 
   // Data menu dropdown
   const [dataMenuOpen, setDataMenuOpen] = useState(false);
@@ -94,12 +107,19 @@ export default function Dashboard() {
   // Import modal
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [importFile, setImportFile] = useState<File | null>(null);
+  // Fichier gardé en mémoire alors que le champ natif est vide (retour de l'étape « conflits »).
+  const [importFichierConserve, setImportFichierConserve] = useState(false);
+  // Retour de l'étape « conflits » : le focus va au champ fichier (le bouton précédent a disparu).
+  const retourFormulaire = useRef(false);
   const [importCode, setImportCode] = useState('');
   const [importLoading, setImportLoading] = useState(false);
   const [importError, setImportError] = useState<string>('');
   const [importSuccess, setImportSuccess] = useState<ImportResultExtended | null>(null);
   const [importFileError, setImportFileError] = useState<string | null>(null);
   const [importCodeError, setImportCodeError] = useState<string | null>(null);
+  // Étape « conflits » : fichier déjà lu et analysé, en attente des choix de l'utilisateur.
+  const [importConflits, setImportConflits] = useState<{ fileB64: string; code: string; conflits: ConflitEtablissement[]; appariement: string[] } | null>(null);
+  const [importAnnule, setImportAnnule] = useState(false);
 
   // Close menu on outside click
   useEffect(() => {
@@ -131,6 +151,8 @@ export default function Dashboard() {
         setImportError('');
         setImportFileError(null);
         setImportCodeError(null);
+        setImportConflits(null);
+        setImportAnnule(false);
       }
     };
     document.addEventListener('keydown', handleKey);
@@ -204,6 +226,10 @@ export default function Dashboard() {
   });
 
   const alertConfig = useAlertDelayConfig();
+  const etablissement = useEtablissement();
+  // Numéro d'enregistrement (rappel 6 mois) et inventaire IRSN (rappel 1 mois), comme la page Actions.
+  // `jour` : recalcule les statuts à minuit même si `etablissement` n'a pas changé.
+  const etabEcheances = useMemo(() => etablissementEcheances(etablissement), [etablissement, jour]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const isLoading = loadingTrav || loadingApp || loadingVerif || loadingControle || loadingCompRefs || habilitationQueries.some(q => q.isPending) || habilitationRawQueries.some(q => q.isPending) || competencesGeneralesQueries.some(q => q.isPending) || competencesAppareilQueries.some(q => q.isPending);
 
@@ -309,6 +335,17 @@ export default function Dashboard() {
       });
     });
 
+    etabEcheances.forEach((e) => {
+      actionsList.push({
+        id: `etablissement-${e.type}`,
+        categorie: 'etablissement',
+        libelle: e.libelle,
+        deadline: e.deadline,
+        alertMonths: e.alertMonths,
+        cible: { type: 'etablissement', id: etablissement?.id ?? 1, label: etablissementLabel(etablissement) },
+      });
+    });
+
     // Échéances prioritaires = en retard ou à prévoir (mêmes seuils que la page Actions).
     const filtered = actionsList.filter((a) => {
       const status = statusFromDate(a.deadline, a.alertMonths);
@@ -322,7 +359,7 @@ export default function Dashboard() {
       if (da !== db) return da.localeCompare(db);
       return a.cible.label.localeCompare(b.cible.label, 'fr');
     });
-  }, [appareils, verifications, controles, travailleurs, habilitationRawQueries, alertConfig]);
+  }, [appareils, verifications, controles, travailleurs, habilitationRawQueries, alertConfig, etabEcheances, etablissement]);
 
   const alertCategories = useMemo((): Record<string, AlertCount> => {
     const hasTravailleurs = travailleurs.length > 0;
@@ -401,6 +438,9 @@ export default function Dashboard() {
       tally(dosimetrie, st('dosimetrie_operationnelle'));
     });
 
+    const etablissementBucket = { danger: 0, warn: 0, missing: 0 };
+    etabEcheances.forEach(e => tally(etablissementBucket, e.status));
+
     // Compétences non validées (statut calculé par le backend), comme la page Actions.
     const competencesMissing = habilitationQueries.filter(
       q => (q.data as HabilitationStatus | undefined)?.details?.competences_ok === false,
@@ -413,8 +453,9 @@ export default function Dashboard() {
       controles: { ...countByStatus(actions.filter(a => a.categorie === 'controle')), missing: controlesMissing, hasData: hasAppareils },
       dosimetrie: { ...dosimetrie, hasData: hasTravailleurs },
       competences: { danger: competencesDanger, warn: competencesWarn, missing: competencesMissing, hasData: hasTravailleurs },
+      etablissement: { ...etablissementBucket, hasData: etabEcheances.length > 0 },
     };
-  }, [actions, travailleurs, appareils, verifications, controles, competencesGeneralesQueries, competencesAppareilQueries, competenceRefs, habilitationRawQueries, habilitationQueries, alertConfig]);
+  }, [etabEcheances, actions, travailleurs, appareils, verifications, controles, competencesGeneralesQueries, competencesAppareilQueries, competenceRefs, habilitationRawQueries, habilitationQueries, alertConfig]);
 
   const habilitationsStats = useMemo(() => {
     const stats = { validee: 0, partielle: 0, non_validee: 0 };
@@ -501,6 +542,7 @@ export default function Dashboard() {
   const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0] ?? null;
     setImportFile(file);
+    setImportFichierConserve(false);
     setImportError('');
     // Vérification immédiate (extension, taille) dès la sélection du fichier.
     setImportFileError(file ? validateImportFile(file) : null);
@@ -519,6 +561,73 @@ export default function Dashboard() {
     setImportError('');
     setImportFileError(null);
     setImportCodeError(null);
+    setImportConflits(null);
+    setImportAnnule(false);
+    setImportFichierConserve(false);
+  };
+
+  /** Seconde étape : import effectif (une seule transaction côté Rust), avec les choix de l'utilisateur. */
+  const appliquerImport = async (
+    fileB64: string,
+    code: string,
+    choixEtablissement: ChoixEtablissement[],
+    appariementVu: string[],
+  ) => {
+    const result = await api.data.importEncrypted({ fileB64, code, choixEtablissement, appariementVu });
+    setImportSuccess(result);
+    resetImportForm();
+
+    // Invalider toutes les requêtes impactées par l'import
+    await qc.invalidateQueries({ queryKey: ['etablissement'] });
+    await qc.invalidateQueries({ queryKey: ['travailleurs'] });
+    await qc.invalidateQueries({ queryKey: ['appareils'] });
+    await qc.invalidateQueries({ queryKey: ['verifications'] });
+    await qc.invalidateQueries({ queryKey: ['controles'] });
+    await qc.invalidateQueries({ queryKey: ['habilitation'] });
+    await qc.invalidateQueries({ queryKey: ['habilitationRaw'] });
+    await qc.invalidateQueries({ queryKey: ['competenceGeneral'] });
+    await qc.invalidateQueries({ queryKey: ['competences'] });
+    await qc.invalidateQueries({ queryKey: ['competence'] });
+    await qc.invalidateQueries({ queryKey: ['competenceRefs'] });
+    await qc.invalidateQueries({ queryKey: ['travailleurAppareils'] });
+  };
+
+  useEffect(() => {
+    if (importModalOpen && !importConflits && retourFormulaire.current) {
+      retourFormulaire.current = false;
+      document.getElementById('import-file')?.focus();
+    }
+  }, [importModalOpen, importConflits]);
+
+  const handleConfirmConflits = async (choix: ChoixEtablissement[]) => {
+    if (!importConflits || importLoading) return;
+    setImportLoading(true);
+    setImportError('');
+    try {
+      await appliquerImport(importConflits.fileB64, importConflits.code, choix, importConflits.appariement);
+    } catch (err) {
+      // L'étape reste affichée : l'utilisateur peut corriger ses choix (rien n'a été écrit).
+      // Établissement modifié depuis l'analyse : les différences affichées sont périmées,
+      // retour au formulaire (fichier et code conservés) pour relancer l'analyse.
+      if (estEtablissementModifie(err)) {
+        setImportConflits(null);
+        setImportFichierConserve(true);
+        setImportError(ETABLISSEMENT_MODIFIE);
+        retourFormulaire.current = true;
+      } else {
+        setImportError(importErrorMessage(err));
+      }
+    } finally {
+      setImportLoading(false);
+    }
+  };
+
+  const handleCancelConflits = () => {
+    setImportConflits(null);
+    setImportError('');
+    setImportAnnule(true);
+    setImportFichierConserve(true);
+    retourFormulaire.current = true;
   };
 
   const handleImport = async (e?: React.FormEvent) => {
@@ -536,6 +645,7 @@ export default function Dashboard() {
     setImportLoading(true);
     setImportError('');
     setImportSuccess(null);
+    setImportAnnule(false);
 
     try {
       const reader = new FileReader();
@@ -549,21 +659,19 @@ export default function Dashboard() {
           }
           const fileB64 = btoa(binaryString);
 
-          const result = await api.data.importEncrypted({ fileB64, code: cleanImportCode(importCode) });
-          setImportSuccess(result);
-          resetImportForm();
-
-          // Invalider toutes les requêtes impactées par l'import
-          await qc.invalidateQueries({ queryKey: ['travailleurs'] });
-          await qc.invalidateQueries({ queryKey: ['appareils'] });
-          await qc.invalidateQueries({ queryKey: ['verifications'] });
-          await qc.invalidateQueries({ queryKey: ['controles'] });
-          await qc.invalidateQueries({ queryKey: ['habilitation'] });
-          await qc.invalidateQueries({ queryKey: ['habilitationRaw'] });
-          await qc.invalidateQueries({ queryKey: ['competenceGeneral'] });
-          await qc.invalidateQueries({ queryKey: ['travailleurAppareils'] });
+          const code = cleanImportCode(importCode);
+          // Analyse d'abord (rien n'est écrit) : si l'établissement du fichier diffère de
+          // celui de ce poste, l'utilisateur choisit champ par champ avant tout import.
+          const analyse = await api.data.analyseImport({ fileB64, code });
+          if (analyse.conflits_etablissement.length > 0) {
+            setImportConflits({ fileB64, code, conflits: analyse.conflits_etablissement, appariement: analyse.appariement_etablissements });
+            return;
+          }
+          await appliquerImport(fileB64, code, [], analyse.appariement_etablissements);
         } catch (err) {
-          const msg = importErrorMessage(err);
+          // Refus « modifié depuis l'analyse » sans étape de différences : aucune différence n'a
+          // été affichée, message sans « différences ».
+          const msg = estEtablissementModifie(err) ? ETABLISSEMENTS_MODIFIES_PENDANT_IMPORT : importErrorMessage(err);
           setImportError(msg);
           if (/code incorrect/i.test(msg)) document.getElementById('import-code')?.focus();
         } finally {
@@ -595,7 +703,7 @@ export default function Dashboard() {
         </div>
         <button
           onClick={() => qc.invalidateQueries()}
-          className="px-4 py-2 text-xs font-semibold bg-accent text-white rounded-md hover:bg-accentDark"
+          className="px-4 py-2 text-xs font-semibold bg-accent text-white rounded-md hover:bg-accentHover"
         >
           Réessayer
         </button>
@@ -623,6 +731,7 @@ export default function Dashboard() {
     { key: 'verifications', label: 'Vérifications', icon: ShieldCheck, ...alertCategories.verifications },
     { key: 'controles', label: 'Contrôles qualité', icon: Activity, ...alertCategories.controles },
     { key: 'dosimetrie', label: 'Dosimétrie', icon: Zap, ...alertCategories.dosimetrie },
+    { key: 'etablissement', label: 'Établissement', icon: Building2, ...alertCategories.etablissement },
   ];
 
   return (
@@ -671,7 +780,7 @@ export default function Dashboard() {
               )}
             </div>
 
-            <button onClick={() => qc.invalidateQueries()} className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold text-white bg-accent hover:bg-accentDark border border-accentBorder rounded-md">
+            <button onClick={() => qc.invalidateQueries()} className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold text-white bg-accent hover:bg-accentHover border border-accentBorder rounded-md">
               <RefreshCw size={14} />
               Actualiser
             </button>
@@ -737,7 +846,7 @@ export default function Dashboard() {
                     <TR
                       key={action.id}
                       className="cursor-pointer"
-                      onClick={() => navigate(action.cible.type === 'travailleur' ? `/travailleurs/${action.cible.id}` : `/appareils/${action.cible.id}`)}
+                      onClick={() => navigate(actionUrl(action.cible))}
                     >
                       <TD>
                         <div className="font-semibold">{action.cible.label}</div>
@@ -752,7 +861,7 @@ export default function Dashboard() {
                       </TD>
                       <TD className="text-right">
                         <Badge variant={statusToBadgeVariant[status]}>
-                          {STATUS_LABELS[status]}
+                          {action.categorie === 'etablissement' ? ETAB_STATUS_LABELS[status] : STATUS_LABELS[status]}
                         </Badge>
                       </TD>
                     </TR>
@@ -780,7 +889,11 @@ export default function Dashboard() {
                     </div>
                     <div className="flex-1 text-sm font-medium">{src.label}</div>
                     <div className="flex gap-1.5 flex-wrap justify-end">
-                      {src.danger > 0 && <Badge variant="danger">{src.danger} retard</Badge>}
+                      {src.danger > 0 && (
+                        <Badge variant="danger">
+                          {src.danger} {src.key === 'etablissement' ? `échu${src.danger > 1 ? 's' : ''}` : 'retard'}
+                        </Badge>
+                      )}
                       {src.warn > 0 && <Badge variant="warn">{src.warn} à prévoir</Badge>}
                       {src.danger === 0 && src.warn === 0 && (
                         !src.hasData
@@ -925,11 +1038,14 @@ export default function Dashboard() {
                 <p className="text-xs text-textSoft mb-4">
                   Générez un code d'export chiffré avec les données de votre établissement. Vous pourrez utiliser ce code et le fichier généré pour restaurer vos données ailleurs.
                 </p>
+                <p className="text-xs text-textSoft mb-4" data-testid="export-documents-non-inclus">
+                  Les documents joints (PDF du K-bis, du numéro d'enregistrement, de l'inventaire IRSN…) ne sont pas inclus dans l'export : conservez-en une copie séparément.
+                </p>
                 <FormError className="mb-4">{exportError || null}</FormError>
                 <button
                   onClick={handleGenerateExport}
                   disabled={exportLoading}
-                  className="w-full px-4 py-2.5 bg-accent hover:bg-accentDark text-white text-xs font-semibold rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="w-full px-4 py-2.5 bg-accent hover:bg-accentHover text-white text-xs font-semibold rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {exportLoading ? 'Génération...' : 'Générer l\'export'}
                 </button>
@@ -975,7 +1091,7 @@ export default function Dashboard() {
                 <div>
                   <button
                     onClick={handleDownloadExportFile}
-                    className="w-full px-4 py-2.5 bg-accent hover:bg-accentDark text-white text-xs font-semibold rounded-md"
+                    className="w-full px-4 py-2.5 bg-accent hover:bg-accentHover text-white text-xs font-semibold rounded-md"
                   >
                     Télécharger le fichier
                   </button>
@@ -999,17 +1115,31 @@ export default function Dashboard() {
 
       {/* Import Modal */}
       {importModalOpen && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="bg-surface rounded-lg shadow-lg max-w-md w-full p-6 max-h-[90vh] overflow-y-auto">
-            <h2 className="text-lg font-semibold mb-4">Importer les données</h2>
+        <div role="dialog" aria-modal="true" aria-labelledby="import-titre" className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div className={`bg-surface rounded-lg shadow-lg ${importConflits ? 'max-w-2xl' : 'max-w-md'} w-full p-6 max-h-[90vh] overflow-y-auto`}>
+            <h2 id="import-titre" className="text-lg font-semibold mb-4">Importer les données</h2>
+            {/* Conteneur permanent : le texte est ajouté après coup, donc annoncé par les lecteurs d'écran. */}
+            <p role="status" className={importAnnule ? 'text-xs text-textMuted mb-3' : 'sr-only'} data-testid="import-annule">
+              {importAnnule ? "Import annulé : aucune donnée n'a été modifiée." : ''}
+            </p>
 
-            {!importSuccess ? (
+            {importConflits && !importSuccess ? (
+              <ImportConflitsEtablissement
+                conflits={importConflits.conflits}
+                loading={importLoading}
+                error={importError}
+                onConfirm={handleConfirmConflits}
+                onCancel={handleCancelConflits}
+              />
+            ) : !importSuccess ? (
               <form noValidate onSubmit={handleImport} className="space-y-4">
                 {/* Sémantique réelle (export_import.rs) : INSERT OR IGNORE par identifiant, dans une transaction. */}
                 <p className="text-xs text-textSoft" data-testid="import-help">
                   Les données du fichier s'ajoutent à celles déjà présentes sur ce poste. Un élément qui existe déjà
                   (même identifiant) est conservé tel quel : il n'est ni remplacé ni mis à jour par l'import.
-                  Rien n'est supprimé.
+                  Seule exception, l'établissement : ses champs vides sont complétés et, si des valeurs diffèrent,
+                  vous choisissez champ par champ celle à garder avant que rien ne soit enregistré.
+                  Rien n'est supprimé, ni les documents joints.
                 </p>
                 <FormError>{importError || null}</FormError>
 
@@ -1031,7 +1161,7 @@ export default function Dashboard() {
                   ) : (
                     <FieldHint id="import-file-hint">
                       {importFile
-                        ? `Fichier sélectionné : ${importFile.name}`
+                        ? `Fichier sélectionné : ${importFile.name}${importFichierConserve ? ' (conservé : inutile de le choisir à nouveau)' : ''}`
                         : `Fichier créé via « Données › Exporter (chiffré) », ex. pcr-export-20250315.pcrexp (${IMPORT_MAX_LABEL} max).`}
                     </FieldHint>
                   )}
@@ -1067,7 +1197,7 @@ export default function Dashboard() {
                 <button
                   type="submit"
                   disabled={importLoading}
-                  className="w-full px-4 py-2.5 bg-accent hover:bg-accentDark text-white text-xs font-semibold rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="w-full px-4 py-2.5 bg-accent hover:bg-accentHover text-white text-xs font-semibold rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {importLoading ? 'Import en cours…' : 'Importer'}
                 </button>
@@ -1093,6 +1223,9 @@ export default function Dashboard() {
                   {importSuccess.etablissements_added > 0 && (
                     <p>{importSuccess.etablissements_added} établissement(s) importé(s)</p>
                   )}
+                  {importSuccess.etablissement_champs_modifies > 0 && (
+                    <p>{importSuccess.etablissement_champs_modifies} champ(s) de l'établissement mis à jour</p>
+                  )}
                   {importSuccess.travailleurs_added > 0 && (
                     <p>{importSuccess.travailleurs_added} travailleur(s) importé(s)</p>
                   )}
@@ -1117,7 +1250,7 @@ export default function Dashboard() {
                 </div>
 
                 {(importSuccess.appareils_non_rattaches?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">
                       Appareil(s) non rattaché(s) : {importSuccess.appareils_non_rattaches.join(', ')}
                     </p>
@@ -1130,7 +1263,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.travailleurs_non_rattaches?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">
                       Travailleur(s) non rattaché(s) : {importSuccess.travailleurs_non_rattaches.join(', ')}
                     </p>
@@ -1143,7 +1276,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.lignes_orphelines ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">
                       {importSuccess.lignes_orphelines} ligne(s) du fichier non importée(s)
                     </p>
@@ -1155,7 +1288,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.appareils_hors_limites?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">
                       Appareil(s) aux contrôles ou vérifications trop nombreux : {importSuccess.appareils_hors_limites.join(', ')}
                     </p>
@@ -1167,7 +1300,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.dates_non_reprises?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">
                       Date(s) non reprise(s) : {importSuccess.dates_non_reprises.join(', ')}
                     </p>
@@ -1179,7 +1312,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.externes_planifies_en_double?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">
                       Contrôle(s) externe(s) en double : {importSuccess.externes_planifies_en_double.join(', ')}
                     </p>
@@ -1191,7 +1324,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.controles_a_verifier?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">
                       Contrôle(s) à vérifier : {importSuccess.controles_a_verifier.join(', ')}
                     </p>
@@ -1203,7 +1336,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.verifications_a_verifier?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">
                       Vérification(s) à vérifier : {importSuccess.verifications_a_verifier.join(', ')}
                     </p>
@@ -1220,7 +1353,7 @@ export default function Dashboard() {
                     setImportModalOpen(false);
                     setImportSuccess(null);
                   }}
-                  className="w-full px-4 py-2.5 bg-accent hover:bg-accentDark text-white text-xs font-semibold rounded-md"
+                  className="w-full px-4 py-2.5 bg-accent hover:bg-accentHover text-white text-xs font-semibold rounded-md"
                 >
                   Fermer
                 </button>

@@ -8,3 +8,4 @@ pub mod controle_qualite;
 pub mod document;
 pub mod export_import;
 pub mod travailleur_appareil;
+pub mod import_etablissement;

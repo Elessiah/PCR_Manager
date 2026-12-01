@@ -31,14 +31,16 @@ Décisions (2026-11-30) :
 La fiche établissement comporte trois sections (« fenêtres ») sur le modèle de `KbisSection`.
 
 - [x] **D0 · Document K-bis** : déjà en place, à conserver tel quel.
-- [ ] **D1 · Numéro d'enregistrement** : numéro + date d'échéance + document joint (PDF) comme le K-bis. Rappel 6 mois avant l'échéance, puis « échu » après la date (nouvelle migration, commande Rust, `api.ts`, mock `dev-data.ts`).
-- [ ] **D2 · Inventaire IRSN** : date d'envoi + date d'échéance (saisie manuelle, par défaut date d'envoi + 1 an, modifiable) + document joint comme le K-bis. Rappel 1 mois avant l'échéance, puis « échu » après la date.
-- [ ] **D3 · Alertes et données** : alertes D1/D2 dans le tableau de bord et la page Actions (cohérentes avec `src/lib/alertDelays*`), import/export, migration, mock `dev-data.ts`.
+- [x] **D1 · Numéro d'enregistrement** : numéro + date d'échéance + document joint (PDF) comme le K-bis. Rappel 6 mois avant l'échéance, puis « échu » après la date (nouvelle migration, commande Rust, `api.ts`, mock `dev-data.ts`).
+- [x] **D2 · Inventaire IRSN** : date d'envoi + date d'échéance (saisie manuelle, par défaut date d'envoi + 1 an, modifiable) + document joint comme le K-bis. Rappel 1 mois avant l'échéance, puis « échu » après la date.
+- [x] **D3 · Alertes et données** : alertes D1/D2 dans le tableau de bord et la page Actions (cohérentes avec `src/lib/alertDelays*`), import/export, migration, mock `dev-data.ts`.
 
 ## Hors lot
 
 <!-- Problèmes trouvés en dehors du périmètre d'un lot. -->
 
+- [x] **Import · établissement existant** : à l'import d'une sauvegarde, `INSERT OR IGNORE` laisse intacte la ligne `etablissement` n°1 déjà créée au premier lancement : dénomination, SIRET, adresse… de la sauvegarde ne sont pas repris (seules les échéances vides du lot D sont complétées). Trouvé pendant le lot D.
+  - décision (30/11/2026) : « Faire un système de résolution de conflits comme git ou alors simple, faire une copie. » → variante git : étape « conflits » dans l'import (valeur actuelle / valeur importée, choix par champ, garder par défaut, « Tout garder » / « Tout importer ») ; champ vide sur le poste → valeur importée sans question (numéro d'enregistrement / IRSN : groupe entier vide) ; rien n'est écrit avant confirmation, « Annuler l'import » ne modifie rien ; documents joints jamais modifiés. Fait sur le lot D (`data_import_analyser` + choix dans `data_import_encrypted`).
 - [x] **H1 · Code mort `ControlesQualiteSection.tsx` / `ControleQualiteFormModal`** : non utilisés par l'application (seulement par `ControlesQualiteSection.test.tsx`) ; le formulaire libre proposait de créer des CQ internes (désormais refusés par le backend). À supprimer en déplaçant les tests utiles (`validateControle`, `VerificationsSection`).
 - [x] **H2 · Données CQ héritées / importées incohérentes** : un CQ « Réalisé » sans date de réalisation (ancien formulaire ou fichier importé) s'affiche « Réalisé le — » ; un ancien CQ externe « planifié » ne peut être ni réalisé ni supprimé depuis l'interface (aucun bouton de suppression d'un CQ externe). Le tableau de bord et la page Actions comptent un tel externe planifié du cycle courant (en retard / à prévoir) alors que le statut de l'appareil ne regarde que les internes. Décision requise : normaliser ces lignes par une migration (statut ⇔ date) et/ou ajouter une suppression d'un CQ externe sur la fiche appareil.
   - Décision 2026-11-30 (les deux) : migration 4 + import alignent le statut sur la date (« Réalisé » sans date d'un interne du cycle courant → « Planifié », date passée sans statut → « Réalisé », « En retard » avant l'échéance → « Planifié ») ; bouton « Supprimer » sur chaque CQ externe de la fiche appareil (cycle courant et historique), confirmation en ligne : internes non réalisés supprimés, internes réalisés conservés détachés.

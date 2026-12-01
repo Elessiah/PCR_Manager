@@ -14,6 +14,8 @@ import type {
   Document,
   ExportEncryptedResult,
   ImportResultExtended,
+  AnalyseImport,
+  ChoixEtablissement,
 } from '../types/domain';
 
 export const api = {
@@ -50,7 +52,22 @@ export const api = {
       email?: string | null;
       siteInternet?: string | null;
       kbisChemin?: string | null;
+      /** Numéro d'enregistrement et inventaire IRSN, enregistrés dans la même transaction. */
+      echeances?: {
+        numeroEnregistrement: string | null;
+        enregistrementDateEcheance: string | null;
+        irsnDateEnvoi: string | null;
+        irsnDateEcheance: string | null;
+      } | null;
     }) => invoke<void>('etablissement_update', input),
+    /** Numéro d'enregistrement et inventaire IRSN (sans toucher aux autres champs). */
+    updateEcheances: (input: {
+      id: number;
+      numeroEnregistrement: string | null;
+      enregistrementDateEcheance: string | null;
+      irsnDateEnvoi: string | null;
+      irsnDateEcheance: string | null;
+    }) => invoke<void>('etablissement_update_echeances', input),
     delete: (id: number) => invoke<void>('etablissement_delete', { id }),
   },
 
@@ -329,10 +346,24 @@ export const api = {
   data: {
     exportEncrypted: () =>
       invoke<ExportEncryptedResult>('data_export_encrypted'),
-    importEncrypted: (input: { fileB64: string; code: string }) =>
+    /** Première étape de l'import : conflits avec l'établissement existant (rien n'est écrit). */
+    analyseImport: (input: { fileB64: string; code: string }) =>
+      invoke<AnalyseImport>('data_import_analyser', {
+        fileB64: input.fileB64,
+        code: input.code,
+      }),
+    importEncrypted: (input: {
+      fileB64: string;
+      code: string;
+      choixEtablissement?: ChoixEtablissement[];
+      /** `AnalyseImport.appariement_etablissements` (obligatoire) : refus si l'appariement a changé depuis. */
+      appariementVu: string[];
+    }) =>
       invoke<ImportResultExtended>('data_import_encrypted', {
         fileB64: input.fileB64,
         code: input.code,
+        choixEtablissement: input.choixEtablissement ?? [],
+        appariementVu: input.appariementVu,
       }),
   },
 

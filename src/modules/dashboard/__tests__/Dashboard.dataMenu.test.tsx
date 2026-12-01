@@ -98,6 +98,18 @@ describe('Dashboard - Menu Données', () => {
     expect(screen.getByText('Importer (chiffré)')).toBeInTheDocument();
   });
 
+  it('exportModal_opened_warnsAttachedDocumentsNotIncluded', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<Dashboard />, { route: '/' });
+
+    await user.click(await screen.findByRole('button', { name: /Données/i }));
+    await user.click(screen.getByText('Exporter (chiffré)'));
+
+    expect(await screen.findByTestId('export-documents-non-inclus')).toHaveTextContent(
+      "Les documents joints (PDF du K-bis, du numéro d'enregistrement, de l'inventaire IRSN…) ne sont pas inclus",
+    );
+  });
+
   it('le menu Données se ferme quand on clique en dehors', async () => {
     const user = userEvent.setup();
     renderWithProviders(<Dashboard />, { route: '/' });

@@ -57,6 +57,8 @@ pub struct ImportResultExtended {
     /// Habilitations déjà en base dont des dates plus récentes ont été reprises du fichier.
     pub habilitations_mises_a_jour: usize,
     pub etablissements_added: usize,
+    /// Champs d'un établissement existant complétés ou remplacés (choix de l'utilisateur).
+    pub etablissement_champs_modifies: usize,
     pub verifications_added: usize,
     pub controles_added: usize,
     /// Désignations des appareils du fichier dont l'id est pris en base par un autre appareil
@@ -204,7 +206,7 @@ fn decrypt_payload(file_b64: &str, code: &str) -> Result<ExportPayload, String> 
         .map_err(|e| { eprintln!("[import] décompression: {}", e); "Le contenu du fichier d'export est illisible (décompression impossible). Refaites l'export sur le poste d'origine.".to_string() })?;
 
     let payload: ExportPayload = serde_json::from_str(&json_str)
-        .map_err(|e| { eprintln!("[import] JSON: {}", e); "Le contenu du fichier d'export est illisible (données mal formées). Refaites l'export sur le poste d'origine avec la même version de PCR Manager.".to_string() })?;
+        .map_err(|e| { eprintln!("[import] JSON: {:?} ligne {} colonne {}", e.classify(), e.line(), e.column()); "Le contenu du fichier d'export est illisible (données mal formées). Refaites l'export sur le poste d'origine avec la même version de PCR Manager.".to_string() })?;
 
     Ok(payload)
 }
@@ -247,7 +249,8 @@ pub async fn data_export_encrypted(
 
     // Établissements
     let mut stmt = conn
-        .prepare("SELECT id, denomination, statut_juridique, siret, adresse, code_postal, ville, telephone, email, site_internet, kbis_chemin FROM etablissement")
+        .prepare("SELECT id, denomination, statut_juridique, siret, adresse, code_postal, ville, telephone, email, site_internet, kbis_chemin, \
+                  numero_enregistrement, enregistrement_date_echeance, irsn_date_envoi, irsn_date_echeance FROM etablissement")
         .map_err(|e| e.to_string())?;
 
     let etablissements: Vec<serde_json::Value> = stmt
@@ -264,6 +267,10 @@ pub async fn data_export_encrypted(
                 "email": row.get::<_, Option<String>>(8)?,
                 "site_internet": row.get::<_, Option<String>>(9)?,
                 "kbis_chemin": row.get::<_, Option<String>>(10)?,
+                "numero_enregistrement": row.get::<_, Option<String>>(11)?,
+                "enregistrement_date_echeance": row.get::<_, Option<String>>(12)?,
+                "irsn_date_envoi": row.get::<_, Option<String>>(13)?,
+                "irsn_date_echeance": row.get::<_, Option<String>>(14)?,
             }))
         })
         .map_err(|e| e.to_string())?
@@ -562,24 +569,19 @@ pub async fn data_export_encrypted(
 // Import chiffré v2 uniquement
 // ────────────────────────────────────────────────────────────────────────────
 
-const IMPORT_FAIL: &str = "Import interrompu, aucune donnée n'a été modifiée";
-const IMPORT_FAIL_DETAIL: &str = "le fichier contient des données incohérentes avec la base actuelle (doublon ou élément lié manquant). Vérifiez que le fichier provient bien d'un export PCR Manager v2 non modifié.";
+pub(crate) const IMPORT_FAIL: &str = "Import interrompu, aucune donnée n'a été modifiée";
+pub(crate) const IMPORT_FAIL_DETAIL: &str = "le fichier contient des données incohérentes avec la base actuelle (doublon ou élément lié manquant). Vérifiez que le fichier provient bien d'un export PCR Manager v2 non modifié.";
 
-#[tauri::command]
-pub async fn data_import_encrypted(
-    state: tauri::State<'_, DbState>,
-    session: tauri::State<'_, auth_totp::SessionState>,
-    file_b64: String,
-    code: String,
-) -> Result<ImportResultExtended, String> {
-    auth_totp::ensure_authenticated(&session)?;
+/// Déchiffre et lit un fichier d'export (sans rien écrire) : utilisé par l'analyse
+/// (`data_import_analyser`) puis par l'import lui-même.
+pub(crate) fn lire_fichier_import(file_b64: &str, code: &str) -> Result<ExportPayload, String> {
     const MAX_B64: usize = 70 * 1024 * 1024;
     if file_b64.len() > MAX_B64 {
         return Err("Le fichier d'import est trop volumineux (70 Mo maximum). Vérifiez que vous avez choisi le bon fichier .pcrexp.".to_string());
     }
     // Décoder base64
     let file_bytes = general_purpose::STANDARD
-        .decode(&file_b64)
+        .decode(file_b64)
         .map_err(|e| { eprintln!("[import] base64: {}", e); "Ce fichier n'est pas un export PCR Manager valide (encodage incorrect). Choisissez le fichier .pcrexp produit par « Exporter les données ».".to_string() })?;
 
     // Vérifier magic
@@ -627,24 +629,46 @@ pub async fn data_import_encrypted(
 
     // Parser JSON
     let payload: ExportPayload = serde_json::from_str(&json_str)
-        .map_err(|e| { eprintln!("[import] JSON: {}", e); "Le contenu du fichier d'export est illisible (données mal formées). Refaites l'export sur le poste d'origine avec la même version de PCR Manager.".to_string() })?;
+        .map_err(|e| { eprintln!("[import] JSON: {:?} ligne {} colonne {}", e.classify(), e.line(), e.column()); "Le contenu du fichier d'export est illisible (données mal formées). Refaites l'export sur le poste d'origine avec la même version de PCR Manager.".to_string() })?;
 
     if payload.version != 2 {
         return Err(format!("Ce fichier d'export a été produit par une version de PCR Manager non compatible (format v{}, attendu v2). Mettez à jour PCR Manager sur les deux postes puis refaites l'export.", payload.version));
     }
+    Ok(payload)
+}
 
+#[tauri::command]
+pub async fn data_import_encrypted(
+    state: tauri::State<'_, DbState>,
+    session: tauri::State<'_, auth_totp::SessionState>,
+    file_b64: String,
+    code: String,
+    choix_etablissement: Option<Vec<crate::commands::import_etablissement::ChoixEtablissement>>,
+    // Obligatoire : l'import passe toujours par `data_import_analyser`.
+    appariement_vu: Vec<String>,
+) -> Result<ImportResultExtended, String> {
+    auth_totp::ensure_authenticated(&session)?;
+    // Base ouverte avant de lire le fichier (déchiffrement, décompression).
     let mut conn = state.get()?;
+    let payload = lire_fichier_import(&file_b64, &code)?;
+
     let tx = conn.transaction().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
 
-    let resultat = importer_payload(&tx, &payload)?;
+    let resultat = importer_payload(&tx, &payload, choix_etablissement.as_deref().unwrap_or(&[]), Some(&appariement_vu))?;
     tx.commit().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     Ok(resultat)
 }
 
 /// Importe le contenu d'un fichier d'export (à appeler dans la transaction d'import).
-fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Result<ImportResultExtended, String> {
+/// `choix` : champs de l'établissement retenus à l'étape des conflits (`data_import_analyser`).
+fn importer_payload(
+    tx: &rusqlite::Connection,
+    payload: &ExportPayload,
+    choix: &[crate::commands::import_etablissement::ChoixEtablissement],
+    appariement_vu: Option<&[String]>,
+) -> Result<ImportResultExtended, String> {
+    // Bornes vérifiées avant toute écriture (établissements compris).
     let bornes = verifier_bornes(payload)?;
-    let mut etablissements_added = 0;
     let mut travailleurs_added = 0;
     let mut appareils_added = 0;
     let mut competences_added = 0;
@@ -653,95 +677,14 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
     let mut verifications_added = 0;
     let mut controles_added = 0;
 
-    // Établissements : les ids sont propres à chaque poste. L'application gère un seul
-    // établissement (id 1) : un seul établissement dans le fichier et un seul en base sont le
-    // même (renommé, SIRET saisi d'un seul côté), sauf SIRET renseignés des deux côtés et
-    // différents. Sinon, un établissement du fichier est celui
-    // de la base de même SIRET (renseigné des deux côtés, cherché dans toute la base d'abord),
-    // sinon de même dénomination (casse et blancs ignorés, SIRET non contradictoire) ; sinon
-    // il est ajouté, sous son id s'il est libre, sinon sous un nouvel id. Travailleurs et
-    // appareils du fichier sont rattachés à l'établissement correspondant de la base, jamais à
-    // un autre établissement qui porterait le même id.
-    let norme_texte = |v: Option<&str>| {
-        v.map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()).filter(|s| !s.is_empty())
-    };
-    let norme_siret = |v: Option<&str>| v.map(|s| s.split_whitespace().collect::<String>()).filter(|s| !s.is_empty());
-    let mut base_etablissements: Vec<(i64, Option<String>, Option<String>)> = tx
-        .prepare("SELECT id, denomination, siret FROM etablissement")
-        .and_then(|mut st| {
-            st.query_map([], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)))?
-                .collect::<rusqlite::Result<Vec<(i64, Option<String>, Option<String>)>>>()
-        })
-        .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?
-        .into_iter()
-        .map(|(id, d, s)| (id, norme_texte(d.as_deref()), norme_siret(s.as_deref())))
-        .collect();
-    let mut prochain_etablissement = base_etablissements
-        .iter()
-        .map(|e| e.0)
-        .chain(payload.etablissements.iter().filter_map(|e| e["id"].as_i64()))
-        .fold(0, i64::max)
-        + 1;
-    // Établissement du fichier (id) → établissement de la base (id).
-    let mut etablissements_base = std::collections::HashMap::new();
-    let un_de_chaque_cote = payload.etablissements.len() == 1 && base_etablissements.len() == 1;
-    for e in &payload.etablissements {
-        let (denomination, siret) = (norme_texte(e["denomination"].as_str()), norme_siret(e["siret"].as_str()));
-        // Un seul de chaque côté : le même, sauf SIRET renseignés des deux côtés et différents
-        // (un autre établissement : ses travailleurs et appareils ne sont pas confondus).
-        let siret_contradictoire = |s: &Option<String>| siret.is_some() && s.is_some() && *s != siret;
-        let correspondant = if un_de_chaque_cote && !base_etablissements.first().is_some_and(|b| siret_contradictoire(&b.2)) {
-            base_etablissements.first()
-        } else {
-            base_etablissements
-                .iter()
-                .find(|(_, _, s)| siret.is_some() && *s == siret)
-                .or_else(|| {
-                    base_etablissements.iter().find(|(_, d, s)| {
-                        denomination.is_some() && *d == denomination && (siret.is_none() || s.is_none())
-                    })
-                })
-        };
-        if let Some((id_base, _, _)) = correspondant {
-            if let Some(id) = e["id"].as_i64() {
-                etablissements_base.insert(id, *id_base);
-            }
-            continue;
-        }
-        let id = match e["id"].as_i64() {
-            Some(id) if !base_etablissements.iter().any(|b| b.0 == id) => id,
-            _ => {
-                prochain_etablissement += 1;
-                prochain_etablissement - 1
-            }
-        };
-        let rows = tx.execute(
-            "INSERT OR IGNORE INTO etablissement \
-             (id, denomination, statut_juridique, siret, adresse, code_postal, \
-              ville, telephone, email, site_internet, kbis_chemin) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-            rusqlite::params![
-                id,
-                e["denomination"].as_str(),
-                e["statut_juridique"].as_str(),
-                e["siret"].as_str(),
-                e["adresse"].as_str(),
-                e["code_postal"].as_str(),
-                e["ville"].as_str(),
-                e["telephone"].as_str(),
-                e["email"].as_str(),
-                e["site_internet"].as_str(),
-                e["kbis_chemin"].as_str(),
-            ],
-        ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
-        etablissements_added += rows;
-        if rows > 0 {
-            if let Some(fichier) = e["id"].as_i64() {
-                etablissements_base.insert(fichier, id);
-            }
-            base_etablissements.push((id, denomination, siret));
-        }
-    }
+    // Établissements : appariement du fichier à la base (SIRET, puis dénomination ; voir
+    // `import_etablissement::apparier_etablissements`), puis, pour un établissement déjà en
+    // base, reprise des champs vides et des seuls conflits choisis ; sinon création. Les
+    // travailleurs et appareils du fichier sont rattachés à l'établissement correspondant de
+    // la base, jamais à un autre établissement qui porterait le même id.
+    let bilan_etablissements =
+        crate::commands::import_etablissement::importer_etablissements(tx, &payload.etablissements, choix, appariement_vu)?;
+    let etablissements_base = &bilan_etablissements.correspondances;
     // Établissement de la base d'une ligne du fichier. Un établissement absent de la liste du
     // fichier (ancien export) garde son id ; un établissement refusé (donnée invalide) n'en a
     // aucun (la ligne est refusée, comme avant).
@@ -1721,7 +1664,8 @@ fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Resul
         competences_added,
         habilitations_added,
         habilitations_mises_a_jour,
-        etablissements_added,
+        etablissements_added: bilan_etablissements.ajoutes,
+        etablissement_champs_modifies: bilan_etablissements.champs_modifies,
         verifications_added,
         controles_added,
         appareils_non_rattaches,
@@ -1787,6 +1731,9 @@ const MAX_CQ_PAR_APPAREIL: usize = 2000;
 /// la clé de la table ; quelques-unes dans un fichier fusionné à la main). Borne le parcours
 /// des lignes d'un id (`lignes_par_id`).
 const MAX_LIGNES_MEME_ID: usize = 50;
+/// Nombre maximal d'établissements dans un fichier importé.
+pub(crate) const MAX_ETABLISSEMENTS: usize = 1000;
+pub(crate) const TROP_D_ETABLISSEMENTS: &str = "Import refusé : le fichier contient plus de 1000 établissements. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
 /// Message d'un fichier hors bornes : ne cite aucune donnée du fichier.
 const HORS_BORNES: &str = "Import refusé : le fichier contient des identifiants hors limites (trop grands, ou répétés de nombreuses fois). Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
 
@@ -1794,7 +1741,7 @@ const HORS_BORNES: &str = "Import refusé : le fichier contient des identifiants
 /// vérifications (`verifications`) ou leurs contrôles qualité (`controles`) ne sont pas
 /// importés, signalés ; le reste du fichier est importé.
 #[derive(Debug, Default)]
-struct Bornes {
+pub(crate) struct Bornes {
     verifications: std::collections::HashSet<Option<i64>>,
     controles: std::collections::HashSet<Option<i64>>,
 }
@@ -1805,7 +1752,7 @@ struct Bornes {
 /// grand (base encombrée de doublons, ou fichier fabriqué) : ces lignes de l'appareil sont
 /// écartées (`Bornes`), signalées, sans refuser le reste du fichier (temps de calcul et
 /// mémoire bornés).
-fn verifier_bornes(payload: &ExportPayload) -> Result<Bornes, String> {
+pub(crate) fn verifier_bornes(payload: &ExportPayload) -> Result<Bornes, String> {
     let listes = [
         &payload.etablissements,
         &payload.travailleurs,
@@ -1829,6 +1776,11 @@ fn verifier_bornes(payload: &ExportPayload) -> Result<Bornes, String> {
     };
     if listes.iter().any(|l| l.iter().any(id_hors_bornes)) {
         return Err(HORS_BORNES.to_string());
+    }
+    // L'application gère un établissement par poste : au-delà, fichier modifié (l'appariement
+    // des établissements compare chaque ligne à toutes les autres).
+    if payload.etablissements.len() > MAX_ETABLISSEMENTS {
+        return Err(TROP_D_ETABLISSEMENTS.to_string());
     }
     for liste in listes {
         let mut par_id: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
@@ -3064,7 +3016,7 @@ mod tests {
 
     /// Import d'un fichier complet (`fichier_complet`).
     fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Result<ImportResultExtended, String> {
-        super::importer_payload(tx, &fichier_complet(tx, payload))
+        super::importer_payload(tx, &fichier_complet(tx, payload), &[], None)
     }
 
     #[test]
@@ -6369,6 +6321,34 @@ mod tests {
     }
 
     #[test]
+    fn importer_payload_bornes_depassees_aucun_etablissement_ecrit() {
+        let mut dst = db_avec_appareil();
+        let mut payload = payload_vide();
+        payload.etablissements = vec![json!({"id": 2, "denomination": "Autre", "siret": "12345678900011"})];
+        payload.travailleurs = vec![json!({"id": ID_MAX + 1, "etablissement_id": 2, "nom": "Dupont", "prenom": "Jean"})];
+        let tx = dst.transaction().unwrap();
+
+        let resultat = importer_payload(&tx, &payload);
+
+        assert_eq!(resultat.err().as_deref(), Some(HORS_BORNES));
+        assert_eq!(compter(&tx, "etablissement"), 1, "bornes vérifiées avant l'établissement");
+    }
+
+    #[test]
+    fn importer_payload_etablissement_sans_nom_travailleurs_importes() {
+        let mut dst = db_avec_appareil();
+        dst.execute("INSERT INTO etablissement (id, denomination) VALUES (2, 'Cabinet Voisin')", []).unwrap();
+        let mut payload = payload_vide();
+        payload.etablissements = vec![json!({"id": 1, "denomination": ""})];
+        payload.travailleurs = vec![json!({"id": 50, "etablissement_id": 1, "nom": "Durand", "prenom": "Léa"})];
+
+        let resultat = importer_resultat(&mut dst, &payload).unwrap();
+
+        assert_eq!(resultat.etablissements_added, 1);
+        assert_eq!(resultat.travailleurs_added, 1);
+    }
+
+    #[test]
     fn importer_payload_id_au_maximum_accepte() {
         let mut dst = db_avec_appareil();
         let mut payload = payload_vide();
@@ -6463,6 +6443,26 @@ mod tests {
         let resultat = importer_resultat(&mut dst, &payload);
 
         assert!(resultat.is_ok());
+    }
+
+    fn etablissements_distincts(n: usize) -> Vec<serde_json::Value> {
+        (0..n).map(|k| json!({"denomination": format!("Etab {k}")})).collect()
+    }
+
+    #[test]
+    fn verifier_bornes_1000_etablissements_accepte() {
+        let mut payload = payload_vide();
+        payload.etablissements = etablissements_distincts(MAX_ETABLISSEMENTS);
+
+        assert!(verifier_bornes(&payload).is_ok());
+    }
+
+    #[test]
+    fn verifier_bornes_1001_etablissements_refuse() {
+        let mut payload = payload_vide();
+        payload.etablissements = etablissements_distincts(MAX_ETABLISSEMENTS + 1);
+
+        assert_eq!(verifier_bornes(&payload).err().as_deref(), Some(TROP_D_ETABLISSEMENTS));
     }
 
     #[test]
@@ -6598,7 +6598,7 @@ mod tests {
 
     fn importer_brut(conn: &mut rusqlite::Connection, payload: &ExportPayload) -> ImportResultExtended {
         let tx = conn.transaction().unwrap();
-        let resultat = super::importer_payload(&tx, payload).unwrap();
+        let resultat = super::importer_payload(&tx, payload, &[], None).unwrap();
         tx.commit().unwrap();
         resultat
     }

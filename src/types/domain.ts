@@ -12,6 +12,12 @@ export interface Etablissement {
   kbis_chemin: string | null;
   created_at: string;
   updated_at: string;
+  /** Numéro d'enregistrement et sa date d'échéance (ISO AAAA-MM-JJ). */
+  numero_enregistrement?: string | null;
+  enregistrement_date_echeance?: string | null;
+  /** Inventaire IRSN : date d'envoi et date d'échéance (ISO AAAA-MM-JJ). */
+  irsn_date_envoi?: string | null;
+  irsn_date_echeance?: string | null;
 }
 
 export interface Travailleur {
@@ -174,6 +180,8 @@ export interface ImportResultExtended {
   /** Habilitations déjà en base dont des dates plus récentes ont été reprises du fichier. */
   habilitations_mises_a_jour: number;
   etablissements_added: number;
+  /** Champs d'un établissement existant complétés ou remplacés à l'import. */
+  etablissement_champs_modifies: number;
   verifications_added: number;
   controles_added: number;
   /** Appareils du fichier dont le numéro est pris en base par un autre appareil (ou refusés). */
@@ -196,4 +204,47 @@ export interface ImportResultExtended {
   appareils_hors_limites: string[];
   /** Travailleurs dont une date d'habilitation ou de compétence du fichier (invalide, future pour une mise à jour, incohérente) n'a pas été reprise : « Prénom Nom ». */
   dates_non_reprises: string[];
+}
+
+/** Champ dont la valeur importée diffère de la valeur actuelle (commands::import_etablissement). */
+export interface ChampConflitEtablissement {
+  champ: string;
+  libelle: string;
+  est_date: boolean;
+  /** 'enregistrement' / 'irsn' : champs choisis ensemble ; null : champ indépendant. */
+  groupe: string | null;
+  /** null : champ vide sur ce poste. */
+  valeur_actuelle: string | null;
+  /** null : le groupe importé n'a pas cette valeur (elle serait effacée). */
+  valeur_importee: string | null;
+}
+
+export interface ConflitEtablissement {
+  etablissement_id: number;
+  denomination: string;
+  champs: ChampConflitEtablissement[];
+}
+
+/** Résultat de `data_import_analyser` (rien n'est écrit). */
+export interface AnalyseImport {
+  conflits_etablissement: ConflitEtablissement[];
+  /** Appariement vu à l'analyse (une entrée opaque par ligne du fichier : établissement reconnu
+   *  et ses valeurs, rattaché, nouveau ou refusé) : renvoyé tel quel à la confirmation, l'import
+   *  est refusé s'il a changé depuis. */
+  appariement_etablissements: string[];
+}
+
+/** Champs pour lesquels l'utilisateur garde la valeur importée (les autres conflits gardent la valeur actuelle). */
+export interface ChoixEtablissement {
+  etablissementId: number;
+  champsImportes: string[];
+  /** Différences affichées : si l'établissement a changé depuis l'analyse, l'import est refusé. */
+  conflitsVus?: ChampVuEtablissement[];
+}
+
+/** Une différence telle qu'affichée à l'étape des conflits. */
+export interface ChampVuEtablissement {
+  champ: string;
+  valeurActuelle: string | null;
+  valeurImportee: string | null;
 }

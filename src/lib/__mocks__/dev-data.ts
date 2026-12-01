@@ -14,9 +14,13 @@ import type {
   CompetenceRef,
   CompetenceTravailleur,
   CompetenceTravailleurGeneral,
+  Document,
 } from '../../types/domain';
-import { normalizeNss, validateNss, normalizeSiret, validateSiret, validateEmail } from '../formats';
+import { normalizeNss, validateNss, normalizeSiret, validateSiret, validateEmail, validateCodePostal, validatePhone, normalizePhone } from '../formats';
+import { STATUTS_JURIDIQUES, validateSiteInternet } from '../../modules/etablissement/validation';
+import { ETABLISSEMENT_MODIFIE } from '../../modules/dashboard/dataTransfer';
 import { addMonthsIso, isValidIsoDate, todayIso } from '../dates';
+import { irsnEcheanceParDefaut } from '../etablissementEcheances';
 import { aDesDonnees, dateSaisie, dateVide, externeDate, isInterne, isRealise, latestExterne, NOTE_ANCIEN_REALISE, observationsEnregistrees } from '../cqCycles';
 
 // ── Stores ────────────────────────────────────────────────────────────────────
@@ -38,6 +42,10 @@ const etablissements: Etablissement[] = [
     kbis_chemin: null,
     created_at: '2024-01-01T00:00:00Z',
     updated_at: '2024-01-01T00:00:00Z',
+    numero_enregistrement: null,
+    enregistrement_date_echeance: null,
+    irsn_date_envoi: null,
+    irsn_date_echeance: null,
   },
 ];
 
@@ -46,6 +54,9 @@ const habilitationsMap = new Map<number, Habilitation>();
 const appareils: Appareil[] = [];
 const verifications: VerificationTechnique[] = [];
 const controles: ControleQualite[] = [];
+// Documents joints (K-bis, numéro d'enregistrement, inventaire IRSN…) : persistés avec le reste du store ;
+// le sélecteur de fichier natif n'existe pas dans le navigateur (nom de fichier simulé).
+const documents: Document[] = [];
 const travailleurAppareils = new Map<number, Set<number>>();
 const competencesTravailleur = new Map<string, CompetenceTravailleur>();
 const competencesTravailleurGeneral = new Map<string, CompetenceTravailleurGeneral>();
@@ -85,6 +96,7 @@ function saveStore(): void {
       appareils,
       verifications,
       controles,
+      documents,
       travailleurAppareils: Array.from(travailleurAppareils.entries()).map(([k, v]) => [k, Array.from(v)]),
       competencesTravailleur: Array.from(competencesTravailleur.entries()),
       competencesTravailleurGeneral: Array.from(competencesTravailleurGeneral.entries()),
@@ -109,6 +121,7 @@ function loadStore(): void {
     replace(appareils, data.appareils as Appareil[]);
     replace(verifications, data.verifications as VerificationTechnique[]);
     replace(controles, data.controles as ControleQualite[]);
+    if (Array.isArray(data.documents)) replace(documents, data.documents as Document[]);
     // Store d'une version antérieure : même normalisation que la migration 4 / l'import.
     normaliserStatutsCqMock(controles);
     replace(competenceRefs, data.competenceRefs as CompetenceRef[]);
@@ -266,11 +279,17 @@ function optEmail(v: unknown): string | null {
   return s;
 }
 
+/** validators::apercu_saisie : sans caractères de contrôle, 20 caractères au plus. */
+export function apercuSaisie(s: string): string {
+  const propre = [...s].filter(c => { const n = c.charCodeAt(0); return n > 0x1f && (n < 0x7f || n > 0x9f); });
+  return propre.length > 20 ? `${propre.slice(0, 20).join('')}…` : propre.join('');
+}
+
 /** validators::validate_date_field */
 function validateDateField(label: string, raw: string): void {
   const s = raw.trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) {
-    fail(`${label} : « ${s} » n'est pas une date valide. Saisissez-la au format JJ/MM/AAAA, ex. 15/03/1985.`);
+    fail(`${label} : « ${apercuSaisie(s)} » n'est pas une date valide. Saisissez-la au format JJ/MM/AAAA, ex. 15/03/1985.`);
   }
   const [y, m, d] = s.split('-').map(Number);
   const dt = new Date(Date.UTC(2000, m - 1, d));
@@ -307,6 +326,31 @@ function required(v: unknown, message: string): string {
 
 function checkRange(v: unknown, min: number, max: number, message: (n: number) => string): void {
   if (typeof v === 'number' && (v < min || v > max)) fail(message(v));
+}
+
+/** commands::etablissement::valider_echeances (numéro d'enregistrement, inventaire IRSN) */
+/** validators::TYPES_DOCUMENT_ETABLISSEMENT */
+const TYPES_DOCUMENT_ETABLISSEMENT = ['kbis', 'enregistrement', 'inventaire_irsn'];
+
+export function checkEcheancesEtablissement(a: Record<string, unknown> | undefined) {
+  const numero = nonVide(a?.numeroEnregistrement);
+  if (numero && [...numero].length > 100) {
+    fail("Le numéro d'enregistrement est trop long (100 caractères maximum). Ex. CODEP-LYO-2024-012345.");
+  }
+  const enregistrementEcheance = optDate("Date d'échéance du numéro d'enregistrement", a?.enregistrementDateEcheance);
+  const irsnEnvoi = optDate("Date d'envoi de l'inventaire IRSN", a?.irsnDateEnvoi);
+  let irsnEcheance = optDate("Date d'échéance de l'inventaire IRSN", a?.irsnDateEcheance);
+  if (irsnEnvoi && !irsnEcheance) irsnEcheance = irsnEcheanceParDefaut(irsnEnvoi);
+  if (irsnEnvoi && irsnEcheance && irsnEcheance <= irsnEnvoi) {
+    const fr = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
+    fail(`La date d'échéance de l'inventaire IRSN (${fr(irsnEcheance)}) doit être postérieure à sa date d'envoi (${fr(irsnEnvoi)}). Par défaut : date d'envoi + 1 an.`);
+  }
+  return {
+    numero_enregistrement: numero,
+    enregistrement_date_echeance: enregistrementEcheance,
+    irsn_date_envoi: irsnEnvoi,
+    irsn_date_echeance: irsnEcheance,
+  };
 }
 
 /** commands::appareil::check_appareil_fields + check_numero_serie_unique */
@@ -381,7 +425,358 @@ function checkTravailleur(a: Record<string, unknown> | undefined) {
 /** commands::etablissement (create/update) */
 function checkEtablissement(a: Record<string, unknown> | undefined) {
   required(a?.denomination, 'La dénomination de l\'établissement est obligatoire. Ex. Clinique du Parc.');
-  return { siret: optSiret(a?.siret), email: optEmail(a?.email) };
+  const siret = optSiret(a?.siret);
+  const email = optEmail(a?.email);
+  // Comme validators::valider_coordonnees_etablissement (Rust).
+  const statut = nonVide(a?.statutJuridique);
+  if (statut !== null && !STATUTS_JURIDIQUES.includes(statut)) fail('Statut juridique non pris en charge : choisissez une valeur de la liste.');
+  const cp = nonVide(a?.codePostal);
+  const erreurCp = cp === null ? null : validateCodePostal(cp);
+  if (erreurCp) fail(erreurCp);
+  const tel = nonVide(a?.telephone);
+  const erreurTel = tel === null ? null : validatePhone(tel);
+  if (erreurTel) fail(erreurTel);
+  const site = nonVide(a?.siteInternet);
+  const erreurSite = site === null ? null : validateSiteInternet(site);
+  if (erreurSite) fail(erreurSite);
+  return { siret, email };
+}
+
+// ── Import : établissement existant (miroir de commands::import_etablissement) ─
+
+type GroupeImport = 'identite' | 'enregistrement' | 'irsn';
+type FormatImport = 'texte' | 'statut' | 'siret' | 'email' | 'code_postal' | 'telephone' | 'site' | 'numero' | 'date';
+
+const CHAMPS_IMPORT_ETAB: ReadonlyArray<{ champ: string; libelle: string; groupe: GroupeImport; format: FormatImport }> = [
+  { champ: 'denomination', libelle: 'Dénomination', groupe: 'identite', format: 'texte' },
+  { champ: 'statut_juridique', libelle: 'Statut juridique', groupe: 'identite', format: 'statut' },
+  { champ: 'siret', libelle: 'SIRET', groupe: 'identite', format: 'siret' },
+  { champ: 'adresse', libelle: 'Adresse', groupe: 'identite', format: 'texte' },
+  { champ: 'code_postal', libelle: 'Code postal', groupe: 'identite', format: 'code_postal' },
+  { champ: 'ville', libelle: 'Ville', groupe: 'identite', format: 'texte' },
+  { champ: 'telephone', libelle: 'Téléphone', groupe: 'identite', format: 'telephone' },
+  { champ: 'email', libelle: 'E-mail', groupe: 'identite', format: 'email' },
+  { champ: 'site_internet', libelle: 'Site internet', groupe: 'identite', format: 'site' },
+  { champ: 'numero_enregistrement', libelle: "Numéro d'enregistrement", groupe: 'enregistrement', format: 'numero' },
+  { champ: 'enregistrement_date_echeance', libelle: "Date d'échéance du numéro d'enregistrement", groupe: 'enregistrement', format: 'date' },
+  { champ: 'irsn_date_envoi', libelle: "Date d'envoi de l'inventaire IRSN", groupe: 'irsn', format: 'date' },
+  { champ: 'irsn_date_echeance', libelle: "Date d'échéance de l'inventaire IRSN", groupe: 'irsn', format: 'date' },
+];
+const GROUPES_ECHEANCES = ['enregistrement', 'irsn'] as const;
+
+type ValeursImport = Array<string | null>;
+type EtabFichier = Record<string, unknown>;
+/** [indice dans CHAMPS_IMPORT_ETAB, valeur] */
+type ApportChamp = [number, string | null];
+
+/**
+ * Le mock ne déchiffre pas : le « fichier » importé est le JSON en clair
+ * `{ "etablissements": [...] }` (champs comme l'export Rust). Autre contenu → null
+ * (l'import se comporte alors comme avant : rien n'est importé).
+ */
+export function lireFichierImportMock(fileB64: unknown): EtabFichier[] | null {
+  let fichier: EtabFichier[] | null;
+  try {
+    const bin = atob(String(fileB64 ?? ''));
+    const data = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0)))) as { etablissements?: unknown };
+    fichier = Array.isArray(data?.etablissements) ? (data.etablissements as EtabFichier[]) : null;
+  } catch {
+    return null;
+  }
+  // Comme verifier_bornes (Rust) : plus de MAX_ETABLISSEMENTS établissements, fichier refusé.
+  if (fichier && fichier.length > MAX_ETABLISSEMENTS) fail(TROP_D_ETABLISSEMENTS);
+  return fichier;
+}
+
+/** Miroirs de MAX_ETABLISSEMENTS / TROP_D_ETABLISSEMENTS (Rust, export_import.rs). */
+export const MAX_ETABLISSEMENTS = 1000;
+export const TROP_D_ETABLISSEMENTS = "Import refusé : le fichier contient plus de 1000 établissements. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
+
+function sansErreur<T>(f: () => T): T | null {
+  try {
+    return f();
+  } catch (e) {
+    if (e instanceof MockCommandError) return null;
+    throw e;
+  }
+}
+
+/** Miroir de validators::TEXTE_IMPORT_MAX (Rust). */
+const TEXTE_IMPORT_MAX = 500;
+
+/** Valeur importée normalisée comme la fiche, `null` si absente ou refusée par ses validateurs. */
+function valeurImportee(c: (typeof CHAMPS_IMPORT_ETAB)[number], brute: unknown): string | null {
+  const v = nonVide(brute);
+  if (v === null) return null;
+  switch (c.format) {
+    // Comme validators::texte_importe (Rust) : 500 caractères au plus, aucun caractère de contrôle.
+    // eslint-disable-next-line no-control-regex
+    case 'texte': return [...v].length > TEXTE_IMPORT_MAX || /[\u0000-\u001f\u007f-\u009f]/.test(v) ? null : v;
+    case 'statut': return STATUTS_JURIDIQUES.includes(v) ? v : null;
+    case 'siret': return sansErreur(() => optSiret(v));
+    case 'email': return sansErreur(() => optEmail(v))?.toLowerCase() ?? null;
+    case 'code_postal': return validateCodePostal(v) ? null : v.replace(/\s/g, '');
+    case 'telephone': return validatePhone(v) ? null : normalizePhone(v);
+    case 'site': return validateSiteInternet(v) ? null : v;
+    case 'numero': return [...v].length > 100 ? null : v;
+    case 'date': return sansErreur(() => optDate(c.libelle, v));
+  }
+}
+
+const CLES_ECHEANCES: Record<string, string> = {
+  numero_enregistrement: 'numeroEnregistrement',
+  enregistrement_date_echeance: 'enregistrementDateEcheance',
+  irsn_date_envoi: 'irsnDateEnvoi',
+  irsn_date_echeance: 'irsnDateEcheance',
+};
+
+/** Groupe d'échéances du fichier validé en bloc ; null s'il est vide ou incohérent. */
+function groupeImporte(e: EtabFichier, g: GroupeImport): ApportChamp[] | null {
+  const saisie: Record<string, unknown> = {};
+  for (const c of CHAMPS_IMPORT_ETAB) if (c.groupe === g) saisie[CLES_ECHEANCES[c.champ]] = e[c.champ];
+  const v = sansErreur(() => checkEcheancesEtablissement(saisie)) as Record<string, string | null> | null;
+  if (!v) return null;
+  const groupe: ApportChamp[] = CHAMPS_IMPORT_ETAB.flatMap((c, i): ApportChamp[] => (c.groupe === g ? [[i, v[c.champ]]] : []));
+  return groupe.some(([, x]) => x !== null) ? groupe : null;
+}
+
+const valeursActuelles = (e: Etablissement): ValeursImport =>
+  CHAMPS_IMPORT_ETAB.map(c => nonVide((e as unknown as Record<string, unknown>)[c.champ]));
+const groupeVide = (act: ValeursImport, g: GroupeImport) => CHAMPS_IMPORT_ETAB.every((c, i) => c.groupe !== g || act[i] === null);
+
+function apport(act: ValeursImport, e: EtabFichier): { automatiques: ApportChamp[]; conflits: ApportChamp[] } {
+  const automatiques: ApportChamp[] = [];
+  const conflits: ApportChamp[] = [];
+  CHAMPS_IMPORT_ETAB.forEach((c, i) => {
+    if (c.groupe !== 'identite') return;
+    const v = valeurImportee(c, e[c.champ]);
+    if (v === null) return;
+    // Nom par défaut d'un import précédent : sans nom, jamais proposé à la place du nom local.
+    if (c.champ === 'denomination' && normeTexteImport(v) === DENOMINATION_PAR_DEFAUT.toLowerCase()) return;
+    if (act[i] === null) automatiques.push([i, v]);
+    else if (act[i] !== v && valeurImportee(c, act[i]) !== v) conflits.push([i, v]);
+  });
+  for (const g of GROUPES_ECHEANCES) {
+    const groupe = groupeImporte(e, g);
+    if (!groupe) continue;
+    if (groupeVide(act, g)) automatiques.push(...groupe);
+    else conflits.push(...groupe.filter(([i, v]) => v !== act[i]));
+  }
+  return { automatiques, conflits };
+}
+
+function fusionnerEtablissement(act: ValeursImport, e: EtabFichier, champsImportes: string[]): ValeursImport {
+  const a = apport(act, e);
+  const choisi = (i: number) => champsImportes.includes(CHAMPS_IMPORT_ETAB[i].champ);
+  const groupesChoisis = a.conflits.filter(([i]) => CHAMPS_IMPORT_ETAB[i].groupe !== 'identite' && choisi(i)).map(([i]) => CHAMPS_IMPORT_ETAB[i].groupe);
+  const v = [...act];
+  for (const [i, val] of a.automatiques) v[i] = val;
+  for (const [i, val] of a.conflits) {
+    const g = CHAMPS_IMPORT_ETAB[i].groupe;
+    if ((g === 'identite' && choisi(i)) || groupesChoisis.includes(g)) v[i] = val;
+  }
+  return v;
+}
+
+/** Première occurrence de chaque id (les lignes sans id sont gardées). */
+function sansDoublons(fichier: EtabFichier[]): EtabFichier[] {
+  const vus = new Set<number>();
+  return fichier.filter(e => {
+    if (typeof e.id !== 'number') return true;
+    if (vus.has(e.id)) return false;
+    vus.add(e.id);
+    return true;
+  });
+}
+
+type CibleImport =
+  | { type: 'existant'; id: number }
+  | { type: 'rattache'; id: number }
+  | { type: 'nouveau'; id: number }
+  | { type: 'refuse' };
+
+/** Blancs de Rust `char::is_whitespace` (`split_whitespace`) : sans U+FEFF, avec U+0085. */
+const BLANCS_RUST = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
+const normeTexteImport = (v: unknown) => {
+  const t = typeof v === 'string' ? v.split(BLANCS_RUST).filter(Boolean).join(' ').toLowerCase() : '';
+  return t === '' ? null : t;
+};
+/** Miroir de nom_appariement (Rust) : dénomination vide = DENOMINATION_PAR_DEFAUT (nom sous
+ *  lequel l'import la crée, réimport idempotent) ; absente = null. */
+const nomAppariementImport = (v: unknown) =>
+  typeof v === 'string' ? (normeTexteImport(v) ?? DENOMINATION_PAR_DEFAUT.toLowerCase()) : null;
+const normeSiretImport = (v: unknown) => {
+  const t = typeof v === 'string' ? v.split(BLANCS_RUST).join('') : '';
+  return t === '' ? null : t;
+};
+
+/** Miroir de `apparier_etablissements` (Rust, règles de l'import du lot A) : un seul de chaque
+ *  côté = le même sauf SIRET contradictoires ; sinon même SIRET, sinon même dénomination avec
+ *  SIRET non contradictoire ; sinon créé (id du fichier s'il est libre, sinon nouvel id). */
+export function apparierEtablissementsMock(fichier: EtabFichier[]): Array<{ e: EtabFichier; cible: CibleImport }> {
+  const lignes = sansDoublons(fichier);
+  const base: Array<{ id: number; denomination: string | null; siret: string | null; existant: boolean }> = etablissements.map(x => ({
+    id: x.id, denomination: nomAppariementImport(x.denomination), siret: normeSiretImport(x.siret), existant: true,
+  }));
+  let prochain = Math.max(0, ...base.map(b => b.id), ...lignes.flatMap(e => (typeof e.id === 'number' ? [e.id] : []))) + 1;
+  const unDeChaqueCote = lignes.length === 1 && base.length === 1;
+  const fusionnes = new Set<number>();
+  // SIRET du fichier : l'établissement de la base qui le porte revient à cette ligne, jamais à
+  // une ligne sans nom et sans SIRET placée avant elle.
+  const siretsFichier = new Set(lignes.flatMap(e => { const s = normeSiretImport(e.siret); return s === null ? [] : [s]; }));
+  return lignes.map(e => {
+    const denomination = nomAppariementImport(e.denomination);
+    // Sans nom : vide, ou nom par défaut donné par un import précédent (fichier réexporté).
+    const nomVide = denomination === DENOMINATION_PAR_DEFAUT.toLowerCase();
+    const siret = normeSiretImport(e.siret);
+    const contradictoire = (sb: string | null) => siret !== null && sb !== null && sb !== siret;
+    // Nom vide : seulement un établissement présent avant l'import et pas encore apparié.
+    const correspondant = unDeChaqueCote && !contradictoire(base[0].siret)
+      ? base[0]
+      : base.find(b => siret !== null && b.siret === siret)
+        ?? base.find(b => denomination !== null && b.denomination === denomination && (siret === null || b.siret === null)
+          && (!nomVide || (b.existant && !fusionnes.has(b.id) && !(b.siret !== null && siretsFichier.has(b.siret)))));
+    let cible: CibleImport;
+    if (correspondant) {
+      cible = correspondant.existant && !fusionnes.has(correspondant.id)
+        ? { type: 'existant', id: correspondant.id }
+        : { type: 'rattache', id: correspondant.id };
+      if (cible.type === 'existant') fusionnes.add(correspondant.id);
+    } else if (typeof e.denomination !== 'string') {
+      cible = { type: 'refuse' };
+    } else {
+      const id = typeof e.id === 'number' && !base.some(b => b.id === e.id) ? e.id : prochain++;
+      // Créé sans nom : jamais retrouvé par son nom par une ligne suivante du fichier.
+      base.push({ id, denomination: nomVide ? null : denomination, siret, existant: false });
+      cible = { type: 'nouveau', id };
+    }
+    return { e, cible };
+  });
+}
+
+/** Différences entre une ligne du fichier et l'établissement `id` de la base. */
+function analyserUn(e: EtabFichier, id: number) {
+  const existant = etablissements.find(x => x.id === id);
+  if (!existant) return [];
+  const act = valeursActuelles(existant);
+  return apport(act, e).conflits
+    .sort(([a], [b]) => a - b)
+    .map(([i, v]) => ({
+      champ: CHAMPS_IMPORT_ETAB[i].champ,
+      libelle: CHAMPS_IMPORT_ETAB[i].libelle,
+      est_date: CHAMPS_IMPORT_ETAB[i].format === 'date',
+      groupe: CHAMPS_IMPORT_ETAB[i].groupe === 'identite' ? null : CHAMPS_IMPORT_ETAB[i].groupe,
+      valeur_actuelle: act[i],
+      valeur_importee: v,
+    }));
+}
+
+/** data_import_analyser : conflits avec les établissements existants (rien n'est écrit). */
+export function analyserImportEtablissements(fichier: EtabFichier[]) {
+  const conflits: Array<{ etablissement_id: number; denomination: string; champs: unknown[] }> = [];
+  for (const { e, cible } of apparierEtablissementsMock(fichier)) {
+    if (cible.type !== 'existant') continue;
+    const existant = etablissements.find(x => x.id === cible.id);
+    if (!existant) continue;
+    const champs = analyserUn(e, cible.id);
+    if (champs.length > 0) conflits.push({ etablissement_id: existant.id, denomination: valeursActuelles(existant)[0] ?? '', champs });
+  }
+  return conflits;
+}
+
+/** Miroir de DENOMINATION_PAR_DEFAUT (Rust) : établissement du fichier au nom vide. */
+export const DENOMINATION_PAR_DEFAUT = 'Établissement importé (sans dénomination)';
+/** Miroir de ETABLISSEMENT_MODIFIE (Rust). */
+export { ETABLISSEMENT_MODIFIE };
+
+/** Miroir de signature_appariement (Rust) : par ligne retenue, `existant:<id>:<valeurs actuelles>:<valeurs du fichier>`,
+ *  `rattache:<id>`, `rattache-ligne:<k>` (créé par la ligne k), `nouveau` ou `refuse`. */
+function signatureAppariementMock(appariement: Array<{ e: EtabFichier; cible: CibleImport }>): string[] {
+  const crees = new Map<number, number>();
+  return appariement.map(({ e, cible }, k) => {
+    switch (cible.type) {
+      case 'existant': {
+        const existant = etablissements.find(x => x.id === cible.id);
+        const importees = CHAMPS_IMPORT_ETAB.map(c => (typeof e[c.champ] === 'string' ? e[c.champ] : null));
+        return `existant:${cible.id}:${JSON.stringify(existant ? valeursActuelles(existant) : null)}:${JSON.stringify(importees)}`;
+      }
+      case 'rattache': {
+        const ligne = crees.get(cible.id);
+        return ligne === undefined ? `rattache:${cible.id}` : `rattache-ligne:${ligne}`;
+      }
+      case 'nouveau':
+        crees.set(cible.id, k);
+        return 'nouveau';
+      default:
+        return 'refuse';
+    }
+  });
+}
+
+/** Miroir de appariement_vu (Rust). */
+export function appariementVuMock(fichier: EtabFichier[]): string[] {
+  return signatureAppariementMock(apparierEtablissementsMock(fichier));
+}
+
+type ChoixImportMock = {
+  etablissementId: number;
+  champsImportes: string[];
+  conflitsVus?: Array<{ champ: string; valeurActuelle: string | null; valeurImportee: string | null }>;
+};
+
+/** Partie « établissements » de data_import_encrypted. */
+export function importerEtablissementsMock(
+  fichier: EtabFichier[],
+  choix: ChoixImportMock[],
+  appariementVu: string[],
+): { ajoutes: number; champsModifies: number } {
+  // Vérification avant toute écriture (une transaction en Rust).
+  const appariement = apparierEtablissementsMock(fichier);
+  // Appariement différent de celui de l'analyse : refus, comme en Rust.
+  if (JSON.stringify(signatureAppariementMock(appariement)) !== JSON.stringify(appariementVu)) fail(ETABLISSEMENT_MODIFIE);
+  // Différences vues pour un établissement que le fichier ne désigne plus comme existant
+  // (SIRET ou nom modifié, supprimé, autre établissement ajouté) : refus, comme en Rust.
+  const existants = new Set(appariement.flatMap(({ cible }) => (cible.type === 'existant' ? [cible.id] : [])));
+  if (choix.some(c => c.conflitsVus !== undefined && !existants.has(c.etablissementId))) fail(ETABLISSEMENT_MODIFIE);
+  // Valeur importée choisie sans les différences vues : refus, comme en Rust.
+  if (choix.some(c => c.conflitsVus === undefined && c.champsImportes.length > 0 && existants.has(c.etablissementId))) fail(ETABLISSEMENT_MODIFIE);
+  for (const { e, cible } of appariement) {
+    if (cible.type !== 'existant') continue;
+    const vus = choix.find(c => c.etablissementId === cible.id)?.conflitsVus;
+    if (!vus) continue;
+    const actuels = analyserUn(e, cible.id).map(c => ({ champ: c.champ, valeurActuelle: c.valeur_actuelle, valeurImportee: c.valeur_importee }));
+    if (JSON.stringify(actuels) !== JSON.stringify(vus.map(v => ({ champ: v.champ, valeurActuelle: v.valeurActuelle, valeurImportee: v.valeurImportee })))) {
+      fail(ETABLISSEMENT_MODIFIE);
+    }
+  }
+  let ajoutes = 0;
+  let champsModifies = 0;
+  const maintenant = new Date().toISOString();
+  for (const { e, cible } of appariement) {
+    if (cible.type === 'refuse' || cible.type === 'rattache') continue;
+    if (cible.type === 'nouveau') {
+      // Aucun document : le K-bis de l'autre poste n'est pas repris.
+      const etab: Record<string, unknown> = { id: cible.id, created_at: maintenant, updated_at: maintenant, kbis_chemin: null };
+      CHAMPS_IMPORT_ETAB.forEach(c => { etab[c.champ] = c.groupe === 'identite' ? valeurImportee(c, e[c.champ]) : null; });
+      for (const g of GROUPES_ECHEANCES) for (const [i, v] of groupeImporte(e, g) ?? []) etab[CHAMPS_IMPORT_ETAB[i].champ] = v;
+      if (etab.denomination === null) etab.denomination = DENOMINATION_PAR_DEFAUT;
+      etablissements.push(etab as unknown as Etablissement);
+      ajoutes += 1;
+      continue;
+    }
+    const idx = etablissements.findIndex(x => x.id === cible.id);
+    if (idx < 0) continue;
+    const act = valeursActuelles(etablissements[idx]);
+    const champs = choix.find(c => c.etablissementId === cible.id)?.champsImportes ?? [];
+    const v = fusionnerEtablissement(act, e, champs);
+    const maj: Record<string, unknown> = {};
+    CHAMPS_IMPORT_ETAB.forEach((c, i) => { if (v[i] !== act[i]) maj[c.champ] = v[i]; });
+    const n = Object.keys(maj).length;
+    if (n > 0) etablissements[idx] = { ...etablissements[idx], ...maj, updated_at: maintenant };
+    champsModifies += n;
+  }
+  saveStore();
+  return { ajoutes, champsModifies };
 }
 
 // ── Handler principal ─────────────────────────────────────────────────────────
@@ -572,10 +967,13 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     }
     case 'etablissement_update': {
       const v = checkEtablissement(a);
+      // Comme le Rust : toute la saisie (échéances comprises) est validée avant d'écrire.
+      const ech = a?.echeances ? checkEcheancesEtablissement(a.echeances as Record<string, unknown>) : {};
       const idx = etablissements.findIndex(e => e.id === a?.id);
       if (idx >= 0) {
         etablissements[idx] = {
           ...etablissements[idx],
+          ...ech,
           denomination: a?.denomination as string,
           statut_juridique: (a?.statutJuridique as string | null) ?? null,
           siret: v.siret,
@@ -590,6 +988,15 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         };
         saveStore();
       }
+      return undefined as T;
+    }
+
+    case 'etablissement_update_echeances': {
+      const v = checkEcheancesEtablissement(a);
+      const idx = etablissements.findIndex(e => e.id === a?.id);
+      if (idx < 0) fail('Établissement introuvable : rechargez la page puis réessayez.');
+      etablissements[idx] = { ...etablissements[idx], ...v, updated_at: new Date().toISOString() };
+      saveStore();
       return undefined as T;
     }
 
@@ -1107,15 +1514,80 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
 
     // ── Documents ───────────────────────────────────────────────────────────
     case 'document_list':
+      return [...documents] as T;
     case 'document_list_for_entity':
-    case 'document_pick_and_upload':
-      return [] as T;
+      return documents
+        .filter(d => d.entity_type === a?.entityType && d.entity_id === a?.entityId)
+        .sort((x, y) => y.uploaded_at.localeCompare(x.uploaded_at) || y.id - x.id) as T;
+    case 'document_pick_and_upload': {
+      // Miroir de validators::valider_cible_document et du remplacement limité à la même section.
+      const type = String(a?.typeDocument ?? '');
+      const entityType = String(a?.entityType);
+      const entityId = Number(a?.entityId);
+      if (!/^[a-z0-9_]{1,50}$/.test(type)) fail('Type de document non pris en charge.');
+      const entites: Record<string, { id: number }[]> = { etablissement: etablissements, travailleur: travailleurs, appareil: appareils };
+      if (!entites[entityType]) fail('Type de document non pris en charge.');
+      if (entityType === 'etablissement' && !TYPES_DOCUMENT_ETABLISSEMENT.includes(type)) fail('Type de document non pris en charge.');
+      if (!entites[entityType].some(e => e.id === entityId)) {
+        fail("L'élément auquel rattacher le document n'existe plus. Rechargez la page.");
+      }
+      let replaced = -1;
+      if (a?.replaceDocumentId != null) {
+        replaced = documents.findIndex(d => d.id === a.replaceDocumentId
+          && d.entity_type === entityType && d.entity_id === entityId && d.type_document === type);
+        if (replaced < 0) {
+          fail('Le document à remplacer est introuvable : il a peut-être déjà été retiré. Rechargez la page puis réessayez.');
+        }
+      }
+      const doc: Document = {
+        id: newId(),
+        entity_type: entityType,
+        entity_id: entityId,
+        type_document: type,
+        nom_fichier: `${type}-dev.pdf`,
+        chemin_relatif: `documents/${type}-dev.pdf`,
+        uploaded_at: new Date().toISOString().slice(0, 19).replace('T', ' '),
+      };
+      if (replaced >= 0) documents.splice(replaced, 1);
+      documents.push(doc);
+      saveStore();
+      return doc as T;
+    }
+    case 'document_delete': {
+      const i = documents.findIndex(d => d.id === a?.id);
+      // Comme le Rust : un id inconnu est une erreur, pas un succès silencieux.
+      if (i < 0) fail('Une erreur est survenue');
+      documents.splice(i, 1);
+      saveStore();
+      return undefined as T;
+    }
+    case 'document_open':
+      return undefined as T;
 
     // ── Export / Import ─────────────────────────────────────────────────────
     case 'data_export_encrypted':
       return { code: 'DEV-0000', file_b64: btoa('{}') } as T;
-    case 'data_import_encrypted':
-      return { travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0, etablissements_added: 0, verifications_added: 0, controles_added: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [] } as T;
+    case 'data_import_analyser': {
+      const fichier = lireFichierImportMock(a?.fileB64);
+      return {
+        conflits_etablissement: fichier ? analyserImportEtablissements(fichier) : [],
+        appariement_etablissements: fichier ? appariementVuMock(fichier) : [],
+      } as T;
+    }
+    case 'data_import_encrypted': {
+      const fichier = lireFichierImportMock(a?.fileB64);
+      const choix = (a?.choixEtablissement as ChoixImportMock[] | undefined) ?? [];
+      // Obligatoire, comme le paramètre de la commande Rust.
+      const appariementVu = a?.appariementVu;
+      if (!Array.isArray(appariementVu)) fail('invalid args `appariementVu` for command `data_import_encrypted`: missing required key appariementVu');
+      const bilan = fichier ? importerEtablissementsMock(fichier, choix, appariementVu as string[]) : { ajoutes: 0, champsModifies: 0 };
+      return {
+        travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
+        etablissements_added: bilan.ajoutes, etablissement_champs_modifies: bilan.champsModifies,
+        verifications_added: 0, controles_added: 0,
+        habilitations_mises_a_jour: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [],
+      } as T;
+    }
 
     default:
       console.warn(`[dev-mock] commande non gérée : ${cmd}`, args);

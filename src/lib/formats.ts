@@ -105,10 +105,14 @@ export function normalizePhone(raw: string): string {
   return s;
 }
 
+/** Longueur maximale d'un téléphone (miroir de `validators::TELEPHONE_MAX`, Rust). */
+export const TELEPHONE_MAX = 30;
+
 export function validatePhone(raw: string): string | null {
   const s = raw.trim();
   if (!s) return null;
   if (/[^\d\s.+\-()]/.test(s)) return 'Le téléphone ne doit contenir que des chiffres. Ex. 06 12 34 56 78 ou +33 6 12 34 56 78.';
+  if ([...s].length > TELEPHONE_MAX) return 'Numéro de téléphone trop long (30 caractères maximum). Ex. 06 12 34 56 78 ou +33 6 12 34 56 78.';
   const n = normalizePhone(s);
   if (/^0\d( \d{2}){4}$/.test(n)) return null;
   const digits = s.replace(/\D/g, '');

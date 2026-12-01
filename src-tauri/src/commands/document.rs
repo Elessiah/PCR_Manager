@@ -76,6 +76,123 @@ fn delete_document_record(tx: &rusqlite::Transaction, id: i64) -> Result<String,
     Ok(chemin_relatif)
 }
 
+/// Document à enregistrer (fichier déjà copié dans `documents/`).
+struct NouveauDocument<'a> {
+    entity_type: &'a str,
+    entity_id: i64,
+    type_document: &'a str,
+    nom_fichier: &'a str,
+    chemin_relatif: &'a str,
+}
+
+const ERR_REMPLACEMENT: &str =
+    "Le document à remplacer est introuvable : il a peut-être déjà été retiré. Rechargez la page puis réessayez.";
+
+/// Vérifie la cible puis insère le document ; avec `remplace`, retire l'ancien dans la même
+/// transaction, uniquement s'il appartient à la même entité et au même type. Renvoie le
+/// document créé et le chemin relatif de l'ancien fichier, à supprimer après validation.
+fn enregistrer_document(
+    conn: &mut rusqlite::Connection,
+    doc: &NouveauDocument,
+    remplace: Option<i64>,
+) -> Result<(Document, Option<String>), String> {
+    let erreur = |e: rusqlite::Error| {
+        eprintln!("[ERR] document: {}", e);
+        "Impossible d'enregistrer le document".to_string()
+    };
+    let tx = conn.transaction().map_err(erreur)?;
+    crate::validators::valider_cible_document(&tx, doc.entity_type, doc.entity_id, doc.type_document)?;
+
+    let ancien_chemin = match remplace {
+        Some(old_id) => Some(
+            tx.query_row(
+                "SELECT chemin_relatif FROM document                  WHERE id = ?1 AND entity_type = ?2 AND entity_id = ?3 AND type_document = ?4",
+                rusqlite::params![old_id, doc.entity_type, doc.entity_id, doc.type_document],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(|_| ERR_REMPLACEMENT.to_string())?,
+        ),
+        None => None,
+    };
+
+    tx.execute(
+        "INSERT INTO document (entity_type, entity_id, type_document, nom_fichier, chemin_relatif) VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![doc.entity_type, doc.entity_id, doc.type_document, doc.nom_fichier, doc.chemin_relatif],
+    )
+    .map_err(crate::validators::db_err(
+        "Impossible d'enregistrer le document",
+        "ce document est déjà enregistré.",
+        "l'élément auquel rattacher le document n'existe plus. Rechargez la page.",
+    ))?;
+    let id = tx.last_insert_rowid();
+
+    if let Some(old_id) = remplace {
+        let n = tx
+            .execute(
+                "DELETE FROM document WHERE id = ?1 AND entity_type = ?2 AND entity_id = ?3 AND type_document = ?4",
+                rusqlite::params![old_id, doc.entity_type, doc.entity_id, doc.type_document],
+            )
+            .map_err(erreur)?;
+        if n != 1 {
+            return Err(ERR_REMPLACEMENT.to_string());
+        }
+    }
+
+    let uploaded_at = horodatage_document(&tx, id);
+    tx.commit().map_err(erreur)?;
+    Ok((
+        Document {
+            id,
+            entity_type: doc.entity_type.to_string(),
+            entity_id: doc.entity_id,
+            type_document: doc.type_document.to_string(),
+            nom_fichier: doc.nom_fichier.to_string(),
+            chemin_relatif: doc.chemin_relatif.to_string(),
+            uploaded_at,
+        },
+        ancien_chemin,
+    ))
+}
+
+/// Copie le fichier source (déjà validé) dans `documents/` sous un nom aléatoire, enregistre
+/// le document et, en cas de remplacement, supprime l'ancien fichier (chemin vérifié).
+/// En cas d'échec, la copie est supprimée : aucun fichier orphelin.
+fn importer_fichier_document(
+    app_data_dir: &Path,
+    conn: &mut rusqlite::Connection,
+    source: &Path,
+    cible: (&str, i64, &str),
+    nom_fichier: &str,
+    remplace: Option<i64>,
+) -> Result<Document, String> {
+    let (entity_type, entity_id, type_document) = cible;
+    // Cible vérifiée avant toute copie (le contrôle est refait dans la transaction).
+    crate::validators::valider_cible_document(conn, entity_type, entity_id, type_document)?;
+    let docs_dir = app_data_dir.join("documents");
+    std::fs::create_dir_all(&docs_dir).map_err(|e| { eprintln!("[ERR] dossier documents: {}", e); "Impossible de créer le dossier des documents de l'application. Vérifiez l'espace disque disponible.".to_string() })?;
+    let ext = source.extension().and_then(|s| s.to_str()).unwrap_or("bin").to_lowercase();
+    let uuid_name = format!("{}.{}", Uuid::new_v4(), ext);
+    let dest_path = docs_dir.join(&uuid_name);
+    std::fs::copy(source, &dest_path).map_err(|e| { eprintln!("[ERR] copie document: {}", e); "Impossible de copier le fichier dans l'application. Vérifiez qu'il n'est pas ouvert dans un autre logiciel et qu'il reste de l'espace disque.".to_string() })?;
+    let chemin_relatif = format!("documents/{}", uuid_name);
+
+    let doc = NouveauDocument { entity_type, entity_id, type_document, nom_fichier, chemin_relatif: &chemin_relatif };
+    match enregistrer_document(conn, &doc, remplace) {
+        Ok((document, ancien_chemin)) => {
+            if let Some(ancien) = ancien_chemin
+                && let Ok(abs) = resolve_safe_document_path(app_data_dir, &ancien)
+            {
+                let _ = std::fs::remove_file(abs);
+            }
+            Ok(document)
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&dest_path);
+            Err(e)
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn document_list(session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<Vec<Document>, String> {
     crate::auth_totp::ensure_authenticated(&session)?;
@@ -139,51 +256,24 @@ pub async fn document_upload(
     session: tauri::State<'_, auth_totp::SessionState>,
     state: tauri::State<'_, DbState>,
 ) -> Result<Document, String> {
-    eprintln!("[AUDIT] document_upload source={}", source_path);
     crate::auth_totp::ensure_authenticated(&session)?;
     let app_data_dir = app_handle
         .path()
         .app_local_data_dir()
         .map_err(|e| e.to_string())?;
-
-    let docs_dir = app_data_dir.join("documents");
-    std::fs::create_dir_all(&docs_dir).map_err(|e| { eprintln!("[ERR] dossier documents: {}", e); "Impossible de créer le dossier des documents de l'application. Vérifiez l'espace disque disponible.".to_string() })?;
-
-    let source_path_validated = validate_source_path(&source_path)?;
-    let ext = source_path_validated
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("bin");
-    let uuid_name = format!("{}.{}", Uuid::new_v4(), ext);
-    let dest_path = docs_dir.join(&uuid_name);
-
-    std::fs::copy(&source_path_validated, &dest_path).map_err(|e| { eprintln!("[ERR] copie document: {}", e); "Impossible de copier le fichier dans l'application. Vérifiez qu'il n'est pas ouvert dans un autre logiciel et qu'il reste de l'espace disque.".to_string() })?;
-
-    let chemin_relatif = format!("documents/{}", uuid_name);
-
-    let conn = state.get()?;
-    conn.execute(
-        "INSERT INTO document (entity_type, entity_id, type_document, nom_fichier, chemin_relatif)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![entity_type, entity_id, type_document, nom_fichier, chemin_relatif],
-    )
-    .map_err(crate::validators::db_err(
-        "Impossible d'enregistrer le document",
-        "ce document est déjà enregistré.",
-        "l'élément auquel rattacher le document n'existe plus. Rechargez la page.",
-    ))?;
-
-    let id = conn.last_insert_rowid();
-
-    Ok(Document {
-        id,
-        entity_type,
-        entity_id,
-        type_document,
-        nom_fichier,
-        chemin_relatif,
-        uploaded_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-    })
+    let source = validate_source_path(&source_path)?;
+    let mut conn = state.get()?;
+    let document = importer_fichier_document(
+        &app_data_dir,
+        &mut conn,
+        &source,
+        (&entity_type, entity_id, &type_document),
+        &nom_fichier,
+        None,
+    )?;
+    // Ni chemin ni nom de fichier dans la trace : ils contiennent souvent des noms de personnes.
+    eprintln!("[AUDIT] document_upload id={} entity_type={} type={}", document.id, entity_type, type_document);
+    Ok(document)
 }
 
 #[tauri::command]
@@ -216,6 +306,13 @@ pub async fn document_delete(
     Ok(())
 }
 
+/// `uploaded_at` tel qu'enregistré par SQLite (`datetime('now')`, UTC) : la valeur renvoyée
+/// au front est la même que celle relue ensuite par `document_list_for_entity`.
+fn horodatage_document(conn: &rusqlite::Connection, id: i64) -> String {
+    conn.query_row("SELECT uploaded_at FROM document WHERE id = ?1", [id], |row| row.get(0))
+        .unwrap_or_else(|_| chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string())
+}
+
 #[tauri::command]
 pub async fn document_list_for_entity(
     entity_type: String,
@@ -225,10 +322,20 @@ pub async fn document_list_for_entity(
 ) -> Result<Vec<Document>, String> {
     crate::auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
-    let mut stmt = conn
-        .prepare("SELECT id, entity_type, entity_id, type_document, nom_fichier, chemin_relatif, uploaded_at FROM document WHERE entity_type = ?1 AND entity_id = ?2 ORDER BY uploaded_at DESC")
-        .map_err(|e| e.to_string())?;
+    lister_documents_entite(&conn, &entity_type, entity_id).map_err(|e| e.to_string())
+}
 
+/// Documents d'une entité, du plus récent au plus ancien. `uploaded_at` est à la seconde :
+/// à horodatage égal, le plus grand id (le dernier inséré) passe en premier, comme dans le
+/// mock `dev-data.ts` (la fiche affiche le premier document de chaque type).
+pub fn lister_documents_entite(
+    conn: &rusqlite::Connection,
+    entity_type: &str,
+    entity_id: i64,
+) -> rusqlite::Result<Vec<Document>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, entity_type, entity_id, type_document, nom_fichier, chemin_relatif, uploaded_at FROM document WHERE entity_type = ?1 AND entity_id = ?2 ORDER BY uploaded_at DESC, id DESC",
+    )?;
     let documents = stmt
         .query_map(rusqlite::params![entity_type, entity_id], |row| {
             Ok(Document {
@@ -240,11 +347,8 @@ pub async fn document_list_for_entity(
                 chemin_relatif: row.get(5)?,
                 uploaded_at: row.get(6)?,
             })
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(documents)
 }
 
@@ -270,8 +374,8 @@ pub async fn document_pick_and_upload(
         None => return Ok(None),
     };
 
-    let source_path = file.path().to_path_buf();
-    let nom_fichier = source_path
+    let source = validate_source_path(&file.path().to_string_lossy())?;
+    let nom_fichier = source
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("document.pdf")
@@ -281,62 +385,20 @@ pub async fn document_pick_and_upload(
         .path()
         .app_local_data_dir()
         .map_err(|e| e.to_string())?;
-
-    let docs_dir = app_data_dir.join("documents");
-    std::fs::create_dir_all(&docs_dir).map_err(|e| { eprintln!("[ERR] dossier documents: {}", e); "Impossible de créer le dossier des documents de l'application. Vérifiez l'espace disque disponible.".to_string() })?;
-
-    let ext = source_path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("pdf");
-    const ALLOWED_PICK_EXT: &[&str] = &["pdf", "jpg", "jpeg", "png", "doc", "docx"];
-    if !ALLOWED_PICK_EXT.contains(&ext.to_lowercase().as_str()) {
-        return Err("Type de fichier non accepté : choisissez un PDF, une image (JPG, PNG) ou un document Word (DOC, DOCX).".to_string());
-    }
-    if std::fs::metadata(&source_path).map(|m| m.len()).unwrap_or(0) > 50 * 1024 * 1024 {
-        return Err("Le fichier dépasse la taille maximale de 50 Mo. Réduisez-le (ex. PDF compressé ou scan en plus basse résolution) avant de l'ajouter.".to_string());
-    }
-    let uuid_name = format!("{}.{}", Uuid::new_v4(), ext);
-    let dest_path = docs_dir.join(&uuid_name);
-
-    std::fs::copy(&source_path, &dest_path).map_err(|e| { eprintln!("[ERR] copie document: {}", e); "Impossible de copier le fichier dans l'application. Vérifiez qu'il n'est pas ouvert dans un autre logiciel et qu'il reste de l'espace disque.".to_string() })?;
-
-    let chemin_relatif = format!("documents/{}", uuid_name);
-
-    let conn = state.get()?;
-    conn.execute(
-        "INSERT INTO document (entity_type, entity_id, type_document, nom_fichier, chemin_relatif) VALUES (?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![entity_type, entity_id, type_document, nom_fichier, chemin_relatif],
-    )
-    .map_err(crate::validators::db_err(
-        "Impossible d'enregistrer le document",
-        "ce document est déjà enregistré.",
-        "l'élément auquel rattacher le document n'existe plus. Rechargez la page.",
-    ))?;
-
-    let id = conn.last_insert_rowid();
-
-    if let Some(old_id) = replace_document_id {
-        let old_chemin: Option<String> = conn
-            .query_row("SELECT chemin_relatif FROM document WHERE id = ?1", [old_id], |row| row.get(0))
-            .ok();
-        let _ = conn.execute("DELETE FROM document WHERE id = ?1", [old_id]);
-        if let Some(old_chemin) = old_chemin {
-            let _ = std::fs::remove_file(app_data_dir.join(&old_chemin));
-        }
-    }
-
-    eprintln!("[AUDIT] document_pick_and_upload entity_type={} entity_id={} type={} file={}", entity_type, entity_id, type_document, nom_fichier);
-
-    Ok(Some(Document {
-        id,
-        entity_type,
-        entity_id,
-        type_document,
-        nom_fichier,
-        chemin_relatif,
-        uploaded_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-    }))
+    let mut conn = state.get()?;
+    let document = importer_fichier_document(
+        &app_data_dir,
+        &mut conn,
+        &source,
+        (&entity_type, entity_id, &type_document),
+        &nom_fichier,
+        replace_document_id,
+    )?;
+    eprintln!(
+        "[AUDIT] document_pick_and_upload id={} entity_type={} entity_id={} type={} remplace={:?}",
+        document.id, entity_type, entity_id, type_document, replace_document_id
+    );
+    Ok(Some(document))
 }
 
 #[tauri::command]
@@ -391,6 +453,118 @@ fn open_with_system_default(_path: &std::path::Path) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    fn db_documents() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("../schema.sql")).unwrap();
+        conn.execute("INSERT INTO etablissement (id, denomination) VALUES (1, 'Clinique')", []).unwrap();
+        conn
+    }
+
+    fn inserer(conn: &rusqlite::Connection, entity_type: &str, entity_id: i64, type_document: &str, chemin: &str) -> i64 {
+        conn.execute(
+            "INSERT INTO document (entity_type, entity_id, type_document, nom_fichier, chemin_relatif) VALUES (?1, ?2, ?3, 'f.pdf', ?4)",
+            rusqlite::params![entity_type, entity_id, type_document, chemin],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    fn nouveau<'a>(type_document: &'a str, chemin: &'a str) -> NouveauDocument<'a> {
+        NouveauDocument { entity_type: "etablissement", entity_id: 1, type_document, nom_fichier: "n.pdf", chemin_relatif: chemin }
+    }
+
+    fn nb_documents(conn: &rusqlite::Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM document", [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn test_enregistrer_document_remplace_le_document_de_la_meme_section() {
+        let mut conn = db_documents();
+        let ancien = inserer(&conn, "etablissement", 1, "inventaire_irsn", "documents/a.pdf");
+        let (doc, chemin) = enregistrer_document(&mut conn, &nouveau("inventaire_irsn", "documents/b.pdf"), Some(ancien)).unwrap();
+        assert_eq!(chemin.as_deref(), Some("documents/a.pdf"));
+        assert_eq!(doc.chemin_relatif, "documents/b.pdf");
+        assert_eq!(nb_documents(&conn), 1);
+    }
+
+    #[test]
+    fn test_enregistrer_document_refuse_de_remplacer_un_document_d_une_autre_section() {
+        let mut conn = db_documents();
+        let kbis = inserer(&conn, "etablissement", 1, "kbis", "documents/k.pdf");
+        let err = enregistrer_document(&mut conn, &nouveau("inventaire_irsn", "documents/b.pdf"), Some(kbis)).unwrap_err();
+        assert_eq!(err, ERR_REMPLACEMENT);
+        assert_eq!(nb_documents(&conn), 1, "rien d'inséré, le K-bis est conservé");
+    }
+
+    #[test]
+    fn test_enregistrer_document_refuse_de_remplacer_le_document_d_une_autre_entite() {
+        let mut conn = db_documents();
+        conn.execute("INSERT INTO etablissement (id, denomination) VALUES (2, 'Autre')", []).unwrap();
+        let autre = inserer(&conn, "etablissement", 2, "inventaire_irsn", "documents/x.pdf");
+        assert!(enregistrer_document(&mut conn, &nouveau("inventaire_irsn", "documents/b.pdf"), Some(autre)).is_err());
+        assert_eq!(nb_documents(&conn), 1);
+    }
+
+    #[test]
+    fn test_enregistrer_document_remplacement_introuvable_n_insere_rien() {
+        let mut conn = db_documents();
+        assert!(enregistrer_document(&mut conn, &nouveau("kbis", "documents/b.pdf"), Some(999)).is_err());
+        assert_eq!(nb_documents(&conn), 0);
+    }
+
+    #[test]
+    fn test_enregistrer_document_refuse_une_cible_inconnue() {
+        let mut conn = db_documents();
+        let doc = NouveauDocument { entity_type: "etablissement", entity_id: 999, type_document: "kbis", nom_fichier: "n.pdf", chemin_relatif: "documents/b.pdf" };
+        assert!(enregistrer_document(&mut conn, &doc, None).is_err());
+        assert!(enregistrer_document(&mut conn, &nouveau("x", "documents/b.pdf"), None).is_err());
+        assert_eq!(nb_documents(&conn), 0);
+    }
+
+    #[test]
+    fn test_importer_fichier_document_remplace_et_supprime_l_ancien_fichier() {
+        let base = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(base.path().join("documents")).unwrap();
+        std::fs::write(base.path().join("documents/ancien.pdf"), b"a").unwrap();
+        let source = base.path().join("source.pdf");
+        std::fs::write(&source, b"b").unwrap();
+        let mut conn = db_documents();
+        let ancien = inserer(&conn, "etablissement", 1, "enregistrement", "documents/ancien.pdf");
+        let doc = importer_fichier_document(base.path(), &mut conn, &source, ("etablissement", 1, "enregistrement"), "source.pdf", Some(ancien)).unwrap();
+        assert!(!base.path().join("documents/ancien.pdf").exists());
+        assert!(base.path().join(&doc.chemin_relatif).exists());
+        assert_eq!(nb_documents(&conn), 1);
+    }
+
+    #[test]
+    fn test_importer_fichier_document_echec_ne_laisse_aucun_fichier() {
+        let base = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(base.path().join("documents")).unwrap();
+        std::fs::write(base.path().join("documents/k.pdf"), b"k").unwrap();
+        let source = base.path().join("source.pdf");
+        std::fs::write(&source, b"b").unwrap();
+        let mut conn = db_documents();
+        let kbis = inserer(&conn, "etablissement", 1, "kbis", "documents/k.pdf");
+        assert!(importer_fichier_document(base.path(), &mut conn, &source, ("etablissement", 1, "enregistrement"), "source.pdf", Some(kbis)).is_err());
+        assert!(base.path().join("documents/k.pdf").exists(), "le K-bis n'est pas supprimé");
+        let fichiers = std::fs::read_dir(base.path().join("documents")).unwrap().count();
+        assert_eq!(fichiers, 1, "la copie refusée est supprimée");
+    }
+
+    #[test]
+    fn test_importer_fichier_document_ne_supprime_pas_hors_du_dossier() {
+        // Chemin enregistré hostile : jamais résolu hors de `documents/`.
+        let base = tempfile::tempdir().unwrap();
+        let dehors = base.path().join("dehors.pdf");
+        std::fs::write(&dehors, b"x").unwrap();
+        let source = base.path().join("source.pdf");
+        std::fs::write(&source, b"b").unwrap();
+        let mut conn = db_documents();
+        let ancien = inserer(&conn, "etablissement", 1, "kbis", "documents/../dehors.pdf");
+        importer_fichier_document(base.path(), &mut conn, &source, ("etablissement", 1, "kbis"), "source.pdf", Some(ancien)).unwrap();
+        assert!(dehors.exists());
+    }
+
     #[test]
     fn test_validate_source_path_nominal() {
         let temp_file = tempfile::Builder::new()
@@ -444,6 +618,43 @@ mod tests {
             })
             .expect("Failed to count");
         assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn test_lister_documents_entite_departage_par_id() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE document(id INTEGER PRIMARY KEY, entity_type TEXT, entity_id INTEGER,
+                 type_document TEXT, nom_fichier TEXT, chemin_relatif TEXT, uploaded_at TEXT);
+             INSERT INTO document VALUES
+                 (1, 'etablissement', 1, 'kbis', 'ancien.pdf', 'a', '2026-11-30 10:00:00'),
+                 (2, 'etablissement', 1, 'kbis', 'nouveau.pdf', 'b', '2026-11-30 10:00:00'),
+                 (3, 'etablissement', 1, 'inventaire_irsn', 'irsn.pdf', 'c', '2026-11-29 09:00:00'),
+                 (4, 'etablissement', 2, 'kbis', 'autre.pdf', 'd', '2026-12-01 09:00:00');",
+        )
+        .unwrap();
+        let ids: Vec<i64> = lister_documents_entite(&conn, "etablissement", 1)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
+        assert_eq!(ids, vec![2, 1, 3], "même seconde : le dernier inséré d'abord ; autre entité exclue");
+    }
+
+    #[test]
+    fn test_horodatage_document_relit_la_valeur_utc_stockee() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE document(id INTEGER PRIMARY KEY, uploaded_at TEXT NOT NULL DEFAULT (datetime('now')));
+             INSERT INTO document(id, uploaded_at) VALUES (1, '2026-11-30 23:30:00');
+             INSERT INTO document(id) VALUES (2);",
+        )
+        .unwrap();
+        assert_eq!(horodatage_document(&conn, 1), "2026-11-30 23:30:00");
+        let stocke: String = conn
+            .query_row("SELECT uploaded_at FROM document WHERE id = 2", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(horodatage_document(&conn, 2), stocke, "même valeur (UTC) que la base");
     }
 
     #[test]

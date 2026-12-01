@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { QueryClient } from '@tanstack/react-query';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders, screen, waitFor } from '../../../test/test-utils';
 import { invoke } from '@tauri-apps/api/core';
@@ -7,6 +8,9 @@ import {
   IMPORT_MAX_BYTES,
   cleanImportCode,
   formatImportCode,
+  ETABLISSEMENT_MODIFIE,
+  ETABLISSEMENTS_MODIFIES_PENDANT_IMPORT,
+  estEtablissementModifie,
   importErrorMessage,
   validateImportCode,
   validateImportFile,
@@ -36,6 +40,12 @@ describe('dataTransfer helpers', () => {
     expect(validateImportFile(new File(['x'], 'export.pcrexp'))).toBeNull();
   });
 
+  it('estEtablissementModifie_messageDuRust_detecte', () => {
+    expect(estEtablissementModifie(ETABLISSEMENT_MODIFIE)).toBe(true);
+    expect(estEtablissementModifie(new Error(ETABLISSEMENT_MODIFIE))).toBe(true);
+    expect(estEtablissementModifie("Import interrompu, aucune donnée n'a été modifiée : choix incohérent")).toBe(false);
+  });
+
   it('reformule les erreurs backend de l\'import', () => {
     expect(importErrorMessage('Code incorrect ou fichier corrompu')).toMatch(/Code incorrect pour ce fichier.*refaites l'export/);
     expect(importErrorMessage('Fichier invalide ou corrompu')).toMatch(/pas un export PCR Manager valide/);
@@ -45,18 +55,26 @@ describe('dataTransfer helpers', () => {
   });
 });
 
+/** Ouvre la modale d'import. Une analyse non simulée par le test (réponse par défaut `[]`)
+ *  ne signale aucun conflit d'établissement. */
+const openImport = async () => {
+  const courant = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    const r = courant ? await courant(cmd, args) : undefined;
+    if (cmd === 'data_import_analyser' && (r === undefined || Array.isArray(r))) return { conflits_etablissement: [], appariement_etablissements: [] };
+    return r;
+  });
+  const user = userEvent.setup({ applyAccept: false });
+  renderWithProviders(<Dashboard />, { route: '/' });
+  await user.click(await screen.findByRole('button', { name: /Données/i }));
+  await user.click(screen.getByText('Importer (chiffré)'));
+  return user;
+};
+
 describe('Dashboard — modale d\'import', () => {
   beforeEach(() => {
     vi.mocked(invoke).mockImplementation(async () => []);
   });
-
-  const openImport = async () => {
-    const user = userEvent.setup({ applyAccept: false });
-    renderWithProviders(<Dashboard />, { route: '/' });
-    await user.click(await screen.findByRole('button', { name: /Données/i }));
-    await user.click(screen.getByText('Importer (chiffré)'));
-    return user;
-  };
 
   it('affiche les erreurs sous les champs quand rien n\'est saisi', async () => {
     const user = await openImport();
@@ -77,8 +95,9 @@ describe('Dashboard — modale d\'import', () => {
   });
 
   it("reformule l'erreur « Code incorrect ou fichier corrompu »", async () => {
+    // Le déchiffrement a lieu dès l'analyse (première étape) : rien n'est importé.
     vi.mocked(invoke).mockImplementation(async (cmd) => {
-      if (cmd === 'data_import_encrypted') throw 'Code incorrect ou fichier corrompu';
+      if (cmd === 'data_import_analyser') throw 'Code incorrect ou fichier corrompu';
       return [];
     });
     const user = await openImport();
@@ -89,8 +108,192 @@ describe('Dashboard — modale d\'import', () => {
     await waitFor(() => {
       expect(screen.getByText(/Code incorrect pour ce fichier/)).toBeInTheDocument();
     });
-    const call = vi.mocked(invoke).mock.calls.find(([cmd]) => cmd === 'data_import_encrypted');
+    const call = vi.mocked(invoke).mock.calls.find(([cmd]) => cmd === 'data_import_analyser');
     expect((call?.[1] as { code: string }).code).toBe('AB3KD7XQ2M');
+    expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'data_import_encrypted')).toBe(false);
+  });
+});
+
+describe('Dashboard — import : conflits avec l\'établissement existant', () => {
+  const conflits = [{
+    etablissement_id: 1,
+    denomination: 'Clinique Locale',
+    champs: [{ champ: 'denomination', libelle: 'Dénomination', est_date: false, groupe: null, valeur_actuelle: 'Clinique Locale', valeur_importee: 'Clinique Importée' }],
+  }];
+  const resultat = {
+    travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
+    etablissements_added: 0, etablissement_champs_modifies: 1, verifications_added: 0, controles_added: 0,
+  };
+
+  function mockImport(analyse: unknown[], importer: () => unknown = () => resultat) {
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'data_import_analyser') return { conflits_etablissement: analyse, appariement_etablissements: ['existant:1:[]'] };
+      if (cmd === 'data_import_encrypted') {
+        // Champ requis par la commande Rust : toujours l'appariement renvoyé par l'analyse.
+        expect((args as { appariementVu: unknown }).appariementVu).toEqual(['existant:1:[]']);
+        return importer();
+      }
+      return [];
+    });
+  }
+
+  const importCalls = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'data_import_encrypted');
+
+  const lancerImport = async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    renderWithProviders(<Dashboard />, { route: '/' });
+    await user.click(await screen.findByRole('button', { name: /Données/i }));
+    await user.click(screen.getByText('Importer (chiffré)'));
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+    return user;
+  };
+
+  it('import_sansConflit_importeDirectementSansChoix', async () => {
+    mockImport([]);
+    await lancerImport();
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    expect(importCalls()).toHaveLength(1);
+    expect((importCalls()[0][1] as { choixEtablissement: unknown[] }).choixEtablissement).toEqual([]);
+  });
+
+  it('import_avecConflits_afficheEtapeSansRienImporter', async () => {
+    mockImport(conflits);
+    await lancerImport();
+    expect(await screen.findByTestId('import-conflits')).toBeInTheDocument();
+    expect(screen.getByText('Clinique Importée')).toBeInTheDocument();
+    expect(importCalls()).toHaveLength(0);
+  });
+
+  it('import_confirmerAvecChoix_envoieLesChoixEtAfficheLeBilan', async () => {
+    mockImport(conflits);
+    const user = await lancerImport();
+    await user.click(await screen.findByLabelText(/^Dénomination : prendre la valeur importée/));
+    await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    expect(screen.getByText("1 champ(s) de l'établissement mis à jour")).toBeInTheDocument();
+    expect((importCalls()[0][1] as { choixEtablissement: unknown[] }).choixEtablissement)
+      .toEqual([{
+        etablissementId: 1, champsImportes: ['denomination'],
+        conflitsVus: [{ champ: 'denomination', valeurActuelle: 'Clinique Locale', valeurImportee: 'Clinique Importée' }],
+      }]);
+  });
+
+  it('import_annulerLesConflits_rienImporteEtMessage', async () => {
+    mockImport(conflits);
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Annuler l'import" }));
+    expect(screen.getByTestId('import-annule')).toHaveTextContent("aucune donnée n'a été modifiée");
+    expect(importCalls()).toHaveLength(0);
+  });
+
+  it('import_erreurApresChoix_etapeConserveeAvecMessage', async () => {
+    mockImport(conflits, () => { throw "Import interrompu, aucune donnée n'a été modifiée : choix incohérent"; });
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
+    expect(await screen.findByText(/choix incohérent/)).toBeInTheDocument();
+    expect(screen.getByTestId('import-conflits')).toBeInTheDocument();
+  });
+
+  it('import_sansConflits_envoieAppariementVu', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_analyser') return { conflits_etablissement: [], appariement_etablissements: ['existant:1:[]', 'nouveau'] };
+      if (cmd === 'data_import_encrypted') return resultat;
+      return [];
+    });
+    await lancerImport();
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    expect((importCalls()[0][1] as { appariementVu: unknown }).appariementVu).toEqual(['existant:1:[]', 'nouveau']);
+  });
+
+  it('import_confirmerConflits_envoieAppariementVu', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_analyser') return { conflits_etablissement: conflits, appariement_etablissements: ['existant:1:[]'] };
+      if (cmd === 'data_import_encrypted') return resultat;
+      return [];
+    });
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    expect((importCalls()[0][1] as { appariementVu: unknown }).appariementVu).toEqual(['existant:1:[]']);
+  });
+
+  it('import_sansConflitsEtablissementModifie_messageSansDifferences', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_analyser') return { conflits_etablissement: [], appariement_etablissements: ['nouveau'] };
+      if (cmd === 'data_import_encrypted') throw ETABLISSEMENT_MODIFIE;
+      return [];
+    });
+    await lancerImport();
+    expect(await screen.findByText(ETABLISSEMENTS_MODIFIES_PENDANT_IMPORT)).toBeInTheDocument();
+    expect(screen.queryByText(/depuis l'analyse du fichier/)).not.toBeInTheDocument();
+  });
+
+  it('import_etablissementModifieDepuisAnalyse_retourFormulaireFichierEtCodeConserves', async () => {
+    mockImport(conflits, () => { throw ETABLISSEMENT_MODIFIE; });
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
+    expect(await screen.findByText(/modifiés depuis l'analyse du fichier/)).toBeInTheDocument();
+    expect(screen.queryByTestId('import-conflits')).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Code d'export/)).toHaveValue('AB3KD-7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+    expect(await screen.findByTestId('import-conflits')).toBeInTheDocument();
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'data_import_analyser')).toHaveLength(2);
+  });
+
+  it('import_refusEtablissementModifie_texteSansPrefixeGenerique', async () => {
+    mockImport(conflits, () => { throw ETABLISSEMENT_MODIFIE; });
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
+    const alerte = await screen.findByRole('alert');
+    expect(alerte).toHaveTextContent(ETABLISSEMENT_MODIFIE);
+    expect(alerte).not.toHaveTextContent("L'import a échoué");
+  });
+
+  it('import_retourAuFormulaire_fichierConserveIndiqueEtFocusSurLeChampFichier', async () => {
+    mockImport(conflits);
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Annuler l'import" }));
+    expect(screen.getByText(/Fichier sélectionné : export\.pcrexp \(conservé/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Fichier d'export/)).toHaveFocus();
+  });
+
+  it('import_choisirUnNouveauFichier_retireLaMentionConserve', async () => {
+    mockImport(conflits);
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Annuler l'import" }));
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01yyyy'], 'autre.pcrexp'));
+    expect(screen.getByText('Fichier sélectionné : autre.pcrexp')).toBeInTheDocument();
+  });
+
+  it('import_etapeConflits_titreFocaliseEtModaleAccessible', async () => {
+    mockImport(conflits);
+    await lancerImport();
+    const titre = await screen.findByRole('heading', { name: /valeurs différentes/ });
+    expect(titre).toHaveFocus();
+    expect(screen.getByRole('dialog', { name: 'Importer les données' })).toHaveAttribute('aria-modal', 'true');
+  });
+
+  it('import_annuler_statutAnnonceDansUnConteneurPermanent', async () => {
+    mockImport(conflits);
+    const user = await lancerImport();
+    expect(screen.getByRole('status')).toBeEmptyDOMElement();
+    await user.click(await screen.findByRole('button', { name: "Annuler l'import" }));
+    expect(screen.getByRole('status')).toHaveTextContent("aucune donnée n'a été modifiée");
+  });
+
+  it('import_succes_invalideAussiLesCompetences', async () => {
+    const spy = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
+    mockImport(conflits);
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    const cles = spy.mock.calls.map(([f]) => JSON.stringify((f as { queryKey?: unknown })?.queryKey));
+    for (const k of ['competences', 'competence', 'competenceRefs', 'competenceGeneral']) {
+      expect(cles).toContain(JSON.stringify([k]));
+    }
+    spy.mockRestore();
   });
 
   it("signale les appareils non rattachés et les lignes non importées", async () => {
