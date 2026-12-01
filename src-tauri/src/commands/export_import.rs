@@ -649,7 +649,47 @@ pub(crate) fn lire_fichier_import(file_b64: &str, code: &str) -> Result<ExportPa
     if payload.version != 2 {
         return Err(format!("Ce fichier d'export a été produit par une version de PCR Manager non compatible (format v{}, attendu v2). Mettez à jour PCR Manager sur les deux postes puis refaites l'export.", payload.version));
     }
+    let mut payload = payload;
+    normaliser_dates_fichier(&mut payload);
     Ok(payload)
+}
+
+/// Dates d'un fichier d'import écrites dans un ancien format (sauvegarde d'une ancienne
+/// version : « 2016/11/02 », « 1976-04-12 00:00:00 », « 02/11/2016 ») converties en ISO avant
+/// toute analyse ou écriture, comme par la migration 6 (`date_heritee_en_iso`), pour toutes
+/// les colonnes de date : appariements, doublons et validations voient la même date que la
+/// base. Une valeur illisible ou impossible est laissée telle quelle (traitée comme avant).
+pub(crate) fn normaliser_dates_fichier(payload: &mut ExportPayload) {
+    let listes: [(&mut Vec<serde_json::Value>, &[&str]); 7] = [
+        (&mut payload.etablissements, &["enregistrement_date_echeance", "irsn_date_envoi", "irsn_date_echeance"]),
+        (&mut payload.travailleurs, &["date_naissance", "date_debut_activite"]),
+        (
+            &mut payload.habilitations,
+            &[
+                "dosimetrie_passive_date",
+                "dosimetrie_operationnelle_date",
+                "formation_rp_travailleurs_date",
+                "formation_rp_patients_date",
+                "visite_medicale_date",
+                "visite_medicale_date_peremption",
+            ],
+        ),
+        (&mut payload.competences_travailleur, &["date_validation", "date_peremption"]),
+        (&mut payload.competences_travailleur_general, &["date_validation", "date_peremption"]),
+        (&mut payload.verifications, &["date_realisation"]),
+        (&mut payload.controles_qualite, &["date_realisation", "date_echeance"]),
+    ];
+    for (lignes, champs) in listes {
+        for ligne in lignes.iter_mut().filter_map(|l| l.as_object_mut()) {
+            for champ in champs {
+                if let Some(v) = ligne.get_mut(*champ)
+                    && let Some(iso) = v.as_str().and_then(date_heritee_en_iso)
+                {
+                    *v = serde_json::Value::String(iso);
+                }
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -723,12 +763,6 @@ fn importer_payload(
     // jamais la fiche de la personne qui porte cet id en base.
     let mut travailleurs_rattaches = std::collections::HashSet::new();
     let mut travailleurs_non_rattaches = Vec::new();
-    // Dates du travailleur (naissance, début d'activité) écrites en ISO : une sauvegarde d'une
-    // ancienne version peut les porter dans un ancien format (« 2016/11/02 »,
-    // « 1976-04-12 00:00:00 »), converti comme par la migration 6 ; une valeur illisible est
-    // recopiée telle quelle (affichée et corrigeable sur la fiche, comme avant).
-    let date_travailleur =
-        |v: &serde_json::Value| v.as_str().map(|s| date_heritee_en_iso(s).unwrap_or_else(|| s.to_string()));
     for t in &payload.travailleurs {
         let rows = tx.execute(
             "INSERT OR IGNORE INTO travailleur \
@@ -744,11 +778,11 @@ fn importer_payload(
                 t["nom"].as_str(),
                 t["prenom"].as_str(),
                 t["sexe"].as_str(),
-                date_travailleur(&t["date_naissance"]),
+                t["date_naissance"].as_str(),
                 t["lieu_naissance"].as_str(),
                 t["pays_naissance"].as_str(),
                 t["fonction"].as_str(),
-                date_travailleur(&t["date_debut_activite"]),
+                t["date_debut_activite"].as_str(),
                 t["categorie_reglementaire"].as_str(),
                 t["numero_adeli_rpps"].as_str(),
                 t["email"].as_str(),
@@ -1791,7 +1825,8 @@ pub(crate) fn date_enregistree_iso(v: &str) -> Option<String> {
 /// Date enregistrée dans un ancien format → ISO `AAAA-MM-JJ`, si elle est lisible
 /// (`date_enregistree_iso`) et acceptée par la saisie (`validate_date` : jour existant, année
 /// 1900–2200). `None` : valeur à laisser telle quelle (absente, illisible, impossible). Règle
-/// unique de la migration 6 (`db::convertir_dates_heritees`) et de l'import des travailleurs.
+/// unique de la migration 6 (`db::convertir_dates_heritees`) et de l'import
+/// (`normaliser_dates_fichier`).
 pub(crate) fn date_heritee_en_iso(v: &str) -> Option<String> {
     date_enregistree_iso(v).filter(|d| crate::validators::validate_date(d).is_ok())
 }
@@ -7174,6 +7209,62 @@ mod tests {
         assert_eq!(date_heritee_en_iso("31/02/2016"), None);
     }
 
+    #[test]
+    fn normaliser_dates_fichier_toutes_les_listes_converties() {
+        let mut payload = payload_vide();
+        payload.etablissements = vec![json!({"id": 1, "irsn_date_envoi": "02/11/2016"})];
+        payload.habilitations = vec![json!({"travailleur_id": 1, "visite_medicale_date_peremption": "2016/11/02"})];
+        payload.competences_travailleur = vec![json!({"id": 1, "date_validation": "02/11/2016"})];
+        payload.competences_travailleur_general = vec![json!({"id": 1, "date_peremption": "02/11/2016"})];
+        payload.verifications = vec![json!({"id": 1, "date_realisation": "2016-11-02 00:00:00"})];
+        payload.controles_qualite = vec![json!({"id": 1, "date_echeance": "02/11/2016", "date_realisation": "2016/11/02"})];
+
+        normaliser_dates_fichier(&mut payload);
+
+        assert_eq!(payload.etablissements[0]["irsn_date_envoi"], "2016-11-02");
+        assert_eq!(payload.habilitations[0]["visite_medicale_date_peremption"], "2016-11-02");
+        assert_eq!(payload.competences_travailleur[0]["date_validation"], "2016-11-02");
+        assert_eq!(payload.competences_travailleur_general[0]["date_peremption"], "2016-11-02");
+        assert_eq!(payload.verifications[0]["date_realisation"], "2016-11-02");
+        assert_eq!(payload.controles_qualite[0]["date_echeance"], "2016-11-02");
+        assert_eq!(payload.controles_qualite[0]["date_realisation"], "2016-11-02");
+    }
+
+    #[test]
+    fn normaliser_dates_fichier_valeurs_illisibles_et_non_textuelles_inchangees() {
+        let mut payload = payload_vide();
+        payload.verifications = vec![json!({"id": 1, "date_realisation": "31/02/2016"}), json!({"id": 2, "date_realisation": 20161102})];
+
+        normaliser_dates_fichier(&mut payload);
+
+        assert_eq!(payload.verifications[0]["date_realisation"], "31/02/2016");
+        assert_eq!(payload.verifications[1]["date_realisation"], 20161102);
+    }
+
+    #[test]
+    fn normaliser_dates_fichier_ligne_non_objet_ignoree() {
+        let mut payload = payload_vide();
+        payload.verifications = vec![json!("ligne"), json!(null)];
+
+        normaliser_dates_fichier(&mut payload);
+
+        assert_eq!(payload.verifications, vec![json!("ligne"), json!(null)]);
+    }
+
+    #[test]
+    fn importer_payload_verification_date_heritee_normalisee_ecrite_en_iso() {
+        let mut dst = db_avec_appareil();
+        let mut payload = payload_vide();
+        payload.verifications = vec![json!({"id": 70, "appareil_id": 1, "type_": "annuelle_interne", "date_realisation": "02/11/2016"})];
+        normaliser_dates_fichier(&mut payload);
+
+        importer_tout(&mut dst, &payload);
+
+        let date: String =
+            dst.query_row("SELECT date_realisation FROM verification_technique WHERE id = 70", [], |r| r.get(0)).unwrap();
+        assert_eq!(date, "2016-11-02");
+    }
+
     fn travailleur_fichier(date_naissance: &str, date_debut_activite: &str) -> serde_json::Value {
         json!({"id": 50, "etablissement_id": 1, "nom": "Martin", "prenom": "Anne",
                "date_naissance": date_naissance, "date_debut_activite": date_debut_activite})
@@ -7191,6 +7282,7 @@ mod tests {
         let mut dst = db_avec_appareil();
         let mut payload = payload_vide();
         payload.travailleurs = vec![travailleur_fichier("1976-04-12 00:00:00", "2016/11/02")];
+        normaliser_dates_fichier(&mut payload);
 
         importer_tout(&mut dst, &payload);
 
@@ -7202,6 +7294,7 @@ mod tests {
         let mut dst = db_avec_appareil();
         let mut payload = payload_vide();
         payload.travailleurs = vec![travailleur_fichier("12/04/76", "31/02/2016")];
+        normaliser_dates_fichier(&mut payload);
 
         importer_tout(&mut dst, &payload);
 
@@ -7213,6 +7306,7 @@ mod tests {
         let mut dst = db_avec_appareil();
         let mut payload = payload_vide();
         payload.travailleurs = vec![travailleur_fichier("12/04/1976", "2016/11/02")];
+        normaliser_dates_fichier(&mut payload);
         importer_tout(&mut dst, &payload);
 
         let resultat = importer_tout(&mut dst, &payload);

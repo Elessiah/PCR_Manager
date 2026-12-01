@@ -141,6 +141,12 @@ describe('latestVerifications (dates héritées, H4)', () => {
     expect(latest.get('1:annuelle_interne')?.id).toBe(1);
   });
 
+  it('latestVerifications_unreadableDate_neverPickedOverReadable', () => {
+    const latest = latestVerifications([verif(1, 'inconnue'), verif(2, '2025-06-01')]);
+
+    expect(latest.get('1:annuelle_interne')?.id).toBe(2);
+  });
+
   it('latestVerifications_differentAppareilsAndTypes_keptSeparately', () => {
     const latest = latestVerifications([
       verif(1, '2020-01-01', 1, 'annuelle_interne'),

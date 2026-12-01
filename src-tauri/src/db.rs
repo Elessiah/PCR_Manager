@@ -229,11 +229,13 @@ const COLONNES_DATES: &[(&str, &[&str])] = &[
 const TRIGGERS_UPDATED_AT: &[&str] = &["trg_etablissement_updated", "trg_travailleur_updated", "trg_habilitation_updated"];
 
 /// Bilan de `convertir_dates_heritees` : valeurs converties, et par colonne (`table.colonne`)
-/// le nombre de valeurs non vides laissées telles quelles (illisibles ou impossibles).
+/// le nombre de valeurs non vides laissées telles quelles (illisibles ou impossibles) ; ids
+/// des contrôles qualité dont une date a été convertie (statut à réaligner sur la date).
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct BilanDates {
     pub converties: usize,
     pub laissees: Vec<(String, usize)>,
+    pub cq_convertis: std::collections::HashSet<i64>,
 }
 
 /// Migration 6 : réécrit en ISO `AAAA-MM-JJ` les dates enregistrées dans un ancien format
@@ -269,6 +271,9 @@ pub(crate) fn convertir_dates_heritees(conn: &Connection) -> Result<BilanDates> 
                     Some(iso) if iso != valeur => {
                         conn.execute(&format!("UPDATE {table} SET {col} = ?1 WHERE id = ?2"), rusqlite::params![iso, id])?;
                         bilan.converties += 1;
+                        if *table == "controle_qualite" {
+                            bilan.cq_convertis.insert(id);
+                        }
                     }
                     Some(_) => {}
                     None if valeur.trim().is_empty() => {}
@@ -431,8 +436,30 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
                 bilan.converties, bilan.laissees
             );
         }
-        tx.pragma_update(None, "user_version", 6i64)
-            .context("Migration 6 : user_version")?;
+        // La migration 4 n'a pas pu lire ces dates : statut ⇔ date des CQ convertis réaligné
+        // avec ses règles (mêmes cas laissés tels quels), limité à ces lignes.
+        if !bilan.cq_convertis.is_empty() {
+            let cq = crate::commands::controle_qualite::normaliser_statuts_cq_portee(
+                &tx,
+                &crate::commands::controle_qualite::aujourd_hui(),
+                Some(&bilan.cq_convertis),
+            )
+            .context("Migration 6 : normalisation statut / date des contrôles qualité convertis")?;
+            if cq.corriges > 0 || !cq.laisses.is_empty() {
+                eprintln!(
+                    "[migration 6] {} contrôle(s) qualité corrigé(s), incohérents laissés tels quels : {:?}",
+                    cq.corriges, cq.laisses
+                );
+            }
+        }
+        // Comme la migration 5 : version 6 seulement si les migrations précédentes sont passées.
+        let version_courante: i64 = tx
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .context("Migration 6 : lecture de user_version")?;
+        if version_courante >= 5 {
+            tx.pragma_update(None, "user_version", 6i64)
+                .context("Migration 6 : user_version")?;
+        }
         tx.commit().context("Migration 6 : commit")?;
     }
 
@@ -852,6 +879,49 @@ mod tests {
         run_migrations(&mut conn).expect("migration 6");
 
         assert_eq!(date_naissance_900(&conn).as_deref(), Some("2016-11-02"));
+    }
+
+    fn statut_cq(conn: &Connection, id: i64) -> (String, Option<String>) {
+        conn.query_row("SELECT statut, date_realisation FROM controle_qualite WHERE id = ?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn migration_6_cq_planifie_avec_date_heritee_passee_devient_realise() {
+        let (mut conn, _dir) = base_v5_avec_dates("2016-11-02");
+        conn.execute("UPDATE controle_qualite SET statut = 'planifie', date_realisation = '15/03/2025' WHERE id = 900", [])
+            .unwrap();
+
+        run_migrations(&mut conn).expect("migration 6");
+
+        assert_eq!(statut_cq(&conn, 900), ("realise".to_string(), Some("2025-03-15".to_string())));
+    }
+
+    #[test]
+    fn migration_6_cq_en_retard_avec_echeance_heritee_future_redevient_planifie() {
+        let (mut conn, _dir) = base_v5_avec_dates("2016-11-02");
+        conn.execute(
+            "UPDATE controle_qualite SET statut = 'en_retard', date_realisation = NULL, date_echeance = '15/06/2099' WHERE id = 900",
+            [],
+        )
+        .unwrap();
+
+        run_migrations(&mut conn).expect("migration 6");
+
+        assert_eq!(statut_cq(&conn, 900).0, "planifie");
+    }
+
+    #[test]
+    fn migration_6_cq_non_converti_statut_inchange() {
+        let (mut conn, _dir) = base_v5_avec_dates("2016-11-02");
+        conn.execute("UPDATE controle_qualite SET statut = 'planifie', date_realisation = '2025-03-15' WHERE id = 900", [])
+            .unwrap();
+
+        run_migrations(&mut conn).expect("migration 6");
+
+        assert_eq!(statut_cq(&conn, 900).0, "planifie");
     }
 
     #[test]

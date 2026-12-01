@@ -393,7 +393,7 @@ export default function Dashboard() {
       // en base mais masquée dans l'Habilitation : elle n'est pas comptée non plus.
       if (!compRef || compRef.propre_appareil !== propreAppareil) return;
       // Même statut que l'onglet Habilitation : une compétence désactivée à sa péremption reste « expirée ».
-      const st = competenceStatus(comp.validated, comp.date_peremption && jourIso(comp.date_peremption), compRef.duree_alerte_mois);
+      const st = competenceStatus(comp.validated, comp.date_peremption, compRef.duree_alerte_mois);
       if (st === 'en_retard') {
         competencesDanger++;
       } else if (st === 'a_prevoir') {

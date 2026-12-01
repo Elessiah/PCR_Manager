@@ -1,4 +1,4 @@
-import { addMonthsIso, todayIso } from './dates';
+import { addMonthsIso, normalizeDateValue, todayIso } from './dates';
 
 export type StatusColor = 'valide' | 'a_prevoir' | 'en_retard' | 'non_applicable';
 
@@ -8,8 +8,12 @@ export function statusFromDate(
 ): StatusColor {
   if (!deadlineIso) return 'non_applicable';
 
-  const deadlineDateStr = deadlineIso.split('T')[0];
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(deadlineDateStr)) return 'non_applicable';
+  // Jour écrit avant un éventuel « T » ; à défaut, date héritée (« 02/11/2016 », « 2016/11/02 »)
+  // normalisée : tous les appelants (Actions, tableau de bord, barre latérale, fiches) lisent
+  // la même échéance.
+  const head = deadlineIso.split('T')[0];
+  const deadlineDateStr = /^\d{4}-\d{2}-\d{2}$/.test(head) ? head : normalizeDateValue(deadlineIso);
+  if (!deadlineDateStr) return 'non_applicable';
 
   const todayStr = todayIso();
 

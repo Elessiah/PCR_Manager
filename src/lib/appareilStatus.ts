@@ -9,8 +9,7 @@
 //    annuelle, triennale ou le CQ externe n'a jamais été saisi (fiche : « À compléter »).
 
 import { statusFromDate } from './status';
-import { verificationDeadline } from './deadlines';
-import { jourIso } from './dates';
+import { jourDeTri, verificationDeadline } from './deadlines';
 import { splitCqCycles, isRealise, type CqLike } from './cqCycles';
 import type { VerificationTechnique } from '../types/domain';
 
@@ -21,7 +20,7 @@ export type AppareilGlobalStatus = 'valide' | 'a_prevoir' | 'en_retard' | 'incom
 function latestOfType(verifs: Pick<VerificationTechnique, 'type_' | 'date_realisation'>[], type: string) {
   return verifs
     .filter(v => v.type_ === type)
-    .sort((a, b) => jourIso(b.date_realisation).localeCompare(jourIso(a.date_realisation)))[0];
+    .sort((a, b) => jourDeTri(b.date_realisation).localeCompare(jourDeTri(a.date_realisation)))[0];
 }
 
 /**

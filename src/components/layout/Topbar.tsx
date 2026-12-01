@@ -6,7 +6,7 @@ import { useQuery, useQueries } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import { statusFromDate } from '../../lib/status';
 import { formatDateFr } from '../../lib/dates';
-import { habilitationDeadlines, verificationDeadline } from '../../lib/deadlines';
+import { habilitationDeadlines, latestVerifications, verificationDeadline } from '../../lib/deadlines';
 import { etablissementEcheances } from '../../lib/etablissementEcheances';
 import { useTodayIso } from '../../hooks/useMidnightRefresh';
 import type { Etablissement, Travailleur, Appareil, VerificationTechnique, ControleQualite, Habilitation } from '../../types/domain';
@@ -72,14 +72,7 @@ export default function Topbar() {
     const items: { label: string; detail: string; path: string }[] = [];
 
     // Deduplicate: keep only the most recent verification per (appareil_id, type_)
-    const latestVerifs = new Map<string, VerificationTechnique>();
-    verifications.forEach((v) => {
-      const key = `${v.appareil_id}:${v.type_}`;
-      const existing = latestVerifs.get(key);
-      if (!existing || v.date_realisation > existing.date_realisation) {
-        latestVerifs.set(key, v);
-      }
-    });
+    const latestVerifs = latestVerifications(verifications);
     latestVerifs.forEach((v) => {
       const deadline = verificationDeadline(v);
       if (deadline && statusFromDate(deadline) === 'en_retard') {
