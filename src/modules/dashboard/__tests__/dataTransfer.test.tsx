@@ -115,6 +115,7 @@ describe('Dashboard — modale d\'import', () => {
     expect(alerte).toHaveTextContent('saisissez le même numéro de série sur les deux postes');
     expect(alerte).toHaveTextContent("lieu d'utilisation et année de mise en service");
     expect(alerte).toHaveTextContent("la même désignation, marque, modèle, établissement, lieu d'utilisation");
+    expect(alerte).toHaveTextContent('un établissement renommé est reconnu par son SIRET');
   });
 
   it("signale les contrôles externes planifiés en double", async () => {
