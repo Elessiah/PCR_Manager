@@ -104,7 +104,7 @@ export interface CompetenceTravailleur {
   date_validation: string | null;
   validated: number;
   date_peremption: string | null;
-  /** Appareil encore affecté au travailleur et exigeant encore la compétence (calculé par le backend). */
+  /** Appareil encore affecté au travailleur, exigeant encore la compétence, toujours propre à l'appareil (calculé par le backend). */
   requis?: boolean;
 }
 
@@ -173,6 +173,8 @@ export interface CompetenceTravailleurGeneral {
   date_validation: string | null;
   date_peremption: string | null;
   validated: number;
+  /** Compétence encore générale et travailleur affecté à au moins un appareil (calculé par le backend, décision C3). */
+  requis?: boolean;
 }
 
 export interface ExportEncryptedResult {

@@ -194,4 +194,7 @@ pub struct CompetenceTravailleurGeneral {
     pub date_validation: Option<String>,
     pub date_peremption: Option<String>,
     pub validated: i64,
+    /// Compétence encore générale et travailleur affecté à au moins un appareil (calculé).
+    #[serde(default)]
+    pub requis: bool,
 }

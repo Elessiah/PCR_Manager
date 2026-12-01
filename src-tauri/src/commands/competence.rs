@@ -158,11 +158,12 @@ pub async fn competence_get_for_travailleur(
 }
 
 /// Validations par appareil d'un travailleur. `requis` : l'appareil est encore affecté au
-/// travailleur ET exige encore la compétence (sinon la validation est conservée mais n'est
-/// plus exigée : ni l'Habilitation, ni les échéances ne la montrent).
+/// travailleur ET exige encore la compétence, toujours propre à l'appareil (sinon la validation
+/// est conservée mais n'est plus exigée : ni l'Habilitation, ni les échéances ne la montrent,
+/// comme `verify_competences_ok`).
 fn list_competences_travailleur(conn: &rusqlite::Connection, travailleur_id: i64) -> rusqlite::Result<Vec<CompetenceTravailleur>> {
     let mut stmt = conn.prepare(
-        "SELECT ct.id, ct.travailleur_id, ct.appareil_id, ct.competence_ref_id, ct.date_validation, ct.validated, ct.date_peremption,          EXISTS(SELECT 1 FROM travailleur_appareil ta WHERE ta.travailleur_id = ct.travailleur_id AND ta.appareil_id = ct.appareil_id)          AND EXISTS(SELECT 1 FROM appareil_competence_ref acr WHERE acr.appareil_id = ct.appareil_id AND acr.competence_ref_id = ct.competence_ref_id)          FROM competence_travailleur ct WHERE ct.travailleur_id = ?1 ORDER BY ct.id",
+        "SELECT ct.id, ct.travailleur_id, ct.appareil_id, ct.competence_ref_id, ct.date_validation, ct.validated, ct.date_peremption,          EXISTS(SELECT 1 FROM travailleur_appareil ta WHERE ta.travailleur_id = ct.travailleur_id AND ta.appareil_id = ct.appareil_id)          AND EXISTS(SELECT 1 FROM appareil_competence_ref acr WHERE acr.appareil_id = ct.appareil_id AND acr.competence_ref_id = ct.competence_ref_id)          AND EXISTS(SELECT 1 FROM competence_ref cr WHERE cr.id = ct.competence_ref_id AND cr.propre_appareil = 1)          FROM competence_travailleur ct WHERE ct.travailleur_id = ?1 ORDER BY ct.id",
     )?;
     let competences = stmt
         .query_map([travailleur_id], |row| {
@@ -235,10 +236,20 @@ pub async fn competence_general_get_for_travailleur(
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
     crate::commands::habilitation::appliquer_peremption_competences(&conn);
-    let mut stmt = conn
-        .prepare("SELECT id, travailleur_id, competence_ref_id, date_validation, date_peremption, validated FROM competence_travailleur_general WHERE travailleur_id = ?1 ORDER BY id")
-        .map_err(|e| e.to_string())?;
+    list_competences_generales(&conn, travailleur_id).map_err(|e| e.to_string())
+}
 
+/// Validations générales d'un travailleur. `requis` : la compétence est toujours générale ET le
+/// travailleur a au moins un appareil (décision C3 : sans appareil, aucune compétence n'est
+/// exigée, comme `verify_competences_ok`) ; sinon ni les échéances ni le tableau de bord ne la
+/// comptent.
+fn list_competences_generales(conn: &rusqlite::Connection, travailleur_id: i64) -> rusqlite::Result<Vec<CompetenceTravailleurGeneral>> {
+    let mut stmt = conn.prepare(
+        "SELECT ctg.id, ctg.travailleur_id, ctg.competence_ref_id, ctg.date_validation, ctg.date_peremption, ctg.validated,
+                EXISTS(SELECT 1 FROM travailleur_appareil ta WHERE ta.travailleur_id = ctg.travailleur_id)
+                AND EXISTS(SELECT 1 FROM competence_ref cr WHERE cr.id = ctg.competence_ref_id AND cr.propre_appareil = 0)
+         FROM competence_travailleur_general ctg WHERE ctg.travailleur_id = ?1 ORDER BY ctg.id",
+    )?;
     let competences = stmt
         .query_map([travailleur_id], |row| {
             Ok(CompetenceTravailleurGeneral {
@@ -248,12 +259,10 @@ pub async fn competence_general_get_for_travailleur(
                 date_validation: row.get(3)?,
                 date_peremption: row.get(4)?,
                 validated: row.get(5)?,
+                requis: row.get(6)?,
             })
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(competences)
 }
 
@@ -417,7 +426,7 @@ fn check_competence_ref_fields(
     Ok(())
 }
 
-fn calc_date_peremption(conn: &rusqlite::Connection, competence_ref_id: i64, date_validation: &str) -> Result<Option<String>, String> {
+pub(crate) fn calc_date_peremption(conn: &rusqlite::Connection, competence_ref_id: i64, date_validation: &str) -> Result<Option<String>, String> {
     let mut stmt = conn
         .prepare("SELECT duree_validite_mois FROM competence_ref WHERE id = ?1")
         .map_err(|e| e.to_string())?;
@@ -671,6 +680,61 @@ mod tests {
             .into_iter().map(|c| (c.appareil_id, c.requis)).collect();
 
         assert_eq!(requis, vec![(affecte_lie, true), (affecte_non_lie, false), (non_affecte_lie, false)]);
+    }
+
+    #[test]
+    fn list_competences_travailleur_competence_devenue_generale_non_requise() {
+        let conn = setup_db();
+        let (trav, _) = setup_validation_exigee(&conn);
+        conn.execute("UPDATE competence_ref SET propre_appareil = 0 WHERE id = 1", []).unwrap();
+
+        let c = list_competences_travailleur(&conn, trav).unwrap().remove(0);
+
+        assert!(!c.requis, "lien hérité ignoré, comme verify_competences_ok");
+    }
+
+    /// Travailleur avec une validation générale de la compétence 2 (rendue générale).
+    fn setup_validation_generale(conn: &rusqlite::Connection) -> (i64, i64) {
+        let (trav, [a1, _, _]) = setup_trois_appareils(conn);
+        conn.execute("UPDATE competence_ref SET propre_appareil = 0 WHERE id = 2", []).unwrap();
+        conn.execute(
+            "INSERT INTO competence_travailleur_general (travailleur_id, competence_ref_id, validated) VALUES (?1, 2, 1)",
+            [trav],
+        ).unwrap();
+        (trav, a1)
+    }
+
+    #[test]
+    fn list_competences_generales_travailleur_sans_appareil_non_requise() {
+        let conn = setup_db();
+        let (trav, _) = setup_validation_generale(&conn);
+
+        let c = list_competences_generales(&conn, trav).unwrap().remove(0);
+
+        assert!(!c.requis, "décision C3 : sans appareil, rien n'est exigé");
+    }
+
+    #[test]
+    fn list_competences_generales_travailleur_avec_appareil_requise() {
+        let conn = setup_db();
+        let (trav, a1) = setup_validation_generale(&conn);
+        conn.execute("INSERT INTO travailleur_appareil (travailleur_id, appareil_id) VALUES (?1, ?2)", [trav, a1]).unwrap();
+
+        let c = list_competences_generales(&conn, trav).unwrap().remove(0);
+
+        assert!(c.requis);
+    }
+
+    #[test]
+    fn list_competences_generales_competence_devenue_propre_non_requise() {
+        let conn = setup_db();
+        let (trav, a1) = setup_validation_generale(&conn);
+        conn.execute("INSERT INTO travailleur_appareil (travailleur_id, appareil_id) VALUES (?1, ?2)", [trav, a1]).unwrap();
+        conn.execute("UPDATE competence_ref SET propre_appareil = 1 WHERE id = 2", []).unwrap();
+
+        let c = list_competences_generales(&conn, trav).unwrap().remove(0);
+
+        assert!(!c.requis);
     }
 
     #[test]

@@ -58,6 +58,14 @@ describe('competenceDeadlines', () => {
     expect(res.map(c => c.id)).toEqual(['a-11-1']);
   });
 
+  it('competenceDeadlines_generaleNonRequise_ignoree', () => {
+    // Travailleur sans appareil (décision C3) : compétence générale non exigée, comme competences_ok.
+    const nonRequise = { ...general(1, 0, '2026-01-10'), requis: false };
+    const requise = { ...general(2, 0, '2026-01-10'), requis: true };
+    const res = competenceDeadlines([ref(1, 0), ref(2, 0)], [nonRequise, requise], [], noLabel);
+    expect(res.map(c => c.id)).toEqual(['g-2']);
+  });
+
   it('competenceDeadlines_referenceInconnue_ignoree', () => {
     expect(competenceDeadlines([], [general(9, 0, '2026-01-10')], [], noLabel)).toEqual([]);
   });

@@ -1,7 +1,8 @@
 // Échéances des compétences d'un travailleur, partagées par la page Actions et la sidebar.
 // Même règle que l'onglet Habilitation et le tableau de bord : competenceStatus() sur date_peremption,
 // seules les validations du type actuel de la compétence (générale / propre à l'appareil) comptent,
-// et, par appareil, seulement celles encore exigées (`requis`).
+// et seulement celles encore exigées (`requis` : par appareil, appareil affecté et lié ; générale,
+// travailleur affecté à au moins un appareil — décision C3).
 
 import { competenceStatus } from './status';
 import type {
@@ -46,7 +47,12 @@ export function competenceDeadlines(
       alertMonths: ref.duree_alerte_mois,
     });
   };
-  list(generales).forEach((c) => push(`g-${c.competence_ref_id}`, refs.find((r) => r.id === c.competence_ref_id), 0, c, ''));
+  list(generales).forEach((c) => {
+    // Travailleur sans appareil (décision C3) : compétence générale non exigée, absente de
+    // competences_ok, donc sans échéance.
+    if (c.requis === false) return;
+    push(`g-${c.competence_ref_id}`, refs.find((r) => r.id === c.competence_ref_id), 0, c, '');
+  });
   list(parAppareil).forEach((c) => {
     // Appareil retiré du travailleur ou n'exigeant plus la compétence : validation conservée mais
     // plus exigée, absente de l'onglet Habilitation et de competences_ok, donc sans échéance.

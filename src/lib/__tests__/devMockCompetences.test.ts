@@ -4,6 +4,49 @@ import type { AppareilCompetenceLink, CompetenceTravailleur, CompetenceTravaille
 
 // Le store du mock est partagé par le fichier : chaque test utilise ses propres identifiants.
 
+describe('dev mock — validations et requis (parité backend)', () => {
+  it('travailleur_delete supprime ses validations par appareil et générales (ON DELETE CASCADE)', async () => {
+    const travailleur = await devMockInvoke<number>('travailleur_create', { etablissementId: 1, nom: 'Supprime', prenom: 'Test' });
+    await devMockInvoke('competence_set', { travailleurId: travailleur, appareilId: 1, competenceRefId: 1, dateValidation: '2026-01-15', validated: 1 });
+    await devMockInvoke('competence_general_set', { travailleurId: travailleur, competenceRefId: 2, dateValidation: '2026-01-15', validated: 1 });
+
+    await devMockInvoke('travailleur_delete', { id: travailleur });
+
+    expect(await devMockInvoke<CompetenceTravailleur[]>('competence_get_for_travailleur', { travailleurId: travailleur })).toEqual([]);
+    expect(await devMockInvoke<CompetenceTravailleurGeneral[]>('competence_general_get_for_travailleur', { travailleurId: travailleur })).toEqual([]);
+  });
+
+  it('competence_general_get_for_travailleur : requis seulement si le travailleur a un appareil (décision C3)', async () => {
+    const generale = await devMockInvoke<{ id: number }>('competence_ref_create', { libelle: 'Générale requis C5', ordre: 951, propreAppareil: 0, dureeValiditeMois: null, dureeAlerteMois: 3 });
+    const appareil = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'Requis C5', utilisationPartagee: 0 });
+    const travailleur = await devMockInvoke<number>('travailleur_create', { etablissementId: 1, nom: 'Requis', prenom: 'C5' });
+    await devMockInvoke('competence_general_set', { travailleurId: travailleur, competenceRefId: generale.id, dateValidation: '2026-01-15', validated: 1 });
+    const sansAppareil = await devMockInvoke<CompetenceTravailleurGeneral[]>('competence_general_get_for_travailleur', { travailleurId: travailleur });
+
+    await devMockInvoke('travailleur_appareil_add', { travailleurId: travailleur, appareilId: appareil });
+    const avecAppareil = await devMockInvoke<CompetenceTravailleurGeneral[]>('competence_general_get_for_travailleur', { travailleurId: travailleur });
+
+    expect(sansAppareil.map(c => c.requis)).toEqual([false]);
+    expect(avecAppareil.map(c => c.requis)).toEqual([true]);
+    // Store partagé : une compétence générale de plus serait exigée des autres travailleurs des tests.
+    await devMockInvoke('competence_ref_delete', { id: generale.id });
+  });
+
+  it('competence_get_for_travailleur : lien hérité vers une compétence devenue générale non requis', async () => {
+    const devenue = await devMockInvoke<{ id: number }>('competence_ref_create', { libelle: 'Devenue générale C5', ordre: 952, propreAppareil: 0, dureeValiditeMois: null, dureeAlerteMois: 3 });
+    const appareil = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'Lien hérité C5', utilisationPartagee: 0 });
+    const travailleur = await devMockInvoke<number>('travailleur_create', { etablissementId: 1, nom: 'Herite', prenom: 'C5' });
+    await devMockInvoke('travailleur_appareil_add', { travailleurId: travailleur, appareilId: appareil });
+    await devMockInvoke('appareil_competence_add', { appareilId: appareil, competenceRefId: devenue.id });
+    await devMockInvoke('competence_set', { travailleurId: travailleur, appareilId: appareil, competenceRefId: devenue.id, dateValidation: '2026-01-15', validated: 1 });
+
+    const res = await devMockInvoke<CompetenceTravailleur[]>('competence_get_for_travailleur', { travailleurId: travailleur });
+
+    expect(res.map(c => c.requis)).toEqual([false]);
+    await devMockInvoke('competence_ref_delete', { id: devenue.id });
+  });
+});
+
 describe('dev mock — compétences requises par appareil', () => {
   it('appareil_competence_links renvoie tous les liens, triés par compétence puis appareil', async () => {
     await devMockInvoke('appareil_competence_add', { appareilId: 902, competenceRefId: 2 });

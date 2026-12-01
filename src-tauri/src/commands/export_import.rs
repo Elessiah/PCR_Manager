@@ -1414,6 +1414,19 @@ fn importer_payload(
         (Some(validation), Some(validated), Some(peremption)) => Some((validation, validated, peremption)),
         _ => None,
     };
+    // Péremption gardée : celle du fichier, sauf pour une compétence rattachée à une compétence
+    // de la base de durée de validité différente (`peremption_a_recalculer`) : recalculée depuis
+    // la date de validation avec la durée de la base, comme une validation saisie ici.
+    let peremption_ici = |l: &serde_json::Value, du_fichier: Option<String>| -> Option<String> {
+        let validation = date_facultative(&l["date_validation"]).flatten();
+        // Une validation invalidée à la main (non validée, sans péremption) le reste.
+        let a_recalculer = competences.recalcule_peremption(l["competence_ref_id"].as_i64())
+            && (l["validated"].as_i64() == Some(1) || du_fichier.is_some());
+        match (a_recalculer, validation, competence_base(l)) {
+            (true, Some(v), Some(id)) => crate::commands::competence::calc_date_peremption(tx, id, &v).unwrap_or(du_fichier),
+            _ => du_fichier,
+        }
+    };
 
     // Compétences travailleur (une par travailleur, appareil et compétence) : importée sous
     // son id s'il est libre, sinon sous un nouvel id ; déjà en base : la validation la plus
@@ -1452,7 +1465,7 @@ fn importer_payload(
                 competence_base(ct),
                 nouvelle.0,
                 nouvelle.1,
-                nouvelle.2,
+                peremption_ici(ct, nouvelle.2.clone()),
             ],
         ).map_err(fail())?;
         if rows > 0 && invalide {
@@ -1489,7 +1502,7 @@ fn importer_payload(
                     competence_base(ct),
                     validation,
                     validated,
-                    peremption,
+                    peremption_ici(ct, peremption),
                 ],
             ).map_err(fail())?;
         }
@@ -1520,7 +1533,7 @@ fn importer_payload(
                 ctg["travailleur_id"].as_i64(),
                 competence_base(ctg),
                 nouvelle.0,
-                nouvelle.2,
+                peremption_ici(ctg, nouvelle.2.clone()),
                 nouvelle.1,
             ],
         ).map_err(fail())?;
@@ -1548,7 +1561,7 @@ fn importer_payload(
                 "UPDATE competence_travailleur_general SET date_validation = ?3, validated = COALESCE(?4, validated), \
                  date_peremption = ?5 WHERE travailleur_id IS ?1 AND competence_ref_id IS ?2 \
                  AND (NULLIF(TRIM(date_validation), '') IS NULL OR substr(TRIM(date_validation), 1, 10) < ?3)",
-                rusqlite::params![ctg["travailleur_id"].as_i64(), competence_base(ctg), validation, validated, peremption],
+                rusqlite::params![ctg["travailleur_id"].as_i64(), competence_base(ctg), validation, validated, peremption_ici(ctg, peremption)],
             ).map_err(fail())?;
         }
     }
@@ -1686,6 +1699,8 @@ const MAX_LIGNES_MEME_ID: usize = 50;
 /// Nombre maximal d'établissements dans un fichier importé.
 pub(crate) const MAX_ETABLISSEMENTS: usize = 1000;
 pub(crate) const TROP_D_ETABLISSEMENTS: &str = "Import refusé : le fichier contient plus de 1000 établissements. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
+pub(crate) const MAX_COMPETENCES: usize = 10_000;
+pub(crate) const TROP_DE_COMPETENCES: &str = "Import refusé : le fichier contient plus de 10 000 compétences. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
 /// Message d'un fichier hors bornes : ne cite aucune donnée du fichier.
 const HORS_BORNES: &str = "Import refusé : le fichier contient des identifiants hors limites (trop grands, ou répétés de nombreuses fois). Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
 
@@ -1733,6 +1748,11 @@ pub(crate) fn verifier_bornes(payload: &ExportPayload) -> Result<Bornes, String>
     // des établissements compare chaque ligne à toutes les autres).
     if payload.etablissements.len() > MAX_ETABLISSEMENTS {
         return Err(TROP_D_ETABLISSEMENTS.to_string());
+    }
+    // Référentiel des compétences : quelques dizaines en pratique ; au-delà, fichier modifié
+    // (temps d'import borné).
+    if payload.competences.len() > MAX_COMPETENCES {
+        return Err(TROP_DE_COMPETENCES.to_string());
     }
     for liste in listes {
         let mut par_id: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
@@ -2891,6 +2911,10 @@ struct CompetencesImportees {
     /// ids du fichier des compétences non importées (fichier incomplet) : leurs validations et
     /// liens sont ignorés.
     ignorees: std::collections::HashSet<i64>,
+    /// ids du fichier des compétences rattachées à une compétence de la base de durée de
+    /// validité différente : la péremption de leurs validations est recalculée avec la durée de
+    /// la base (comme une validation saisie sur ce poste).
+    peremption_a_recalculer: std::collections::HashSet<i64>,
 }
 
 impl CompetencesImportees {
@@ -2901,15 +2925,78 @@ impl CompetencesImportees {
     fn est_ignoree(&self, id_fichier: Option<i64>) -> bool {
         id_fichier.is_some_and(|id| self.ignorees.contains(&id))
     }
+
+    fn recalcule_peremption(&self, id_fichier: Option<i64>) -> bool {
+        id_fichier.is_some_and(|id| self.peremption_a_recalculer.contains(&id))
+    }
 }
 
 fn est_libelle_initial(id: i64, libelle: &str) -> bool {
     (1..=9).contains(&id) && COMPETENCES_INITIALES[(id - 1) as usize] == libelle
 }
 
-/// Libellé comparé : casse et blancs ignorés (blancs internes réduits à un seul, comme au lot A).
+/// Libellé comparé : casse, accents et blancs ignorés (blancs internes réduits à un seul, comme
+/// au lot A ; accents comme `normalizeLibelle` de la page Compétences, qui refuse deux libellés
+/// égaux à ces différences près).
 fn libelle_normalise(libelle: &str) -> String {
-    libelle.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    libelle
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+            'ç' => 'c',
+            'è' | 'é' | 'ê' | 'ë' => 'e',
+            'ì' | 'í' | 'î' | 'ï' => 'i',
+            'ñ' => 'n',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
+            'ù' | 'ú' | 'û' | 'ü' => 'u',
+            'ý' | 'ÿ' => 'y',
+            c => c,
+        })
+        .collect()
+}
+
+/// Suffixe d'une compétence importée dont le libellé est déjà porté par une compétence de
+/// l'autre type (la page Compétences refuse deux libellés égaux) ; un nouvel import du même
+/// fichier la retrouve sous ce libellé.
+fn suffixe_type(propre_appareil: i64) -> &'static str {
+    if propre_appareil == 0 { " (générale)" } else { " (propre à l'appareil)" }
+}
+
+/// Libellés de la base (normalisés, avec leur nombre) : un libellé importé n'en duplique aucun.
+#[derive(Default)]
+struct LibellesPris(std::collections::HashMap<String, usize>);
+
+impl LibellesPris {
+    fn ajouter(&mut self, libelle: &str) {
+        *self.0.entry(libelle_normalise(libelle)).or_default() += 1;
+    }
+    fn retirer(&mut self, libelle: &str) {
+        let cle = libelle_normalise(libelle);
+        if let Some(n) = self.0.get_mut(&cle) {
+            *n -= 1;
+            if *n == 0 {
+                self.0.remove(&cle);
+            }
+        }
+    }
+    fn pris(&self, libelle: &str) -> bool {
+        self.0.contains_key(&libelle_normalise(libelle))
+    }
+    /// Libellé libre : celui du fichier, sinon suffixé du type, sinon numéroté.
+    fn libre(&self, libelle: &str, propre_appareil: i64) -> String {
+        if !self.pris(libelle) {
+            return libelle.to_string();
+        }
+        let suffixe = format!("{libelle}{}", suffixe_type(propre_appareil));
+        (1..)
+            .map(|n| if n == 1 { suffixe.clone() } else { format!("{suffixe} {n}") })
+            .find(|l| !self.pris(l))
+            .unwrap_or(suffixe)
+    }
 }
 
 /// `ordre` du fichier retenu : un ordre hors de 1..=ORDRE_MAX (fichier modifié) est traité comme
@@ -2924,27 +3011,59 @@ fn ordre_fichier(c: &serde_json::Value) -> Option<i64> {
 /// validations par appareil seules → propre (1), générales seules → générale (0), les deux → le
 /// type de la validation la plus récente. Sans validation : propre si un appareil y est lié.
 /// `None` quand rien ne permet de le savoir.
-fn deduire_type(
-    id: Option<i64>,
-    validations_appareil: &[serde_json::Value],
-    validations_generales: &[serde_json::Value],
-    liens_appareils: &[serde_json::Value],
-) -> Option<i64> {
-    let id = id?;
-    let derniere = |liste: &[serde_json::Value]| -> Option<Option<String>> {
-        liste
-            .iter()
-            .filter(|v| v["competence_ref_id"].as_i64() == Some(id))
-            .map(|v| v["date_validation"].as_str().map(str::to_string))
-            .max()
-    };
-    match (derniere(validations_appareil), derniere(validations_generales)) {
+/// `avec_liens` faux : seules les validations comptent (un ancien lien d'appareil d'une
+/// compétence devenue générale est ignoré).
+fn deduire_type(id: Option<i64>, indices: &IndicesTypes, avec_liens: bool) -> Option<i64> {
+    let i = indices.get(&id?)?;
+    match (&i.appareil, &i.generale) {
         (Some(_), None) => Some(1),
         (None, Some(_)) => Some(0),
         (Some(a), Some(g)) => Some(if g > a { 0 } else { 1 }),
-        (None, None) if liens_appareils.iter().any(|l| l["competence_ref_id"].as_i64() == Some(id)) => Some(1),
+        (None, None) if avec_liens && i.lien => Some(1),
         (None, None) => None,
     }
+}
+
+/// Par id de compétence du fichier : date de la plus récente validation par appareil et
+/// générale (`Some(None)` : validation sans date), et présence d'un lien d'appareil. Calculé une
+/// fois pour tout le fichier (temps linéaire, quel que soit le nombre de compétences).
+#[derive(Default)]
+struct IndiceType {
+    appareil: Option<Option<String>>,
+    generale: Option<Option<String>>,
+    lien: bool,
+}
+
+type IndicesTypes = std::collections::HashMap<i64, IndiceType>;
+
+fn indices_types(
+    validations_appareil: &[serde_json::Value],
+    validations_generales: &[serde_json::Value],
+    liens_appareils: &[serde_json::Value],
+) -> IndicesTypes {
+    let mut indices = IndicesTypes::new();
+    let garder = |derniere: &mut Option<Option<String>>, v: &serde_json::Value| {
+        let date = v["date_validation"].as_str().map(str::to_string);
+        if derniere.as_ref().is_none_or(|d| date > *d) {
+            *derniere = Some(date);
+        }
+    };
+    for v in validations_appareil {
+        if let Some(id) = v["competence_ref_id"].as_i64() {
+            garder(&mut indices.entry(id).or_default().appareil, v);
+        }
+    }
+    for v in validations_generales {
+        if let Some(id) = v["competence_ref_id"].as_i64() {
+            garder(&mut indices.entry(id).or_default().generale, v);
+        }
+    }
+    for l in liens_appareils {
+        if let Some(id) = l["competence_ref_id"].as_i64() {
+            indices.entry(id).or_default().lien = true;
+        }
+    }
+    indices
 }
 
 /// Importe les compétences de référence (dans la transaction d'import).
@@ -2970,6 +3089,19 @@ fn importer_competences(
     use rusqlite::OptionalExtension;
     let err = || crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL);
     let mut res = CompetencesImportees::default();
+    let indices = indices_types(validations_appareil, validations_generales, liens_appareils);
+
+    // Tous les libellés de la base : une compétence ajoutée n'en reprend aucun.
+    let mut libelles = LibellesPris::default();
+    {
+        let mut stmt = tx.prepare("SELECT libelle FROM competence_ref").map_err(err())?;
+        let lignes = stmt
+            .query_map([], |r| r.get::<_, Option<String>>(0))
+            .map_err(err())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(err())?;
+        lignes.iter().flatten().for_each(|l| libelles.ajouter(l));
+    }
 
     // Compétences initiales intactes (définition de l'installation) et sans aucune donnée liée.
     let intactes: std::collections::HashSet<i64> = {
@@ -2989,20 +3121,22 @@ fn importer_competences(
         lignes.into_iter().filter(|(id, libelle)| est_libelle_initial(*id, libelle)).map(|(id, _)| id).collect()
     };
 
-    // Compétences de la base avant l'import (hors initiales intactes) : candidates au rattachement
-    // par libellé.
-    let base: Vec<(i64, String, i64)> = {
+    // Compétences de la base avant l'import (hors initiales intactes), par libellé normalisé :
+    // candidates au rattachement par libellé.
+    let mut base: std::collections::HashMap<String, Vec<(i64, i64)>> = std::collections::HashMap::new();
+    {
         let mut stmt = tx
             .prepare("SELECT id, libelle, propre_appareil FROM competence_ref ORDER BY id")
             .map_err(err())?;
-        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        let lignes = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))
             .map_err(err())?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(err())?
-            .into_iter()
-            .filter(|(id, _, _)| !intactes.contains(id))
-            .collect()
-    };
+            .map_err(err())?;
+        for (id, libelle, type_) in lignes.into_iter().filter(|(id, _, _)| !intactes.contains(id)) {
+            base.entry(libelle_normalise(&libelle)).or_default().push((id, type_));
+        }
+    }
 
     // Décalage temporaire de `ordre` (colonne UNIQUE) qui libère la place des compétences initiales
     // intactes : au-delà de tout ordre de la base et du fichier, et de toutes les places de fin de
@@ -3031,7 +3165,8 @@ fn importer_competences(
 
     for c in competences {
         let id = c["id"].as_i64();
-        let Some(libelle) = c["libelle"].as_str() else {
+        // Libellé absent ou vide (blancs seuls) : refusé comme à la saisie.
+        let Some(libelle) = c["libelle"].as_str().map(str::trim).filter(|l| !libelle_normalise(l).is_empty()) else {
             eprintln!("[import] compétence sans libellé ignorée (id {id:?})");
             if let Some(i) = id {
                 res.ignorees.insert(i);
@@ -3043,12 +3178,11 @@ fn importer_competences(
         let duree_validite = c["duree_validite_mois"].as_i64().filter(|d| (1..=600).contains(d));
         let duree_validite_reprise = c.get("duree_validite_mois").is_some_and(|v| v.is_null() || duree_validite.is_some());
         let duree_alerte = c["duree_alerte_mois"].as_i64().filter(|d| (0..=120).contains(d));
-        let type_deduit = type_fichier
-            .or_else(|| deduire_type(id, validations_appareil, validations_generales, liens_appareils));
+        let type_deduit = type_fichier.or_else(|| deduire_type(id, &indices, true));
         // Type indiqué par les seules validations (un ancien lien d'appareil d'une compétence
         // devenue générale ne compte pas).
         let type_des_validations = if type_fichier.is_none() {
-            deduire_type(id, validations_appareil, validations_generales, &[])
+            deduire_type(id, &indices, false)
         } else {
             None
         };
@@ -3067,20 +3201,37 @@ fn importer_competences(
             None => None,
         };
 
-        // Rattachement à la compétence de même id, sinon à une compétence de même libellé.
+        // Rattachement à la compétence de même id, sinon à une compétence de même libellé, ou de
+        // ce libellé suffixé de son type (nom donné par un import précédent, `LibellesPris`).
+        let libelle_n = libelle_normalise(libelle);
+        let libelle_suffixe = |type_: i64| libelle_normalise(&format!("{libelle}{}", suffixe_type(type_)));
         let meme = |libelle_base: &str, type_base: i64| {
-            libelle_normalise(libelle) == libelle_normalise(libelle_base)
-                && type_fichier.is_none_or(|t| t == type_base)
+            let base_n = libelle_normalise(libelle_base);
+            (base_n == libelle_n || base_n == libelle_suffixe(type_base)) && type_fichier.is_none_or(|t| t == type_base)
         };
         let rattachement: Option<(i64, i64)> = match (id, &en_base) {
             (Some(i), Some((l, t))) if !intactes.contains(&i) && meme(l, *t) => Some((i, *t)),
-            _ => base
-                .iter()
-                .filter(|(j, l, t)| Some(*j) != id && meme(l, *t))
-                .min_by_key(|(j, _, t)| (type_deduit.is_some_and(|td| td != *t), *j))
-                .map(|(j, _, t)| (*j, *t)),
+            _ => {
+                let meme_libelle = base.get(&libelle_n).into_iter().flatten();
+                let suffixees = [0, 1].into_iter().flat_map(|t| {
+                    base.get(&libelle_suffixe(t)).into_iter().flatten().filter(move |(_, tb)| *tb == t)
+                });
+                meme_libelle
+                    .chain(suffixees)
+                    .filter(|(j, t)| Some(*j) != id && type_fichier.is_none_or(|tf| tf == *t))
+                    .min_by_key(|(j, t)| (type_deduit.is_some_and(|td| td != *t), *j))
+                    .copied()
+            }
         };
         if let Some((j, type_base)) = rattachement {
+            // Durée de validité différente sur les deux postes : les péremptions du fichier
+            // suivent celle de la base (durée absente ou invalide dans le fichier : gardées).
+            let duree_base: Option<i64> = tx
+                .query_row("SELECT duree_validite_mois FROM competence_ref WHERE id = ?1", [j], |r| r.get(0))
+                .map_err(err())?;
+            if let Some(i) = id.filter(|_| duree_validite_reprise && duree_validite != duree_base) {
+                res.peremption_a_recalculer.insert(i);
+            }
             if let Some(i) = id {
                 resolues.insert(i);
             }
@@ -3104,6 +3255,10 @@ fn importer_competences(
                     ).map_err(err())
                 };
                 let avant = lire(i)?;
+                // Le libellé actuel de la compétence initiale ne compte pas comme pris par une autre.
+                libelles.retirer(&avant.0);
+                let libelle = libelles.libre(libelle, type_deduit.unwrap_or(avant.2));
+                libelles.ajouter(&libelle);
                 let ordre_pris: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM competence_ref WHERE ordre = ?1 AND id <> ?2)",
                     rusqlite::params![ordre, i],
@@ -3148,6 +3303,9 @@ fn importer_competences(
             (id, _) => id,
         };
 
+        // Libellé déjà porté par une compétence de la base (autre type, ou accents différents) :
+        // suffixé, la page Compétences refusant deux libellés égaux.
+        let libelle = libelles.libre(libelle, type_deduit.unwrap_or(1));
         let ordre_pris: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM competence_ref WHERE ordre = ?1 AND id IS NOT ?2)",
             rusqlite::params![ordre, id_insertion],
@@ -3188,6 +3346,7 @@ fn importer_competences(
         if let Some(i) = id {
             resolues.insert(i);
         }
+        libelles.ajouter(&libelle);
         res.ajoutees += n;
         if type_inconnu {
             res.type_a_verifier += 1;
@@ -3602,7 +3761,46 @@ mod tests {
 
         assert_eq!(res.id_en_base(Some(1)), Some(10));
         assert_eq!(definition(&cible, 10).2, 0);
+        assert_eq!(definition(&cible, 10).0, "Mise sous tension de l'appareil (générale)", "libellé distinct : modifiable dans la page Compétences");
         assert_eq!(definition(&cible, 1), avant);
+    }
+
+    #[test]
+    fn importer_competences_libelle_suffixe_reimport_ne_duplique_pas() {
+        let mut cible = db_neuve();
+        lier_competence(&cible, 1);
+        let fichier = vec![json!({"id": 1, "libelle": "Mise sous tension de l'appareil", "ordre": 1, "propre_appareil": 0})];
+        importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+
+        assert_eq!(res.ajoutees, 0);
+        assert_eq!(res.id_en_base(Some(1)), Some(10));
+        assert_eq!(nb_competences(&cible), 10);
+    }
+
+    #[test]
+    fn importer_competences_libelle_accents_differents_rattache_a_la_base() {
+        let mut cible = db_neuve();
+        cible.execute("INSERT INTO competence_ref (id, libelle, ordre, propre_appareil) VALUES (10, 'Étalonnage', 10, 1)", []).unwrap();
+        let fichier = vec![json!({"id": 20, "libelle": "Etalonnage", "ordre": 20, "propre_appareil": 1})];
+
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+
+        assert_eq!(res.id_en_base(Some(20)), Some(10));
+        assert_eq!(nb_competences(&cible), 10);
+    }
+
+    #[test]
+    fn importer_competences_libelle_blanc_ignoree() {
+        let mut cible = db_neuve();
+        let fichier = vec![json!({"id": 20, "libelle": "   ", "ordre": 20, "propre_appareil": 0})];
+
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+
+        assert_eq!(res.ajoutees, 0);
+        assert!(res.est_ignoree(Some(20)));
+        assert_eq!(nb_competences(&cible), 9);
     }
 
     #[test]
@@ -3906,6 +4104,85 @@ mod tests {
         assert_eq!(definition(&cible, 10).1, 1000005);
         assert_eq!(definition(&cible, 5).1, 5);
         assert_eq!(definition(&cible, 11).1, 11);
+    }
+
+    /// Base : « Radio pro » générale valable `duree_base` mois (id 20) ; fichier : la même sous
+    /// l'id 30, valable 12 mois, validée le 15/01/2025 (péremption du fichier 15/01/2026).
+    fn importer_radio_pro(duree_base: i64, validation_en_base: bool) -> rusqlite::Connection {
+        let mut cible = db_avec_validations();
+        cible.execute(
+            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil, duree_validite_mois) VALUES (20, 'Radio pro', 20, 0, ?1)",
+            [duree_base],
+        ).unwrap();
+        if validation_en_base {
+            cible.execute(
+                "INSERT INTO competence_travailleur_general (travailleur_id, competence_ref_id, date_validation, validated, date_peremption) VALUES (1, 20, '2024-01-15', 1, '2027-01-15')",
+                [],
+            ).unwrap();
+        }
+        let fichier = vec![json!({"id": 30, "libelle": "Radio pro", "ordre": 30, "propre_appareil": 0, "duree_validite_mois": 12, "duree_alerte_mois": 3})];
+        let generales = vec![json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 1, "date_peremption": "2026-01-15"})];
+        importer_comp_tout(&mut cible, &fichier, &[], &generales, &[]);
+        cible
+    }
+
+    fn peremption_radio_pro(conn: &rusqlite::Connection) -> Option<String> {
+        conn.query_row(
+            "SELECT date_peremption FROM competence_travailleur_general WHERE travailleur_id = 1 AND competence_ref_id = 20",
+            [], |r| r.get(0),
+        ).unwrap()
+    }
+
+    #[test]
+    fn importer_payload_competence_duree_differente_nouvelle_validation_peremption_recalculee() {
+        let cible = importer_radio_pro(36, false);
+
+        assert_eq!(peremption_radio_pro(&cible).as_deref(), Some("2028-01-15"), "durée de la base : 36 mois");
+    }
+
+    #[test]
+    fn importer_payload_competence_duree_differente_validation_plus_recente_peremption_recalculee() {
+        let cible = importer_radio_pro(36, true);
+
+        assert_eq!(peremption_radio_pro(&cible).as_deref(), Some("2028-01-15"));
+    }
+
+    #[test]
+    fn importer_payload_competence_duree_differente_invalidee_a_la_main_reste_sans_peremption() {
+        let mut cible = db_avec_validations();
+        cible.execute(
+            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil, duree_validite_mois) VALUES (20, 'Radio pro', 20, 0, 36)",
+            [],
+        ).unwrap();
+        let fichier = vec![json!({"id": 30, "libelle": "Radio pro", "ordre": 30, "propre_appareil": 0, "duree_validite_mois": 12})];
+        let generales = vec![json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 0, "date_peremption": null})];
+
+        importer_comp_tout(&mut cible, &fichier, &[], &generales, &[]);
+
+        assert_eq!(peremption_radio_pro(&cible), None);
+    }
+
+    #[test]
+    fn importer_payload_competence_meme_duree_peremption_du_fichier_gardee() {
+        let cible = importer_radio_pro(12, false);
+
+        assert_eq!(peremption_radio_pro(&cible).as_deref(), Some("2026-01-15"));
+    }
+
+    #[test]
+    fn verifier_bornes_competences_au_maximum_accepte() {
+        let mut payload = payload_vide();
+        payload.competences = (1..=MAX_COMPETENCES as i64).map(|i| json!({"id": i, "libelle": format!("C{i}")})).collect();
+
+        assert!(verifier_bornes(&payload).is_ok());
+    }
+
+    #[test]
+    fn verifier_bornes_competences_au_dela_du_maximum_refuse() {
+        let mut payload = payload_vide();
+        payload.competences = (1..=MAX_COMPETENCES as i64 + 1).map(|i| json!({"id": i, "libelle": format!("C{i}")})).collect();
+
+        assert_eq!(verifier_bornes(&payload).err().as_deref(), Some(TROP_DE_COMPETENCES));
     }
 
     #[test]

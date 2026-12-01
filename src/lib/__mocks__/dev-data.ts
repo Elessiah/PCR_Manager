@@ -1088,6 +1088,13 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       if (idx >= 0) travailleurs.splice(idx, 1);
       habilitationsMap.delete(id);
       travailleurAppareils.delete(id);
+      // Comme SQLite (ON DELETE CASCADE) : validations par appareil et générales du travailleur.
+      for (const [key, ct] of Array.from(competencesTravailleur.entries())) {
+        if (ct.travailleur_id === id) competencesTravailleur.delete(key);
+      }
+      for (const [key, ctg] of Array.from(competencesTravailleurGeneral.entries())) {
+        if (ctg.travailleur_id === id) competencesTravailleurGeneral.delete(key);
+      }
       saveStore();
       return undefined as T;
     }
@@ -1279,13 +1286,15 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     // ── Compétences travailleur (par appareil) ──────────────────────────────
     case 'competence_get_for_travailleur': {
       const tId = a?.travailleurId as number;
-      // Comme list_competences_travailleur : `requis` = appareil affecté ET exigeant la compétence.
+      // Comme list_competences_travailleur : `requis` = appareil affecté ET exigeant la compétence,
+      // toujours propre à l'appareil.
       return Array.from(competencesTravailleur.values())
         .filter(ct => ct.travailleur_id === tId)
         .map(ct => ({
           ...withExpiry(ct),
           requis: (travailleurAppareils.get(tId)?.has(ct.appareil_id) ?? false)
-            && (appareilCompetenceRefs.get(ct.appareil_id)?.has(ct.competence_ref_id) ?? false),
+            && (appareilCompetenceRefs.get(ct.appareil_id)?.has(ct.competence_ref_id) ?? false)
+            && competenceRefs.find(c => c.id === ct.competence_ref_id)?.propre_appareil === 1,
         })) as T;
     }
     case 'competence_set': {
@@ -1309,7 +1318,15 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     // ── Compétences générales ───────────────────────────────────────────────
     case 'competence_general_get_for_travailleur': {
       const tId = a?.travailleurId as number;
-      return Array.from(competencesTravailleurGeneral.values()).filter(ct => ct.travailleur_id === tId).map(withExpiry) as T;
+      // Comme list_competences_generales : `requis` = compétence toujours générale ET travailleur
+      // affecté à au moins un appareil (décision C3).
+      const aDesAppareils = (travailleurAppareils.get(tId)?.size ?? 0) > 0;
+      return Array.from(competencesTravailleurGeneral.values())
+        .filter(ct => ct.travailleur_id === tId)
+        .map(ct => ({
+          ...withExpiry(ct),
+          requis: aDesAppareils && competenceRefs.find(c => c.id === ct.competence_ref_id)?.propre_appareil === 0,
+        })) as T;
     }
     case 'competence_general_set': {
       const key = `${a?.travailleurId}_${a?.competenceRefId}`;

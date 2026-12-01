@@ -409,7 +409,8 @@ export default function Dashboard() {
     };
 
     competencesGeneralesQueries.forEach((query) => {
-      (query.data || []).forEach((comp: CompetenceTravailleurGeneral) => checkCompetenceExpiry(comp, 0));
+      // Comme competenceDeadlines : sans appareil (décision C3), une compétence générale n'est pas exigée.
+      (query.data || []).forEach((comp: CompetenceTravailleurGeneral) => { if (comp.requis !== false) checkCompetenceExpiry(comp, 0); });
     });
 
     competencesAppareilQueries.forEach((query) => {
