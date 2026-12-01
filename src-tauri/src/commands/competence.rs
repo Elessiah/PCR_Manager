@@ -299,8 +299,9 @@ pub async fn appareil_competence_remove(
 }
 
 /// Ajoute et retire en une seule transaction les appareils qui exigent la compétence
-/// `competence_ref_id` (page Compétences). `retraits` ne contient que les appareils dont
-/// l'utilisateur a confirmé le retrait : un lien absent de son affichage n'est jamais supprimé.
+/// `competence_ref_id` (page Compétences). `retraits` ne contient que les appareils décochés
+/// par l'utilisateur dans la liste affichée : un lien absent de son affichage n'est jamais
+/// supprimé. Les validations des travailleurs sont conservées (décision C4).
 #[tauri::command]
 pub async fn appareil_competence_update_links(
     competence_ref_id: i64,

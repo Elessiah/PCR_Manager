@@ -927,12 +927,21 @@ fn importer_payload(
     // initiale intacte prenant la définition du fichier, sinon ajoutée sous un nouvel id ;
     // portée et durées reprises, bornées). Les validations et liens ci-dessous suivent
     // `competences.id_en_base`.
+    // Le type d'un ancien export se déduit des seules lignes qui seront importées (travailleur
+    // et appareil rattachés).
+    let lignes_retenues = |lignes: &[serde_json::Value], par_travailleur: bool, par_appareil: bool| -> Vec<serde_json::Value> {
+        lignes
+            .iter()
+            .filter(|l| (!par_travailleur || !travailleur_ignore(l)) && (!par_appareil || !appareil_ignore(l)))
+            .cloned()
+            .collect()
+    };
     let competences = importer_competences(
         tx,
         &payload.competences,
-        &payload.competences_travailleur,
-        &payload.competences_travailleur_general,
-        &payload.appareils_competences_ref,
+        &lignes_retenues(&payload.competences_travailleur, true, true),
+        &lignes_retenues(&payload.competences_travailleur_general, true, false),
+        &lignes_retenues(&payload.appareils_competences_ref, false, true),
     )?;
     competences_added += competences.ajoutees;
     // Compétence de la base d'une ligne du fichier.
@@ -2898,8 +2907,17 @@ fn est_libelle_initial(id: i64, libelle: &str) -> bool {
     (1..=9).contains(&id) && COMPETENCES_INITIALES[(id - 1) as usize] == libelle
 }
 
+/// Libellé comparé : casse et blancs ignorés (blancs internes réduits à un seul, comme au lot A).
 fn libelle_normalise(libelle: &str) -> String {
-    libelle.trim().to_lowercase()
+    libelle.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// `ordre` du fichier retenu : un ordre hors de 1..=ORDRE_MAX (fichier modifié) est traité comme
+/// absent (la compétence passe en fin de liste), jamais utilisé dans un calcul.
+const ORDRE_MAX: i64 = 1_000_000_000;
+
+fn ordre_fichier(c: &serde_json::Value) -> Option<i64> {
+    c["ordre"].as_i64().filter(|o| (1..=ORDRE_MAX).contains(o))
 }
 
 /// Type d'une compétence d'un ancien export (sans `propre_appareil`), déduit de ses validations :
@@ -2993,7 +3011,7 @@ fn importer_competences(
         let max_base: i64 = tx
             .query_row("SELECT COALESCE(MAX(ordre), 0) FROM competence_ref", [], |r| r.get(0))
             .map_err(err())?;
-        let max_fichier = competences.iter().filter_map(|c| c["ordre"].as_i64()).max().unwrap_or(0);
+        let max_fichier = competences.iter().filter_map(ordre_fichier).max().unwrap_or(0);
         max_base.max(max_fichier).max(0).saturating_add(competences.len() as i64 + 10)
     };
     for id in &intactes {
@@ -3007,6 +3025,9 @@ fn importer_competences(
         .map_err(err())?;
     let max_fichier = competences.iter().filter_map(|c| c["id"].as_i64()).max().unwrap_or(0);
     let mut prochain_id = max_base.max(max_fichier) + 1;
+    // ids du fichier rattachés ou importés : une autre ligne de même id refusée (fichier modifié,
+    // jusqu'à 50 lignes par id) ne les fait pas ignorer.
+    let mut resolues: std::collections::HashSet<i64> = std::collections::HashSet::new();
 
     for c in competences {
         let id = c["id"].as_i64();
@@ -3032,7 +3053,7 @@ fn importer_competences(
             None
         };
         let type_inconnu = type_deduit.is_none();
-        let ordre = c["ordre"].as_i64();
+        let ordre = ordre_fichier(c);
 
         let en_base: Option<(String, i64)> = match id {
             Some(i) => tx
@@ -3060,6 +3081,9 @@ fn importer_competences(
                 .map(|(j, _, t)| (*j, *t)),
         };
         if let Some((j, type_base)) = rattachement {
+            if let Some(i) = id {
+                resolues.insert(i);
+            }
             if let Some(i) = id.filter(|i| *i != j) {
                 res.renumerotees.insert(i, j);
             }
@@ -3106,6 +3130,7 @@ fn importer_competences(
                         ordre,
                     ],
                 ).map_err(err())?;
+                resolues.insert(i);
                 if lire(i)? != avant {
                     res.ajoutees += 1;
                 }
@@ -3153,11 +3178,15 @@ fn importer_competences(
             // Ligne refusée (fichier incomplet) : ses validations et liens ne doivent pas être
             // rattachés à une autre compétence.
             eprintln!("[import] compétence non importée (id {id:?})");
-            if let Some(i) = id {
+            // Une ligne précédente de même id déjà importée ou rattachée garde ses lignes liées.
+            if let Some(i) = id.filter(|i| !resolues.contains(i)) {
                 res.renumerotees.remove(&i);
                 res.ignorees.insert(i);
             }
             continue;
+        }
+        if let Some(i) = id {
+            resolues.insert(i);
         }
         res.ajoutees += n;
         if type_inconnu {
@@ -3186,6 +3215,7 @@ fn importer_competences(
             rusqlite::params![id, decalage],
         ).map_err(err())?;
     }
+    res.ignorees.retain(|i| !resolues.contains(i));
     Ok(res)
 }
 
@@ -3718,6 +3748,57 @@ mod tests {
         let res = importer_payload(&tx, &payload).unwrap();
         tx.commit().unwrap();
         res
+    }
+
+    #[test]
+    fn importer_competences_libelle_blancs_internes_differents_rattachee() {
+        let mut cible = db_neuve();
+        cible.execute("INSERT INTO competence_ref (id, libelle, ordre) VALUES (10, 'Radio pro', 10)", []).unwrap();
+        let fichier = vec![json!({"id": 20, "libelle": "Radio   pro", "ordre": 20, "propre_appareil": 1})];
+
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+
+        assert_eq!(res.id_en_base(Some(20)), Some(10));
+        assert_eq!(nb_competences(&cible), 10);
+    }
+
+    #[test]
+    fn import_meme_id_ligne_sans_libelle_puis_importee_validations_gardees() {
+        let mut cible = db_avec_validations();
+        let fichier = vec![
+            json!({"id": 12, "libelle": null, "ordre": 12}),
+            json!({"id": 12, "libelle": "Nouvelle", "ordre": 12, "propre_appareil": 1}),
+        ];
+        let par_appareil = vec![json!({"id": 7, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 12, "date_validation": "2025-01-01", "validated": 1})];
+
+        let res = importer_comp_tout(&mut cible, &fichier, &par_appareil, &[], &[]);
+
+        assert_eq!(compter_comp(&cible, "competence_travailleur", 12), 1);
+        assert_eq!(res.lignes_orphelines, 0);
+    }
+
+    #[test]
+    fn importer_competences_ordre_hors_bornes_traite_comme_absent() {
+        let mut cible = db_neuve();
+        let fichier = vec![json!({"id": 20, "libelle": "Grande", "ordre": i64::MAX, "propre_appareil": 1})];
+
+        importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+
+        assert_eq!(definition(&cible, 20).1, 10, "en fin de liste");
+        assert_eq!(definition(&cible, 5).1, 5);
+    }
+
+    #[test]
+    fn import_ancien_export_type_deduit_des_seules_lignes_importees() {
+        let mut cible = db_avec_validations();
+        let ancien = vec![json!({"id": 15, "libelle": "Ancienne", "ordre": 15})];
+        // Validation par appareil (plus récente) d'un travailleur absent du fichier : non importée.
+        let par_appareil = vec![json!({"id": 8, "travailleur_id": 99, "appareil_id": 1, "competence_ref_id": 15, "date_validation": "2026-01-01", "validated": 1})];
+        let generales = vec![json!({"id": 8, "travailleur_id": 1, "competence_ref_id": 15, "date_validation": "2025-01-01", "validated": 1})];
+
+        importer_comp_tout(&mut cible, &ancien, &par_appareil, &generales, &[]);
+
+        assert_eq!(definition(&cible, 15).2, 0, "générale : seule la validation générale est importée");
     }
 
     /// Décision C4 : une validation conservée après le retrait de l'appareil concerné (aucun

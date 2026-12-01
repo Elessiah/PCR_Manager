@@ -180,7 +180,6 @@ function competencePeremption(competenceRefId: number, validated: number, dateVa
   return addMonthsIso(dateValidation ?? todayIso(), months);
 }
 
-// Comme le backend : retirer un lien supprime les validations des travailleurs pour ce seul couple.
 // Comme maj_liens_competence (décision C4) : seul le lien est retiré ; les validations des
 // travailleurs pour ce couple sont conservées (plus exigées, `requis` faux) et retrouvées telles
 // quelles si l'appareil est coché de nouveau.
