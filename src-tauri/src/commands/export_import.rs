@@ -1711,11 +1711,21 @@ fn importer_payload(
 /// habilitations, compétences et affectations ne doivent pas être rattachées à celle de la
 /// base (elle est signalée dans la fenêtre d'import).
 fn meme_travailleur(fichier: &serde_json::Value, base: &serde_json::Value) -> bool {
-    let norme = |v: &serde_json::Value| {
+    let norme_texte = |v: &serde_json::Value| {
         v.as_str().map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()).filter(|s| !s.is_empty())
     };
-    let egal_renseigne = |c: &str| matches!((norme(&fichier[c]), norme(&base[c])), (Some(a), Some(b)) if a == b);
-    let compatible = |c: &str| match (norme(&fichier[c]), norme(&base[c])) {
+    // Date de naissance comparée sur sa valeur : la fiche réenregistre en ISO une date héritée
+    // (« 1976-04-12 00:00:00 », « 12/04/1976 »…) qu'une sauvegarde garde dans l'ancien format.
+    let norme = |c: &str, v: &serde_json::Value| {
+        if c == "date_naissance"
+            && let Some(d) = v.as_str().and_then(date_enregistree_iso)
+        {
+            return Some(d);
+        }
+        norme_texte(v)
+    };
+    let egal_renseigne = |c: &str| matches!((norme(c, &fichier[c]), norme(c, &base[c])), (Some(a), Some(b)) if a == b);
+    let compatible = |c: &str| match (norme(c, &fichier[c]), norme(c, &base[c])) {
         (Some(a), Some(b)) => a == b,
         _ => true,
     };
@@ -1730,6 +1740,46 @@ fn meme_travailleur(fichier: &serde_json::Value, base: &serde_json::Value) -> bo
             && (egal_renseigne("nom") || egal_renseigne("prenom"))
             && identifiants(true)
             && !identifiants(false))
+}
+
+/// Date enregistrée → ISO `AAAA-MM-JJ`, miroir de `normalizeDateValue` (src/lib/dates.ts) :
+/// année en tête (séparateurs `-`, `/`, `.`, heure éventuelle ; avec un fuseau explicite, jour
+/// local du poste), ou `JJ/MM/AAAA`. `None` si la valeur est illisible ou n'existe pas.
+pub(crate) fn date_enregistree_iso(v: &str) -> Option<String> {
+    let s = v.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
+        return Some(dt.with_timezone(&chrono::Local).date_naive().format("%Y-%m-%d").to_string());
+    }
+    let jour = |a: &str, m: &str, j: &str| -> Option<String> {
+        if a.len() != 4 || !(1..=2).contains(&m.len()) || !(1..=2).contains(&j.len()) {
+            return None;
+        }
+        let (a, m, j) = (a.parse::<i32>().ok()?, m.parse::<u32>().ok()?, j.parse::<u32>().ok()?);
+        chrono::NaiveDate::from_ymd_opt(a, m, j).map(|d| d.format("%Y-%m-%d").to_string())
+    };
+    let est_sep = |c: char| c == '-' || c == '/' || c == '.';
+    // Partie date : jusqu'à l'heure éventuelle (« 1976-04-12 00:00:00 », « 1976-04-12T00:00 »).
+    let (date, heure) = match s.find([' ', 'T']) {
+        Some(i) => (&s[..i], Some(&s[i + 1..])),
+        None => (s, None),
+    };
+    if heure.is_some_and(|h| !h.starts_with(|c: char| c.is_ascii_digit())) {
+        return None;
+    }
+    let parties: Vec<&str> = date.split(est_sep).collect();
+    if parties.len() != 3 || !parties.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    if parties[0].len() == 4 {
+        jour(parties[0], parties[1], parties[2])
+    } else if heure.is_none() {
+        jour(parties[2], parties[1], parties[0])
+    } else {
+        None
+    }
 }
 
 /// Plus grand identifiant accepté dans un fichier d'import (bien en deçà de `i64::MAX` : les
@@ -7043,6 +7093,39 @@ mod tests {
 
         assert!(resultat.travailleurs_non_rattaches.is_empty());
         assert_eq!(resultat.habilitations_added, 1);
+    }
+
+    #[test]
+    fn meme_travailleur_date_de_naissance_heritee_reenregistree_en_iso_vrai() {
+        let base = json!({"nom": "Dupont", "prenom": "Jean", "date_naissance": "1976-04-12"});
+
+        assert!(meme_travailleur(&json!({"nom": "Dupont", "prenom": "Jean", "date_naissance": "1976-04-12 00:00:00"}), &base));
+        assert!(meme_travailleur(&json!({"nom": "Dupont", "prenom": "Jean", "date_naissance": "12/04/1976"}), &base));
+        assert!(meme_travailleur(&json!({"nom": "Dupont", "prenom": "Jean", "date_naissance": "1976/04/12"}), &base));
+    }
+
+    #[test]
+    fn meme_travailleur_date_de_naissance_heritee_differente_faux() {
+        let base = json!({"nom": "Dupont", "prenom": "Jean", "date_naissance": "1976-04-12"});
+
+        assert!(!meme_travailleur(&json!({"nom": "Dupont", "prenom": "Jean", "date_naissance": "1976/04/13"}), &base));
+    }
+
+    #[test]
+    fn date_enregistree_iso_formats_herites() {
+        assert_eq!(date_enregistree_iso("2016/11/02").as_deref(), Some("2016-11-02"));
+        assert_eq!(date_enregistree_iso(" 2016.1.2 ").as_deref(), Some("2016-01-02"));
+        assert_eq!(date_enregistree_iso("02/11/2016").as_deref(), Some("2016-11-02"));
+        assert_eq!(date_enregistree_iso("1976-04-12 00:00:00").as_deref(), Some("1976-04-12"));
+        assert_eq!(date_enregistree_iso("2026-11-30T12:00:00Z").as_deref(), Some("2026-11-30"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_illisible_none() {
+        assert_eq!(date_enregistree_iso("2026-02-30"), None);
+        assert_eq!(date_enregistree_iso("12/04/76"), None);
+        assert_eq!(date_enregistree_iso("2016-11-02x"), None);
+        assert_eq!(date_enregistree_iso(""), None);
     }
 
     #[test]

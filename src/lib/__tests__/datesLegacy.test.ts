@@ -1,7 +1,9 @@
 // Lot B : dates enregistrées dans un ancien format (valeurs héritées, fichiers importés)
 // affichées et saisies en JJ/MM/AAAA. Indépendant du fuseau horaire (CI : UTC, New_York, Tokyo).
 import { describe, it, expect } from 'vitest';
-import { formatDateFr, isoToFr, maskFrDate, normalizeDateValue, parseFrDate } from '../dates';
+import { formatDateFr, isoToFr, maskFrDate, normalizeDateValue, parseFrDate, utcTimestampToLocalIso, validateDate } from '../dates';
+import { echeancesFromEtablissement } from '../../modules/etablissement/echeancesValidation';
+import type { Etablissement } from '../../types/domain';
 import { travailleurToValues } from '../../modules/travailleurs/travailleurForm';
 import type { Travailleur } from '../../types/domain';
 
@@ -18,8 +20,17 @@ describe('normalizeDateValue', () => {
     expect(normalizeDateValue('1976-04-12 00:00:00')).toBe('1976-04-12');
   });
 
-  it('normalizeDateValue_isoWithUtcTimeLateInDay_noTimezoneShift', () => {
-    expect(normalizeDateValue('2026-11-30T23:30:00Z')).toBe('2026-11-30');
+  it('normalizeDateValue_isoWithTimeWithoutZone_keepsWrittenDate', () => {
+    expect(normalizeDateValue('2026-11-30T23:30:00')).toBe('2026-11-30');
+  });
+
+  it('normalizeDateValue_utcNoonTimestamp_localDaySameInEveryCiTimezone', () => {
+    // 12:00 UTC : même jour à UTC, New_York (07:00), Paris (13:00) et Tokyo (21:00).
+    expect(normalizeDateValue('2026-11-30T12:00:00.000Z')).toBe('2026-11-30');
+  });
+
+  it('normalizeDateValue_zonedTimestamp_matchesUtcTimestampToLocalIso', () => {
+    expect(normalizeDateValue('1976-04-11T23:00:00Z')).toBe(utcTimestampToLocalIso('1976-04-11 23:00:00'));
   });
 
   it('normalizeDateValue_spacesDotsSingleDigits_paddedIso', () => {
@@ -63,8 +74,18 @@ describe('isoToFr / formatDateFr — valeurs héritées', () => {
     expect(isoToFr('1976-04-12 00:00:00')).toBe('12/04/1976');
   });
 
-  it('formatDateFr_unreadableDate_returnsFallback', () => {
-    expect(formatDateFr('2026-02-30')).toBe('—');
+  it('formatDateFr_unreadableDate_shownRaw', () => {
+    expect(formatDateFr(' 2026-02-30 ')).toBe('2026-02-30');
+    expect(formatDateFr('12/04/76', '')).toBe('12/04/76');
+  });
+
+  it('formatDateFr_absent_returnsFallback', () => {
+    expect(formatDateFr(null)).toBe('—');
+    expect(formatDateFr('', '')).toBe('');
+  });
+
+  it('isoToFr_unreadableDate_returnsEmpty', () => {
+    expect(isoToFr('2026-02-30')).toBe('');
   });
 });
 
@@ -75,6 +96,32 @@ describe('parseFrDate / maskFrDate — date collée année en tête', () => {
 
   it('maskFrDate_pastedYearFirst_keptAsIs', () => {
     expect(maskFrDate('2016/11/02')).toBe('2016/11/02');
+  });
+
+  it('maskFrDate_yearFirstBeingCorrected_keptAsIs', () => {
+    expect(maskFrDate('2016/11/')).toBe('2016/11/');
+  });
+});
+
+describe("validateDate — bornes d'année du backend (1900–2200)", () => {
+  it('validateDate_year1899_notPlausible', () => {
+    expect(validateDate('1899-12-31')).toMatch(/l'année 1899 doit être comprise entre 1900 et 2200/);
+  });
+
+  it('validateDate_year1900_valid', () => {
+    expect(validateDate('1900-01-01')).toBeNull();
+  });
+
+  it('validateDate_year2200_valid', () => {
+    expect(validateDate('2200-12-31')).toBeNull();
+  });
+
+  it('validateDate_year2201_notPlausible', () => {
+    expect(validateDate('2201-01-01')).toMatch(/l'année 2201/);
+  });
+
+  it('validateDate_legacyYearTypo_notPlausible', () => {
+    expect(validateDate(normalizeDateValue('1016/11/02'))).toMatch(/l'année 1016/);
   });
 });
 
@@ -89,5 +136,20 @@ describe('travailleurToValues — dates héritées', () => {
 
     expect(values.dateNaissance).toBe('1976-04-12');
     expect(values.dateDebutActivite).toBe('2016-11-02');
+  });
+});
+
+describe('echeancesFromEtablissement — dates héritées', () => {
+  it('echeancesFromEtablissement_legacyDates_normalizedToIso', () => {
+    const e = {
+      numero_enregistrement: 'T750123', enregistrement_date_echeance: '2029/03/31',
+      irsn_date_envoi: '15/01/2025', irsn_date_echeance: null,
+    } as unknown as Etablissement;
+
+    const values = echeancesFromEtablissement(e);
+
+    expect(values.enregistrement_date_echeance).toBe('2029-03-31');
+    expect(values.irsn_date_envoi).toBe('2025-01-15');
+    expect(values.irsn_date_echeance).toBe('');
   });
 });

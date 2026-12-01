@@ -4,7 +4,7 @@
 // Les valeurs importées invalides (validateurs de la fiche) ne sont jamais proposées par le Rust.
 import React, { useEffect, useRef, useState } from 'react';
 import { FormError } from '../../components/ui/FormField';
-import { isoToFr } from '../../lib/dates';
+import { formatDateFr } from '../../lib/dates';
 import type {
   ChampConflitEtablissement,
   ChoixEtablissement,
@@ -38,7 +38,7 @@ export function choixEtablissement(
 /** Texte affiché (et annoncé) d'une valeur. */
 function texteValeur(champ: ChampConflitEtablissement, valeur: string | null): string {
   if (valeur === null) return '(vide)';
-  return champ.est_date ? isoToFr(valeur) : valeur;
+  return champ.est_date ? formatDateFr(valeur) : valeur;
 }
 
 /** Valeur importée vide alors qu'une valeur locale existe : la retenir l'efface. */

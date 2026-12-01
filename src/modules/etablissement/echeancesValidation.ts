@@ -1,6 +1,6 @@
 // Saisie du numéro d'enregistrement et de l'inventaire IRSN (fiche établissement).
 // Mêmes règles que le backend (commands::etablissement::valider_echeances).
-import { isoToFr, isValidIsoDate, validateDate } from '../../lib/dates';
+import { isoToFr, isValidIsoDate, normalizeDateValue, validateDate } from '../../lib/dates';
 import { ANNEE_MAX, ANNEE_MIN, irsnEcheanceParDefaut } from '../../lib/etablissementEcheances';
 import type { Etablissement } from '../../types/domain';
 
@@ -28,9 +28,9 @@ export const ECHEANCE_FIELD_ORDER: EcheanceField[] = [
 export function echeancesFromEtablissement(e: Etablissement | null | undefined): EcheancesFormValues {
   return {
     numero_enregistrement: e?.numero_enregistrement ?? '',
-    enregistrement_date_echeance: e?.enregistrement_date_echeance ?? '',
-    irsn_date_envoi: e?.irsn_date_envoi ?? '',
-    irsn_date_echeance: e?.irsn_date_echeance ?? '',
+    enregistrement_date_echeance: normalizeDateValue(e?.enregistrement_date_echeance) ?? e?.enregistrement_date_echeance ?? '',
+    irsn_date_envoi: normalizeDateValue(e?.irsn_date_envoi) ?? e?.irsn_date_envoi ?? '',
+    irsn_date_echeance: normalizeDateValue(e?.irsn_date_echeance) ?? e?.irsn_date_echeance ?? '',
   };
 }
 

@@ -50,7 +50,7 @@ describe('dates', () => {
     expect(validateDate('15/03', { label: 'La date' })).toMatch(/incomplète.*JJ\/MM\/AAAA/);
     expect(validateDate('03/25/1985', { label: 'La date' })).toMatch(/inversés — saisissez 25\/03\/1985/);
     expect(validateDate('31/04/2024', { label: 'La date' })).toMatch(/n'existe pas/);
-    expect(validateDate('2999-01-01', { notFuture: true })).toMatch(/futur/);
+    expect(validateDate('2199-01-01', { notFuture: true })).toMatch(/futur/);
     expect(validateDate('2024-01-01', { min: '2024-06-01' })).toMatch(/01\/06\/2024/);
     expect(validateDate('2024-01-01')).toBeNull();
     expect(isValidIsoDate('2024-02-30')).toBe(false);

@@ -5,6 +5,11 @@
 // du système (macOS en anglais → MM/JJ/AAAA), ce qui provoquait des dates inversées.
 
 const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+/** Horodatage avec fuseau explicite (Z ou ±hh:mm), ex. « 1976-04-11T23:00:00.000Z ». */
+const ZONED_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i;
+/** Bornes d'année du backend (`validators::ANNEE_MIN` / `ANNEE_MAX`, Rust). */
+const ANNEE_MIN = 1900;
+const ANNEE_MAX = 2200;
 
 function pad(n: number): string {
   return String(n).padStart(2, '0');
@@ -27,15 +32,22 @@ export function isValidIsoDate(s: string | null | undefined): boolean {
 /**
  * Date enregistrée → ISO AAAA-MM-JJ, ou null si absente / illisible.
  * Tolère les valeurs héritées (anciennes versions, fichiers importés) : espaces autour,
- * heure après la date (« 1976-04-12 00:00:00 », « 1976-04-12T00:00:00Z » : seule la date
- * écrite est gardée, sans conversion de fuseau), séparateurs « / » ou « . » en ordre
- * année-mois-jour (« 2016/11/02 »), ou JJ/MM/AAAA (« 02/11/2016 »). Année sur 4 chiffres
- * obligatoire : une valeur ambiguë ou inexistante (31/04) renvoie null.
+ * heure après la date (« 1976-04-12 00:00:00 » : la date écrite est gardée ; avec un fuseau
+ * explicite, « 1976-04-11T23:00:00.000Z », c'est le jour local du poste, comme
+ * `utcTimestampToLocalIso`), séparateurs « / » ou « . » en ordre année-mois-jour
+ * (« 2016/11/02 »), ou JJ/MM/AAAA (« 02/11/2016 »). Année sur 4 chiffres obligatoire :
+ * une valeur ambiguë ou inexistante (31/04) renvoie null.
+ * Miroir de `date_enregistree_iso` (export_import.rs), qui compare les travailleurs à l'import.
  */
 export function normalizeDateValue(value: string | null | undefined): string | null {
   if (!value) return null;
   const s = value.trim();
   if (!s) return null;
+  if (ZONED_RE.test(s)) {
+    const dt = new Date(s.replace(' ', 'T'));
+    if (Number.isNaN(dt.getTime())) return null;
+    return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+  }
   let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:$|[ T]\d)/.exec(s);
   if (m) {
     const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
@@ -59,9 +71,13 @@ export function isoToFr(iso: string | null | undefined): string {
   return `${n.slice(8, 10)}/${n.slice(5, 7)}/${n.slice(0, 4)}`;
 }
 
-/** Affichage lecture seule : JJ/MM/AAAA, ou `fallback` (défaut '—') si absent ou illisible. Ne dépend pas du fuseau horaire. */
+/**
+ * Affichage lecture seule : JJ/MM/AAAA, ou `fallback` (défaut '—') si absent. Une valeur
+ * enregistrée illisible (« 2026-02-30 », « 12/04/76 ») est montrée telle quelle, pour être
+ * vue et corrigée plutôt que prise pour une date jamais saisie. Ne dépend pas du fuseau horaire.
+ */
 export function formatDateFr(iso: string | null | undefined, fallback = '—'): string {
-  return isoToFr(iso) || fallback;
+  return isoToFr(iso) || iso?.trim() || fallback;
 }
 
 /**
@@ -106,9 +122,10 @@ function expandYear(yy: number): number {
  * « 1503 » → « 15/03 », « 15031985 » → « 15/03/1985 ».
  */
 export function maskFrDate(raw: string): string {
-  // Date collée année en tête (« 2016/11/02 », « 2016-11-02 ») : gardée telle quelle,
-  // normalisée à la sortie du champ (le masque la transformerait en « 20/16/1102 »).
-  if (/^\s*\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\s*$/.test(raw)) return raw.trim();
+  // Date collée année en tête (« 2016/11/02 », « 2016-11-02 »), même en cours de correction
+  // (« 2016/11/ ») : gardée telle quelle, normalisée à la sortie du champ (le masque la
+  // transformerait en « 20/16/1102 »).
+  if (/^\s*\d{4}[-/.]/.test(raw)) return raw.trim().slice(0, 10);
   // L'utilisateur a tapé ses propres séparateurs (ex. 1/3/85 ou 15-03-1985) :
   // on respecte sa saisie, elle sera interprétée et normalisée à la sortie du champ.
   if (/[^\d/]/.test(raw) || /(^|\/)\d?\//.test(raw)) return raw.slice(0, 10);
@@ -194,6 +211,10 @@ export function validateDate(value: string | null | undefined, rules: DateRules 
       return `${label} est incomplète. Saisissez jour, mois et année sur 4 chiffres : JJ/MM/AAAA, ex. 15/03/2025.`;
     }
     return `${label} n'est pas valide. Saisissez-la au format JJ/MM/AAAA, ex. 15/03/2025.`;
+  }
+  const annee = Number(value.slice(0, 4));
+  if (annee < ANNEE_MIN || annee > ANNEE_MAX) {
+    return `${label} n'est pas plausible : l'année ${annee} doit être comprise entre ${ANNEE_MIN} et ${ANNEE_MAX}. Vérifiez la saisie (JJ/MM/AAAA).`;
   }
   if (rules.notFuture && value > todayIso()) {
     return `${label} ne peut pas être dans le futur.`;
