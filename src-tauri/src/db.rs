@@ -262,13 +262,21 @@ pub(crate) fn convertir_dates_heritees_au(conn: &Connection, aujourd_hui: &str) 
     // Point de sauvegarde propre : en cas d'erreur, conversions annulées et triggers
     // `updated_at` restaurés, même si l'appelant n'a pas ouvert de transaction.
     conn.execute_batch("SAVEPOINT convertir_dates_heritees")?;
+    // ROLLBACK TO et RELEASE exécutés séparément : l'échec de l'un n'empêche jamais l'autre.
+    let annuler = || {
+        let _ = conn.execute_batch("ROLLBACK TO convertir_dates_heritees");
+        let _ = conn.execute_batch("RELEASE convertir_dates_heritees");
+    };
     match convertir_dates_heritees_sans_retour(conn, aujourd_hui) {
-        Ok(bilan) => {
-            conn.execute_batch("RELEASE convertir_dates_heritees")?;
-            Ok(bilan)
-        }
+        Ok(bilan) => match conn.execute_batch("RELEASE convertir_dates_heritees") {
+            Ok(()) => Ok(bilan),
+            Err(e) => {
+                annuler();
+                Err(e.into())
+            }
+        },
         Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK TO convertir_dates_heritees; RELEASE convertir_dates_heritees");
+            annuler();
             Err(e)
         }
     }
@@ -354,12 +362,6 @@ fn convertir_dates_heritees_sans_retour(conn: &Connection, aujourd_hui: &str) ->
     Ok(bilan)
 }
 
-/// Vrai si une ancienne version a pu désactiver à tort cette compétence : sa péremption, écrite
-/// dans un ancien format (`brute`), passait pour atteinte en comparaison de texte
-/// (`brute <= aujourd'hui`, comme `desactiver_competences_perimees`, nécessairement vrai aussi
-/// le jour où elle l'a fait), alors que la date convertie (`iso`) est à venir. « 30/12/2027 »,
-/// « 2027/03/15 » ou « 2027-03-15 00:00:00 » n'ont jamais été lues atteintes : une telle
-/// compétence désactivée l'a été pour une autre raison et n'est jamais revalidée.
 /// Vrai si la compétence a réellement été validée : date de validation lisible
 /// (`date_heritee_en_iso`) et atteinte. Condition de toute revalidation (migration 6,
 /// import) : une compétence jamais validée (validation absente, illisible ou à venir) n'est
@@ -370,6 +372,12 @@ pub(crate) fn validation_atteinte(date_validation: Option<&str>, aujourd_hui: &s
         .is_some_and(|d| d.as_str() <= aujourd_hui)
 }
 
+/// Vrai si une ancienne version a pu désactiver à tort cette compétence : sa péremption, écrite
+/// dans un ancien format (`brute`), passait pour atteinte en comparaison de texte
+/// (`brute <= aujourd'hui`, comme `desactiver_competences_perimees`, nécessairement vrai aussi
+/// le jour où elle l'a fait), alors que la date convertie (`iso`) est à venir. « 30/12/2027 »,
+/// « 2027/03/15 » ou « 2027-03-15 00:00:00 » n'ont jamais été lues atteintes : une telle
+/// compétence désactivée l'a été pour une autre raison et n'est jamais revalidée.
 pub(crate) fn desactivee_par_comparaison_texte(brute: &str, iso: &str, aujourd_hui: &str) -> bool {
     brute <= aujourd_hui && iso > aujourd_hui
 }
@@ -1547,5 +1555,18 @@ mod tests {
         let naissance: String =
             conn.query_row("SELECT date_naissance FROM travailleur WHERE id = 900", [], |r| r.get(0)).unwrap();
         assert_eq!(naissance, "2016/11/02");
+    }
+
+    #[test]
+    fn convertir_dates_heritees_au_succes_hors_transaction_point_de_sauvegarde_libere() {
+        let (conn, _dir) = base_v5_avec_dates("2016/11/02");
+        assert!(conn.is_autocommit());
+
+        convertir_dates_heritees_au(&conn, AUJ).unwrap();
+
+        assert!(conn.is_autocommit());
+        let naissance: String =
+            conn.query_row("SELECT date_naissance FROM travailleur WHERE id = 900", [], |r| r.get(0)).unwrap();
+        assert_eq!(naissance, "2016-11-02");
     }
 }

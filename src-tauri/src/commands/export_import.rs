@@ -1803,13 +1803,13 @@ fn meme_travailleur(fichier: &serde_json::Value, base: &serde_json::Value) -> bo
 /// affichait avant la migration 6 ; le résultat ne dépend pas du fuseau du poste. Blancs
 /// autour retirés comme `String.prototype.trim` (U+FEFF compris).
 pub(crate) fn date_enregistree_iso(v: &str) -> Option<String> {
-    // Une date enregistrée, même avec heure et fuseau, tient en moins de 40 caractères : une
-    // valeur plus longue (texte libre, fichier fabriqué) est illisible, sans autre calcul.
-    if v.len() > LONGUEUR_MAX_DATE {
-        return None;
-    }
+    // Blancs retirés d'abord (tranche, sans allocation) : une date bordée de blancs reste lue.
     let s = v.trim_matches(crate::commands::controle_qualite::blanc);
-    if s.is_empty() {
+    // Une date enregistrée, même avec heure et fuseau, tient en 64 caractères ASCII : une valeur
+    // plus longue (texte libre, fichier fabriqué) est illisible, sans autre calcul. Mesurée
+    // après le retrait des blancs comme `normalizeDateValue` ; tout caractère non ASCII rend la
+    // valeur illisible des deux côtés, octets et unités UTF-16 donnent donc le même résultat.
+    if s.is_empty() || s.len() > LONGUEUR_MAX_DATE {
         return None;
     }
     let jour = |a: &str, m: &str, j: &str| -> Option<String> {
@@ -1847,12 +1847,14 @@ pub(crate) fn date_enregistree_iso(v: &str) -> Option<String> {
     }
 }
 
-/// Longueur maximale (octets) d'une date enregistrée lisible, heure et fuseau compris.
+/// Longueur maximale (octets, blancs autour retirés) d'une date enregistrée lisible, heure et
+/// fuseau compris.
 const LONGUEUR_MAX_DATE: usize = 64;
 
 /// Heure après une date enregistrée, miroir de `normalizeDateValue` (src/lib/dates.ts) :
-/// `H[H]:MM[:SS[.f…]]` puis fuseau facultatif `Z`, `±HH`, `±HHMM` ou `±HH:MM`. Forme seule
-/// (24:00 ou :60 acceptés, la date écrite est gardée).
+/// `H[H]:MM[:SS[(.|,)f…]]`, puis `AM`/`PM` facultatif, puis fuseau facultatif `Z`, `UTC`, `GMT`,
+/// `±HH`, `±HHMM` ou `±HH:MM` (AM/PM et fuseau précédés au plus d'une espace, casse ignorée).
+/// Forme seule (24:00 ou :60 acceptés, la date écrite est gardée).
 fn heure_lisible(h: &str) -> bool {
     fn chiffres(b: &[u8], i: &mut usize, min: usize, max: usize) -> bool {
         let n = b[*i..].iter().take(max).take_while(|c| c.is_ascii_digit()).count();
@@ -1874,17 +1876,26 @@ fn heure_lisible(h: &str) -> bool {
         if !chiffres(b, &mut i, 2, 2) {
             return false;
         }
-        if suivant(i, b'.') {
+        if suivant(i, b'.') || suivant(i, b',') {
             i += 1;
             if !chiffres(b, &mut i, 1, 9) {
                 return false;
             }
         }
     }
-    if suivant(i, b'Z') || suivant(i, b'z') {
-        i += 1;
-    } else if suivant(i, b'+') || suivant(i, b'-') {
-        i += 1;
+    let apres_espace = |i: usize| if suivant(i, b' ') { i + 1 } else { i };
+    let mot = |i: usize, m: &[u8]| b.get(i..i + m.len()).is_some_and(|s| s.eq_ignore_ascii_case(m));
+    let j = apres_espace(i);
+    if mot(j, b"AM") || mot(j, b"PM") {
+        i = j + 2;
+    }
+    let j = apres_espace(i);
+    if mot(j, b"UTC") || mot(j, b"GMT") {
+        i = j + 3;
+    } else if suivant(j, b'Z') || suivant(j, b'z') {
+        i = j + 1;
+    } else if suivant(j, b'+') || suivant(j, b'-') {
+        i = j + 1;
         if !chiffres(b, &mut i, 2, 2) {
             return false;
         }
@@ -9643,10 +9654,56 @@ mod tests {
     }
 
     #[test]
-    fn date_enregistree_iso_65_octets_none() {
-        let v = format!("{:<65}", "2016/11/02");
+    fn date_enregistree_iso_65_caracteres_non_blancs_none() {
+        let v = format!("2016-11-02T10:00:00{}", "0".repeat(46));
 
         assert_eq!(date_enregistree_iso(&v), None);
+    }
+
+    // ── Lot B, revue sécurité 2 : longueur après les blancs, heures d'exports courants ──
+
+    #[test]
+    fn date_enregistree_iso_blancs_autour_au_dela_de_64_lue() {
+        let v = format!("{:<70}", "2016/11/02");
+
+        assert_eq!(date_enregistree_iso(&v).as_deref(), Some("2016-11-02"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_espaces_insecables_au_dela_de_64_octets_lue() {
+        let v = format!("2016-11-02T10:00:00.000+01:00{}", "\u{a0}".repeat(20));
+
+        assert_eq!(date_enregistree_iso(&v).as_deref(), Some("2016-11-02"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_fuseau_apres_espace_lu() {
+        assert_eq!(date_enregistree_iso("2016-11-02 10:00:00 +0100").as_deref(), Some("2016-11-02"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_utc_gmt_lus() {
+        assert_eq!(date_enregistree_iso("2016-11-02 00:00:00 UTC").as_deref(), Some("2016-11-02"));
+        assert_eq!(date_enregistree_iso("2016-11-02T10:00gmt").as_deref(), Some("2016-11-02"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_am_pm_lus() {
+        assert_eq!(date_enregistree_iso("2016-11-02 10:30 AM").as_deref(), Some("2016-11-02"));
+        assert_eq!(date_enregistree_iso("2016-11-02 10:30pm Z").as_deref(), Some("2016-11-02"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_fraction_virgule_lue() {
+        assert_eq!(date_enregistree_iso("2016-11-02 10:00:00,123").as_deref(), Some("2016-11-02"));
+    }
+
+    #[test]
+    fn date_enregistree_iso_suffixe_inconnu_ou_double_espace_none() {
+        assert_eq!(date_enregistree_iso("2016-11-02 10:00  +0100"), None);
+        assert_eq!(date_enregistree_iso("2016-11-02 10:00 CET"), None);
+        assert_eq!(date_enregistree_iso("2016-11-02 10:00 UTCx"), None);
+        assert_eq!(date_enregistree_iso("2016-11-02 10:00 AM AM"), None);
     }
 
     #[test]

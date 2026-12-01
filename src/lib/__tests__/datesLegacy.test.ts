@@ -200,8 +200,42 @@ describe('normalizeDateValue — sécurité', () => {
     expect(normalizeDateValue('2016/11/02'.padEnd(64))).toBe('2016-11-02');
   });
 
-  it('normalizeDateValue_65Chars_returnsNull', () => {
-    expect(normalizeDateValue('2016/11/02'.padEnd(65))).toBeNull();
+  it('normalizeDateValue_65NonBlankChars_returnsNull', () => {
+    expect(normalizeDateValue('2016-11-02T10:00:00' + '0'.repeat(46))).toBeNull();
+  });
+
+  // Lot B, revue sécurité 2 : longueur mesurée après les blancs, heures d'exports courants.
+  it('normalizeDateValue_blanksBeyond64_returnsDate', () => {
+    expect(normalizeDateValue('2016/11/02'.padEnd(70))).toBe('2016-11-02');
+  });
+
+  it('normalizeDateValue_nbspBeyond64Bytes_returnsDate', () => {
+    expect(normalizeDateValue('2016-11-02T10:00:00.000+01:00' + '\u00a0'.repeat(20))).toBe('2016-11-02');
+  });
+
+  it('normalizeDateValue_offsetAfterSpace_returnsDate', () => {
+    expect(normalizeDateValue('2016-11-02 10:00:00 +0100')).toBe('2016-11-02');
+  });
+
+  it('normalizeDateValue_utcGmt_returnsDate', () => {
+    expect(normalizeDateValue('2016-11-02 00:00:00 UTC')).toBe('2016-11-02');
+    expect(normalizeDateValue('2016-11-02T10:00gmt')).toBe('2016-11-02');
+  });
+
+  it('normalizeDateValue_amPm_returnsDate', () => {
+    expect(normalizeDateValue('2016-11-02 10:30 AM')).toBe('2016-11-02');
+    expect(normalizeDateValue('2016-11-02 10:30pm Z')).toBe('2016-11-02');
+  });
+
+  it('normalizeDateValue_commaFraction_returnsDate', () => {
+    expect(normalizeDateValue('2016-11-02 10:00:00,123')).toBe('2016-11-02');
+  });
+
+  it('normalizeDateValue_unknownSuffixOrDoubleSpace_returnsNull', () => {
+    expect(normalizeDateValue('2016-11-02 10:00  +0100')).toBeNull();
+    expect(normalizeDateValue('2016-11-02 10:00 CET')).toBeNull();
+    expect(normalizeDateValue('2016-11-02 10:00 UTCx')).toBeNull();
+    expect(normalizeDateValue('2016-11-02 10:00 AM AM')).toBeNull();
   });
 
   it('normalizeDateValue_longDigitRun_returnsNullQuickly', () => {
