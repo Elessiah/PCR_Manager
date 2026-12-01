@@ -168,9 +168,13 @@ export function utcTimestampToLocalIso(ts: string | null | undefined): string | 
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-/** Ajoute des mois à une date ISO (utile pour proposer une date d'échéance). */
+/**
+ * Ajoute des mois à une date (utile pour proposer une date d'échéance). Une date héritée
+ * (« 02/11/2025 », « 2025/11/02 ») est lue comme la date écrite ; une valeur illisible est
+ * renvoyée telle quelle.
+ */
 export function addMonthsIso(iso: string, months: number): string {
-  const m = ISO_RE.exec(iso);
+  const m = ISO_RE.exec(normalizeDateValue(iso) ?? iso);
   if (!m) return iso;
   const y = Number(m[1]);
   const mo = Number(m[2]) - 1 + months;

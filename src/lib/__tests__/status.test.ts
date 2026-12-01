@@ -136,3 +136,20 @@ describe('statusFromDate — seuil d\'alerte en fin de mois', () => {
     }
   });
 });
+
+describe('statusFromDate — jour inexistant', () => {
+  it('une échéance « 2026-02-30 » (ou avec heure) n’est pas applicable, jamais comparée en texte', () => {
+    expect(statusFromDate('2026-02-30', 3)).toBe('non_applicable');
+    expect(statusFromDate('2026-02-30T10:00:00', 3)).toBe('non_applicable');
+    expect(statusFromDate('2099-12-31', 3)).toBe('valide');
+  });
+});
+
+describe('addMonthsIso — dates héritées', () => {
+  it('« 02/11/2025 » + 12 mois = 2026-11-02, « 2025/11/02 » + 36 mois = 2028-11-02', async () => {
+    const { addMonthsIso } = await import('../dates');
+    expect(addMonthsIso('02/11/2025', 12)).toBe('2026-11-02');
+    expect(addMonthsIso('2025/11/02', 36)).toBe('2028-11-02');
+    expect(addMonthsIso('illisible', 12)).toBe('illisible');
+  });
+});

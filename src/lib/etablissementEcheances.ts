@@ -40,10 +40,11 @@ export const ETAB_STATUS_LABELS: Readonly<Record<StatusColor, string>> = {
 
 /**
  * Échéance IRSN par défaut (date d'envoi + 1 an ; 29/02 → 28/02), ou null si la date est
- * invalide ou si l'échéance dépasserait l'année ANNEE_MAX (elle serait refusée à l'enregistrement).
+ * invalide, si son année sort de ANNEE_MIN–ANNEE_MAX (saisie refusée : elle ne doit pas piloter
+ * l'échéance) ou si l'échéance dépasserait ANNEE_MAX (elle serait refusée à l'enregistrement).
  */
 export function irsnEcheanceParDefaut(dateEnvoi: string | null | undefined): string | null {
-  if (!dateEnvoi || !isValidIsoDate(dateEnvoi)) return null;
+  if (!dateEnvoi || !isValidIsoDate(dateEnvoi) || Number(dateEnvoi.slice(0, 4)) < ANNEE_MIN) return null;
   const echeance = addMonthsIso(dateEnvoi, IRSN_VALIDITE_MOIS);
   return Number(echeance.slice(0, 4)) > ANNEE_MAX ? null : echeance;
 }

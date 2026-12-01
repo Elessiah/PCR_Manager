@@ -9,7 +9,8 @@ import { Badge } from '../../components/ui/Badge';
 import { PageHead } from '../../components/ui/PageHead';
 import { Table, THead, TBody, TR, TH, TD } from '../../components/ui/Table';
 import { Card } from '../../components/ui/Card';
-import { formatDateFr } from '../../lib/dates';
+import { formatDateFr, jourIso } from '../../lib/dates';
+import { jourDeTri } from '../../lib/deadlines';
 import { Plus, Search, ChevronRight } from 'lucide-react';
 import { AppareilFormModal } from './AppareilModals';
 import { nextVerificationDue } from './labels';
@@ -56,7 +57,7 @@ export default function AppareilsList() {
   const getLatestVerification = (appareilId: number, type: string) => {
     return verifications
       .filter(v => v.appareil_id === appareilId && v.type_ === type)
-      .sort((a, b) => b.date_realisation.localeCompare(a.date_realisation))[0];
+      .sort((a, b) => jourDeTri(b.date_realisation).localeCompare(jourDeTri(a.date_realisation)))[0];
   };
 
   const getNextVerificationDue = (appareilId: number, type: string) => {
@@ -81,9 +82,9 @@ export default function AppareilsList() {
     const cycle = splitCqCycles(controles.filter(c => c.appareil_id === appareilId)).current;
     const nonRealises = (cycle ? [cycle.externe, ...cycle.internes] : [])
       .filter(c => !isRealise(c))
-      .sort((a, b) => a.date_echeance.localeCompare(b.date_echeance));
+      .sort((a, b) => jourIso(a.date_echeance).localeCompare(jourIso(b.date_echeance)));
     // Un CQ en retard l'emporte sur le prochain à venir (sinon la colonne paraîtrait à jour).
-    return nonRealises[0]?.date_echeance ?? null;
+    return nonRealises[0] ? jourIso(nonRealises[0].date_echeance) : null;
   };
 
   const getControleQualiteStatus = (appareilId: number) => {

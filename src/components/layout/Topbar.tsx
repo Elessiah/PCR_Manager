@@ -7,6 +7,7 @@ import { api } from '../../lib/api';
 import { statusFromDate } from '../../lib/status';
 import { formatDateFr } from '../../lib/dates';
 import { habilitationDeadlines, latestVerifications, verificationDeadline } from '../../lib/deadlines';
+import { competenceDeadlines } from '../../lib/competenceDeadlines';
 import { etablissementEcheances } from '../../lib/etablissementEcheances';
 import { useTodayIso } from '../../hooks/useMidnightRefresh';
 import type { Etablissement, Travailleur, Appareil, VerificationTechnique, ControleQualite, Habilitation } from '../../types/domain';
@@ -44,6 +45,25 @@ export default function Topbar() {
     queries: travailleurs.map((t) => ({
       queryKey: ['habilitation', 'raw', t.id],
       queryFn: () => api.habilitation.getForTravailleur(t.id),
+    })),
+  });
+
+  // Compétences expirées : même règle que la page Actions, le tableau de bord et la barre latérale.
+  const { data: competenceRefs = [] } = useQuery({
+    queryKey: ['competenceRefs'],
+    queryFn: () => api.competence.list(),
+    staleTime: 60_000,
+  });
+  const competencesGeneralesQueries = useQueries({
+    queries: travailleurs.map((t) => ({
+      queryKey: ['competenceGeneral', t.id],
+      queryFn: () => api.competence.generalGetForTravailleur(t.id),
+    })),
+  });
+  const competencesAppareilQueries = useQueries({
+    queries: travailleurs.map((t) => ({
+      queryKey: ['competence', t.id],
+      queryFn: () => api.competence.getForTravailleur(t.id),
     })),
   });
 
@@ -121,6 +141,24 @@ export default function Topbar() {
       });
     });
 
+    // Compétences expirées (la bibliothèque est l'unique source du libellé).
+    travailleurs.forEach((t, idx) => {
+      competenceDeadlines(
+        competenceRefs,
+        competencesGeneralesQueries[idx]?.data ?? [],
+        competencesAppareilQueries[idx]?.data ?? [],
+        () => undefined,
+      ).forEach((c) => {
+        if (statusFromDate(c.deadline, c.alertMonths) === 'en_retard') {
+          items.push({
+            label: `${c.libelle} — ${t.prenom} ${t.nom}`,
+            detail: `Échue le ${formatDateFr(c.deadline)}`,
+            path: `/travailleurs/${t.id}`,
+          });
+        }
+      });
+    });
+
     // Établissement : numéro d'enregistrement / inventaire IRSN échus.
     etablissementEcheances(etablissement).forEach((e) => {
       if (e.status === 'en_retard') {
@@ -129,7 +167,7 @@ export default function Topbar() {
     });
 
     return items;
-  }, [verifications, controleQualites, travailleurs, habilitationQueries, etablissement, jour]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [verifications, controleQualites, travailleurs, habilitationQueries, competenceRefs, competencesGeneralesQueries, competencesAppareilQueries, etablissement, jour]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const count = retardActions.length;
 

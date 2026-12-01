@@ -12,6 +12,7 @@ import { FormError } from '../../components/ui/FormField';
 import { ChevronLeft, Pencil, Plus, Calendar, Trash2 } from 'lucide-react';
 import type { StatusColor } from '../../lib/status';
 import { formatDateFr, jourIso, todayIso } from '../../lib/dates';
+import { jourDeTri } from '../../lib/deadlines';
 import { getErrorMessage } from '../../lib/errors';
 import { CqDateBadge, CqDateButton, cqDateEtat } from './CqDateAction';
 import { AppareilFormModal, ControleExterneModal, ControleInterneRealisationModal, VerificationFormModal } from './AppareilModals';
@@ -111,7 +112,7 @@ export default function AppareilFiche() {
   const getLatestVerif = (type: string) => {
     return appareilVerifications
       .filter(v => v.type_ === type)
-      .sort((a, b) => b.date_realisation.localeCompare(a.date_realisation))[0];
+      .sort((a, b) => jourDeTri(b.date_realisation).localeCompare(jourDeTri(a.date_realisation)))[0];
   };
 
   const getNextDue = (type: string) => {

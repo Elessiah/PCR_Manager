@@ -96,6 +96,11 @@ describe('irsnEcheanceParDefaut', () => {
     expect(irsnEcheanceParDefaut('2024-02-29')).toBe('2025-02-28');
   });
 
+  it('irsnEcheanceParDefaut_anneeSousLaBorne_returnsNull', () => {
+    expect(irsnEcheanceParDefaut('1850-01-15')).toBeNull();
+    expect(irsnEcheanceParDefaut('1900-01-15')).toBe('1901-01-15');
+  });
+
   it('irsnEcheanceParDefaut_invalidOrEmpty_returnsNull', () => {
     expect(irsnEcheanceParDefaut('15/01/2026')).toBeNull();
     expect(irsnEcheanceParDefaut('')).toBeNull();

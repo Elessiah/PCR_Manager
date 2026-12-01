@@ -245,6 +245,28 @@ describe('Topbar', () => {
     expect(screen.queryByText(/Contrôle qualité — partiel_interne/)).not.toBeInTheDocument();
   });
 
+  it('liste une compétence expirée (comme Actions, tableau de bord et barre latérale) avec la date de péremption', async () => {
+    const user = userEvent.setup();
+    const base = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation((command: string, args?: unknown) => {
+      if (command === 'travailleur_list') return Promise.resolve([{ id: 7, nom: 'Martin', prenom: 'Anne', etablissement_id: 1 }]);
+      if (command === 'competence_list') {
+        return Promise.resolve([{ id: 3, libelle: 'Détection patients à risque', propre_appareil: 0, duree_alerte_mois: 3 }]);
+      }
+      if (command === 'competence_general_get_for_travailleur') {
+        return Promise.resolve([{ competence_ref_id: 3, validated: 1, date_peremption: '28/02/2025', requis: true }]);
+      }
+      if (command === 'competence_get_for_travailleur') return Promise.resolve([]);
+      return base(command, args as never);
+    });
+    renderWithProviders(<Topbar />, { route: '/' });
+    await waitFor(() => expect(screen.getByText('Tableau de bord')).toBeInTheDocument());
+    const buttons = screen.getAllByRole('button');
+    await user.click(buttons[buttons.length - 1]);
+    expect(await screen.findByText('Compétence expirée : Détection patients à risque — Anne Martin')).toBeInTheDocument();
+    expect(screen.getByText('Échue le 28/02/2025')).toBeInTheDocument();
+  });
+
   it('should not display alert badge when count is 0', async () => {
     renderWithProviders(<Topbar />);
 
