@@ -2,7 +2,7 @@
 
 ## Aperçu
 
-La base de données PCR Manager est une base SQLite chiffrée via **SQLCipher** avec AES-256. Le fichier `pcr.db` est stocké dans le répertoire local de l'application (`AppLocalDataDir`), résolu dynamiquement selon la plateforme (Windows : `AppData/PCR Manager/`, macOS : équivalent standard). L'accès à la connexion est synchronisé via un `Mutex`.
+La base de données PCR Manager est une base SQLite chiffrée via **SQLCipher** avec AES-256. Le fichier `pcr.db` est stocké dans le répertoire local de l'application (`AppLocalDataDir`), résolu dynamiquement selon la plateforme (`~/Library/Application Support/PCRManager/`, `PCRManager-dev/` en développement). L'accès à la connexion est synchronisé via un `Mutex`.
 
 Les PRAGMA essentiels sont activés au schéma :
 - `PRAGMA foreign_keys = ON` : applique les contraintes de clés étrangères

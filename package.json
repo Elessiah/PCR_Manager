@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "vite build",
     "tauri": "tauri",
-    "tauri:dev": "tauri dev",
+    "tauri:dev": "tauri dev --config src-tauri/tauri.dev.conf.json",
     "tauri:build": "tauri build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
@@ -18,7 +18,8 @@
     "test:ui": "vitest --ui",
     "test:coverage": "vitest run --coverage",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
-    "reset:prod": "powershell -ExecutionPolicy Bypass -File scripts/reset-prod.ps1"
+    "reset:dev": "bash scripts/reset.sh dev",
+    "reset:prod": "bash scripts/reset.sh prod"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.4",

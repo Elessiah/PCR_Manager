@@ -25,7 +25,7 @@ Cela lance le serveur Tauri en développement et expose Vite sur `http://localho
 npm run build
 ```
 
-Produit l'installeur final (NSIS pour Windows, DMG pour macOS).
+Produit l'installeur final (DMG macOS).
 
 Pour bundler le frontend seul vers le dossier `dist/`, sans Tauri backend :
 
