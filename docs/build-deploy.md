@@ -5,16 +5,22 @@
 - **Node.js** 22.12+, 24 ou ≥ 26 (requis par Vitest 5 ; la CI utilise Node 24)
 - **npm** ≥ 9.0.0
 - **Rust** stable (installer via [rustup](https://rustup.rs/))
-- Cibles de build :
-  - Windows : installeur NSIS (.exe)
-  - macOS : disque d'installation (.dmg) — nécessite un runner macOS
+- **macOS** avec les Xcode Command Line Tools (`xcode-select --install`) : compilateur C et
+  Perl système, suffisants pour l'OpenSSL embarqué de SQLCipher
+- **Xcode** complet pour l'app compagnon iOS (`ios/`) ; un Apple ID gratuit suffit pour
+  l'installer sur son propre iPhone
+- Cible de build : disque d'installation macOS (.dmg), universel Apple Silicon + Intel
 
 ## Scripts npm
 
 | Script | Commande | Rôle |
 |--------|----------|------|
-| `dev` | `tauri dev` | Lance le serveur de développement Tauri avec hot reload |
-| `build` | `tauri build` | Compile la webview et la binaire Rust en production |
+| `dev` | `vite` | Frontend seul, backend simulé (mock en mémoire, authentification contournée) |
+| `tauri:dev` | `tauri dev --config src-tauri/tauri.dev.conf.json` | App complète en développement, données de dev isolées |
+| `tauri:build` | `tauri build` | Build de production (.dmg) |
+| `build` | `vite build` | Compile la webview dans `dist/` |
+| `reset:dev` | `bash scripts/reset.sh dev` | Efface les données de développement |
+| `reset:prod` | `bash scripts/reset.sh prod` | Efface les données **réelles** (confirmation demandée) |
 | `preview` | `vite preview` | Prévisualise la build Vite localement |
 | `typecheck` | `tsc --noEmit` | Vérification TypeScript sans émission |
 | `lint` | `eslint src --ext ts,tsx --report-unused-disable-directives --max-warnings 0` | Linting du code source |
@@ -28,14 +34,31 @@
 ### Lancer le serveur de développement
 
 ```bash
-npm run dev
+npm run tauri:dev
 ```
 
-Cette commande exécute `tauri dev`, qui :
+Cette commande exécute `tauri dev` avec `src-tauri/tauri.dev.conf.json`, qui :
 1. Lance Vite en serveur de développement sur `http://localhost:1420`
 2. Charge la webview Tauri pointant vers ce serveur
 3. Active le hot reload du code React lors des modifications
 4. Recompile automatiquement la binaire Rust lors des modifications `src-tauri/`
+
+### Données de développement isolées
+
+Un build de développement n'accède jamais aux données de l'application installée, même sur
+le Mac qui les héberge :
+
+| | Production (`tauri build`) | Développement (`tauri:dev`) |
+|---|---|---|
+| Identifiant Tauri | `PCRManager` | `PCRManager-dev` |
+| Dossier de données | `~/Library/Application Support/PCRManager` | `~/Library/Application Support/PCRManager-dev` |
+| Service Trousseau | `PCRManager` | `PCRManager-dev` |
+| Tag clé Secure Enclave | `com.pcrmanager.mac.db-wrap` | `com.pcrmanager.mac.db-wrap.dev` |
+
+Le service Trousseau et le tag dépendent de `debug_assertions` ; l'identifiant vient de
+`tauri.dev.conf.json`. Un build debug lancé avec l'identifiant de production (par exemple
+`npx tauri dev` sans `--config`) refuse de démarrer. Inversement, un build release avec l'identifiant de dev (par exemple
+`npm run tauri:dev -- --release`) refuse aussi de démarrer : il utiliserait les secrets réels.
 
 ### Configuration du dev server
 
@@ -47,7 +70,7 @@ Cette commande exécute `tauri dev`, qui :
 ### Exécuter la build
 
 ```bash
-npm run build
+npm run tauri:build
 ```
 
 Processus :
@@ -57,8 +80,7 @@ Processus :
 
 ### Artefacts de sortie
 
-- **Windows** : `src-tauri/target/release/bundle/nsis/PCR Manager_0.1.0_x64-setup.exe`
-- **macOS** : `src-tauri/target/release/bundle/dmg/PCR Manager_0.1.0_x64.dmg`
+- `src-tauri/target/release/bundle/dmg/PCR Manager_<version>_<arch>.dmg`
 
 ## Configuration Tauri
 
@@ -67,8 +89,7 @@ Fichier : `src-tauri/tauri.conf.json`
 ```json
 {
   "productName": "PCR Manager",
-  "version": "0.1.0",
-  "identifier": "com.pcrmanager.app",
+  "identifier": "PCRManager",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:1420",
@@ -85,17 +106,16 @@ Fichier : `src-tauri/tauri.conf.json`
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "dmg"]
+    "targets": ["dmg"]
   }
 }
 ```
 
 Paramètres clés :
-- **identifier** : `com.pcrmanager.app` (identifiant unique d'application)
+- **identifier** : `PCRManager` (`PCRManager-dev` en développement)
 - **productName** : `PCR Manager`
-- **version** : `0.1.0`
 - **Fenêtre** : 1280×800, redimensionnable
-- **Cibles de bundle** : NSIS (Windows) et DMG (macOS)
+- **Cible de bundle** : DMG (macOS)
 
 ## Configuration Vite
 
@@ -207,15 +227,6 @@ artefacts du run (*Actions → CI → run → Artifacts*, conservé 90 jours).
   Sans eux, le `.dmg` n'est pas signé : au premier lancement, clic droit → *Ouvrir*.
 
 ## Distribution
-
-### Windows
-
-L'installeur NSIS (`*.exe`) :
-- Double-clic pour installer dans `Program Files`
-- Démarrage des menus Windows
-- Intégration classique Windows
-
-**Signature/Notarisation** : non configurées par défaut.
 
 ### macOS
 

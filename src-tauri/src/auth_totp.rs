@@ -4,7 +4,7 @@ use parking_lot::Mutex;
 use rand::{RngCore, TryRngCore};
 use std::time::{SystemTime, UNIX_EPOCH, Instant};
 
-const KEYRING_SERVICE: &str = "PCRManager";
+use crate::db::KEYRING_SERVICE;
 const KEYRING_TOTP_USER: &str = "totp_secret";
 
 // ── Session (partagée avec auth_mac) ─────────────────────────────────────────

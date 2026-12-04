@@ -6,6 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **macOS + iOS uniquement.** Ne pas écrire de code Windows, ne pas suggérer de solutions Windows. Le backend Tauri tourne sur macOS, l'app compagnon sur iOS.
 
+**Le développement se fait sur macOS** (depuis décembre 2026) : commandes shell POSIX (bash/zsh), chemins macOS, Xcode / Command Line Tools. Plus aucun outil ni chemin Windows (PowerShell, Strawberry Perl, `C:/…`).
+
 ## Données ultra sensibles — protection absolue
 
 PCR Manager contient des **données ultra sensibles** : données de santé et de suivi médical des travailleurs exposés (visites médicales, aptitudes, dosimétrie), identifiants personnels (n° de sécurité sociale, ADELI/RPPS, n° de porteur de dosimètre), données d'établissement. **Tout doit être mis en œuvre pour les protéger.**
@@ -19,9 +21,12 @@ PCR Manager contient des **données ultra sensibles** : données de santé et de
 
 ### Development
 ```bash
-npm run tauri:dev        # Full Tauri dev (backend + frontend HMR)
+npm run tauri:dev        # Full Tauri dev (backend + frontend HMR), données de dev isolées
 npm run dev              # Vite frontend only (no Rust backend)
+npm run reset:dev        # Efface les données de dev (jamais reset:prod sans demande explicite)
 ```
+
+**Données de dev isolées** : `tauri:dev` passe `src-tauri/tauri.dev.conf.json` (identifiant `PCRManager-dev` → `~/Library/Application Support/PCRManager-dev`). En build debug, le service Trousseau (`db::KEYRING_SERVICE`) devient `PCRManager-dev` et le tag Secure Enclave `com.pcrmanager.mac.db-wrap.dev` ; un build debug avec l'identifiant de production refuse de démarrer (`db::check_dev_identifier`). Ne jamais lancer `npx tauri dev` sans `--config src-tauri/tauri.dev.conf.json`.
 
 ### Dev auth bypass (browser-only mode)
 
@@ -41,10 +46,9 @@ npm run dev              # Vite frontend only (no Rust backend)
 
 ### Build
 ```bash
-# REQUIRED: Strawberry Perl must be used — Git Bash Perl is incomplete and causes OpenSSL to fail
-PERL="C:/Strawberry/perl/bin/perl.exe" npx tauri build
+npm run tauri:build      # .dmg ; nécessite les Xcode Command Line Tools (xcode-select --install)
 ```
-If you see an error like `Could not find Perl` or OpenSSL fails to configure, this is the fix.
+L'OpenSSL embarqué de SQLCipher se compile avec le Perl et le compilateur fournis par les Command Line Tools. L'app iOS (`ios/`) se compile avec Xcode.
 
 ### Tests
 ```bash
@@ -159,14 +163,14 @@ Used to verify ECDSA challenges before the DB is open.
 
 Quand une session pilote le travail (commande `/pcr-manager`), elle est **manager** : elle ne code pas elle-même, elle orchestre des agents.
 
-- **Liste de travail** : `TODO.md` à la racine (cases à cocher groupées par lot, « décision requise » sous l'item). Un lot = une branche + un worktree `C:/work/PCR_Manager/.claude/worktrees/<lot>` (node_modules = jonction vers celui du worktree manager). Le worktree manager reste détaché sur `origin/main` ; on n'y code jamais.
+- **Liste de travail** : `TODO.md` à la racine (cases à cocher groupées par lot, « décision requise » sous l'item). Un lot = une branche + un worktree `<racine du dépôt>/.claude/worktrees/<lot>` (node_modules = lien symbolique `ln -s` vers celui du worktree manager). Le worktree manager reste détaché sur `origin/main` ; on n'y code jamais.
 - **Un agent en arrière-plan à la fois par branche**, chacun lancé avec un fichier de prompt écrit dans le scratchpad ; rapports courts. Modèles : Opus pour l'implémentation, Rust/migrations, sécurité ; Sonnet pour les revues UI et petits lots ; jamais Haiku.
 - **Pipeline d'un lot** :
   1. **impl** : implémentation + UN `/code-review <branche> focus: correctness` ; push de la branche, pas de PR.
   2. **Cycles de revue**, un agent neuf par cycle et par type : **UI/UX** (si un écran change), **data-integrity** (migration, SQL, import/export, calcul d'échéance réglementaire), **sécurité** (toujours, en dernier). Cycle 1 = toute la branche ; cycles suivants = seulement le diff depuis le cycle précédent. **Pas de limite de cycles** : on continue tant qu'un cycle trouve une erreur MAJEURE (faille de sécurité / confidentialité, perte ou corruption de données, mauvaise échéance ou mauvais statut dans un usage normal, crash — avec un scénario concret). Chaque finding est corrigé, mineurs compris, avec des tests.
   3. **Pas de double correction** : avant de corriger, relire les notes des cycles précédents ; ne jamais re-corriger, annuler ou inverser une correction antérieure ni une décision utilisateur — noter « conflit avec cycle N ».
-  4. Le **dernier** agent ouvre la PR (titre conventionnel en français), obtient la CI verte (tous les fuseaux), merge en squash et fait le **nettoyage complet** (`rmdir` de la jonction node_modules d'abord, `git worktree remove`, `prune`, suppression des branches locale et distante).
-- **Règles portées par chaque prompt** : `/code-review` jamais avec `--comment` (aucun commentaire sur les PR) ; tests via les skills `unit-tests-skills` ; CI locale complète avant chaque push (typecheck, tsc e2e, lint, Vitest, build, E2E si un parcours change ; clippy + cargo test si Rust change, avec `PERL=C:/Strawberry/perl/bin/perl.exe` et `CARGO_TARGET_DIR=C:/work/PCR_Manager-target`) ; merge de `origin/main` dans la branche (jamais de rebase ni de force-push) ; scripts avec `timeout` ; arrêter tout processus lancé ; vérifications navigateur sur un `vite` dédié en mode mock, dans un onglet à soi (passer son `tabId` à chaque appel) ; ne jamais toucher les données réelles (Application Support, Trousseau, `scripts/reset-prod.ps1`) ni les worktrees d'autres sessions ; un refus de permission n'est jamais contourné : l'agent s'arrête et le signale.
+  4. Le **dernier** agent ouvre la PR (titre conventionnel en français), obtient la CI verte (tous les fuseaux), merge en squash et fait le **nettoyage complet** (`rm` du lien symbolique node_modules d'abord — sans `-r` ni `/` final, pour ne pas vider la cible —, `git worktree remove`, `prune`, suppression des branches locale et distante).
+- **Règles portées par chaque prompt** : `/code-review` jamais avec `--comment` (aucun commentaire sur les PR) ; tests via les skills `unit-tests-skills` ; CI locale complète avant chaque push (typecheck, tsc e2e, lint, Vitest, build, E2E si un parcours change ; clippy + cargo test si Rust change, avec `CARGO_TARGET_DIR` partagé hors des worktrees, ex. `<racine du dépôt>/../PCR_Manager-target`) ; merge de `origin/main` dans la branche (jamais de rebase ni de force-push) ; scripts avec `timeout` ; arrêter tout processus lancé ; vérifications navigateur sur un `vite` dédié en mode mock, dans un onglet à soi (passer son `tabId` à chaque appel) ; ne jamais toucher les données réelles (`~/Library/Application Support/PCRManager`, service Trousseau `PCRManager`, `npm run reset:prod`) ; seul `tauri:dev` (données `PCRManager-dev`) est autorisé ; ne jamais toucher les worktrees d'autres sessions ; un refus de permission n'est jamais contourné : l'agent s'arrête et le signale.
 - **Décisions** : les choix produit / réglementaires (Code du travail, Code de la santé publique, UX, ambiguïtés du cahier des charges) reviennent à l'utilisateur ; ne jamais inventer un fait réglementaire, écrire « décision requise ». Décisions consignées dans `TODO.md` et en mémoire.
 - **Merges et releases** : chaque merge de PR se fait avec l'accord explicite de l'utilisateur (PR par PR) ; une PR de release (release-please, `chore(release): …`) ne se merge que quand l'utilisateur le dit ; les PR dependabot ne se touchent que sur demande.
 - **Fin de fenêtre** : aucun agent ne tourne à l'heure de pause annoncée par l'utilisateur (arrêt 20 min avant) ; le manager re-détache son worktree sur `origin/main` et écrit l'état dans la mémoire du projet pour la session suivante.

@@ -6,6 +6,47 @@ use keyring::Entry;
 use uuid::Uuid;
 use std::path::PathBuf;
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Séparation développement / production
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Identifiant Tauri de l'application installée (`tauri.conf.json`). Il détermine le
+/// dossier de données (`~/Library/Application Support/PCRManager`).
+pub const PROD_IDENTIFIER: &str = "PCRManager";
+
+/// Service Trousseau des secrets (clé DB, secret TOTP). Les builds de développement
+/// (`debug_assertions`) utilisent un service distinct : un `tauri dev` lancé sur le Mac
+/// qui héberge les données réelles ne peut ni les lire ni les modifier.
+#[cfg(debug_assertions)]
+pub const KEYRING_SERVICE: &str = "PCRManager-dev";
+#[cfg(not(debug_assertions))]
+pub const KEYRING_SERVICE: &str = "PCRManager";
+
+/// Vérifie que l'identifiant (dossier de données, fixé à l'exécution par la config) et le
+/// type de build (service Trousseau et tag Secure Enclave, fixés à la compilation) vont
+/// ensemble. Sinon un build mélangerait données de dev et secrets de prod :
+/// - build debug + identifiant de prod → ouvrirait le dossier de données réel ;
+/// - build release + identifiant de dev (`npm run tauri:dev -- --release`) → lirait,
+///   remplacerait ou supprimerait les secrets réels du Trousseau.
+pub fn check_dev_identifier(identifier: &str) -> Result<(), String> {
+    check_identifier_for_build(identifier, cfg!(debug_assertions))
+}
+
+fn check_identifier_for_build(identifier: &str, debug_build: bool) -> Result<(), String> {
+    let prod_identifier = identifier == PROD_IDENTIFIER;
+    if debug_build && prod_identifier {
+        return Err(format!(
+            "Build de développement avec l'identifiant de production « {PROD_IDENTIFIER} » :              lancez `npm run tauri:dev` (configuration src-tauri/tauri.dev.conf.json) pour ne              pas toucher aux données réelles."
+        ));
+    }
+    if !debug_build && !prod_identifier {
+        return Err(format!(
+            "Build de production avec l'identifiant « {identifier} » : il utiliserait les              secrets réels du Trousseau. Construisez avec `npm run tauri:build`, ou lancez le              développement sans `--release`."
+        ));
+    }
+    Ok(())
+}
+
 pub struct DbState {
     pub conn: Mutex<Option<Connection>>,
 }
@@ -49,7 +90,7 @@ pub fn has_mac_wrapped_key(app: &tauri::AppHandle) -> bool {
 // ─────────────────────────────────────────────────────────────────────────────
 
 fn get_or_create_db_key() -> Result<String> {
-    let entry = Entry::new("PCRManager", "db_encryption_key")
+    let entry = Entry::new(KEYRING_SERVICE, "db_encryption_key")
         .context("Failed to create keyring entry")?;
 
     match entry.get_password() {
@@ -604,6 +645,61 @@ pub async fn init_db(state: tauri::State<'_, DbState>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Les tests tournent en debug : ce sont les valeurs du build de développement.
+    #[test]
+    fn check_dev_identifier_prod_identifier_in_debug_refuses() {
+        let err = check_dev_identifier(PROD_IDENTIFIER).unwrap_err();
+        assert!(err.contains("tauri:dev"));
+    }
+
+    #[test]
+    fn check_dev_identifier_dev_identifier_accepts() {
+        assert!(check_dev_identifier("PCRManager-dev").is_ok());
+    }
+
+    #[test]
+    fn check_identifier_for_build_release_with_dev_identifier_refuses() {
+        let err = check_identifier_for_build("PCRManager-dev", false).unwrap_err();
+        assert!(err.contains("Trousseau"));
+    }
+
+    #[test]
+    fn check_identifier_for_build_release_with_prod_identifier_accepts() {
+        assert!(check_identifier_for_build(PROD_IDENTIFIER, false).is_ok());
+    }
+
+    #[test]
+    fn keyring_service_debug_build_is_not_production() {
+        assert_ne!(KEYRING_SERVICE, PROD_IDENTIFIER);
+    }
+
+    #[test]
+    fn dev_conf_identifier_differs_from_prod() {
+        let dev: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.dev.conf.json")).unwrap();
+        let prod: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(prod["identifier"], PROD_IDENTIFIER);
+        assert_eq!(dev["identifier"], "PCRManager-dev");
+    }
+
+    // Le merge-patch de `tauri dev --config` remplace le tableau `app.windows` en entier :
+    // la copie de dev ne doit différer de la prod que par le titre.
+    #[test]
+    fn dev_conf_windows_match_prod_except_title() {
+        let mut dev: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.dev.conf.json")).unwrap();
+        let mut prod: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let strip_titles = |v: &mut serde_json::Value| {
+            for w in v["app"]["windows"].as_array_mut().unwrap() {
+                w.as_object_mut().unwrap().remove("title");
+            }
+            v["app"]["windows"].clone()
+        };
+        assert_eq!(strip_titles(&mut dev), strip_titles(&mut prod));
+    }
 
     fn create_test_db() -> Result<(Connection, tempfile::TempDir)> {
         let dir = tempfile::tempdir()?;
