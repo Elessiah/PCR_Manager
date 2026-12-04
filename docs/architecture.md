@@ -2,7 +2,7 @@
 
 ## Vue d'ensemble
 
-PCR Manager est une application de gestion réglementaire basée sur Tauri 2, un framework desktop natif. Le frontend React 18 (TypeScript, Vite) s'exécute dans une webview et communique avec un backend Rust via des commandes IPC. Les données résident en SQLite local (chiffré SQLCipher), sans aucune connexion réseau. L'authentification utilise le standard WebAuthn (Passkey). Le déploiement produit un exécutable natif pour macOS, accompagné d'une app compagnon iOS.
+PCR Manager est une application de gestion réglementaire basée sur Tauri 2, un framework desktop natif. Le frontend React 18 (TypeScript, Vite) s'exécute dans une webview et communique avec un backend Rust via des commandes IPC. Les données résident en SQLite local (chiffré SQLCipher), sans aucune connexion réseau. L'authentification utilise le standard WebAuthn (Passkey). Le déploiement produit un exécutable natif optimisé pour Windows, macOS et Linux.
 
 ## Diagramme
 

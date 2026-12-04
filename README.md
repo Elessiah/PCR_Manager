@@ -29,7 +29,7 @@ PCR Manager est une **application desktop locale** pour centraliser la gestion r
 | **Frontend** | React 18 + TypeScript + Tailwind CSS |
 | **Base de données** | SQLite + SQLCipher |
 | **Authentification** | WebAuthn / Passkey (biométrie, PIN) |
-| **Plateforme** | macOS (+ app compagnon iOS) |
+| **Plateforme** | Windows, macOS |
 
 ---
 

@@ -6,24 +6,20 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 
 **macOS + iOS uniquement.** Ne pas écrire de code Windows, ne pas suggérer de solutions Windows. Le backend Tauri tourne sur macOS, l'app compagnon sur iOS.
 
-**Le développement se fait sur macOS** (depuis décembre 2026) : commandes shell POSIX (bash/zsh), chemins macOS, Xcode / Command Line Tools. Plus aucun outil ni chemin Windows (PowerShell, Strawberry Perl, `C:/…`).
-
 ## Commands
 
 ### Development
 ```bash
-npm run tauri:dev        # Full Tauri dev (backend + frontend HMR), données de dev isolées
+npm run tauri:dev        # Full Tauri dev (backend + frontend HMR)
 npm run dev              # Vite frontend only (no Rust backend)
-npm run reset:dev        # Efface les données de dev (jamais reset:prod sans demande explicite)
 ```
-
-**Données de dev isolées** : `tauri:dev` passe `src-tauri/tauri.dev.conf.json` (identifiant `PCRManager-dev` → `~/Library/Application Support/PCRManager-dev`). En build debug, le service Trousseau (`db::KEYRING_SERVICE`) devient `PCRManager-dev` et le tag Secure Enclave `com.pcrmanager.mac.db-wrap.dev` ; un build debug avec l'identifiant de production refuse de démarrer (`db::check_dev_identifier`). Ne jamais lancer `npx tauri dev` sans `--config src-tauri/tauri.dev.conf.json`.
 
 ### Build
 ```bash
-npm run tauri:build      # .dmg ; nécessite les Xcode Command Line Tools (xcode-select --install)
+# REQUIRED: Strawberry Perl must be used — Git Bash Perl is incomplete and causes OpenSSL to fail
+PERL="C:/Strawberry/perl/bin/perl.exe" npx tauri build
 ```
-L'OpenSSL embarqué de SQLCipher se compile avec le Perl et le compilateur fournis par les Command Line Tools. L'app iOS (`ios/`) se compile avec Xcode.
+If you see an error like `Could not find Perl` or OpenSSL fails to configure, this is the fix.
 
 ### Tests
 ```bash

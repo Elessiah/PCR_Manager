@@ -15,10 +15,6 @@ fn ping() -> &'static str {
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            // Avant tout accès au disque ou au Trousseau : un build de dev ne doit jamais
-            // ouvrir le dossier de données de production.
-            db::check_dev_identifier(&app.config().identifier)?;
-
             // Mode Mac Keychain (mac_wrapped_db_key.bin) : DB ouverte après mot de passe macOS.
             // Mode TOTP (secret dans le Keychain) : DB ouverte après code Google Authenticator.
             // Mode legacy (première installation) : DB ouverte immédiatement pour permettre l'activation.
