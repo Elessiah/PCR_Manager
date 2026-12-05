@@ -38,6 +38,8 @@ export interface Travailleur {
   numero_securite_sociale: string | null;
   numero_porteur_dosimetrie_passive: string | null;
   numero_suivi_medical: string | null;
+  /** N° attribué au travailleur par l'application de dosimétrie opérationnelle (lot E). */
+  numero_dosimetrie_operationnelle: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -53,8 +55,9 @@ export interface Habilitation {
   visite_medicale_date_peremption: string | null;
   visite_medicale_duree_mois: number | null;
   updated_at: string;
-  delai_alerte_dosimetrie_passive: number | null;
-  delai_alerte_dosimetrie_op: number | null;
+  /** Hérités (sauvegardes antérieures au lot E) : la dosimétrie n'a plus de délai d'alerte. */
+  delai_alerte_dosimetrie_passive?: number | null;
+  delai_alerte_dosimetrie_op?: number | null;
   delai_alerte_formation_rp_trav: number | null;
   delai_alerte_formation_rp_pat: number | null;
   delai_alerte_visite_med: number | null;
@@ -218,6 +221,8 @@ export interface ImportResultExtended {
   appareils_hors_limites: string[];
   /** Travailleurs dont une date d'habilitation ou de compétence du fichier (invalide, future pour une mise à jour, incohérente) n'a pas été reprise : « Prénom Nom ». */
   dates_non_reprises: string[];
+  /** Travailleurs dont un numéro de dosimétrie du fichier (invalide, ou différent de celui déjà saisi ici) n'a pas été repris : « Prénom Nom ». */
+  numeros_dosimetrie_non_repris: string[];
 }
 
 /** Champ dont la valeur importée diffère de la valeur actuelle (commands::import_etablissement). */

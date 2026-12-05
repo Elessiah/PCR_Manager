@@ -61,8 +61,8 @@ const DEMO_TRAVAILLEURS: DemoTravailleur[] = [
   { nom: 'Demo-Petit', prenom: 'Sophie', sexe: 'F', fonction: 'Infirmier', categorie: 'B', debut: '2019-01-07', appareils: [0], habilitation: { ...habilitationAJour(), visiteMedicaleDate: rel(-23, -10), visiteMedicaleDureeMois: 24 }, competences: 'toutes' },
   // Formation RP travailleurs échue (plus de 3 ans).
   { nom: 'Demo-Durand', prenom: 'Hugo', sexe: 'M', fonction: 'Cardiologue_liberal', categorie: 'A', debut: '2010-05-03', appareils: [1], habilitation: { ...habilitationAJour(), formationRpTravailleursDate: rel(-37) }, competences: 'toutes' },
-  // Dosimétrie échue + formation RP patients bientôt échue.
-  { nom: 'Demo-Leroy', prenom: 'Emma', sexe: 'F', fonction: 'MERM', categorie: 'B', debut: '2020-10-12', appareils: [2], habilitation: { ...habilitationAJour(), dosimetriePassiveDate: rel(-25), dosimetrieOperationnelleDate: rel(-25), formationRpPatientsDate: rel(-83, -15) }, competences: 'toutes' },
+  // Non inscrite à la dosimétrie opérationnelle (sans échéance, lot E) + formation RP patients bientôt échue.
+  { nom: 'Demo-Leroy', prenom: 'Emma', sexe: 'F', fonction: 'MERM', categorie: 'B', debut: '2020-10-12', appareils: [2], habilitation: { ...habilitationAJour(), dosimetriePassiveDate: rel(-25), dosimetrieOperationnelleDate: null, formationRpPatientsDate: rel(-83, -15) }, competences: 'toutes' },
   // Compétences incomplètes sur un appareil.
   { nom: 'Demo-Moreau', prenom: 'Nathan', sexe: 'M', fonction: 'Infirmier', categorie: 'B', debut: '2023-02-01', appareils: [0, 1], habilitation: habilitationAJour(), competences: 'partielles' },
   // Nouvel arrivant : rien de renseigné.
@@ -160,10 +160,27 @@ async function seed(): Promise<void> {
       dateDebutActivite: t.debut,
       email: `${t.prenom}.${t.nom}@exemple.invalid`.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, ''),
       paysNaissance: 'France',
-      numeroPorteurDosimetriePassive: `DEMO-${String(n + 1).padStart(4, '0')}`,
     });
 
-    if (t.habilitation) await call('habilitation_update', { travailleurId: tId, ...t.habilitation });
+    if (t.habilitation) {
+      const { dosimetriePassiveDate, dosimetrieOperationnelleDate, ...autres } = t.habilitation;
+      await call('habilitation_update', { travailleurId: tId, ...autres });
+      // Dosimétries (lot E) : inscription par habilitation_dosimetrie_set, avec le numéro du
+      // travailleur (un non-inscrit n'a pas de numéro). Inscription définitive (décision E3) :
+      // non inscrit = aucun appel.
+      if (dosimetriePassiveDate) {
+        await call('habilitation_dosimetrie_set', {
+          travailleurId: tId, typeDosimetrie: 'passive', dateInscription: dosimetriePassiveDate,
+          numero: `DEMO-${String(n + 1).padStart(4, '0')}`,
+        });
+      }
+      if (dosimetrieOperationnelleDate) {
+        await call('habilitation_dosimetrie_set', {
+          travailleurId: tId, typeDosimetrie: 'operationnelle', dateInscription: dosimetrieOperationnelleDate,
+          numero: `DEMO-OP-${String(n + 1).padStart(4, '0')}`,
+        });
+      }
+    }
 
     for (const i of t.appareils) {
       const aId = appareilIds[i];

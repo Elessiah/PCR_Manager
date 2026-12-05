@@ -26,6 +26,7 @@ const mockData = {
       numero_securite_sociale: '1850115123456',
       numero_porteur_dosimetrie_passive: 'PORT001',
       numero_suivi_medical: 'SUIVI001',
+      numero_dosimetrie_operationnelle: null,
       created_at: '2020-01-01',
       updated_at: '2024-01-01',
     },

@@ -22,8 +22,14 @@ import type { Travailleur, Habilitation, HabilitationStatus } from '../../types/
 /** Calcule le statut global de l'habilitation à partir des données brutes,
  *  avec les mêmes délais d'alerte par item que HabilitationTab (travailleur > établissement > défaut).
  *  competences_ok : résultat du calcul backend (inclut la vérification des compétences).
- *  Si les dates sont toutes à jour mais les compétences non validées → badge "Partielle". */
-function computeHabBadgeFromRaw(hab: Habilitation | undefined, alertConfig: AlertDelayConfig, competences_ok?: boolean) {
+ *  Si les dates saisies sont à jour mais qu'un item manque (dosimétrie non inscrite, date non
+ *  renseignée) ou que les compétences ne sont pas validées → badge "Partielle". */
+function computeHabBadgeFromRaw(
+  hab: Habilitation | undefined,
+  alertConfig: AlertDelayConfig,
+  competences_ok?: boolean,
+  statut?: HabilitationStatus['statut'],
+) {
   if (!hab) return null;
 
   const items = habilitationItemStatuses(hab, alertConfig);
@@ -34,8 +40,15 @@ function computeHabBadgeFromRaw(hab: Habilitation | undefined, alertConfig: Aler
   else if (statuses.includes('a_prevoir')) worst = 'a_prevoir';
   else if (statuses.includes('valide')) worst = 'valide';
 
-  // Toutes les dates sont à jour mais des compétences ne sont pas validées → Partielle
-  if (worst === 'valide' && competences_ok === false) {
+  // Au moins une date saisie mais aucun des cinq critères du backend rempli (ex. seule la
+  // dosimétrie passive est inscrite, avec ou sans formation périmée) : « Non validée », comme
+  // la liste des travailleurs, quel que soit l'item le plus urgent.
+  if (worst !== 'non_applicable' && statut === 'non_validee') return { label: 'Non validée', variant: 'danger' as const };
+
+  // Toutes les dates saisies sont à jour mais un item manque (dosimétrie « Non inscrit »,
+  // date non renseignée) ou des compétences ne sont pas validées → Partielle,
+  // comme le statut backend (TravailleursList, Dashboard).
+  if (worst === 'valide' && (statuses.includes('non_applicable') || competences_ok === false)) {
     return { label: 'Partielle', variant: statusToBadgeVariant['a_prevoir'] };
   }
 
@@ -95,7 +108,7 @@ export default function TravailleurFiche() {
 
   if (!travailleur) return null;
 
-  const habBadge = computeHabBadgeFromRaw(habRaw, alertConfig, habStatus?.details.competences_ok);
+  const habBadge = computeHabBadgeFromRaw(habRaw, alertConfig, habStatus?.details.competences_ok, habStatus?.statut);
   const anneeDebut = normalizeDateValue(travailleur.date_debut_activite)?.slice(0, 4);
 
   return (
@@ -160,6 +173,8 @@ export default function TravailleurFiche() {
           onClose={() => setEditOpen(false)}
           onSaved={() => {
             qc.invalidateQueries({ queryKey: ['travailleur', id] });
+            // L'onglet Habilitation lit le travailleur sous l'id numérique (numéros de dosimétrie).
+            qc.invalidateQueries({ queryKey: ['travailleur', Number(id)] });
             qc.invalidateQueries({ queryKey: ['travailleurs'] });
             setEditOpen(false);
           }}

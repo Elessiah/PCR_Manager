@@ -30,6 +30,7 @@ const mockTravailleur: Travailleur = {
   numero_securite_sociale: '1800112345678901',
   numero_porteur_dosimetrie_passive: 'DP001',
   numero_suivi_medical: 'SM001',
+  numero_dosimetrie_operationnelle: null,
   created_at: '2025-01-01T00:00:00Z',
   updated_at: '2025-01-01T00:00:00Z',
 }
@@ -231,6 +232,12 @@ describe('TravailleurFiche', () => {
       await screen.findByRole('heading', { name: /Modifier le travailleur/ })
       return user
     }
+
+    it('limite à 50 caractères les numéros de dosimétrie (comme la modale d’inscription)', async () => {
+      await openEdit()
+      expect(screen.getByLabelText(/N° porteur dosimétrie passive/)).toHaveAttribute('maxLength', '50')
+      expect(screen.getByLabelText(/N° dosimétrie opérationnelle/)).toHaveAttribute('maxLength', '50')
+    })
 
     it('affiche la date de naissance au format JJ/MM/AAAA', async () => {
       await openEdit()

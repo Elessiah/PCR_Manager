@@ -30,6 +30,7 @@ export interface TravailleurFormValues {
   telephone: string;
   numeroSecuriteSociale: string;
   numeroPorteurDosimetriePassive: string;
+  numeroDosimetrieOperationnelle: string;
   numeroSuiviMedical: string;
 }
 
@@ -52,6 +53,7 @@ export const TRAVAILLEUR_FIELD_ORDER: TravailleurField[] = [
   'telephone',
   'numeroSecuriteSociale',
   'numeroPorteurDosimetriePassive',
+  'numeroDosimetrieOperationnelle',
   'numeroSuiviMedical',
 ];
 
@@ -86,6 +88,7 @@ export function emptyTravailleurValues(): TravailleurFormValues {
     telephone: '',
     numeroSecuriteSociale: '',
     numeroPorteurDosimetriePassive: '',
+    numeroDosimetrieOperationnelle: '',
     numeroSuiviMedical: '',
   };
 }
@@ -106,6 +109,7 @@ export function travailleurToValues(t: Travailleur): TravailleurFormValues {
     telephone: t.telephone ?? '',
     numeroSecuriteSociale: t.numero_securite_sociale ? formatNss(t.numero_securite_sociale) : '',
     numeroPorteurDosimetriePassive: t.numero_porteur_dosimetrie_passive ?? '',
+    numeroDosimetrieOperationnelle: t.numero_dosimetrie_operationnelle ?? '',
     numeroSuiviMedical: t.numero_suivi_medical ?? '',
   };
 }
@@ -180,6 +184,7 @@ export function normalizeTravailleur(v: TravailleurFormValues) {
     telephone: orNull(normalizePhone(v.telephone)),
     numeroSecuriteSociale: orNull(normalizeNss(v.numeroSecuriteSociale)),
     numeroPorteurDosimetriePassive: orNull(v.numeroPorteurDosimetriePassive),
+    numeroDosimetrieOperationnelle: orNull(v.numeroDosimetrieOperationnelle),
     numeroSuiviMedical: orNull(v.numeroSuiviMedical),
   };
 }

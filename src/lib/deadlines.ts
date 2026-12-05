@@ -11,7 +11,6 @@ import type { Habilitation } from '../types/domain';
 export const VALIDITE_MOIS = {
   verificationAnnuelle: 12,
   verificationTriennale: 36,
-  dosimetrie: 24,
   formationRpTravailleurs: 36,
   formationRpPatients: 84,
   /** Visite médicale sans date de péremption ni durée renseignée. */
@@ -72,9 +71,8 @@ export function visiteMedicaleDeadline(
   return plusMonths(hab.visite_medicale_date, hab.visite_medicale_duree_mois || VALIDITE_MOIS.visiteMedicaleDefaut);
 }
 
+/** Échéances des rubriques datées (la dosimétrie n'a pas d'échéance : lot E). */
 export interface HabilitationDeadlines {
-  dosimetriePassive: string | null;
-  dosimetrieOperationnelle: string | null;
   formationRpTravailleurs: string | null;
   formationRpPatients: string | null;
   visiteMedicale: string | null;
@@ -83,8 +81,6 @@ export interface HabilitationDeadlines {
 /** Échéances de toutes les rubriques d'une habilitation (null = non renseigné). */
 export function habilitationDeadlines(hab: Habilitation): HabilitationDeadlines {
   return {
-    dosimetriePassive: plusMonths(hab.dosimetrie_passive_date, VALIDITE_MOIS.dosimetrie),
-    dosimetrieOperationnelle: plusMonths(hab.dosimetrie_operationnelle_date, VALIDITE_MOIS.dosimetrie),
     formationRpTravailleurs: plusMonths(hab.formation_rp_travailleurs_date, VALIDITE_MOIS.formationRpTravailleurs),
     formationRpPatients: plusMonths(hab.formation_rp_patients_date, VALIDITE_MOIS.formationRpPatients),
     visiteMedicale: visiteMedicaleDeadline(hab),

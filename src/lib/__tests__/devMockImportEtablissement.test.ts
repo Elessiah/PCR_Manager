@@ -344,3 +344,26 @@ describe('devMockInvoke — import établissement (revue sécurité 2)', () => {
     expect((await etab()).adresse).not.toBe('12 rue\u0007de Paris');
   });
 });
+
+describe('devMockInvoke — data_import_encrypted, numéros de dosimétrie non repris', () => {
+  const fichierTravailleurs = (travailleurs: unknown[]) =>
+    btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify({ etablissements: [], travailleurs }))));
+
+  it('import_numeroTropLongOuTabulation_nomSignaleUneFoisSansLeNumero', async () => {
+    const f = fichierTravailleurs([
+      { nom: 'Dupont', prenom: 'Jean', numero_porteur_dosimetrie_passive: 'P'.repeat(51) },
+      { nom: 'Dupont', prenom: 'Jean', numero_dosimetrie_operationnelle: 'OP\t1' },
+      { nom: 'Martin', prenom: 'Léa', numero_porteur_dosimetrie_passive: ' P-1 ' },
+    ]);
+
+    const r = await importer(f);
+
+    expect(r.numeros_dosimetrie_non_repris).toEqual(['Jean Dupont']);
+  });
+
+  it('import_sansTravailleurs_aucunSignalement', async () => {
+    const r = await importer(fichier([]));
+
+    expect(r.numeros_dosimetrie_non_repris).toEqual([]);
+  });
+});

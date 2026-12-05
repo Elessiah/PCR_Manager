@@ -9,11 +9,11 @@ import { statusFromDate, statusToBadgeVariant, competenceStatus } from '../../li
 import { Card, CardBody, CardHead, CardTitle } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
 import { DateInput, FormError, FormField, Input } from '../../components/ui';
-import { addMonthsIso, formatDateFr, isValidIsoDate, todayIso, validateDate } from '../../lib/dates';
+import { addMonthsIso, formatDateFr, isValidIsoDate, normalizeDateValue, todayIso, validateDate } from '../../lib/dates';
 import { getErrorMessage } from '../../lib/errors';
-import { effectiveAlertDelay, useAlertDelayConfig, type HabItemType } from '../../lib/alertDelays';
+import { dosimetrieInscrite, effectiveAlertDelay, useAlertDelayConfig, type HabDelaiItemType } from '../../lib/alertDelays';
 import { Activity, ArrowUpRight, ChevronRight, GraduationCap, X, Monitor, Search, Users, Star } from 'lucide-react';
-import type { Habilitation } from '../../types/domain';
+import type { Habilitation, Travailleur } from '../../types/domain';
 import CompetencesAppareilSubsheet from './CompetencesAppareilSubsheet';
 import CompetenceCard from './CompetenceCard';
 
@@ -138,15 +138,11 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     try {
       setIsLoadingUpdate(true);
       await api.habilitation.update({
-        dosimetriePassiveDate: habilitation.dosimetrie_passive_date,
-        dosimetrieOperationnelleDate: habilitation.dosimetrie_operationnelle_date,
         formationRpTravailleursDate: habilitation.formation_rp_travailleurs_date,
         formationRpPatientsDate: habilitation.formation_rp_patients_date,
         visiteMedicaleDate: habilitation.visite_medicale_date,
         visiteMedicaleDureeMois: habilitation.visite_medicale_duree_mois,
         visiteMedicaleDatePeremption: habilitation.visite_medicale_date_peremption,
-        delaiAlerteDosimetriePassive: habilitation.delai_alerte_dosimetrie_passive,
-        delaiAlerteDosimetrieOp: habilitation.delai_alerte_dosimetrie_op,
         delaiAlerteFormationRpTrav: habilitation.delai_alerte_formation_rp_trav,
         delaiAlerteFormationRpPat: habilitation.delai_alerte_formation_rp_pat,
         delaiAlerteVisiteMed: habilitation.delai_alerte_visite_med,
@@ -305,20 +301,20 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
   const addYears = (dateStr: string | null | undefined, years: number): string | null =>
     dateStr ? addMonthsIso(dateStr, years * 12) : null;
 
-  const passiveAlertDelay = effectiveAlertDelay('dosimetrie_passive', habilitation, alertConfig);
-  const passiveDeadline = addYears(habilitation.dosimetrie_passive_date, 2);
-  const passiveStatus = statusFromDate(passiveDeadline, passiveAlertDelay);
-
-  const operationnelleAlertDelay = effectiveAlertDelay('dosimetrie_operationnelle', habilitation, alertConfig);
-  const operationnelleDeadline = addYears(habilitation.dosimetrie_operationnelle_date, 2);
-  const operationnelleStatus = statusFromDate(operationnelleDeadline, operationnelleAlertDelay);
-
-  const dosStatusLabels: Record<string, string> = {
-    valide: 'À jour',
-    a_prevoir: 'À prévoir',
-    en_retard: 'En retard',
-    non_applicable: 'Non renseigné',
+  // Dosimétrie (lot E) : inscrit / non inscrit, sans échéance ni délai d'alerte.
+  const dosimetrieItem = (date: string | null, numero: string | null) => {
+    const inscrit = dosimetrieInscrite(date);
+    return {
+      variant: statusToBadgeVariant[inscrit ? 'valide' : 'non_applicable'],
+      label: inscrit ? 'Inscrit' : 'Non inscrit',
+      detail: inscrit
+        ? `Inscrit le ${formatDateFr(date)}${numero ? ` · N° ${numero}` : ' · numéro non renseigné'}`
+        : 'Non inscrit — cliquez pour inscrire',
+      renseigne: inscrit,
+    };
   };
+  const passive = dosimetrieItem(habilitation.dosimetrie_passive_date, travailleur.numero_porteur_dosimetrie_passive);
+  const operationnelle = dosimetrieItem(habilitation.dosimetrie_operationnelle_date, travailleur.numero_dosimetrie_operationnelle ?? null);
 
   const formRpTravAlertDelay = effectiveAlertDelay('formation_rp_travailleur', habilitation, alertConfig);
   const formRpTravDeadline = habilitation.formation_rp_travailleurs_date
@@ -344,17 +340,15 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
       id: 'dosimetries',
       icon: Activity,
       title: 'Dosimétrie passive',
-      deadline: passiveDeadline,
-      variant: statusToBadgeVariant[passiveStatus],
-      label: dosStatusLabels[passiveStatus],
+      deadline: null,
+      ...passive,
     },
     {
       id: 'dosimetries_op',
       icon: Activity,
       title: 'Dosimétrie opérationnelle',
-      deadline: operationnelleDeadline,
-      variant: statusToBadgeVariant[operationnelleStatus],
-      label: dosStatusLabels[operationnelleStatus],
+      deadline: null,
+      ...operationnelle,
     },
     {
       id: 'formationRpTravailleur',
@@ -363,6 +357,8 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
       deadline: formRpTravDeadline,
       variant: statusToBadgeVariant[formRpTravStatus],
       label: formStatusLabels[formRpTravStatus],
+      detail: null,
+      renseigne: !!formRpTravDeadline,
     },
     {
       id: 'formationRpPatient',
@@ -371,6 +367,8 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
       deadline: formRpPatDeadline,
       variant: statusToBadgeVariant[formRpPatStatus],
       label: formStatusLabels[formRpPatStatus],
+      detail: null,
+      renseigne: !!formRpPatDeadline,
     },
     {
       id: 'visiteMedicale',
@@ -379,6 +377,8 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
       deadline: visitDeadline,
       variant: statusToBadgeVariant[visitStatus],
       label: visitStatusLabels[visitStatus],
+      detail: null,
+      renseigne: !!visitDeadline,
     },
   ];
   return (
@@ -404,9 +404,8 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
               <div className="flex-1">
                 <div className="font-medium">{item.title}</div>
                 <div className="text-xs text-textMuted mt-0.5">
+                  {item.detail}
                   {item.deadline ? 'Réalisé le ' : ''}
-                  {item.id === 'dosimetries' && formatDate(habilitation.dosimetrie_passive_date)}
-                  {item.id === 'dosimetries_op' && formatDate(habilitation.dosimetrie_operationnelle_date)}
                   {item.id === 'formationRpTravailleur' && formatDate(habilitation.formation_rp_travailleurs_date)}
                   {item.id === 'formationRpPatient' && formatDate(habilitation.formation_rp_patients_date)}
                   {item.id === 'visiteMedicale' && formatDate(habilitation.visite_medicale_date)}
@@ -415,8 +414,8 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
               </div>
               <div className="flex items-center gap-2">
                 <Badge variant={item.variant}>{item.label}</Badge>
-                <span className="text-xs text-accent opacity-0 group-hover:opacity-100 transition-opacity">
-                  {item.deadline ? 'Modifier' : 'Renseigner'}
+                <span className="text-xs text-accent opacity-0 group-hover:opacity-100 group-focus:opacity-100 transition-opacity">
+                  {item.renseigne ? 'Modifier' : item.id === 'dosimetries' || item.id === 'dosimetries_op' ? 'Inscrire' : 'Renseigner'}
                 </span>
                 <ChevronRight className="w-4 h-4 text-textSoft" aria-hidden="true" />
               </div>
@@ -427,31 +426,19 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
 
       {habilitation && (
         <>
-          <EditModalDateItem
+          <EditModalDosimetrie
             isOpen={editingModal === 'dosimetries'}
-            effectiveDelay={passiveAlertDelay}
             onClose={closeModal}
-            onSave={handleUpdateHabilitation}
-            isLoading={isLoadingUpdate}
-            travailleurId={travailleurId}
-            config={{
-              title: 'Dosimétrie passive', itemType: 'dosimetrie_passive', itemLabel: 'Dosimétrie passive',
-              renewalYears: 2, dateKey: 'dosimetriePassiveDate', delaiKey: 'delaiAlerteDosimetriePassive',
-              current: habilitation.dosimetrie_passive_date,
-            }}
+            travailleur={travailleur}
+            habilitation={habilitation}
+            type="passive"
           />
-          <EditModalDateItem
+          <EditModalDosimetrie
             isOpen={editingModal === 'dosimetries_op'}
-            effectiveDelay={operationnelleAlertDelay}
             onClose={closeModal}
-            onSave={handleUpdateHabilitation}
-            isLoading={isLoadingUpdate}
-            travailleurId={travailleurId}
-            config={{
-              title: 'Dosimétrie opérationnelle', itemType: 'dosimetrie_operationnelle', itemLabel: 'Dosimétrie opérationnelle',
-              renewalYears: 2, dateKey: 'dosimetrieOperationnelleDate', delaiKey: 'delaiAlerteDosimetrieOp',
-              current: habilitation.dosimetrie_operationnelle_date,
-            }}
+            travailleur={travailleur}
+            habilitation={habilitation}
+            type="operationnelle"
           />
           <EditModalDateItem
             isOpen={editingModal === 'formationRpTravailleur'}
@@ -782,22 +769,168 @@ function TodayButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-// ── Items datés à renouvellement fixe (dosimétries, formations RP) ──────────
+// ── Dosimétrie : inscription définitive, sans échéance (lot E) ──────────────
+
+const DOSIMETRIE_CONFIG = {
+  passive: {
+    title: 'Dosimétrie passive',
+    numeroLabel: 'N° du travailleur chez le fournisseur des dosimètres',
+    numeroHint: 'Même numéro que « N° porteur dosimétrie passive » de la fiche du travailleur. Facultatif.',
+  },
+  operationnelle: {
+    title: 'Dosimétrie opérationnelle',
+    numeroLabel: 'N° du travailleur dans l\'application de dosimétrie',
+    numeroHint: 'Numéro attribué par l\'application de dosimétrie opérationnelle. Facultatif.',
+  },
+} as const;
+
+/** Enregistre l'inscription d'un travailleur à une dosimétrie (date d'inscription + numéro).
+ *  Inscription définitive (décision E3) : pas de retour à « Non inscrit » ; la date et le
+ *  numéro restent modifiables. */
+export function EditModalDosimetrie({
+  isOpen,
+  onClose,
+  travailleur,
+  habilitation,
+  type,
+}: {
+  isOpen: boolean;
+  onClose: () => void;
+  travailleur: Travailleur;
+  habilitation: Habilitation;
+  type: 'passive' | 'operationnelle';
+}) {
+  const queryClient = useQueryClient();
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, isOpen);
+  const config = DOSIMETRIE_CONFIG[type];
+  const currentDate = type === 'passive' ? habilitation.dosimetrie_passive_date : habilitation.dosimetrie_operationnelle_date;
+  const currentNumero = (type === 'passive' ? travailleur.numero_porteur_dosimetrie_passive : travailleur.numero_dosimetrie_operationnelle) ?? '';
+  const dejaInscrit = dosimetrieInscrite(currentDate);
+  const [date, setDate] = useState('');
+  const [numero, setNumero] = useState('');
+  const [attempted, setAttempted] = useState(false);
+  const [dateTouched, setDateTouched] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+
+  // Initialisation à l'ouverture seulement : un rafraîchissement des données en arrière-plan
+  // ne doit pas écraser la saisie en cours.
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    const opening = isOpen && !wasOpen.current;
+    wasOpen.current = isOpen;
+    if (opening) {
+      // Préremplissage : date existante (ancienne saisie remise en ISO ; illisible → champ vide,
+      // jamais la date du jour à la place de la vraie date d'inscription), sinon date du jour
+      // (nouvelle inscription).
+      setDate(dosimetrieInscrite(currentDate) ? (normalizeDateValue(currentDate) ?? '') : todayIso());
+      setNumero(currentNumero);
+      setAttempted(false);
+      setDateTouched(false);
+      setSaveError(null);
+    }
+  }, [isOpen, currentDate, currentNumero]);
+
+  useEscape(isOpen, onClose);
+
+  if (!isOpen) return null;
+
+  // Une date future est refusée, sauf la date déjà enregistrée laissée inchangée (ancienne
+  // saisie ou import) : le numéro peut être complété sans réécrire l'inscription.
+  const dateInchangee = dejaInscrit && date === normalizeDateValue(currentDate);
+  const dateError = validateDate(date, { label: 'La date d\'inscription', required: true, notFuture: !dateInchangee });
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSaving) return;
+    const form = e.currentTarget;
+    setAttempted(true);
+    if (dateError) {
+      focusFirstInvalid(form);
+      return;
+    }
+    setSaveError(null);
+    setIsSaving(true);
+    try {
+      await api.habilitation.setDosimetrie({
+        travailleurId: travailleur.id,
+        typeDosimetrie: type,
+        dateInscription: date,
+        // Numéro envoyé seulement s'il a changé (absent = inchangé, vide = effacé).
+        ...(numero.trim() !== currentNumero.trim() ? { numero: numero.trim() } : {}),
+      });
+      queryClient.invalidateQueries({ queryKey: ['habilitation', travailleur.id] });
+      queryClient.invalidateQueries({ queryKey: ['habilitationRaw', travailleur.id] });
+      queryClient.invalidateQueries({ queryKey: ['habilitation', 'raw', travailleur.id] });
+      // Le numéro est aussi celui de la fiche du travailleur. La fiche indexe sa requête par
+      // l'id de l'URL (chaîne), cet onglet par l'id numérique : les deux clés sont invalidées.
+      queryClient.invalidateQueries({ queryKey: ['travailleur', travailleur.id] });
+      queryClient.invalidateQueries({ queryKey: ['travailleur', String(travailleur.id)] });
+      queryClient.invalidateQueries({ queryKey: ['travailleurs'] });
+      onClose();
+    } catch (err) {
+      setSaveError(getErrorMessage(err, `Impossible d'enregistrer : ${config.title.toLowerCase()}`));
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} className="bg-surface rounded-lg shadow-lg w-96 p-6">
+        <div className="flex items-center justify-between mb-4">
+          <h2 id={titleId} className="text-lg font-semibold">{config.title}</h2>
+          <button type="button" onClick={onClose} className="text-textMuted hover:text-text" aria-label="Fermer">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form noValidate onSubmit={handleSubmit} className="space-y-4">
+          <FormField
+            label="Date d'inscription"
+            required
+            hint={dejaInscrit
+              ? 'Ex. 15/03/2025. Pas d\'échéance ni de renouvellement.'
+              : 'Ex. 15/03/2025. L\'inscription est définitive : pas d\'échéance ni de retour à « Non inscrit ».'}
+            error={attempted || dateTouched ? dateError : null}
+          >
+            <DateInput value={date} onChange={setDate} onBlur={() => setDateTouched(true)} max={todayIso()} autoFocus />
+          </FormField>
+          {!date && <TodayButton onClick={() => setDate(todayIso())} />}
+          <FormField label={config.numeroLabel} hint={config.numeroHint}>
+            <Input value={numero} onChange={(e) => setNumero(e.target.value)} placeholder="Ex. 123456" autoComplete="off" maxLength={50} className="font-mono" />
+          </FormField>
+
+          <FormError>{saveError}</FormError>
+
+          <div className="flex gap-2 justify-end mt-6">
+            <Button type="button" variant="ghost" onClick={onClose} disabled={isSaving}>
+              Annuler
+            </Button>
+            <Button type="submit" variant="primary" disabled={isSaving}>
+              {isSaving ? 'Enregistrement…' : 'Enregistrer'}
+            </Button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// ── Items datés à renouvellement fixe (formations RP) ───────────────────────
 
 type DateItemKey =
-  | 'dosimetriePassiveDate'
-  | 'dosimetrieOperationnelleDate'
   | 'formationRpTravailleursDate'
   | 'formationRpPatientsDate';
 type DelaiItemKey =
-  | 'delaiAlerteDosimetriePassive'
-  | 'delaiAlerteDosimetrieOp'
   | 'delaiAlerteFormationRpTrav'
   | 'delaiAlerteFormationRpPat';
 
 interface DateItemConfig {
   title: string;
-  itemType: HabItemType;
+  itemType: HabDelaiItemType;
   itemLabel: string;
   renewalYears: number;
   dateKey: DateItemKey;

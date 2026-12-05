@@ -69,11 +69,8 @@ pub async fn habilitation_compute(travailleur_id: i64, session: tauri::State<'_,
 
     let (dosim_passive, dosim_op, form_rp_workers, form_rp_patients, visite_med_date, visite_med_date_peremption, visite_med_duree_mois) = habilitation;
 
-    // dosimetries_ok: passive ET opérationnelle toutes deux dans les 2 ans
-    let dosimetries_ok = match (&dosim_passive, &dosim_op) {
-        (Some(p), Some(o)) => check_date_within_years(p, 2) && check_date_within_years(o, 2),
-        _ => false,
-    };
+    // dosimetries_ok : inscrit aux dosimétries passive ET opérationnelle (lot E : sans échéance).
+    let dosimetries_ok = dosimetries_inscrites(dosim_passive.as_deref(), dosim_op.as_deref());
 
     // formation_rp_ok: formation_rp_travailleurs_date dans les 3 ans (CDC §5)
     let formation_rp_ok = if let Some(date_str) = &form_rp_workers {
@@ -129,15 +126,11 @@ pub async fn habilitation_compute(travailleur_id: i64, session: tauri::State<'_,
 #[tauri::command]
 pub async fn habilitation_update(
     travailleur_id: i64,
-    dosimetrie_passive_date: Option<String>,
-    dosimetrie_operationnelle_date: Option<String>,
     formation_rp_travailleurs_date: Option<String>,
     formation_rp_patients_date: Option<String>,
     visite_medicale_date: Option<String>,
     visite_medicale_duree_mois: Option<i64>,
     visite_medicale_date_peremption: Option<String>,
-    delai_alerte_dosimetrie_passive: Option<i64>,
-    delai_alerte_dosimetrie_op: Option<i64>,
     delai_alerte_formation_rp_trav: Option<i64>,
     delai_alerte_formation_rp_pat: Option<i64>,
     delai_alerte_visite_med: Option<i64>,
@@ -146,8 +139,6 @@ pub async fn habilitation_update(
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
     use crate::validators::opt_date_field;
-    let dosimetrie_passive_date = opt_date_field("Date de dosimétrie passive", dosimetrie_passive_date)?;
-    let dosimetrie_operationnelle_date = opt_date_field("Date de dosimétrie opérationnelle", dosimetrie_operationnelle_date)?;
     let formation_rp_travailleurs_date = opt_date_field("Date de formation RP travailleurs", formation_rp_travailleurs_date)?;
     let formation_rp_patients_date = opt_date_field("Date de formation RP patients", formation_rp_patients_date)?;
     let visite_medicale_date = opt_date_field("Date de visite médicale", visite_medicale_date)?;
@@ -157,8 +148,6 @@ pub async fn habilitation_update(
         visite_medicale_date_peremption.as_deref(),
         visite_medicale_duree_mois,
         &[
-            ("dosimétrie passive", delai_alerte_dosimetrie_passive),
-            ("dosimétrie opérationnelle", delai_alerte_dosimetrie_op),
             ("formation RP travailleurs", delai_alerte_formation_rp_trav),
             ("formation RP patients", delai_alerte_formation_rp_pat),
             ("visite médicale", delai_alerte_visite_med),
@@ -167,18 +156,16 @@ pub async fn habilitation_update(
     let conn = state.get()?;
 
     conn.execute(
-        "INSERT INTO habilitation (travailleur_id, dosimetrie_passive_date, dosimetrie_operationnelle_date, formation_rp_travailleurs_date, formation_rp_patients_date, visite_medicale_date, visite_medicale_duree_mois, visite_medicale_date_peremption, delai_alerte_dosimetrie_passive, delai_alerte_dosimetrie_op, delai_alerte_formation_rp_trav, delai_alerte_formation_rp_pat, delai_alerte_visite_med) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) ON CONFLICT(travailleur_id) DO UPDATE SET dosimetrie_passive_date = excluded.dosimetrie_passive_date, dosimetrie_operationnelle_date = excluded.dosimetrie_operationnelle_date, formation_rp_travailleurs_date = excluded.formation_rp_travailleurs_date, formation_rp_patients_date = excluded.formation_rp_patients_date, visite_medicale_date = excluded.visite_medicale_date, visite_medicale_duree_mois = excluded.visite_medicale_duree_mois, visite_medicale_date_peremption = excluded.visite_medicale_date_peremption, delai_alerte_dosimetrie_passive = excluded.delai_alerte_dosimetrie_passive, delai_alerte_dosimetrie_op = excluded.delai_alerte_dosimetrie_op, delai_alerte_formation_rp_trav = excluded.delai_alerte_formation_rp_trav, delai_alerte_formation_rp_pat = excluded.delai_alerte_formation_rp_pat, delai_alerte_visite_med = excluded.delai_alerte_visite_med",
+        // Dosimétries (lot E) : enregistrées seulement par `habilitation_dosimetrie_set`, jamais
+        // réécrites ici (une valeur en cache côté écran ne peut pas annuler une inscription).
+        "INSERT INTO habilitation (travailleur_id, formation_rp_travailleurs_date, formation_rp_patients_date, visite_medicale_date, visite_medicale_duree_mois, visite_medicale_date_peremption, delai_alerte_formation_rp_trav, delai_alerte_formation_rp_pat, delai_alerte_visite_med) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT(travailleur_id) DO UPDATE SET formation_rp_travailleurs_date = excluded.formation_rp_travailleurs_date, formation_rp_patients_date = excluded.formation_rp_patients_date, visite_medicale_date = excluded.visite_medicale_date, visite_medicale_duree_mois = excluded.visite_medicale_duree_mois, visite_medicale_date_peremption = excluded.visite_medicale_date_peremption, delai_alerte_formation_rp_trav = excluded.delai_alerte_formation_rp_trav, delai_alerte_formation_rp_pat = excluded.delai_alerte_formation_rp_pat, delai_alerte_visite_med = excluded.delai_alerte_visite_med",
         rusqlite::params![
             travailleur_id,
-            dosimetrie_passive_date,
-            dosimetrie_operationnelle_date,
             formation_rp_travailleurs_date,
             formation_rp_patients_date,
             visite_medicale_date,
             visite_medicale_duree_mois,
             visite_medicale_date_peremption,
-            delai_alerte_dosimetrie_passive,
-            delai_alerte_dosimetrie_op,
             delai_alerte_formation_rp_trav,
             delai_alerte_formation_rp_pat,
             delai_alerte_visite_med,
@@ -286,8 +273,6 @@ pub async fn habilitation_alerte_propagate(
         return Err(format!("Délai d'alerte invalide : il doit être compris entre 1 et 120 mois (saisi : {delai_mois}). Ex. 3."));
     }
     let col = match item_type.as_str() {
-        "dosimetrie_passive"        => "delai_alerte_dosimetrie_passive",
-        "dosimetrie_operationnelle" => "delai_alerte_dosimetrie_op",
         "formation_rp_travailleur"  => "delai_alerte_formation_rp_trav",
         "formation_rp_patient"      => "delai_alerte_formation_rp_pat",
         "visite_medicale"           => "delai_alerte_visite_med",
@@ -315,6 +300,103 @@ pub async fn habilitation_alerte_propagate(
     }
 
     Ok(())
+}
+
+/// Lot E : la dosimétrie (passive ou opérationnelle) n'a pas d'échéance ; le travailleur est
+/// inscrit (date d'inscription renseignée) ou non inscrit.
+pub(crate) fn dosimetries_inscrites(passive: Option<&str>, operationnelle: Option<&str>) -> bool {
+    let inscrit = |d: Option<&str>| d.is_some_and(|d| !d.trim().is_empty());
+    inscrit(passive) && inscrit(operationnelle)
+}
+
+/// Inscription à une dosimétrie (décision E3 : définitive, aucun retour à « Non inscrit ») :
+/// la date d'inscription est obligatoire (absente ou vide = erreur, rien n'est écrit). La date et
+/// le numéro du travailleur (passive : n° chez le fournisseur des
+/// dosimètres, `numero_porteur_dosimetrie_passive` ; opérationnelle : n° attribué par
+/// l'application de dosimétrie) sont enregistrés ensemble. Numéro facultatif (vide = effacé),
+/// libre comme le n° de porteur saisi sur la fiche du travailleur (espaces de bord retirés).
+/// Les messages d'erreur ne reprennent jamais le numéro saisi (donnée personnelle).
+pub(crate) fn enregistrer_dosimetrie(
+    conn: &rusqlite::Connection,
+    travailleur_id: i64,
+    type_dosimetrie: &str,
+    date_inscription: Option<String>,
+    numero: Option<String>,
+) -> Result<(), String> {
+    let (col_date, col_numero, label) = match type_dosimetrie {
+        "passive" => ("dosimetrie_passive_date", "numero_porteur_dosimetrie_passive", "Date d'inscription à la dosimétrie passive"),
+        "operationnelle" => (
+            "dosimetrie_operationnelle_date",
+            "numero_dosimetrie_operationnelle",
+            "Date d'inscription à la dosimétrie opérationnelle",
+        ),
+        _ => return Err("Type de dosimétrie inconnu.".to_string()),
+    };
+    // Pas de désinscription : une date absente ou vide est refusée.
+    let date_inscription = crate::validators::required_date_field(label, date_inscription.as_deref().unwrap_or(""))?;
+    // Numéro : absent (None) = inchangé ; présent = remplacé (vide = effacé).
+    let numero: Option<Option<String>> = numero.map(|n| Some(n.trim().to_string()).filter(|n| !n.is_empty()));
+    let erreur = crate::validators::db_err(
+        "Impossible d'enregistrer la dosimétrie",
+        "une habilitation existe déjà pour ce travailleur.",
+        "le travailleur n'existe plus. Rechargez la page.",
+    );
+    let tx = conn.unchecked_transaction().map_err(&erreur)?;
+    let existe: bool = tx
+        .query_row("SELECT COUNT(*) > 0 FROM travailleur WHERE id = ?1", [travailleur_id], |r| r.get(0))
+        .map_err(&erreur)?;
+    if !existe {
+        return Err("Impossible d'enregistrer la dosimétrie : le travailleur n'existe plus. Rechargez la page.".to_string());
+    }
+    // Une inscription ne peut pas être datée du futur (jour local, comme l'écran). Une date
+    // déjà enregistrée (ancienne saisie ou import antérieur), renvoyée inchangée, reste
+    // acceptée : le numéro peut toujours être complété sans réécrire l'inscription.
+    if date_inscription.as_str() > crate::commands::controle_qualite::aujourd_hui().as_str() {
+        let actuelle: Option<String> = tx
+            .query_row(&format!("SELECT {col_date} FROM habilitation WHERE travailleur_id = ?1"), [travailleur_id], |r| r.get(0))
+            .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
+            .map_err(&erreur)?;
+        let inchangee = crate::commands::controle_qualite::jour_saisi(actuelle.as_deref()).as_deref() == Some(date_inscription.as_str());
+        if !inchangee {
+            return Err(format!("{label} ne peut pas être dans le futur."));
+        }
+    }
+    if let Some(Some(n)) = &numero {
+        let actuel: Option<String> = tx
+            .query_row(&format!("SELECT {col_numero} FROM travailleur WHERE id = ?1"), [travailleur_id], |r| r.get(0))
+            .map_err(&erreur)?;
+        crate::validators::numero_dosimetrie_valide(type_dosimetrie, n, actuel.as_deref())?;
+    }
+    tx.execute(
+        &format!(
+            "INSERT INTO habilitation (travailleur_id, {col_date}) VALUES (?1, ?2) \
+             ON CONFLICT(travailleur_id) DO UPDATE SET {col_date} = excluded.{col_date}"
+        ),
+        rusqlite::params![travailleur_id, date_inscription],
+    )
+    .map_err(&erreur)?;
+    crate::db::log_acces(&tx, "MODIFICATION", "habilitation", Some(travailleur_id), false);
+    if let Some(numero) = numero {
+        tx.execute(&format!("UPDATE travailleur SET {col_numero} = ?1 WHERE id = ?2"), rusqlite::params![numero, travailleur_id])
+            .map_err(&erreur)?;
+        crate::db::log_acces(&tx, "MODIFICATION", "travailleur", Some(travailleur_id), false);
+    }
+    tx.commit().map_err(&erreur)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn habilitation_dosimetrie_set(
+    travailleur_id: i64,
+    type_dosimetrie: String,
+    date_inscription: Option<String>,
+    numero: Option<String>,
+    session: tauri::State<'_, auth_totp::SessionState>,
+    state: tauri::State<'_, DbState>,
+) -> Result<(), String> {
+    auth_totp::ensure_authenticated(&session)?;
+    let conn = state.get()?;
+    enregistrer_dosimetrie(&conn, travailleur_id, &type_dosimetrie, date_inscription, numero)
 }
 
 /// Contrôles de cohérence d'une habilitation (après normalisation des dates ISO) :
@@ -647,9 +729,7 @@ mod tests {
 
     // ── check_habilitation_bornes ──
 
-    const DELAIS_OK: [(&str, Option<i64>); 5] = [
-        ("dosimétrie passive", Some(3)),
-        ("dosimétrie opérationnelle", None),
+    const DELAIS_OK: [(&str, Option<i64>); 3] = [
         ("formation RP travailleurs", Some(1)),
         ("formation RP patients", Some(120)),
         ("visite médicale", None),
@@ -693,10 +773,292 @@ mod tests {
 
     #[test]
     fn test_bornes_habilitation_delai_alerte_nomme_le_champ() {
-        let err = check_habilitation_bornes(None, None, None, &[("dosimétrie passive", Some(3)), ("visite médicale", Some(0))]).unwrap_err();
+        let err = check_habilitation_bornes(None, None, None, &[("formation RP travailleurs", Some(3)), ("visite médicale", Some(0))]).unwrap_err();
         assert_eq!(err, "Délai d'alerte « visite médicale » : doit être compris entre 1 et 120 mois (saisi : 0). Ex. 3.");
         let err = check_habilitation_bornes(None, None, None, &[("formation RP patients", Some(121))]).unwrap_err();
         assert!(err.contains("« formation RP patients »"), "{err}");
         assert!(err.contains("saisi : 121"), "{err}");
+    }
+
+    // ── Dosimétrie sans échéance (lot E) ────────────────────────────────────
+
+    fn travailleur_avec_numero_passif(conn: &rusqlite::Connection, numero: Option<&str>) -> i64 {
+        conn.execute("INSERT INTO etablissement (denomination) VALUES ('Etab')", []).unwrap();
+        let etab = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO travailleur (etablissement_id, nom, prenom, numero_porteur_dosimetrie_passive) VALUES (?1, 'Dupont', 'Jean', ?2)",
+            rusqlite::params![etab, numero],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    fn dates_dosimetrie(conn: &rusqlite::Connection, t: i64) -> (Option<String>, Option<String>) {
+        conn.query_row(
+            "SELECT dosimetrie_passive_date, dosimetrie_operationnelle_date FROM habilitation WHERE travailleur_id = ?1",
+            [t],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    }
+
+    fn numeros(conn: &rusqlite::Connection, t: i64) -> (Option<String>, Option<String>) {
+        conn.query_row(
+            "SELECT numero_porteur_dosimetrie_passive, numero_dosimetrie_operationnelle FROM travailleur WHERE id = ?1",
+            [t],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    }
+
+    fn nb_habilitations(conn: &rusqlite::Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM habilitation", [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn enregistrer_dosimetrie_passive_inscrit_enregistre_date_et_numero_fournisseur() {
+        let conn = setup_db();
+        let t = travailleur_avec_numero_passif(&conn, None);
+
+        enregistrer_dosimetrie(&conn, t, "passive", Some("2025-02-10".into()), Some("  FOUR-1  ".into())).unwrap();
+
+        assert_eq!(dates_dosimetrie(&conn, t), (Some("2025-02-10".to_string()), None));
+        assert_eq!(numeros(&conn, t), (Some("FOUR-1".to_string()), None));
+    }
+
+    #[test]
+    fn enregistrer_dosimetrie_operationnelle_inscrit_enregistre_numero_application_sans_toucher_le_reste() {
+        let conn = setup_db();
+        let t = travailleur_avec_numero_passif(&conn, Some("P-9"));
+        conn.execute(
+            "INSERT INTO habilitation (travailleur_id, dosimetrie_passive_date, formation_rp_travailleurs_date) VALUES (?1, '2020-01-01', '2024-05-01')",
+            [t],
+        )
+        .unwrap();
+
+        enregistrer_dosimetrie(&conn, t, "operationnelle", Some("2024-03-01".into()), Some("OP-7".into())).unwrap();
+
+        assert_eq!(dates_dosimetrie(&conn, t), (Some("2020-01-01".to_string()), Some("2024-03-01".to_string())));
+        let formation: Option<String> = conn
+            .query_row("SELECT formation_rp_travailleurs_date FROM habilitation WHERE travailleur_id = ?1", [t], |r| r.get(0))
+            .unwrap();
+        assert_eq!(formation.as_deref(), Some("2024-05-01"));
+        assert_eq!(numeros(&conn, t), (Some("P-9".to_string()), Some("OP-7".to_string())));
+        assert_eq!(nb_habilitations(&conn), 1);
+    }
+
+    #[test]
+    fn enregistrer_dosimetrie_numero_vide_stocke_null() {
+        let conn = setup_db();
+        let t = travailleur_avec_numero_passif(&conn, Some("ANCIEN"));
+
+        enregistrer_dosimetrie(&conn, t, "passive", Some("2025-02-10".into()), Some("   ".into())).unwrap();
+
+        assert_eq!(numeros(&conn, t).0, None);
+    }
+
+    #[test]
+    fn enregistrer_dosimetrie_numero_absent_conserve_le_numero_existant() {
+        let conn = setup_db();
+        let t = travailleur_avec_numero_passif(&conn, Some("P-9"));
+
+        enregistrer_dosimetrie(&conn, t, "passive", Some("2025-02-10".into()), None).unwrap();
+
+        assert_eq!(numeros(&conn, t).0.as_deref(), Some("P-9"));
+        assert_eq!(dates_dosimetrie(&conn, t).0.as_deref(), Some("2025-02-10"));
+    }
+
+    #[test]
+    fn enregistrer_dosimetrie_inscription_et_modification_journalisees_sans_numero() {
+        let conn = setup_db();
+        let t = travailleur_avec_numero_passif(&conn, None);
+
+        enregistrer_dosimetrie(&conn, t, "passive", Some("2025-02-10".into()), Some("SECRET-9".into())).unwrap();
+        enregistrer_dosimetrie(&conn, t, "passive", Some("2025-03-01".into()), None).unwrap();
+
+        let habilitation: i64 = conn
+            .query_row("SELECT COUNT(*) FROM journal_acces WHERE entite = 'habilitation' AND entite_id = ?1", [t], |r| r.get(0))
+            .unwrap();
+        assert_eq!(habilitation, 2, "inscription puis modification de la date journalisées");
+        let fuite: i64 = conn
+            .query_row("SELECT COUNT(*) FROM journal_acces WHERE operation LIKE '%SECRET%' OR entite LIKE '%SECRET%'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(fuite, 0);
+    }
+
+    #[test]
+    fn enregistrer_dosimetrie_date_absente_refusee_inscription_conservee() {
+        let conn = setup_db();
+        let t = travailleur_avec_numero_passif(&conn, None);
+        enregistrer_dosimetrie(&conn, t, "operationnelle", Some("2024-03-01".into()), Some("OP-7".into())).unwrap();
+
+        let err = enregistrer_dosimetrie(&conn, t, "operationnelle", None, Some("OP-8".into())).unwrap_err();
+
+        assert_eq!(err, "Date d'inscription à la dosimétrie opérationnelle est obligatoire. Ex. 15/03/2025.");
+        assert_eq!(dates_dosimetrie(&conn, t).1.as_deref(), Some("2024-03-01"));
+        assert_eq!(numeros(&conn, t).1.as_deref(), Some("OP-7"));
+    }
+
+    #[test]
+    fn enregistrer_dosimetrie_date_vide_refusee_sans_ecriture() {
+        let conn = setup_db();
+        let t = travailleur_avec_numero_passif(&conn, Some("P-9"));
+
+        let err = enregistrer_dosimetrie(&conn, t, "passive", Some("   ".into()), Some("N-1".into())).unwrap_err();
+
+        assert!(err.contains("est obligatoire"), "{err}");
+        assert!(!err.contains("N-1"), "{err}");
+        assert_eq!(nb_habilitations(&conn), 0);
+        assert_eq!(numeros(&conn, t).0.as_deref(), Some("P-9"));
+        let journal: i64 = conn.query_row("SELECT COUNT(*) FROM journal_acces", [], |r| r.get(0)).unwrap();
+        assert_eq!(journal, 0);
+    }
+
+    #[test]
+    fn enregistrer_dosimetrie_modification_date_et_numero_d_un_inscrit() {
+        let conn = setup_db();
+        let t = travailleur_avec_numero_passif(&conn, None);
+        enregistrer_dosimetrie(&conn, t, "passive", Some("2024-01-15".into()), Some("FOUR-1".into())).unwrap();
+
+        enregistrer_dosimetrie(&conn, t, "passive", Some("2025-06-30".into()), Some("FOUR-2".into())).unwrap();
+
+        assert_eq!(dates_dosimetrie(&conn, t).0.as_deref(), Some("2025-06-30"));
+        assert_eq!(numeros(&conn, t).0.as_deref(), Some("FOUR-2"));
+        assert_eq!(nb_habilitations(&conn), 1);
+    }
+
+    #[test]
+    fn enregistrer_dosimetrie_type_inconnu_erreur_sans_ecriture() {
+        let conn = setup_db();
+        let t = travailleur_avec_numero_passif(&conn, None);
+
+        let err = enregistrer_dosimetrie(&conn, t, "xyz", Some("2025-02-10".into()), None).unwrap_err();
+
+        assert_eq!(err, "Type de dosimétrie inconnu.");
+        assert_eq!(nb_habilitations(&conn), 0);
+    }
+
+    #[test]
+    fn enregistrer_dosimetrie_date_invalide_erreur_sans_ecriture() {
+        let conn = setup_db();
+        let t = travailleur_avec_numero_passif(&conn, None);
+
+        let err = enregistrer_dosimetrie(&conn, t, "passive", Some("31/02/2025".into()), Some("N-1".into())).unwrap_err();
+
+        assert!(err.contains("Date d'inscription à la dosimétrie passive"), "{err}");
+        assert_eq!(nb_habilitations(&conn), 0);
+        assert_eq!(numeros(&conn, t).0, None);
+    }
+
+    #[test]
+    fn enregistrer_dosimetrie_travailleur_inexistant_erreur_sans_donnee_personnelle() {
+        let conn = setup_db();
+
+        let err = enregistrer_dosimetrie(&conn, 999, "passive", Some("2025-02-10".into()), Some("SECRET-9".into())).unwrap_err();
+
+        assert!(err.contains("le travailleur n'existe plus"), "{err}");
+        assert!(!err.contains("SECRET-9"), "{err}");
+        assert_eq!(nb_habilitations(&conn), 0);
+    }
+
+    #[test]
+    fn dosimetries_inscrites_les_deux_dates_meme_anciennes_true() {
+        assert!(dosimetries_inscrites(Some("2015-01-01"), Some("2016-06-30")));
+    }
+
+    #[test]
+    fn dosimetries_inscrites_une_seule_date_false() {
+        assert!(!dosimetries_inscrites(Some("2025-01-01"), None));
+    }
+
+    #[test]
+    fn dosimetries_inscrites_date_blanche_false() {
+        assert!(!dosimetries_inscrites(Some("2025-01-01"), Some("  ")));
+    }
+
+    // ── Data-integrity cycle 1 : date future et longueur du numéro ──
+
+    #[test]
+    fn enregistrer_dosimetrie_date_du_jour_acceptee() {
+        let conn = setup_db();
+        let t = travailleur_avec_numero_passif(&conn, None);
+        let aujourd_hui = crate::commands::controle_qualite::aujourd_hui();
+
+        enregistrer_dosimetrie(&conn, t, "passive", Some(aujourd_hui.clone()), None).unwrap();
+
+        assert_eq!(dates_dosimetrie(&conn, t).0, Some(aujourd_hui));
+    }
+
+    #[test]
+    fn enregistrer_dosimetrie_date_future_refusee_sans_ecriture() {
+        let conn = setup_db();
+        let t = travailleur_avec_numero_passif(&conn, None);
+        let demain = (chrono::Local::now().date_naive() + chrono::Duration::days(1)).format("%Y-%m-%d").to_string();
+
+        let erreur = enregistrer_dosimetrie(&conn, t, "operationnelle", Some(demain), Some("OP-1".into())).unwrap_err();
+
+        assert_eq!(erreur, "Date d'inscription à la dosimétrie opérationnelle ne peut pas être dans le futur.");
+        assert_eq!(nb_habilitations(&conn), 0);
+        assert_eq!(numeros(&conn, t), (None, None));
+    }
+
+    #[test]
+    fn enregistrer_dosimetrie_numero_trop_long_refuse_sans_ecriture() {
+        let conn = setup_db();
+        let t = travailleur_avec_numero_passif(&conn, Some("P-1"));
+
+        let erreur = enregistrer_dosimetrie(&conn, t, "passive", Some("2025-02-10".into()), Some("X".repeat(51))).unwrap_err();
+
+        assert_eq!(erreur, "Le numéro de dosimétrie passive ne doit pas dépasser 50 caractères.");
+        assert_eq!(nb_habilitations(&conn), 0);
+        assert_eq!(numeros(&conn, t).0.as_deref(), Some("P-1"));
+    }
+
+    // ── Data-integrity cycle 2 : date future déjà enregistrée ──
+
+    fn dans_un_an() -> String {
+        (chrono::Local::now().date_naive() + chrono::Duration::days(365)).format("%Y-%m-%d").to_string()
+    }
+
+    #[test]
+    fn enregistrer_dosimetrie_date_future_deja_enregistree_inchangee_numero_ajoute() {
+        let conn = setup_db();
+        let t = travailleur_avec_numero_passif(&conn, None);
+        let future = dans_un_an();
+        conn.execute("INSERT INTO habilitation (travailleur_id, dosimetrie_passive_date) VALUES (?1, ?2)", rusqlite::params![t, future])
+            .unwrap();
+
+        enregistrer_dosimetrie(&conn, t, "passive", Some(future.clone()), Some("FOUR-3".into())).unwrap();
+
+        assert_eq!(dates_dosimetrie(&conn, t).0, Some(future));
+        assert_eq!(numeros(&conn, t).0.as_deref(), Some("FOUR-3"));
+    }
+
+    #[test]
+    fn enregistrer_dosimetrie_date_future_differente_de_la_base_refusee() {
+        let conn = setup_db();
+        let t = travailleur_avec_numero_passif(&conn, None);
+        let future = dans_un_an();
+        conn.execute("INSERT INTO habilitation (travailleur_id, dosimetrie_passive_date) VALUES (?1, '2020-01-01')", [t]).unwrap();
+
+        let erreur = enregistrer_dosimetrie(&conn, t, "passive", Some(future), Some("FOUR-3".into())).unwrap_err();
+
+        assert_eq!(erreur, "Date d'inscription à la dosimétrie passive ne peut pas être dans le futur.");
+        assert_eq!(dates_dosimetrie(&conn, t).0.as_deref(), Some("2020-01-01"));
+        assert_eq!(numeros(&conn, t).0, None);
+    }
+
+    #[test]
+    fn enregistrer_dosimetrie_date_future_de_l_autre_dosimetrie_ne_vaut_pas_pour_celle_ci() {
+        let conn = setup_db();
+        let t = travailleur_avec_numero_passif(&conn, None);
+        let future = dans_un_an();
+        conn.execute("INSERT INTO habilitation (travailleur_id, dosimetrie_passive_date) VALUES (?1, ?2)", rusqlite::params![t, future])
+            .unwrap();
+
+        let erreur = enregistrer_dosimetrie(&conn, t, "operationnelle", Some(future), None).unwrap_err();
+
+        assert!(erreur.contains("ne peut pas être dans le futur"), "{erreur}");
+        assert_eq!(dates_dosimetrie(&conn, t).1, None);
     }
 }

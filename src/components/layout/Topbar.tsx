@@ -136,8 +136,6 @@ export default function Topbar() {
       const habItems: { label: string; deadline: string | null }[] = [
         { label: `Formation radioprotection — ${name}`, deadline: dl.formationRpTravailleurs },
         { label: `Formation RP patients — ${name}`, deadline: dl.formationRpPatients },
-        { label: `Dosimétrie passive — ${name}`, deadline: dl.dosimetriePassive },
-        { label: `Dosimétrie opérationnelle — ${name}`, deadline: dl.dosimetrieOperationnelle },
         { label: `Visite médicale — ${name}`, deadline: dl.visiteMedicale },
       ];
       habItems.forEach(({ label, deadline }) => {

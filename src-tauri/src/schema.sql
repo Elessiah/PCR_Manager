@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS travailleur (
     numero_securite_sociale           TEXT,
     numero_porteur_dosimetrie_passive TEXT,
     numero_suivi_medical              TEXT,
+    numero_dosimetrie_operationnelle  TEXT,
     created_at                        TEXT    NOT NULL DEFAULT (datetime('now')),
     updated_at                        TEXT    NOT NULL DEFAULT (datetime('now'))
 );

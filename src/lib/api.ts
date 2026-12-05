@@ -92,6 +92,7 @@ export const api = {
       numeroSecuriteSociale?: string | null;
       numeroPorteurDosimetriePassive?: string | null;
       numeroSuiviMedical?: string | null;
+      numeroDosimetrieOperationnelle?: string | null;
     }) => invoke<number>('travailleur_create', input),
     update: (input: {
       id: number;
@@ -109,8 +110,11 @@ export const api = {
       email?: string | null;
       telephone?: string | null;
       numeroSecuriteSociale?: string | null;
-      numeroPorteurDosimetriePassive?: string | null;
+      // Mise à jour complète : les numéros de dosimétrie sont toujours envoyés (null = effacé),
+      // jamais omis par oubli (un appelant partiel effacerait ceux saisis dans l'habilitation).
+      numeroPorteurDosimetriePassive: string | null;
       numeroSuiviMedical?: string | null;
+      numeroDosimetrieOperationnelle: string | null;
     }) => invoke<void>('travailleur_update', input),
     delete: (id: number) => invoke<void>('travailleur_delete', { id }),
   },
@@ -120,33 +124,43 @@ export const api = {
       invoke<HabilitationStatus>('habilitation_compute', { travailleurId }),
     update: (input: {
       travailleurId: number;
-      dosimetriePassiveDate?: string | null;
-      dosimetrieOperationnelleDate?: string | null;
       formationRpTravailleursDate?: string | null;
       formationRpPatientsDate?: string | null;
       visiteMedicaleDate?: string | null;
       visiteMedicaleDureeMois?: number | null;
       visiteMedicaleDatePeremption?: string | null;
-      delaiAlerteDosimetriePassive?: number | null;
-      delaiAlerteDosimetrieOp?: number | null;
       delaiAlerteFormationRpTrav?: number | null;
       delaiAlerteFormationRpPat?: number | null;
       delaiAlerteVisiteMed?: number | null;
     }) =>
       invoke<void>('habilitation_update', {
         travailleurId: input.travailleurId,
-        dosimetriePassiveDate: input.dosimetriePassiveDate,
-        dosimetrieOperationnelleDate: input.dosimetrieOperationnelleDate,
         formationRpTravailleursDate: input.formationRpTravailleursDate,
         formationRpPatientsDate: input.formationRpPatientsDate,
         visiteMedicaleDate: input.visiteMedicaleDate,
         visiteMedicaleDureeMois: input.visiteMedicaleDureeMois,
         visiteMedicaleDatePeremption: input.visiteMedicaleDatePeremption,
-        delaiAlerteDosimetriePassive: input.delaiAlerteDosimetriePassive,
-        delaiAlerteDosimetrieOp: input.delaiAlerteDosimetrieOp,
         delaiAlerteFormationRpTrav: input.delaiAlerteFormationRpTrav,
         delaiAlerteFormationRpPat: input.delaiAlerteFormationRpPat,
         delaiAlerteVisiteMed: input.delaiAlerteVisiteMed,
+      }),
+    /**
+     * Inscription à une dosimétrie (sans échéance), définitive (décision E3 : pas de retour à
+     * « Non inscrit ») : date d'inscription obligatoire ; date et numéro du travailleur enregistrés ensemble
+     * (passive : n° porteur chez le fournisseur ; opérationnelle : n° de l'application).
+     * `numero` absent = numéro inchangé ; chaîne vide = numéro effacé.
+     */
+    setDosimetrie: (input: {
+      travailleurId: number;
+      typeDosimetrie: 'passive' | 'operationnelle';
+      dateInscription: string;
+      numero?: string;
+    }) =>
+      invoke<void>('habilitation_dosimetrie_set', {
+        travailleurId: input.travailleurId,
+        typeDosimetrie: input.typeDosimetrie,
+        dateInscription: input.dateInscription,
+        ...(input.numero === undefined ? {} : { numero: input.numero }),
       }),
     getForTravailleur: (travailleurId: number) =>
       invoke<Habilitation>('habilitation_get_for_travailleur', { travailleurId }),

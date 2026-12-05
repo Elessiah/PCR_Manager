@@ -1,9 +1,10 @@
 /**
  * E2E : saisie des 5 items d'habilitation et cohérence des badges avec la date du jour.
  *
- *  - badges initiaux « Non renseigné » ;
- *  - date de réalisation future refusée ;
- *  - dates calculées relativement à aujourd'hui → En retard / À prévoir / À jour ;
+ *  - badges initiaux « Non renseigné » (formations, visite) et « Non inscrit » (dosimétries) ;
+ *  - date de réalisation / d'inscription future refusée ;
+ *  - formations : dates calculées relativement à aujourd'hui → En retard / À prévoir / À jour ;
+ *  - dosimétries (lot E) : « Inscrit » avec date d'inscription et numéro, sans échéance ;
  *  - visite médicale 15/01/2026 + 6 mois → « échéance le 15/07/2026 » ;
  *  - mode « Date de péremption directe » : péremption antérieure à la visite refusée ;
  *  - badge d'en-tête = pire statut des items.
@@ -38,10 +39,14 @@ const TODAY = todayIso();
 
 // Renouvellements (src/lib/deadlines.ts) et délais d'alerte par défaut (mock : 1 mois, visite 3 mois).
 const ITEMS = {
-  passive: { title: 'Dosimétrie passive', months: 24, alert: 1, date: addMonthsIso(TODAY, -25) }, // échue il y a ~1 mois
-  operationnelle: { title: 'Dosimétrie opérationnelle', months: 24, alert: 1, date: addDaysIso(addMonthsIso(TODAY, -24), 10) }, // échéance dans 10 j
-  rpTravailleurs: { title: 'Formation RP travailleurs', months: 36, alert: 1, date: addMonthsIso(TODAY, -6) },
-  rpPatients: { title: 'Formation RP patients', months: 84, alert: 1, date: addMonthsIso(TODAY, -12) },
+  rpTravailleurs: { title: 'Formation RP travailleurs', months: 36, alert: 1, date: addMonthsIso(TODAY, -37) }, // échue il y a ~1 mois
+  rpPatients: { title: 'Formation RP patients', months: 84, alert: 1, date: addDaysIso(addMonthsIso(TODAY, -84), 10) }, // échéance dans 10 j
+} as const;
+
+// Dosimétries : pas d'échéance, une inscription ancienne reste « Inscrit ».
+const DOSIMETRIES = {
+  passive: { title: 'Dosimétrie passive', numeroLabel: 'N° du travailleur chez le fournisseur des dosimètres', numero: 'FOUR-4521', date: addMonthsIso(TODAY, -30) },
+  operationnelle: { title: 'Dosimétrie opérationnelle', numeroLabel: "N° du travailleur dans l'application de dosimétrie", numero: '', date: addMonthsIso(TODAY, -2) },
 } as const;
 
 const VISITE_DATE = '2026-01-15';
@@ -114,7 +119,7 @@ describe('Habilitation — items, échéances et badges (E2E)', { timeout: 180_0
     await s?.close();
   });
 
-  it('affiche « Non renseigné » pour les 5 items et dans l\'en-tête', async () => {
+  it('affiche « Non inscrit » (dosimétries) et « Non renseigné » (autres items, en-tête)', async () => {
     const rows = await itemRows(page);
     expect(rows.map(r => r.title)).toEqual([
       'Dosimétrie passive',
@@ -123,23 +128,49 @@ describe('Habilitation — items, échéances et badges (E2E)', { timeout: 180_0
       'Formation RP patients',
       'Visite médicale',
     ]);
-    for (const r of rows) expect(r.badge, r.title).toBe('Non renseigné');
+    expect(rows.map(r => r.badge)).toEqual(['Non inscrit', 'Non inscrit', 'Non renseigné', 'Non renseigné', 'Non renseigné']);
     await waitForHeaderBadge(page, 'Non renseigné');
   });
 
   it('refuse une date de réalisation dans le futur', async () => {
-    await openItem(page, ITEMS.passive.title);
+    await openItem(page, ITEMS.rpPatients.title);
     await fill(page, 'Date de réalisation', isoToKeys(addDaysIso(TODAY, 1)));
     await pressEnterIn(page, 'Date de réalisation');
     await waitForFieldError(page, 'Date de réalisation', 'ne peut pas être dans le futur');
-    await waitForText(page, 'Dosimétrie passive');
+    await waitForText(page, 'Éditer Formation RP patients');
     // Échap ferme sans enregistrer.
     await pressEscape(page);
     await waitForModalClosed(page);
-    await waitForItem(page, ITEMS.passive.title, { badge: 'Non renseigné' });
+    await waitForItem(page, ITEMS.rpPatients.title, { badge: 'Non renseigné' });
   });
 
-  it('renseigne dosimétries et formations → badges cohérents avec la date du jour', async () => {
+  it("refuse une date d'inscription à la dosimétrie dans le futur", async () => {
+    await openItem(page, DOSIMETRIES.passive.title);
+    await fill(page, "Date d'inscription", isoToKeys(addDaysIso(TODAY, 1)));
+    await pressEnterIn(page, "Date d'inscription");
+    await waitForFieldError(page, "Date d'inscription", 'ne peut pas être dans le futur');
+    await pressEscape(page);
+    await waitForModalClosed(page);
+    await waitForItem(page, DOSIMETRIES.passive.title, { badge: 'Non inscrit' });
+  });
+
+  it("inscrit aux dosimétries avec date d'inscription et numéro → « Inscrit », sans échéance", async () => {
+    for (const d of Object.values(DOSIMETRIES)) {
+      await openItem(page, d.title);
+        await fill(page, "Date d'inscription", isoToKeys(d.date));
+      await fill(page, d.numeroLabel, d.numero);
+      await pressEnterIn(page, "Date d'inscription");
+      await waitForModalClosed(page);
+      await waitForItem(page, d.title, {
+        badge: 'Inscrit',
+        subContains: `Inscrit le ${isoToFr(d.date)} · ${d.numero ? `N° ${d.numero}` : 'numéro non renseigné'}`,
+      });
+      const row = (await itemRows(page)).find(r => r.title === d.title)!;
+      expect(row.sub).not.toContain('échéance');
+    }
+  });
+
+  it('renseigne les formations → badges cohérents avec la date du jour', async () => {
     for (const item of Object.values(ITEMS)) {
       await openItem(page, item.title);
       await fill(page, 'Date de réalisation', isoToKeys(item.date));
@@ -152,9 +183,9 @@ describe('Habilitation — items, échéances et badges (E2E)', { timeout: 180_0
         subContains: `Réalisé le ${isoToFr(item.date)} · échéance le ${isoToFr(deadline)}`,
       });
     }
-    // Sanity : la sélection de dates couvre bien les trois statuts datés.
+    // Sanity : les dosimétries restent « Inscrit », les formations couvrent En retard / À prévoir.
     const badges = (await itemRows(page)).map(r => r.badge);
-    expect(badges.slice(0, 4)).toEqual(['En retard', 'À prévoir', 'À jour', 'À jour']);
+    expect(badges.slice(0, 4)).toEqual(['Inscrit', 'Inscrit', 'En retard', 'À prévoir']);
   });
 
   it('visite médicale 15/01/2026 + 6 mois → « échéance le 15/07/2026 »', async () => {

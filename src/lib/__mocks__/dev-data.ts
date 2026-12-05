@@ -197,11 +197,9 @@ function computeHabilitation(travailleurId: number): HabilitationStatus {
     };
   }
 
-  const dosimetries_ok =
-    hab.dosimetrie_passive_date != null &&
-    hab.dosimetrie_operationnelle_date != null &&
-    checkDateWithinYears(hab.dosimetrie_passive_date, 2) &&
-    checkDateWithinYears(hab.dosimetrie_operationnelle_date, 2);
+  // Lot E (dosimetries_inscrites) : inscrit aux deux dosimétries, sans échéance.
+  const inscrit = (d: string | null) => d != null && d.trim() !== '';
+  const dosimetries_ok = inscrit(hab.dosimetrie_passive_date) && inscrit(hab.dosimetrie_operationnelle_date);
 
   const formation_rp_ok = hab.formation_rp_travailleurs_date != null
     ? checkDateWithinYears(hab.formation_rp_travailleurs_date, 3) : false;
@@ -363,6 +361,30 @@ function requiredDate(label: string, v: unknown): string {
   return s;
 }
 
+/** validators::NUMERO_DOSIMETRIE_MAX */
+const NUMERO_DOSIMETRIE_MAX = 50;
+
+/** validators::numero_dosimetrie_nettoye : espaces de bord retirés, vide → null. */
+function numeroDosimetrieNettoye(v: unknown): string | null {
+  return typeof v === 'string' && v.trim() !== '' ? v.trim() : null;
+}
+
+/** validators::numero_dosimetrie_valide : au plus 50 caractères, sans caractère de contrôle,
+ *  sauf valeur inchangée (ancienne saisie). Le message ne reprend jamais la valeur. */
+function checkNumeroDosimetrie(type: 'passive' | 'operationnelle', v: unknown, actuel: string | null = null): void {
+  if (typeof v !== 'string') return;
+  const n = v.trim();
+  if (actuel !== null && actuel.trim() === n) return;
+  const libelle = type === 'passive' ? 'dosimétrie passive' : 'dosimétrie opérationnelle';
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(n)) {
+    fail(`Le numéro de ${libelle} contient un caractère non autorisé (tabulation ou retour à la ligne).`);
+  }
+  if ([...n].length > NUMERO_DOSIMETRIE_MAX) {
+    fail(`Le numéro de ${libelle} ne doit pas dépasser ${NUMERO_DOSIMETRIE_MAX} caractères.`);
+  }
+}
+
 function required(v: unknown, message: string): string {
   const s = nonVide(v);
   if (s === null) fail(message);
@@ -430,8 +452,6 @@ function checkCompetenceRef(a: Record<string, unknown> | undefined, action: stri
 /** commands::habilitation::habilitation_update (contrôles de saisie) */
 function checkHabilitation(a: Record<string, unknown> | undefined) {
   const dates = {
-    dosimetrie_passive_date: optDate('Date de dosimétrie passive', a?.dosimetriePassiveDate),
-    dosimetrie_operationnelle_date: optDate('Date de dosimétrie opérationnelle', a?.dosimetrieOperationnelleDate),
     formation_rp_travailleurs_date: optDate('Date de formation RP travailleurs', a?.formationRpTravailleursDate),
     formation_rp_patients_date: optDate('Date de formation RP patients', a?.formationRpPatientsDate),
     visite_medicale_date: optDate('Date de visite médicale', a?.visiteMedicaleDate),
@@ -443,8 +463,6 @@ function checkHabilitation(a: Record<string, unknown> | undefined) {
   }
   checkRange(a?.visiteMedicaleDureeMois, 1, 120, n => `La durée de validité de la visite médicale doit être comprise entre 1 et 120 mois (saisi : ${n}). Ex. 24.`);
   const delais: Array<[string, unknown]> = [
-    ['dosimétrie passive', a?.delaiAlerteDosimetriePassive],
-    ['dosimétrie opérationnelle', a?.delaiAlerteDosimetrieOp],
     ['formation RP travailleurs', a?.delaiAlerteFormationRpTrav],
     ['formation RP patients', a?.delaiAlerteFormationRpPat],
     ['visite médicale', a?.delaiAlerteVisiteMed],
@@ -519,6 +537,32 @@ type ApportChamp = [number, string | null];
  * `{ "etablissements": [...] }` (champs comme l'export Rust). Autre contenu → null
  * (l'import se comporte alors comme avant : rien n'est importé).
  */
+/** Comme `numero_dosimetrie_fichier` (Rust) : « Prénom Nom » des travailleurs du fichier dont un
+ *  numéro de dosimétrie est invalide (plus de 50 caractères ou caractère de contrôle), une fois
+ *  chacun, triés. Le mock n'importe pas les travailleurs : seul le signalement est simulé. */
+export function numerosDosimetrieNonReprisMock(fileB64: unknown): string[] {
+  let travailleurs: unknown;
+  try {
+    const bin = atob(String(fileB64 ?? ''));
+    travailleurs = (JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0)))) as { travailleurs?: unknown })?.travailleurs;
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(travailleurs)) return [];
+  const invalide = (v: unknown) => {
+    if (typeof v !== 'string' || v.trim() === '') return false;
+    // eslint-disable-next-line no-control-regex
+    return [...v.trim()].length > NUMERO_DOSIMETRIE_MAX || /[\u0000-\u001f\u007f-\u009f]/.test(v.trim());
+  };
+  const noms = new Set<string>();
+  for (const t of travailleurs as Record<string, unknown>[]) {
+    if (!invalide(t?.numero_porteur_dosimetrie_passive) && !invalide(t?.numero_dosimetrie_operationnelle)) continue;
+    const nom = [t?.prenom, t?.nom].filter((x): x is string => typeof x === 'string' && x.trim() !== '').map(x => x.trim()).join(' ');
+    noms.add(nom || '(sans nom)');
+  }
+  return [...noms].sort();
+}
+
 export function lireFichierImportMock(fileB64: unknown): EtabFichier[] | null {
   let fichier: EtabFichier[] | null;
   try {
@@ -1053,6 +1097,8 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return (travailleurs.find(t => t.id === a?.id) ?? null) as T;
     case 'travailleur_create': {
       const v = checkTravailleur(a);
+      checkNumeroDosimetrie('passive', a?.numeroPorteurDosimetriePassive);
+      checkNumeroDosimetrie('operationnelle', a?.numeroDosimetrieOperationnelle);
       const t: Travailleur = {
         id: newId(),
         etablissement_id: (a?.etablissementId as number) ?? 1,
@@ -1069,8 +1115,9 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         email: v.email,
         telephone: (a?.telephone as string | null) ?? null,
         numero_securite_sociale: v.numero_securite_sociale,
-        numero_porteur_dosimetrie_passive: (a?.numeroPorteurDosimetriePassive as string | null) ?? null,
+        numero_porteur_dosimetrie_passive: numeroDosimetrieNettoye(a?.numeroPorteurDosimetriePassive),
         numero_suivi_medical: (a?.numeroSuiviMedical as string | null) ?? null,
+        numero_dosimetrie_operationnelle: numeroDosimetrieNettoye(a?.numeroDosimetrieOperationnelle),
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       };
@@ -1081,6 +1128,8 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'travailleur_update': {
       const v = checkTravailleur(a);
       const idx = travailleurs.findIndex(t => t.id === a?.id);
+      checkNumeroDosimetrie('passive', a?.numeroPorteurDosimetriePassive, travailleurs[idx]?.numero_porteur_dosimetrie_passive ?? null);
+      checkNumeroDosimetrie('operationnelle', a?.numeroDosimetrieOperationnelle, travailleurs[idx]?.numero_dosimetrie_operationnelle ?? null);
       if (idx >= 0) {
         travailleurs[idx] = {
           ...travailleurs[idx],
@@ -1097,8 +1146,9 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
           email: v.email,
           telephone: (a?.telephone as string | null) ?? null,
           numero_securite_sociale: v.numero_securite_sociale,
-          numero_porteur_dosimetrie_passive: (a?.numeroPorteurDosimetriePassive as string | null) ?? null,
+          numero_porteur_dosimetrie_passive: numeroDosimetrieNettoye(a?.numeroPorteurDosimetriePassive),
           numero_suivi_medical: (a?.numeroSuiviMedical as string | null) ?? null,
+          numero_dosimetrie_operationnelle: numeroDosimetrieNettoye(a?.numeroDosimetrieOperationnelle),
           updated_at: new Date().toISOString(),
         };
         saveStore();
@@ -1147,15 +1197,71 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       habilitationsMap.set(tId, {
         id: existing?.id ?? newId(),
         travailleur_id: tId,
+        // Dosimétries (lot E) : jamais réécrites ici, seulement par habilitation_dosimetrie_set.
+        dosimetrie_passive_date: existing?.dosimetrie_passive_date ?? null,
+        dosimetrie_operationnelle_date: existing?.dosimetrie_operationnelle_date ?? null,
         ...dates,
         visite_medicale_duree_mois: (a?.visiteMedicaleDureeMois as number | null) ?? null,
         updated_at: new Date().toISOString(),
-        delai_alerte_dosimetrie_passive: (a?.delaiAlerteDosimetriePassive as number | null) ?? null,
-        delai_alerte_dosimetrie_op: (a?.delaiAlerteDosimetrieOp as number | null) ?? null,
+        // Délais de dosimétrie hérités : plus écrits (lot E), conservés tels quels.
+        delai_alerte_dosimetrie_passive: existing?.delai_alerte_dosimetrie_passive ?? null,
+        delai_alerte_dosimetrie_op: existing?.delai_alerte_dosimetrie_op ?? null,
         delai_alerte_formation_rp_trav: (a?.delaiAlerteFormationRpTrav as number | null) ?? null,
         delai_alerte_formation_rp_pat: (a?.delaiAlerteFormationRpPat as number | null) ?? null,
         delai_alerte_visite_med: (a?.delaiAlerteVisiteMed as number | null) ?? null,
       });
+      saveStore();
+      return undefined as T;
+    }
+    case 'habilitation_dosimetrie_set': {
+      // commands::habilitation::enregistrer_dosimetrie
+      const tId = a?.travailleurId as number;
+      const type = a?.typeDosimetrie;
+      if (type !== 'passive' && type !== 'operationnelle') fail('Type de dosimétrie inconnu.');
+      const label = type === 'passive'
+        ? "Date d'inscription à la dosimétrie passive"
+        : "Date d'inscription à la dosimétrie opérationnelle";
+      // Pas de désinscription (décision E3) : date obligatoire, sinon rien n'est écrit.
+      const date = requiredDate(label, a?.dateInscription);
+      // Numéro absent = inchangé ; présent = remplacé (vide = effacé).
+      const numeroFourni = typeof a?.numero === 'string';
+      const brut = numeroFourni ? (a?.numero as string).trim() : '';
+      const numero = brut === '' ? null : brut;
+      const tIdx = travailleurs.findIndex(t => t.id === tId);
+      if (tIdx < 0) fail("Impossible d'enregistrer la dosimétrie : le travailleur n'existe plus. Rechargez la page.");
+      // Date future refusée, sauf la date déjà enregistrée renvoyée inchangée (ancienne saisie).
+      if (date > todayIso()) {
+        const hab = habilitationsMap.get(tId);
+        const actuelle = type === 'passive' ? hab?.dosimetrie_passive_date : hab?.dosimetrie_operationnelle_date;
+        if ((actuelle ?? '').trim().slice(0, 10) !== date) fail(`${label} ne peut pas être dans le futur.`);
+      }
+      checkNumeroDosimetrie(type, a?.numero, type === 'passive'
+        ? travailleurs[tIdx].numero_porteur_dosimetrie_passive
+        : travailleurs[tIdx].numero_dosimetrie_operationnelle);
+      const existing = habilitationsMap.get(tId);
+      const base: Habilitation = existing ?? {
+        id: newId(), travailleur_id: tId,
+        dosimetrie_passive_date: null, dosimetrie_operationnelle_date: null,
+        formation_rp_travailleurs_date: null, formation_rp_patients_date: null,
+        visite_medicale_date: null, visite_medicale_date_peremption: null,
+        visite_medicale_duree_mois: null, updated_at: '',
+        delai_alerte_dosimetrie_passive: null, delai_alerte_dosimetrie_op: null,
+        delai_alerte_formation_rp_trav: null, delai_alerte_formation_rp_pat: null,
+        delai_alerte_visite_med: null,
+      };
+      habilitationsMap.set(tId, {
+        ...base,
+        ...(type === 'passive' ? { dosimetrie_passive_date: date } : { dosimetrie_operationnelle_date: date }),
+        updated_at: new Date().toISOString(),
+      });
+      // Le numéro est enregistré avec la date (absent = inchangé).
+      if (numeroFourni) {
+        travailleurs[tIdx] = {
+          ...travailleurs[tIdx],
+          ...(type === 'passive' ? { numero_porteur_dosimetrie_passive: numero } : { numero_dosimetrie_operationnelle: numero }),
+          updated_at: new Date().toISOString(),
+        };
+      }
       saveStore();
       return undefined as T;
     }
@@ -1168,21 +1274,20 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       if (typeof delaiMois !== 'number' || delaiMois < 1 || delaiMois > 120) {
         fail(`Délai d'alerte invalide : il doit être compris entre 1 et 120 mois (saisi : ${delaiMois}). Ex. 3.`);
       }
+      // La dosimétrie n'a plus de délai d'alerte (lot E) : type inconnu, comme côté Rust.
+      const colMap: Record<string, keyof Habilitation> = {
+        formation_rp_travailleur:  'delai_alerte_formation_rp_trav',
+        formation_rp_patient:      'delai_alerte_formation_rp_pat',
+        visite_medicale:           'delai_alerte_visite_med',
+      };
+      const col = colMap[itemType];
+      if (!col) fail("Type d'item d'habilitation inconnu");
       const idx = habilitationConfig.findIndex(c => c.item_type === itemType);
       if (idx >= 0) habilitationConfig[idx].delai_alerte_mois = delaiMois;
+      else habilitationConfig.push({ item_type: itemType, delai_alerte_mois: delaiMois });
       if (scope === 'all') {
-        const colMap: Record<string, keyof Habilitation> = {
-          dosimetrie_passive:        'delai_alerte_dosimetrie_passive',
-          dosimetrie_operationnelle: 'delai_alerte_dosimetrie_op',
-          formation_rp_travailleur:  'delai_alerte_formation_rp_trav',
-          formation_rp_patient:      'delai_alerte_formation_rp_pat',
-          visite_medicale:           'delai_alerte_visite_med',
-        };
-        const col = colMap[itemType];
-        if (col) {
-          for (const [tId, hab] of habilitationsMap) {
-            habilitationsMap.set(tId, { ...hab, [col]: null });
-          }
+        for (const [tId, hab] of habilitationsMap) {
+          habilitationsMap.set(tId, { ...hab, [col]: null });
         }
       }
       saveStore();
@@ -1699,7 +1804,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
         etablissements_added: bilan.ajoutes, etablissement_champs_modifies: bilan.champsModifies,
         verifications_added: 0, controles_added: 0, competences_type_a_verifier: 0, peremptions_recalculees: 0,
-        habilitations_mises_a_jour: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [],
+        habilitations_mises_a_jour: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [], numeros_dosimetrie_non_repris: numerosDosimetrieNonReprisMock(a?.fileB64),
       } as T;
     }
 

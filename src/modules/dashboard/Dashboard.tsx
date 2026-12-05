@@ -16,7 +16,7 @@ import { useEtablissement } from '../../hooks/useEtablissement';
 import { useMidnightRefresh } from '../../hooks/useMidnightRefresh';
 import { formatDateFr, jourIso, todayIso } from '../../lib/dates';
 import { latestVerifications, verificationDeadline } from '../../lib/deadlines';
-import { habilitationItemStatuses, useAlertDelayConfig, type HabItemType } from '../../lib/alertDelays';
+import { habilitationItemStatuses, useAlertDelayConfig, type HabDelaiItemType, type HabItemType } from '../../lib/alertDelays';
 import { relativeDayLabel } from '../../lib/relativeDays';
 import { currentCycleLabels, filterCurrentCycles, isRealise } from '../../lib/cqCycles';
 import { ALERT_MONTHS, appareilGlobalStatus } from '../../lib/appareilStatus';
@@ -315,16 +315,15 @@ export default function Dashboard() {
 
       const it = habilitationItemStatuses(hab, alertConfig);
       const cible = { type: 'travailleur' as const, id: t.id, label: `${t.prenom} ${t.nom}` };
-      const habItems: { id: string; categorie: ActionCategory; libelle: string; itemType: HabItemType }[] = [
-        { id: `dosimetrie_passive-${t.id}`, categorie: 'dosimetrie', libelle: 'Dosimétrie passive', itemType: 'dosimetrie_passive' },
-        { id: `dosimetrie_op-${t.id}`, categorie: 'dosimetrie', libelle: 'Dosimétrie opérationnelle', itemType: 'dosimetrie_operationnelle' },
+      // Dosimétrie : sans échéance (lot E), jamais dans les échéances prioritaires.
+      const habItems: { id: string; categorie: ActionCategory; libelle: string; itemType: HabDelaiItemType }[] = [
         { id: `formation-${t.id}`, categorie: 'formation', libelle: 'Formation RP travailleurs', itemType: 'formation_rp_travailleur' },
         { id: `formation_pat-${t.id}`, categorie: 'formation', libelle: 'Formation RP patients', itemType: 'formation_rp_patient' },
         { id: `visite_med-${t.id}`, categorie: 'visite_med', libelle: 'Visite médicale', itemType: 'visite_medicale' },
       ];
       habItems.forEach(({ id, categorie, libelle, itemType }) => {
         const { deadline, alertMonths } = it[itemType];
-        if (!deadline) return;
+        if (!deadline || alertMonths === null) return;
         actionsList.push({ id, categorie, libelle, deadline, alertMonths, cible });
       });
     });
@@ -426,6 +425,8 @@ export default function Dashboard() {
       const hab = habilitationRawQueries[idx]?.data as Habilitation | undefined;
       const it = hab ? habilitationItemStatuses(hab, alertConfig) : null;
       // Habilitation absente : toutes les rubriques sont « non renseignées ».
+      // HabItemType (et non HabDelaiItemType) : les dosimétries sont comptées volontairement
+      // (« Non inscrit » = non renseigné), comme la page Actions et la barre latérale.
       const st = (k: HabItemType): StatusColor => it?.[k].status ?? 'non_applicable';
       tally(formations, st('formation_rp_travailleur'));
       tally(formations, st('formation_rp_patient'));
@@ -1307,8 +1308,20 @@ export default function Dashboard() {
                       Date(s) non reprise(s) pour : {importSuccess.dates_non_reprises.join(', ')}
                     </p>
                     <p>
-                      Le fichier contient pour ce(s) travailleur(s) une date d'habilitation ou de compétence invalide, incohérente, ou dans le futur alors qu'une autre date est déjà saisie ici : elle n'a pas été reprise (la date de cette base est gardée, une valeur invalide est laissée vide).
+                      Le fichier contient pour ce(s) travailleur(s) une date d'habilitation ou de compétence invalide, incohérente, dans le futur alors qu'une autre date est déjà saisie ici, ou une date d'inscription à une dosimétrie future ou différente de celle saisie ici : elle n'a pas été reprise (la date de cette base est gardée, une valeur invalide est laissée vide).
                       {' '}Vérifiez-la depuis la fiche du travailleur, sur les deux postes.
+                    </p>
+                  </div>
+                )}
+
+                {(importSuccess.numeros_dosimetrie_non_repris?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
+                    <p className="font-semibold">
+                      Numéro(s) de dosimétrie non repris pour : {importSuccess.numeros_dosimetrie_non_repris.join(', ')}
+                    </p>
+                    <p>
+                      Le fichier contient pour ce(s) travailleur(s) un numéro de dosimétrie invalide (plus de 50 caractères ou caractère spécial), ou différent de celui déjà saisi ici : il n'a pas été repris (le numéro de cette base est gardé, une valeur invalide est laissée vide).
+                      {' '}Vérifiez-le depuis la fiche du travailleur, sur les deux postes.
                     </p>
                   </div>
                 )}

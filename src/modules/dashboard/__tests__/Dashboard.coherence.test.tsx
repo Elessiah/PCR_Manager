@@ -37,6 +37,7 @@ const travailleur = (id: number): Travailleur => ({
   numero_securite_sociale: null,
   numero_porteur_dosimetrie_passive: null,
   numero_suivi_medical: null,
+  numero_dosimetrie_operationnelle: null,
   created_at: '2025-01-01T00:00:00Z',
   updated_at: '2025-01-01T00:00:00Z',
 })
@@ -191,15 +192,15 @@ describe('Dashboard — cohérence avec la page Actions et la fiche appareil', (
       expect(within(rowVerif).getByText('il y a 11 mois')).toBeInTheDocument()
     })
 
-    it('le type affiché correspond à la rubrique (Dosimétrie, Formation…)', async () => {
+    it('le type affiché correspond à la rubrique (Formation…)', async () => {
       setup({
         travailleurs: [travailleur(1)],
-        habilitations: { 1: { dosimetrie_passive_date: '2024-12-15' } }, // échéance 15/12/2026 → à prévoir
+        habilitations: { 1: { formation_rp_patients_date: '2019-12-15' } }, // échéance 15/12/2026 → à prévoir
       })
       renderWithProviders(<Dashboard />, { route: '/' })
 
       const row = (await screen.findByText('15/12/2026')).closest('tr') as HTMLElement
-      expect(within(row).getByText('Dosimétrie')).toBeInTheDocument()
+      expect(within(row).getByText('Formation')).toBeInTheDocument()
       expect(within(row).getByText('À prévoir')).toBeInTheDocument()
       expect(within(row).getByText('dans 15 j')).toBeInTheDocument()
     })

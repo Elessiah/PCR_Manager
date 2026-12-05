@@ -55,7 +55,7 @@ pub async fn habilitation_compute(
 **Quatre critères d'habilitation** :
 
 1. **Formation RP Travailleurs** (`formation_rp_ok`) : date de formation ≤ 3 ans
-2. **Dosimétrie** (`dosimetries_ok`) : au moins une dosimétrie passive renseignée
+2. **Dosimétrie** (`dosimetries_ok`) : travailleur inscrit aux deux dosimétries, passive et opérationnelle (date d'inscription renseignée ; aucune échéance ni renouvellement, lot E). L'inscription est définitive (décision E3) : `habilitation_dosimetrie_set` exige la date d'inscription, aucun retour à « Non inscrit » ; la date et le numéro (facultatif) restent modifiables. Un travailleur non inscrit reste « partielle » ; le badge d'en-tête de la fiche affiche alors « Partielle » (« Non validée » dès qu'une date est saisie et que le statut backend est `non_validee`, quel que soit l'item le plus urgent, ex. seule la dosimétrie passive inscrite, avec ou sans formation périmée, comme la liste des travailleurs). La date d'inscription ne peut pas être dans le futur (contrôlée aussi par le backend ; une date déjà enregistrée, ancienne saisie, renvoyée inchangée reste acceptée pour compléter le numéro) et le numéro fait au plus 50 caractères. À l'import, une date d'inscription ou un numéro déjà en base n'est jamais remplacé ; ils ne sont repris du fichier que s'ils manquent ; une date d'inscription future (même pour une nouvelle habilitation) ou différente de celle de la base est signalée (« Date(s) non reprise(s) ») ; un numéro invalide (plus de 50 caractères, caractère de contrôle, y compris pour un nouveau travailleur, alors laissé vide) ou différent de celui de la base (chiffres et lettres seulement, casse ignorée) est signalé (« Numéro(s) de dosimétrie non repris »).
 3. **Compétences appareils** (`competences_ok`) : au moins un appareil avec 9/9 compétences validées
 4. **Visite médicale** (`visite_med_ok`) : date de visite médicale ≤ 1 an
 
@@ -89,12 +89,12 @@ La page `/actions` (`src/modules/actions/Actions.tsx`) collecte toutes les éch�
 
 ### Sources de données et calcul des échéances
 
-**Par travailleur** (via `api.habilitation.getForTravailleur`) — 5 items générés par travailleur, même si la date est absente :
+**Par travailleur** (via `api.habilitation.getForTravailleur`) — 3 items datés générés par travailleur, même si la date est absente, plus un item par dosimétrie non inscrite :
 
 | Item | Champ source | Calcul de l'échéance |
 |------|-------------|----------------------|
-| Dosimétrie passive | `dosimetrie_passive_date` | date + 2 ans |
-| Dosimétrie opérationnelle | `dosimetrie_operationnelle_date` | date + 2 ans |
+| Dosimétrie passive | `dosimetrie_passive_date` | aucune (lot E) : item généré seulement si non inscrit, statut **Non inscrit** |
+| Dosimétrie opérationnelle | `dosimetrie_operationnelle_date` | aucune (lot E) : item généré seulement si non inscrit, statut **Non inscrit** |
 | Formation RP travailleurs | `formation_rp_travailleurs_date` | date + 3 ans |
 | Formation RP patients | `formation_rp_patients_date` | date + 7 ans |
 | Visite médicale | `visite_medicale_date_peremption` (prioritaire) sinon `visite_medicale_date + durée_mois` sinon `visite_medicale_date + 1 an` | voir colonne gauche |
@@ -125,7 +125,7 @@ Le jour de l'échéance compte déjà comme dépassé : statut **Échu** (libell
 
 ### Statut des items
 
-Le statut de chaque item est calculé par `statusFromDate(deadline, alertMonths = 3)` avec un seuil d'alerte uniforme de **3 mois** pour tous les types (y compris la dosimétrie et les formations, même si leur onglet Habilitation utilise 1 mois).
+Le statut de chaque item est calculé par `statusFromDate(deadline, alertMonths = 3)` avec un seuil d'alerte uniforme de **3 mois** pour tous les types (y compris les formations, même si leur onglet Habilitation utilise 1 mois). La dosimétrie n'a pas d'échéance : une inscription n'est jamais « En retard » ni « À prévoir ».
 
 | Valeur `deadline` | Statut retourné |
 |-------------------|----------------|

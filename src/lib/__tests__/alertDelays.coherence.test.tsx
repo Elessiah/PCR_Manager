@@ -2,7 +2,7 @@
  * Cohérence du statut « À prévoir » d'un item d'habilitation entre la page Actions,
  * le tableau de bord et la fiche travailleur (onglet Habilitation).
  *
- * Date de référence : 2026-05-27. Dosimétrie passive réalisée le 27/07/2024 → échéance 27/07/2026
+ * Date de référence : 2026-05-27. Formation RP travailleurs réalisée le 27/07/2023 → échéance 27/07/2026
  * (dans 2 mois). Règle commune (src/lib/alertDelays.ts) : délai travailleur > établissement > défaut.
  *  - délai par défaut (1 mois)          → « À jour » partout (absente d'Actions / Échéances prioritaires) ;
  *  - délai personnalisé de 6 mois       → « À prévoir » partout ;
@@ -38,6 +38,7 @@ const travailleur: Travailleur = {
   numero_securite_sociale: null,
   numero_porteur_dosimetrie_passive: null,
   numero_suivi_medical: null,
+  numero_dosimetrie_operationnelle: null,
   created_at: '2025-01-01T00:00:00Z',
   updated_at: '2025-01-01T00:00:00Z',
 };
@@ -45,9 +46,9 @@ const travailleur: Travailleur = {
 const hab = (overrides: Partial<Habilitation> = {}): Habilitation => ({
   id: 1,
   travailleur_id: 1,
-  dosimetrie_passive_date: '2024-07-27', // échéance 2026-07-27, dans 2 mois
+  dosimetrie_passive_date: null,
   dosimetrie_operationnelle_date: null,
-  formation_rp_travailleurs_date: null,
+  formation_rp_travailleurs_date: '2023-07-27', // échéance 2026-07-27, dans 2 mois
   formation_rp_patients_date: null,
   visite_medicale_date: null,
   visite_medicale_date_peremption: null,
@@ -91,7 +92,7 @@ async function statusOnActions(): Promise<string> {
   await screen.findByText('Visite médicale', { selector: 'td' });
   const row = screen
     .queryAllByRole('row')
-    .find(r => r.textContent?.includes(LABEL) && r.textContent?.includes('Dosimétrie passive'));
+    .find(r => r.textContent?.includes(LABEL) && r.textContent?.includes('Formation radioprotection travailleurs'));
   const status = row ? within(row).getAllByText(/En retard|À prévoir|À jour|Non renseigné/).pop()!.textContent! : 'À jour';
   cleanup();
   return status;
@@ -109,10 +110,10 @@ async function statusOnDashboard(): Promise<string> {
   return status;
 }
 
-/** Statut du badge « Dosimétrie passive » sur la fiche travailleur (onglet Habilitation). */
+/** Statut du badge « Formation RP travailleurs » sur la fiche travailleur (onglet Habilitation). */
 async function statusOnFiche(): Promise<string> {
   renderWithProviders(<HabilitationTab travailleurId={1} />, { route: '/travailleurs/1' });
-  const title = await screen.findByText('Dosimétrie passive', { selector: '.font-medium' });
+  const title = await screen.findByText('Formation RP travailleurs', { selector: '.font-medium' });
   const item = title.closest('[role="button"]') as HTMLElement;
   // L'échéance affichée doit être celle attendue (même calcul que Actions / Dashboard).
   expect(item.textContent).toContain(ECHEANCE_FR);
@@ -138,23 +139,23 @@ describe('Délai d\'alerte par item : même statut sur Actions, Dashboard et la 
     vi.useRealTimers();
   });
 
-  it('dosimétrie à +2 mois, délai par défaut (1 mois) → « À jour » partout', async () => {
+  it('formation à +2 mois, délai par défaut (1 mois) → « À jour » partout', async () => {
     setup(hab());
     expect(await statusEverywhere()).toEqual({ fiche: 'À jour', actions: 'À jour', dashboard: 'À jour' });
   });
 
-  it('dosimétrie à +2 mois, délai travailleur explicite de 1 mois → « À jour » partout', async () => {
-    setup(hab({ delai_alerte_dosimetrie_passive: 1 }), [{ item_type: 'dosimetrie_passive', delai_alerte_mois: 6 }]);
+  it('formation à +2 mois, délai travailleur explicite de 1 mois → « À jour » partout', async () => {
+    setup(hab({ delai_alerte_formation_rp_trav: 1 }), [{ item_type: 'formation_rp_travailleur', delai_alerte_mois: 6 }]);
     expect(await statusEverywhere()).toEqual({ fiche: 'À jour', actions: 'À jour', dashboard: 'À jour' });
   });
 
-  it('dosimétrie à +2 mois, délai personnalisé de 6 mois → « À prévoir » partout', async () => {
-    setup(hab({ delai_alerte_dosimetrie_passive: 6 }));
+  it('formation à +2 mois, délai personnalisé de 6 mois → « À prévoir » partout', async () => {
+    setup(hab({ delai_alerte_formation_rp_trav: 6 }));
     expect(await statusEverywhere()).toEqual({ fiche: 'À prévoir', actions: 'À prévoir', dashboard: 'À prévoir' });
   });
 
-  it('dosimétrie à +2 mois, délai établissement de 3 mois → « À prévoir » partout', async () => {
-    setup(hab(), [{ item_type: 'dosimetrie_passive', delai_alerte_mois: 3 }]);
+  it('formation à +2 mois, délai établissement de 3 mois → « À prévoir » partout', async () => {
+    setup(hab(), [{ item_type: 'formation_rp_travailleur', delai_alerte_mois: 3 }]);
     expect(await statusEverywhere()).toEqual({ fiche: 'À prévoir', actions: 'À prévoir', dashboard: 'À prévoir' });
   });
 });
