@@ -3,6 +3,7 @@ import { renderWithProviders, screen, waitFor } from '../../../test/test-utils'
 import userEvent from '@testing-library/user-event'
 import { invoke } from '@tauri-apps/api/core'
 import TravailleurFiche from '../TravailleurFiche'
+import { EditModalDosimetrie } from '../HabilitationTab'
 import type {
   Travailleur,
   HabilitationStatus,
@@ -479,7 +480,7 @@ describe('HabilitationTab — inscription aux dosimétries (sans échéance)', (
     expect(screen.getAllByText('Non inscrit — cliquez pour inscrire')).toHaveLength(2)
   })
 
-  it('passive : inscrit le travailleur avec la date en ISO et le numéro du fournisseur prérempli depuis la fiche', async () => {
+  it('passive : inscrit le travailleur avec la date en ISO, numéro du fournisseur prérempli et non renvoyé si inchangé', async () => {
     const user = await openDosimetrie('Dosimétrie passive')
     expect(screen.queryByLabelText(/Délai d'alerte/)).toBeNull()
 
@@ -495,7 +496,6 @@ describe('HabilitationTab — inscription aux dosimétries (sans échéance)', (
         travailleurId: 1,
         typeDosimetrie: 'passive',
         dateInscription: '2025-02-10',
-        numero: 'DP001',
       })
     })
     expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('habilitation_update', expect.anything())
@@ -533,13 +533,50 @@ describe('HabilitationTab — inscription aux dosimétries (sans échéance)', (
     })
   })
 
-  it('le numéro est facultatif : un numéro vidé est envoyé vide (effacé)', async () => {
+  it('le numéro est facultatif : numéro non touché = absent de la commande (inchangé)', async () => {
     const user = await openDosimetrie('Dosimétrie opérationnelle')
     await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
 
     await waitFor(() => expect(appelsDosimetrie()).toHaveLength(1))
-    expect(appelsDosimetrie()[0][1]).toMatchObject({ typeDosimetrie: 'operationnelle', numero: '' })
+    expect(appelsDosimetrie()[0][1]).toMatchObject({ typeDosimetrie: 'operationnelle' })
+    expect(appelsDosimetrie()[0][1]).not.toHaveProperty('numero')
     expect((appelsDosimetrie()[0][1] as { dateInscription: string }).dateInscription).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+  })
+
+  it("un rafraîchissement des données pendant la saisie n'écrase pas la saisie en cours", async () => {
+    const user = userEvent.setup()
+    const hab = { dosimetrie_passive_date: null, dosimetrie_operationnelle_date: null } as never
+    const ui = (numero: string) => (
+      <EditModalDosimetrie
+        isOpen
+        onClose={() => {}}
+        travailleur={{ ...mockTravailleur, numero_porteur_dosimetrie_passive: numero }}
+        habilitation={hab}
+        type="passive"
+      />
+    )
+    const { rerender } = renderWithProviders(ui('DP001'))
+    const champ = screen.getByLabelText(/fournisseur des dosimètres/)
+    await user.clear(champ)
+    await user.type(champ, 'SAISIE')
+    rerender(ui('AUTRE'))
+    expect(screen.getByLabelText(/fournisseur des dosimètres/)).toHaveValue('SAISIE')
+  })
+
+  it('un numéro vidé est envoyé vide (effacé)', async () => {
+    const user = await openDosimetrie('Dosimétrie passive')
+    await user.clear(screen.getByLabelText(/fournisseur des dosimètres/))
+    await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+
+    await waitFor(() => expect(appelsDosimetrie()).toHaveLength(1))
+    expect(appelsDosimetrie()[0][1]).toMatchObject({ typeDosimetrie: 'passive', numero: '' })
+  })
+
+  it('le champ numéro est limité en longueur et la ligne non inscrite propose « Inscrire »', async () => {
+    const user = await openDosimetrie('Dosimétrie passive')
+    expect(screen.getByLabelText(/fournisseur des dosimètres/)).toHaveAttribute('maxLength', '50')
+    await user.click(screen.getByRole('button', { name: 'Annuler' }))
+    expect(screen.getAllByText('Inscrire')).toHaveLength(2)
   })
 
   it("refuse une date d'inscription dans le futur", async () => {

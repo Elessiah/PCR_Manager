@@ -414,8 +414,8 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
               </div>
               <div className="flex items-center gap-2">
                 <Badge variant={item.variant}>{item.label}</Badge>
-                <span className="text-xs text-accent opacity-0 group-hover:opacity-100 transition-opacity">
-                  {item.renseigne ? 'Modifier' : 'Renseigner'}
+                <span className="text-xs text-accent opacity-0 group-hover:opacity-100 group-focus:opacity-100 transition-opacity">
+                  {item.renseigne ? 'Modifier' : item.id === 'dosimetries' || item.id === 'dosimetries_op' ? 'Inscrire' : 'Renseigner'}
                 </span>
                 <ChevronRight className="w-4 h-4 text-textSoft" aria-hidden="true" />
               </div>
@@ -815,8 +815,13 @@ export function EditModalDosimetrie({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
+  // Initialisation à l'ouverture seulement : un rafraîchissement des données en arrière-plan
+  // ne doit pas écraser la saisie en cours.
+  const wasOpen = useRef(false);
   useEffect(() => {
-    if (isOpen) {
+    const opening = isOpen && !wasOpen.current;
+    wasOpen.current = isOpen;
+    if (opening) {
       // Préremplissage : date existante, sinon date du jour (nouvelle inscription).
       setDate(dosimetrieInscrite(currentDate) ? (currentDate ?? '') : todayIso());
       setNumero(currentNumero);
@@ -848,8 +853,8 @@ export function EditModalDosimetrie({
         travailleurId: travailleur.id,
         typeDosimetrie: type,
         dateInscription: date,
-        // Numéro saisi (vide = effacé), enregistré avec la date.
-        numero: numero.trim(),
+        // Numéro envoyé seulement s'il a changé (absent = inchangé, vide = effacé).
+        ...(numero.trim() !== currentNumero.trim() ? { numero: numero.trim() } : {}),
       });
       queryClient.invalidateQueries({ queryKey: ['habilitation', travailleur.id] });
       queryClient.invalidateQueries({ queryKey: ['habilitationRaw', travailleur.id] });
@@ -890,7 +895,7 @@ export function EditModalDosimetrie({
           </FormField>
           {!date && <TodayButton onClick={() => setDate(todayIso())} />}
           <FormField label={config.numeroLabel} hint={config.numeroHint}>
-            <Input value={numero} onChange={(e) => setNumero(e.target.value)} placeholder="Ex. 123456" autoComplete="off" />
+            <Input value={numero} onChange={(e) => setNumero(e.target.value)} placeholder="Ex. 123456" autoComplete="off" maxLength={50} className="font-mono" />
           </FormField>
 
           <FormError>{saveError}</FormError>
