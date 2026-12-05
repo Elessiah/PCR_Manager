@@ -29,6 +29,17 @@ export function formatNss(s: string): string {
   return out.join(' ');
 }
 
+/**
+ * Reste de la division par 97 d'un nombre écrit en chiffres décimaux, calculé chiffre par chiffre.
+ * Pas de BigInt : il n'existe pas dans le WebKit des Mac antérieurs à Safari 14, où il ferait
+ * planter la validation du n° de sécurité sociale.
+ */
+export function mod97(digits: string): number {
+  let r = 0;
+  for (let i = 0; i < digits.length; i++) r = (r * 10 + (digits.charCodeAt(i) - 48)) % 97;
+  return r;
+}
+
 export function validateNss(raw: string): string | null {
   const n = normalizeNss(raw);
   if (!n) return null;
@@ -46,7 +57,7 @@ export function validateNss(raw: string): string | null {
   }
   const body = n.slice(0, 13).replace('2A', '19').replace('2B', '18');
   const key = Number(n.slice(13));
-  const expected = 97 - Number(BigInt(body) % 97n);
+  const expected = 97 - mod97(body);
   if (key !== expected) {
     return 'La clé du n° de sécurité sociale (2 derniers chiffres) ne correspond pas. Vérifiez la saisie sur la carte Vitale.';
   }
