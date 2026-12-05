@@ -26,6 +26,7 @@ Les évolutions de schéma suivantes sont appliquées par `run_migrations()` (db
 | 5 | `etablissement` : colonnes `numero_enregistrement`, `enregistrement_date_echeance`, `irsn_date_envoi`, `irsn_date_echeance` (ajoutées seulement si absentes : sans effet sur une base neuve créée par `schema.sql`, aucune perte de données). Appliquée après la migration 4 ; `user_version` ne passe à 5 que si la base est en version 4. |
 | 6 | Dates enregistrées dans un ancien format (versions antérieures, fichiers importés : « 2016/11/02 », « 1976-04-12 00:00:00 », « 02/11/2016 »…) réécrites en ISO `AAAA-MM-JJ` (avec une heure, même suivie d'un fuseau « …T23:00:00Z », la date écrite est gardée : aucun calcul de fuseau, résultat identique quel que soit le fuseau du Mac, et date affichée avant la migration) dans toutes les colonnes de date (`COLONNES_DATES` dans db.rs : établissement, travailleur, habilitation, compétences, vérifications, contrôles qualité ; jamais les horodatages `created_at` / `updated_at`), par `convertir_dates_heritees` avec la règle unique `date_heritee_en_iso` (export_import.rs : `date_enregistree_iso` + `validate_date`). Une valeur déjà ISO, vide, NULL, non textuelle, illisible ou impossible (31/02, année hors 1900–2200) n'est jamais modifiée ni effacée ; seul le nombre de valeurs laissées par colonne est écrit dans le journal (`[migration 6]`, aucune valeur). `updated_at` est conservé (triggers retirés et recréés à l'identique dans la transaction). Les contrôles qualité dont une date a été convertie, et les internes des externes d'un appareil dont un externe a été converti (leur jalon et l'externe de référence du cycle dépendent de son échéance), repassent par `normaliser_statuts_cq_portee` (règles de la migration 4, limitées à ces lignes : la migration 4 n'avait pas pu lire leurs dates). Une compétence désactivée (`validated = 0`) dont la péremption convertie est à venir est revalidée seulement si la valeur écrite passait pour atteinte en comparaison de texte (`desactivee_par_comparaison_texte` : « 15/03/2027 » ≤ « 2026-12-01 ») : les anciennes versions la désactivaient à tort ; « 30/12/2027 » ou « 2027/03/15 » n'ont jamais été lues atteintes, une telle compétence désactivée l'a été pour une autre raison et reste désactivée (une invalidation à la main efface la péremption). Une compétence sans date de validation lisible et atteinte n'est jamais revalidée (`validation_atteinte`). Seule une vraie heure (`HH:MM[:SS[.f]]` ou fraction après une virgule, `AM`/`PM` facultatif, fuseau facultatif `Z`, `UTC`, `GMT` ou `±HH[[:]MM]`, chacun précédé au plus d'une espace) peut suivre la date : « 2016-11-02 2e passage » est illisible, laissée entière ; une valeur de plus de 64 caractères (blancs autour retirés) est illisible. La conversion s'exécute dans un point de sauvegarde (erreur : tout annulé, triggers restaurés). Idempotente ; `user_version` passe à 6 si la base est en version 5. L'import applique la même règle à toutes les dates du fichier dès sa lecture (`normaliser_dates_fichier`, analyse comprise, compétences désactivées à tort revalidées de même), une valeur illisible restant traitée comme avant. |
 | 7 | `travailleur` : colonne `numero_dosimetrie_operationnelle` (n° attribué au travailleur par l'application de dosimétrie opérationnelle, lot E), ajoutée seulement si absente (sans effet sur une base neuve, aucune perte de données). `user_version` passe à 7 si la base est en version 6. |
+| 8 | Lot F : compétences générales remplacées par l'évaluation des compétences par grille. Table `competence_travailleur_general` supprimée, compétences `propre_appareil = 0` supprimées avec leurs liens `appareil_competence_ref` et `competence_travailleur` (décision de l'utilisateur : aucune compatibilité gardée). Tables `evaluation` / `evaluation_item` créées par `schema.sql`. `etablissement` : colonnes `logo` (BLOB) et `logo_mime` (`image/png` ou `image/jpeg`), ajoutées seulement si absentes. `user_version` passe à 8 si la base est en version 7. |
 
 ## Tables
 
@@ -64,6 +65,8 @@ Stocke un credential Passkey unique pour l'authentification de l'utilisateur.
 | enregistrement_date_echeance | TEXT | | Échéance du numéro d'enregistrement (ISO AAAA-MM-JJ) — migration 5 |
 | irsn_date_envoi | TEXT | | Date d'envoi de l'inventaire IRSN (ISO) — migration 5 |
 | irsn_date_echeance | TEXT | | Échéance de l'inventaire IRSN (ISO, par défaut envoi + 1 an, postérieure à l'envoi) — migration 5 |
+| logo | BLOB | | Logo imprimé en en-tête des PDF (PNG ou JPEG, 512 Ko au plus, type vérifié sur le contenu) — migration 8 |
+| logo_mime | TEXT | CHECK(IN ('image/png', 'image/jpeg')) | Type du logo — migration 8 |
 
 Les PDF joints (K-bis, numéro d'enregistrement, inventaire IRSN) sont dans la table `document` (`entity_type = 'etablissement'`, `type_document` = `kbis`, `enregistrement` ou `inventaire_irsn`). Les quatre colonnes ci-dessus ne sont jamais modifiées par `etablissement_create`. La fiche les envoie avec `etablissement_update` (paramètre `echeances`) : informations administratives et échéances sont validées avant toute écriture puis enregistrées dans une seule transaction. Sans ce paramètre, `etablissement_update` les laisse intactes ; `etablissement_update_echeances` ne modifie qu'elles. Un document joint n'est accepté que pour un `type_document` autorisé (`validators::valider_cible_document`) et une entité existante ; « Remplacer » ne retire que le document de la même entité et du même type.
 
@@ -118,6 +121,10 @@ Synthétise les autorisations d'un travailleur. Le statut (valide, expirant, exp
 | id | INTEGER | PRIMARY KEY AUTOINCREMENT | Identifiant unique |
 | libelle | TEXT | NOT NULL | Intitulé de la compétence |
 | ordre | INTEGER | NOT NULL UNIQUE | Ordre d'affichage |
+| description | TEXT | | Description |
+| propre_appareil | INTEGER | NOT NULL DEFAULT 1 CHECK(IN (0, 1)) | Toujours 1 depuis la migration 8 (compétences générales supprimées, valeur 0 refusée) |
+| duree_validite_mois | INTEGER | | Durée de validité (mois) |
+| duree_alerte_mois | INTEGER | NOT NULL DEFAULT 3 | Délai d'alerte (mois) |
 
 Référentiel des 9 compétences de base, pré-peuplé au démarrage. Valeurs :
 1. Mise sous tension de l'appareil
@@ -129,6 +136,35 @@ Référentiel des 9 compétences de base, pré-peuplé au démarrage. Valeurs :
 7. Compétence 7
 8. Compétence 8
 9. Compétence 9
+
+### evaluation
+
+| Nom | Type | Contraintes | Description |
+|-----|------|-------------|-------------|
+| id | INTEGER | PRIMARY KEY AUTOINCREMENT | Identifiant unique |
+| travailleur_id | INTEGER | NOT NULL REFERENCES travailleur(id) ON DELETE CASCADE | Travailleur évalué |
+| date_evaluation | TEXT | NOT NULL | Date de l'évaluation (ISO AAAA-MM-JJ, jamais dans le futur) |
+| grille | TEXT | NOT NULL | Version de la grille utilisée |
+| brouillon | INTEGER | NOT NULL DEFAULT 0 CHECK(IN (0, 1)) | Brouillon (items non tous cotés) |
+| created_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp de création |
+| UNIQUE(travailleur_id, date_evaluation) | | | Deux évaluations du même travailleur à la même date sont refusées |
+
+Évaluation des compétences par grille (lot F, migration 8). Exigée pour tout travailleur ayant au moins un appareil : la dernière évaluation terminée (les brouillons ne comptent nulle part) donne le résultat « Habilité au poste » (tous les items « A ») ou « Non habilité au poste : n items à acquérir ». Création, modification et suppression sont écrites dans `journal_acces`. Exportée et importée dans les sauvegardes chiffrées (clé d'import : travailleur + date).
+
+### evaluation_item
+
+| Nom | Type | Contraintes | Description |
+|-----|------|-------------|-------------|
+| id | INTEGER | PRIMARY KEY AUTOINCREMENT | Identifiant unique |
+| evaluation_id | INTEGER | NOT NULL REFERENCES evaluation(id) ON DELETE CASCADE | Évaluation |
+| code | TEXT | NOT NULL | Code de l'item de la grille |
+| section | TEXT | NOT NULL | Section de la grille (libellé gardé tel qu'évalué) |
+| libelle | TEXT | NOT NULL | Libellé de l'item (gardé tel qu'évalué) |
+| ordre | INTEGER | NOT NULL | Ordre d'affichage |
+| cotation | TEXT | NOT NULL CHECK(IN ('A', 'E', 'N', 'NV')) | Acquis / En cours / Non acquis / Non vu |
+| UNIQUE(evaluation_id, code) | | | |
+
+Cotations d'une évaluation : 14 items en 3 sections pour une évaluation terminée, un sous-ensemble pour un brouillon.
 
 ### appareil
 
