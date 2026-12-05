@@ -20,6 +20,9 @@ export default defineConfig(({ mode }) => ({
     // TanStack Query) : le bundle ne se chargeait pas (« SyntaxError: Invalid character: '#' »).
     // Cible alignée sur le macOS minimal de Tauri (10.13, Safari 13) ; voir build-target.test.ts.
     target: BUILD_TARGET,
+    // Les polices restent des fichiers (jamais intégrées en `data:`) : la CSP du webview
+    // n'autorise que `font-src 'self'`, une police en `data:` serait bloquée.
+    assetsInlineLimit: (file: string) => (/\.(woff2?|ttf|otf)$/i.test(file) ? false : undefined),
   },
   server: {
     port: 1420,

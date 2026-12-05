@@ -62,7 +62,7 @@ Les paramètres et réponses de ces commandes sont validés par `webauthn-rs` av
 
 ## Content Security Policy (webview)
 
-La CSP du webview (`app.security.csp` dans `src-tauri/tauri.conf.json`) n'autorise que des ressources locales : `'self'`, les protocoles internes de Tauri (`ipc:`, `asset:` et leurs équivalents `http://ipc.localhost` / `https://asset.localhost`) et `data:` pour les images. Aucune origine distante n'y figure : les polices sont embarquées dans l'application (`src/fonts.css`, paquets `@fontsource`), plus aucun appel à Google Fonts. `src/test/offline-assets.test.ts` échoue si une origine distante (hors `*.localhost`) réapparaît dans la CSP ou dans `index.html`.
+La CSP du webview (`app.security.csp` dans `src-tauri/tauri.conf.json`) n'autorise que des ressources locales : `'self'`, les protocoles internes de Tauri (`ipc:`, `asset:` et leurs équivalents `http://ipc.localhost` / `https://asset.localhost`) et `data:` pour les images. Aucune origine distante n'y figure : les polices sont embarquées dans l'application (`src/fonts.css`, paquets `@fontsource`), plus aucun appel à Google Fonts. `src/test/offline-assets.test.ts` échoue si une source autre que `'self'`, `'unsafe-inline'`, `ipc:`, `asset:`, `data:` ou `http(s)://*.localhost` apparaît dans la CSP, ou si `index.html` ou une feuille `src/**/*.css` charge une ressource distante.
 
 ## RGPD
 
