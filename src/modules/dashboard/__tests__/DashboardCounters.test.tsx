@@ -15,7 +15,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { renderWithProviders, screen, waitFor } from '../../../test/test-utils'
+import { renderWithProviders, screen, waitFor, within } from '../../../test/test-utils'
 import { invoke } from '@tauri-apps/api/core'
 import Dashboard from '../Dashboard'
 import type { CompetenceRef, CompetenceTravailleur, CompetenceTravailleurGeneral, Travailleur, Habilitation, HabilitationStatus } from '../../../types/domain'
@@ -42,6 +42,7 @@ const makeTravailleur = (id: number, nom: string): Travailleur => ({
   numero_securite_sociale: null,
   numero_porteur_dosimetrie_passive: null,
   numero_suivi_medical: null,
+  numero_dosimetrie_operationnelle: null,
   created_at: '2025-01-01T00:00:00Z',
   updated_at: '2025-01-01T00:00:00Z',
 })
@@ -126,28 +127,29 @@ describe('Dashboard — compteurs KPI basés sur les habilitations', () => {
     vi.useRealTimers()
   })
 
-  describe('Dosimétrie passive + opérationnelle en retard → "2 retard" dans Dosimétrie', () => {
+  describe('Dosimétries inscrites il y a plus de 2 ans → sans échéance (lot E), aucun retard', () => {
     beforeEach(() => {
       setupMocks(
         [makeTravailleur(1, 'Dupont')],
         {
           1: {
-            // deadline 2026-04-01 < 2026-05-27 → en_retard (alertMonths=1)
+            // Ancien calcul : 2024-04-01 + 2 ans = 2026-04-01 < 2026-05-27 → « en retard ».
             dosimetrie_passive_date: '2024-04-01',
             dosimetrie_operationnelle_date: '2024-04-01',
+            delai_alerte_dosimetrie_passive: 6,
           },
         }
       )
     })
 
-    it('la source Dosimétrie affiche "2 retard"', async () => {
+    it("la source Dosimétrie n'affiche ni retard ni à prévoir", async () => {
       renderWithProviders(<Dashboard />, { route: '/' })
       await waitFor(() => {
         expect(screen.getAllByText('Dosimétrie').length).toBeGreaterThan(0)
+        expect(screen.getAllByText(/non renseigné/).length).toBeGreaterThan(0)
       })
-      await waitFor(() => {
-        expect(screen.getByText('2 retard')).toBeInTheDocument()
-      })
+      expect(screen.queryByText(/\d+ retard/)).toBeNull()
+      expect(screen.queryByText(/\d+ à prévoir/)).toBeNull()
     })
   })
 
@@ -388,25 +390,27 @@ describe('Dashboard — compteurs KPI basés sur les habilitations', () => {
         [makeTravailleur(1, 'Dupont'), makeTravailleur(2, 'Martin')],
         {
           1: {
-            // Dupont : dosimétrie passive en retard
+            // Dupont : inscrit en dosimétrie passive seulement
             dosimetrie_passive_date: '2024-04-01',
           },
           2: {
-            // Martin : dosimétrie opérationnelle en retard
+            // Martin : inscrit en dosimétrie opérationnelle seulement
             dosimetrie_operationnelle_date: '2024-04-01',
           },
         }
       )
     })
 
-    it('la source Dosimétrie affiche "2 retard" (1 par travailleur)', async () => {
+    it('la source Dosimétrie compte 2 non inscrits (1 par travailleur), jamais en retard', async () => {
       renderWithProviders(<Dashboard />, { route: '/' })
       await waitFor(() => {
         expect(screen.getAllByText('Dosimétrie').length).toBeGreaterThan(0)
       })
       await waitFor(() => {
-        expect(screen.getByText('2 retard')).toBeInTheDocument()
+        const ligne = screen.getByText('Dosimétrie', { selector: 'div' }).parentElement as HTMLElement
+        expect(within(ligne).getByText('2 non renseignés')).toBeInTheDocument()
       })
+      expect(screen.queryByText(/\d+ retard/)).toBeNull()
     })
   })
 
@@ -416,7 +420,7 @@ describe('Dashboard — compteurs KPI basés sur les habilitations', () => {
         [makeTravailleur(1, 'Dupont')],
         {
           1: {
-            // dosimétrie passive en retard
+            // dosimétrie passive inscrite il y a plus de 2 ans : sans échéance (lot E)
             dosimetrie_passive_date: '2024-04-01',
             // formation RP travailleurs à prévoir
             formation_rp_travailleurs_date: '2023-06-01',
@@ -427,15 +431,14 @@ describe('Dashboard — compteurs KPI basés sur les habilitations', () => {
       )
     })
 
-    it('Dosimétrie affiche "1 retard", Formations affiche "1 à prévoir", Visites "1 retard"', async () => {
+    it('Visites affiche "1 retard", Formations "1 à prévoir", Dosimétrie aucun retard', async () => {
       renderWithProviders(<Dashboard />, { route: '/' })
       await waitFor(() => {
         expect(screen.getAllByText('Dosimétrie').length).toBeGreaterThan(0)
       })
       await waitFor(() => {
-        // Deux sources distinctes avec danger=1 → deux badges "1 retard"
-        const badges = screen.getAllByText('1 retard')
-        expect(badges.length).toBeGreaterThanOrEqual(2) // dosimétrie + visites
+        // Seule la visite médicale est en retard (la dosimétrie n'a plus d'échéance)
+        expect(screen.getAllByText('1 retard')).toHaveLength(1)
       })
       await waitFor(() => {
         expect(screen.getByText('1 à prévoir')).toBeInTheDocument()

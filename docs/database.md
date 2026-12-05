@@ -25,6 +25,7 @@ Les évolutions de schéma suivantes sont appliquées par `run_migrations()` (db
 |---------|---------|
 | 5 | `etablissement` : colonnes `numero_enregistrement`, `enregistrement_date_echeance`, `irsn_date_envoi`, `irsn_date_echeance` (ajoutées seulement si absentes : sans effet sur une base neuve créée par `schema.sql`, aucune perte de données). Appliquée après la migration 4 ; `user_version` ne passe à 5 que si la base est en version 4. |
 | 6 | Dates enregistrées dans un ancien format (versions antérieures, fichiers importés : « 2016/11/02 », « 1976-04-12 00:00:00 », « 02/11/2016 »…) réécrites en ISO `AAAA-MM-JJ` (avec une heure, même suivie d'un fuseau « …T23:00:00Z », la date écrite est gardée : aucun calcul de fuseau, résultat identique quel que soit le fuseau du Mac, et date affichée avant la migration) dans toutes les colonnes de date (`COLONNES_DATES` dans db.rs : établissement, travailleur, habilitation, compétences, vérifications, contrôles qualité ; jamais les horodatages `created_at` / `updated_at`), par `convertir_dates_heritees` avec la règle unique `date_heritee_en_iso` (export_import.rs : `date_enregistree_iso` + `validate_date`). Une valeur déjà ISO, vide, NULL, non textuelle, illisible ou impossible (31/02, année hors 1900–2200) n'est jamais modifiée ni effacée ; seul le nombre de valeurs laissées par colonne est écrit dans le journal (`[migration 6]`, aucune valeur). `updated_at` est conservé (triggers retirés et recréés à l'identique dans la transaction). Les contrôles qualité dont une date a été convertie, et les internes des externes d'un appareil dont un externe a été converti (leur jalon et l'externe de référence du cycle dépendent de son échéance), repassent par `normaliser_statuts_cq_portee` (règles de la migration 4, limitées à ces lignes : la migration 4 n'avait pas pu lire leurs dates). Une compétence désactivée (`validated = 0`) dont la péremption convertie est à venir est revalidée seulement si la valeur écrite passait pour atteinte en comparaison de texte (`desactivee_par_comparaison_texte` : « 15/03/2027 » ≤ « 2026-12-01 ») : les anciennes versions la désactivaient à tort ; « 30/12/2027 » ou « 2027/03/15 » n'ont jamais été lues atteintes, une telle compétence désactivée l'a été pour une autre raison et reste désactivée (une invalidation à la main efface la péremption). Une compétence sans date de validation lisible et atteinte n'est jamais revalidée (`validation_atteinte`). Seule une vraie heure (`HH:MM[:SS[.f]]` ou fraction après une virgule, `AM`/`PM` facultatif, fuseau facultatif `Z`, `UTC`, `GMT` ou `±HH[[:]MM]`, chacun précédé au plus d'une espace) peut suivre la date : « 2016-11-02 2e passage » est illisible, laissée entière ; une valeur de plus de 64 caractères (blancs autour retirés) est illisible. La conversion s'exécute dans un point de sauvegarde (erreur : tout annulé, triggers restaurés). Idempotente ; `user_version` passe à 6 si la base est en version 5. L'import applique la même règle à toutes les dates du fichier dès sa lecture (`normaliser_dates_fichier`, analyse comprise, compétences désactivées à tort revalidées de même), une valeur illisible restant traitée comme avant. |
+| 7 | `travailleur` : colonne `numero_dosimetrie_operationnelle` (n° attribué au travailleur par l'application de dosimétrie opérationnelle, lot E), ajoutée seulement si absente (sans effet sur une base neuve, aucune perte de données). `user_version` passe à 7 si la base est en version 6. |
 
 ## Tables
 
@@ -87,8 +88,9 @@ Représente un établissement géré par l'utilisateur, avec ses informations de
 | email | TEXT | | Adresse e-mail |
 | telephone | TEXT | | Numéro de téléphone |
 | numero_securite_sociale | TEXT | | Numéro de sécurité sociale (sensible) |
-| numero_porteur_dosimetrie_passive | TEXT | | Numéro de porteur dosimétrie passive (sensible) |
+| numero_porteur_dosimetrie_passive | TEXT | | N° du travailleur chez le fournisseur des dosimètres passifs (sensible) ; saisi sur la fiche ou à l'inscription à la dosimétrie passive |
 | numero_suivi_medical | TEXT | | Numéro de suivi médical (sensible) |
+| numero_dosimetrie_operationnelle | TEXT | | N° du travailleur dans l'application de dosimétrie opérationnelle (sensible, migration 7) ; saisi sur la fiche ou à l'inscription à la dosimétrie opérationnelle ; exporté / importé (absent d'une ancienne sauvegarde : NULL) |
 | created_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp de création |
 | updated_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp de mise à jour |
 
@@ -100,14 +102,14 @@ Professionnel rattaché à un établissement. Les colonnes sensibles (SSN, dosim
 |-----|------|-------------|-------------|
 | id | INTEGER | PRIMARY KEY AUTOINCREMENT | Identifiant unique |
 | travailleur_id | INTEGER | NOT NULL UNIQUE REFERENCES travailleur(id) ON DELETE CASCADE | Travailleur (1:1) |
-| dosimetrie_passive_date | TEXT | | Date de dosimétrie passive |
-| dosimetrie_operationnelle_date | TEXT | | Date de dosimétrie opérationnelle |
+| dosimetrie_passive_date | TEXT | | Date d'inscription à la dosimétrie passive (NULL = non inscrit ; aucune échéance, lot E) |
+| dosimetrie_operationnelle_date | TEXT | | Date d'inscription à la dosimétrie opérationnelle (NULL = non inscrit ; aucune échéance, lot E) |
 | formation_rp_travailleurs_date | TEXT | | Date de formation (renouvellement 3 ans) |
 | formation_rp_patients_date | TEXT | | Date de formation patients (renouvellement 7 ans) |
 | visite_medicale_date | TEXT | | Date de visite médicale |
 | updated_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp de mise à jour |
 
-Synthétise les autorisations d'un travailleur. Le statut (valide, expirant, expiré) est calculé dynamiquement ; seules les dates de complétion sont stockées.
+Synthétise les autorisations d'un travailleur. Le statut (valide, expirant, expiré) est calculé dynamiquement ; seules les dates de complétion sont stockées. Les dosimétries n'ont pas d'échéance (lot E) : les colonnes `delai_alerte_dosimetrie_passive` / `delai_alerte_dosimetrie_op` et les lignes `dosimetrie_*` de `habilitation_config` sont conservées (anciennes bases, anciennes sauvegardes) mais ne sont plus lues ni écrites.
 
 ### competence_ref
 

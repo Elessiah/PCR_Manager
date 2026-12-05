@@ -16,7 +16,7 @@ import { useEtablissement } from '../../hooks/useEtablissement';
 import { useMidnightRefresh } from '../../hooks/useMidnightRefresh';
 import { formatDateFr, jourIso, todayIso } from '../../lib/dates';
 import { latestVerifications, verificationDeadline } from '../../lib/deadlines';
-import { habilitationItemStatuses, useAlertDelayConfig, type HabItemType } from '../../lib/alertDelays';
+import { habilitationItemStatuses, useAlertDelayConfig, type HabDelaiItemType, type HabItemType } from '../../lib/alertDelays';
 import { relativeDayLabel } from '../../lib/relativeDays';
 import { currentCycleLabels, filterCurrentCycles, isRealise } from '../../lib/cqCycles';
 import { ALERT_MONTHS, appareilGlobalStatus } from '../../lib/appareilStatus';
@@ -315,16 +315,15 @@ export default function Dashboard() {
 
       const it = habilitationItemStatuses(hab, alertConfig);
       const cible = { type: 'travailleur' as const, id: t.id, label: `${t.prenom} ${t.nom}` };
-      const habItems: { id: string; categorie: ActionCategory; libelle: string; itemType: HabItemType }[] = [
-        { id: `dosimetrie_passive-${t.id}`, categorie: 'dosimetrie', libelle: 'Dosimétrie passive', itemType: 'dosimetrie_passive' },
-        { id: `dosimetrie_op-${t.id}`, categorie: 'dosimetrie', libelle: 'Dosimétrie opérationnelle', itemType: 'dosimetrie_operationnelle' },
+      // Dosimétrie : sans échéance (lot E), jamais dans les échéances prioritaires.
+      const habItems: { id: string; categorie: ActionCategory; libelle: string; itemType: HabDelaiItemType }[] = [
         { id: `formation-${t.id}`, categorie: 'formation', libelle: 'Formation RP travailleurs', itemType: 'formation_rp_travailleur' },
         { id: `formation_pat-${t.id}`, categorie: 'formation', libelle: 'Formation RP patients', itemType: 'formation_rp_patient' },
         { id: `visite_med-${t.id}`, categorie: 'visite_med', libelle: 'Visite médicale', itemType: 'visite_medicale' },
       ];
       habItems.forEach(({ id, categorie, libelle, itemType }) => {
         const { deadline, alertMonths } = it[itemType];
-        if (!deadline) return;
+        if (!deadline || alertMonths === null) return;
         actionsList.push({ id, categorie, libelle, deadline, alertMonths, cible });
       });
     });

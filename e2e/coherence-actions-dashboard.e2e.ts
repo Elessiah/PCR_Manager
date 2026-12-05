@@ -2,18 +2,20 @@
  * E2E : cohérence page Actions ↔ tableau de bord (« Échéances prioritaires » + KPI).
  *
  * Données saisies par l'UI, relatives à aujourd'hui (seuil d'alerte Actions/Dashboard : 3 mois) :
- *  - travailleur PAUL Cohérence : dosimétrie passive échue (−1 mois), dosimétrie opérationnelle
- *    dans 1 mois, visite médicale dans 2 mois (visite il y a 10 mois, validité 12 mois) ;
+ *  - travailleur PAUL Cohérence : formation RP travailleurs échue (−1 mois), formation RP patients
+ *    dans 1 mois, visite médicale dans 2 mois (visite il y a 10 mois, validité 12 mois),
+ *    inscrit à la dosimétrie passive il y a 25 mois (sans échéance : jamais en retard, lot E),
+ *    non inscrit à la dosimétrie opérationnelle (signalé « Non inscrit ») ;
  *  - appareil « Scanner Cohérence » : vérification annuelle échue (−1 mois),
  *    CQ externe il y a 4 mois → internes à −1 mois (en retard), +2 mois (à prévoir), +5 mois (à jour).
- *  - travailleur Marie DELAI : dosimétrie passive dans 2 mois, délai d'alerte par défaut (1 mois).
+ *  - travailleur Marie DELAI : formation RP travailleurs dans 2 mois, délai d'alerte par défaut (1 mois).
  * Attendu : 3 « En retard », 3 « À prévoir », mêmes statuts sur les deux pages pour une même échéance,
  * KPI « En retard » = nombre d'éléments en retard ; statuts identiques sur la fiche travailleur.
  * Délai d'alerte des habilitations : par item (travailleur > établissement > défaut), comme sur la fiche ;
- * la dosimétrie de Marie DELAI est donc « À jour » partout (et non « À prévoir » via un seuil fixe de 3 mois).
+ * la formation de Marie DELAI est donc « À jour » partout (et non « À prévoir » via un seuil fixe de 3 mois).
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import type { Page } from 'puppeteer';
+import type { ElementHandle, Page } from 'puppeteer';
 import {
   settle,
   addMonthsIso,
@@ -99,6 +101,19 @@ async function ficheStatuses(page: Page): Promise<Record<string, string>> {
   );
 }
 
+/** Inscrit le travailleur à une dosimétrie (lot E : date d'inscription, sans échéance). */
+async function inscrireDosimetrie(page: Page, item: string, iso: string) {
+  await clickButton(page, item);
+  await waitForModalOpen(page);
+  const radio = await page.waitForFunction(() =>
+    Array.from(document.querySelectorAll('[role="dialog"] label')).find(l => l.textContent?.trim() === 'Inscrit') ?? null,
+  );
+  await (radio.asElement() as ElementHandle<Element>).click();
+  await fillDate(page, "Date d'inscription", iso);
+  await pressEnterIn(page, "Date d'inscription");
+  await waitForModalClosed(page);
+}
+
 async function renseignerDate(page: Page, item: string, label: string, iso: string, extra?: () => Promise<void>) {
   await clickButton(page, item);
   await waitForModalOpen(page);
@@ -130,13 +145,14 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
     await waitForText(page, TRAVAILLEUR);
     await clickButton(page, 'Habilitation', { exact: true });
     await waitForText(page, "Items d'habilitation");
-    await renseignerDate(page, 'Dosimétrie passive', 'Date de réalisation', addMonthsIso(TODAY, -25));
-    await renseignerDate(page, 'Dosimétrie opérationnelle', 'Date de réalisation', addMonthsIso(TODAY, -23));
+    await renseignerDate(page, 'Formation RP travailleurs', 'Date de réalisation', addMonthsIso(TODAY, -37));
+    await renseignerDate(page, 'Formation RP patients', 'Date de réalisation', addMonthsIso(TODAY, -83));
+    await inscrireDosimetrie(page, 'Dosimétrie passive', addMonthsIso(TODAY, -25));
     await renseignerDate(page, 'Visite médicale', 'Date de visite', addMonthsIso(TODAY, -10), async () => {
       await fill(page, 'Durée de validité (mois)', '12');
     });
 
-    // ── Travailleur « délai par défaut » : dosimétrie passive dans 2 mois ────
+    // ── Travailleur « délai par défaut » : formation RP travailleurs dans 2 mois ────
     await goto(page, '/travailleurs');
     await clickButton(page, 'Ajouter un travailleur');
     await waitForModalOpen(page);
@@ -148,7 +164,7 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
     await waitForText(page, TRAVAILLEUR_DELAI);
     await clickButton(page, 'Habilitation', { exact: true });
     await waitForText(page, "Items d'habilitation");
-    await renseignerDate(page, 'Dosimétrie passive', 'Date de réalisation', addMonthsIso(TODAY, -22));
+    await renseignerDate(page, 'Formation RP travailleurs', 'Date de réalisation', addMonthsIso(TODAY, -34));
 
     // ── Appareil ─────────────────────────────────────────────────────────────
     await clickNav(page, 'Appareils');
@@ -190,15 +206,19 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
     expect(retard.map(key).sort()).toEqual([
       `${APPAREIL} | ${isoToFr(addMonthsIso(TODAY, -1))} | En retard`, // vérification annuelle
       `${APPAREIL} | ${isoToFr(addMonthsIso(addMonthsIso(TODAY, -4), 3))} | En retard`, // CQ partiel 3 mois
-      `${TRAVAILLEUR} | ${isoToFr(addMonthsIso(TODAY, -1))} | En retard`, // dosimétrie passive
+      `${TRAVAILLEUR} | ${isoToFr(addMonthsIso(TODAY, -1))} | En retard`, // formation RP travailleurs
     ].sort());
     expect(aPrevoir.map(key).sort()).toEqual([
       `${APPAREIL} | ${isoToFr(addMonthsIso(addMonthsIso(TODAY, -4), 6))} | À prévoir`, // CQ complet 6 mois
-      `${TRAVAILLEUR} | ${isoToFr(addMonthsIso(TODAY, 1))} | À prévoir`, // dosimétrie opérationnelle
+      `${TRAVAILLEUR} | ${isoToFr(addMonthsIso(TODAY, 1))} | À prévoir`, // formation RP patients
       `${TRAVAILLEUR} | ${isoToFr(addMonthsIso(TODAY, 2))} | À prévoir`, // visite médicale
     ].sort());
     expect(pills['En retard']).toBe(3);
     expect(pills['À venir']).toBe(3);
+
+    // Dosimétrie (lot E) : l'inscription ancienne n'est jamais signalée, la non-inscription l'est.
+    const dosiPaul = actions.filter(a => a.label === TRAVAILLEUR && a.libelle.startsWith('Dosimétrie'));
+    expect(dosiPaul.map(a => `${a.libelle} | ${a.date} | ${a.status}`)).toEqual(['Dosimétrie opérationnelle | — | Non inscrit']);
   });
 
   it('tableau de bord : mêmes statuts que la page Actions pour chaque échéance prioritaire', async () => {
@@ -236,9 +256,13 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
   it('fiche travailleur (onglet Habilitation) : mêmes statuts que la page Actions', async () => {
     await clickNav(page, 'Actions');
     await waitForText(page, TRAVAILLEUR);
-    await clickRow(page, 'Dosimétrie passive');
+    await clickRow(page, 'Formation radioprotection travailleurs');
     await waitForText(page, "Items d'habilitation");
-    const byTitle: Record<string, string> = { 'Dosimétrie passive': 'Dosimétrie passive', 'Dosimétrie opérationnelle': 'Dosimétrie opérationnelle', 'Visite médicale': 'Visite médicale' };
+    const byTitle: Record<string, string> = {
+      'Formation RP travailleurs': 'Formation radioprotection travailleurs',
+      'Formation RP patients': 'Formation radioprotection patients',
+      'Visite médicale': 'Visite médicale',
+    };
     const ficheStatus = await ficheStatuses(page);
     const mismatches: string[] = [];
     for (const [title, libelle] of Object.entries(byTitle)) {
@@ -246,13 +270,15 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
       if (a && a.status !== ficheStatus[title]) mismatches.push(`${title} : fiche « ${ficheStatus[title]} », Actions « ${a.status} »`);
     }
     expect(mismatches, mismatches.join('\n')).toEqual([]);
+    expect(ficheStatus['Dosimétrie passive']).toBe('Inscrit');
+    expect(ficheStatus['Dosimétrie opérationnelle']).toBe('Non inscrit');
   });
 
-  it('dosimétrie dans 2 mois (délai par défaut) : même statut sur Actions, tableau de bord et fiche', async () => {
+  it('formation dans 2 mois (délai par défaut) : même statut sur Actions, tableau de bord et fiche', async () => {
     const echeance = isoToFr(addMonthsIso(TODAY, 2));
 
     // Page Actions : seules les échéances en retard / à prévoir / non renseignées y figurent.
-    const surActions = actions.filter(a => a.label === TRAVAILLEUR_DELAI && a.libelle === 'Dosimétrie passive');
+    const surActions = actions.filter(a => a.label === TRAVAILLEUR_DELAI && a.libelle === 'Formation radioprotection travailleurs');
     expect(surActions.length, JSON.stringify(surActions)).toBeLessThanOrEqual(1);
     const statutActions = surActions[0]?.status ?? 'À jour';
 
@@ -270,9 +296,9 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
     await clickButton(page, 'Habilitation', { exact: true });
     await waitForText(page, "Items d'habilitation");
     await waitForText(page, `échéance le ${echeance}`);
-    const statutFiche = (await ficheStatuses(page))['Dosimétrie passive'];
+    const statutFiche = (await ficheStatuses(page))['Formation RP travailleurs'];
 
-    // Délai par défaut de la dosimétrie : 1 mois → échéance à 2 mois « À jour » (la fiche fait foi).
+    // Délai par défaut de la formation : 1 mois → échéance à 2 mois « À jour » (la fiche fait foi).
     expect({ fiche: statutFiche, actions: statutActions, dashboard: statutDashboard }).toEqual({
       fiche: 'À jour',
       actions: 'À jour',

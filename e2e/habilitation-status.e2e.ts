@@ -6,7 +6,7 @@
  *  1. Crée l'appareil « Scanographe E2E » puis, depuis la page Compétences, le coche dans les
  *     « Appareils concernés » de « Mise sous tension de l'appareil »
  *  2. Crée le travailleur « E2ETEST Hab » → badge « Non renseigné »
- *  3. Assigne l'appareil, renseigne les 5 items (dates valides) → « Partielle »
+ *  3. Assigne l'appareil, inscrit aux 2 dosimétries et renseigne les 3 autres items (dates valides) → « Partielle »
  *     (dates OK mais compétence requise non validée)
  *  4. Valide la compétence → « À jour » (régression : vacuous truth)
  *  5. Invalide la compétence → « Partielle »
@@ -71,6 +71,19 @@ async function renseignerItem(page: Page, title: string, dateLabel: string, iso:
   await waitForModalOpen(page);
   await fill(page, dateLabel, isoToKeys(iso));
   await pressEnterIn(page, dateLabel);
+  await waitForModalClosed(page);
+}
+
+/** Inscrit le travailleur à une dosimétrie (lot E : pas d'échéance, date d'inscription). */
+async function inscrireDosimetrie(page: Page, title: string, iso: string) {
+  await clickButton(page, title);
+  await waitForModalOpen(page);
+  const radio = await page.waitForFunction(() =>
+    Array.from(document.querySelectorAll('[role="dialog"] label')).find(l => l.textContent?.trim() === 'Inscrit') ?? null,
+  );
+  await (radio.asElement() as ElementHandle<Element>).click();
+  await fill(page, "Date d'inscription", isoToKeys(iso));
+  await pressEnterIn(page, "Date d'inscription");
   await waitForModalClosed(page);
 }
 
@@ -149,8 +162,8 @@ describe('Habilitation — cycle complet du badge (E2E)', { timeout: 180_000 }, 
       Array.from(document.querySelectorAll('button')).some(b => b.title === 'Retirer cet appareil'),
     );
 
-    await renseignerItem(page, 'Dosimétrie passive', 'Date de réalisation', VALID_DATE);
-    await renseignerItem(page, 'Dosimétrie opérationnelle', 'Date de réalisation', VALID_DATE);
+    await inscrireDosimetrie(page, 'Dosimétrie passive', VALID_DATE);
+    await inscrireDosimetrie(page, 'Dosimétrie opérationnelle', VALID_DATE);
     await renseignerItem(page, 'Formation RP travailleurs', 'Date de réalisation', VALID_DATE);
     await renseignerItem(page, 'Formation RP patients', 'Date de réalisation', VALID_DATE);
     await renseignerItem(page, 'Visite médicale', 'Date de visite', VALID_DATE);

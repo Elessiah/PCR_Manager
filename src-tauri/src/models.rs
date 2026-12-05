@@ -42,6 +42,8 @@ pub struct Travailleur {
     pub numero_securite_sociale: Option<String>,
     pub numero_porteur_dosimetrie_passive: Option<String>,
     pub numero_suivi_medical: Option<String>,
+    /// Numéro attribué au travailleur par l'application de dosimétrie opérationnelle (lot E).
+    pub numero_dosimetrie_operationnelle: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }

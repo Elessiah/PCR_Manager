@@ -560,6 +560,23 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
         tx.commit().context("Migration 6 : commit")?;
     }
 
+    if user_version < 7 {
+        // Migration 7 (lot E) : numéro du travailleur dans l'application de dosimétrie
+        // opérationnelle (donnée personnelle, base chiffrée uniquement). Ajout idempotent.
+        let tx = conn.transaction().context("Migration 7 : begin")?;
+        ajouter_colonne_si_absente(&tx, "travailleur", "numero_dosimetrie_operationnelle", "TEXT")
+            .context("Migration 7 : colonne travailleur.numero_dosimetrie_operationnelle")?;
+        // Comme les migrations 5 et 6 : version 7 seulement si les migrations précédentes sont passées.
+        let version_courante: i64 = tx
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .context("Migration 7 : lecture de user_version")?;
+        if version_courante >= 6 {
+            tx.pragma_update(None, "user_version", 7i64)
+                .context("Migration 7 : user_version")?;
+        }
+        tx.commit().context("Migration 7 : commit")?;
+    }
+
     // Production : garantit qu'une ligne établissement id=1 existe (requise par FirstSetupModal).
     // Non exécuté en debug car le seed_demo insère lui-même la ligne avec INSERT OR IGNORE.
     #[cfg(not(debug_assertions))]
@@ -743,8 +760,8 @@ mod tests {
         assert_eq!(count(&conn), 3);
     }
 
-    /// Version finale après `run_migrations` : migration 4 (lot A), 5 (lot D) puis 6 (lot B).
-    const VERSION_ATTENDUE: i64 = 6;
+    /// Version finale après `run_migrations` : migration 4 (lot A), 5 (lot D), 6 (lot B) puis 7 (lot E).
+    const VERSION_ATTENDUE: i64 = 7;
 
     /// Base antérieure au lot D : table `etablissement` sans les colonnes de la migration 5.
     fn base_v3_sans_colonnes_lot_d(conn: &mut Connection) {
@@ -842,6 +859,53 @@ mod tests {
         assert_eq!(denom, "Clinique v3");
         assert_eq!(num.as_deref(), Some("CODEP-1"));
         assert_eq!(envoi.as_deref(), Some("2026-01-15"));
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, VERSION_ATTENDUE);
+    }
+
+    #[test]
+    fn test_migration_7_ajoute_le_numero_de_dosimetrie_operationnelle_sans_perte() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("première exécution");
+        // Base en version 6 sans la colonne du lot E.
+        conn.execute_batch(
+            "INSERT INTO etablissement (denomination) VALUES ('Etab v6');
+             INSERT INTO travailleur (etablissement_id, nom, prenom, numero_porteur_dosimetrie_passive)
+                 VALUES (last_insert_rowid(), 'Dupont', 'Jean', 'P-42');
+             ALTER TABLE travailleur DROP COLUMN numero_dosimetrie_operationnelle;
+             PRAGMA user_version = 6;",
+        )
+        .unwrap();
+        assert!(!colonnes(&conn, "travailleur").contains(&"numero_dosimetrie_operationnelle".to_string()));
+
+        run_migrations(&mut conn).expect("migration 7");
+
+        assert!(colonnes(&conn, "travailleur").contains(&"numero_dosimetrie_operationnelle".to_string()));
+        let (passif, op): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT numero_porteur_dosimetrie_passive, numero_dosimetrie_operationnelle FROM travailleur WHERE nom = 'Dupont'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(passif.as_deref(), Some("P-42"), "numéro passif conservé");
+        assert_eq!(op, None, "nouvelle colonne vide");
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, VERSION_ATTENDUE);
+    }
+
+    #[test]
+    fn test_migration_7_idempotente_sur_base_neuve() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("première exécution");
+        conn.execute_batch("PRAGMA user_version = 6;").unwrap();
+        run_migrations(&mut conn).expect("migration 7 sur colonne déjà présente");
+        run_migrations(&mut conn).expect("ré-exécution");
+        let n = colonnes(&conn, "travailleur")
+            .iter()
+            .filter(|c| c.as_str() == "numero_dosimetrie_operationnelle")
+            .count();
+        assert_eq!(n, 1);
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, VERSION_ATTENDUE);
     }
@@ -1027,8 +1091,9 @@ mod tests {
 
         run_migrations(&mut conn).expect("migration 6");
 
+        // Puis migration 7 (lot E) dans la même exécution.
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, VERSION_ATTENDUE);
     }
 
     #[test]

@@ -31,6 +31,7 @@ const mockTravailleur: Travailleur = {
   numero_securite_sociale: '1800112345678901',
   numero_porteur_dosimetrie_passive: 'DP001',
   numero_suivi_medical: 'SM001',
+  numero_dosimetrie_operationnelle: null,
   created_at: '2025-01-01T00:00:00Z',
   updated_at: '2025-01-01T00:00:00Z',
 }
@@ -265,9 +266,9 @@ describe('HabilitationTab — saisie des dates', () => {
     expect(screen.getAllByText(/15\/01\/2024/).length).toBeGreaterThanOrEqual(1)
   })
 
-  it('refuse une date de réalisation dans le futur (dosimétrie passive)', async () => {
-    const user = await openItem('Dosimétrie passive')
-    await screen.findByRole('heading', { name: 'Dosimétrie passive' })
+  it('refuse une date de réalisation dans le futur (formation RP patients)', async () => {
+    const user = await openItem('Formation RP patients')
+    await screen.findByRole('heading', { name: 'Éditer Formation RP patients' })
     const nextYear = new Date().getFullYear() + 1
     await user.type(screen.getByLabelText(/Date de réalisation/), `0101${nextYear}`)
     await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
@@ -277,8 +278,8 @@ describe('HabilitationTab — saisie des dates', () => {
   })
 
   it('refuse un délai d\'alerte hors bornes avec un message explicite', async () => {
-    const user = await openItem('Dosimétrie passive')
-    const delai = screen.getByLabelText(/Délai d'alerte/)
+    const user = await openItem('Formation RP patients')
+    const delai = await screen.findByLabelText(/Délai d'alerte/)
     await user.clear(delai)
     await user.type(delai, '0')
     await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
@@ -288,14 +289,14 @@ describe('HabilitationTab — saisie des dates', () => {
   })
 
   it('enregistre une date saisie en JJ/MM/AAAA au format ISO', async () => {
-    const user = await openItem('Dosimétrie passive')
+    const user = await openItem('Formation RP patients')
     await user.type(screen.getByLabelText(/Date de réalisation/), '10/02/2025')
     await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
 
     await waitFor(() => {
       expect(vi.mocked(invoke)).toHaveBeenCalledWith(
         'habilitation_update',
-        expect.objectContaining({ travailleurId: 1, dosimetriePassiveDate: '2025-02-10' })
+        expect.objectContaining({ travailleurId: 1, formationRpPatientsDate: '2025-02-10' })
       )
     })
   })
@@ -452,6 +453,150 @@ describe('HabilitationTab — appareils du travailleur', () => {
       await waitFor(() => expect(ajouts).toBe(1))
     } finally {
       vi.mocked(invoke).mockImplementation(parDefaut)
+    }
+  })
+})
+
+describe('HabilitationTab — inscription aux dosimétries (sans échéance)', () => {
+  async function openDosimetrie(title: 'Dosimétrie passive' | 'Dosimétrie opérationnelle') {
+    const user = userEvent.setup()
+    renderWithProviders(<TravailleurFiche />, { route: '/travailleurs/1' })
+    await user.click(await screen.findByRole('button', { name: /Habilitation/ }))
+    await screen.findByText("Items d'habilitation")
+    await user.click(screen.getByText(title))
+    await screen.findByRole('heading', { name: title })
+    return user
+  }
+
+  const appelsDosimetrie = () =>
+    vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'habilitation_dosimetrie_set')
+
+  it('les lignes de dosimétrie non inscrites affichent « Non inscrit » sans échéance', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<TravailleurFiche />, { route: '/travailleurs/1' })
+    await user.click(await screen.findByRole('button', { name: /Habilitation/ }))
+    await screen.findByText("Items d'habilitation")
+    expect(screen.getAllByText('Non inscrit — cliquez pour inscrire')).toHaveLength(2)
+  })
+
+  it('passive : inscrit le travailleur avec la date en ISO et le numéro du fournisseur prérempli depuis la fiche', async () => {
+    const user = await openDosimetrie('Dosimétrie passive')
+    expect(screen.getByLabelText('Non inscrit')).toBeChecked()
+    expect(screen.queryByLabelText(/Délai d'alerte/)).toBeNull()
+
+    await user.click(screen.getByLabelText('Inscrit'))
+    const numero = screen.getByLabelText(/fournisseur des dosimètres/)
+    expect(numero).toHaveValue('DP001')
+    const date = screen.getByLabelText(/Date d'inscription/)
+    await user.clear(date)
+    await user.type(date, '10/02/2025')
+    await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+
+    await waitFor(() => {
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith('habilitation_dosimetrie_set', {
+        travailleurId: 1,
+        typeDosimetrie: 'passive',
+        dateInscription: '2025-02-10',
+        numero: 'DP001',
+      })
+    })
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('habilitation_update', expect.anything())
+  })
+
+  it("opérationnelle : enregistre le numéro de l'application de dosimétrie saisi (espaces retirés)", async () => {
+    const user = await openDosimetrie('Dosimétrie opérationnelle')
+    await user.click(screen.getByLabelText('Inscrit'))
+    const numero = screen.getByLabelText(/application de dosimétrie/)
+    expect(numero).toHaveValue('')
+    await user.type(numero, '  OP-77  ')
+    const date = screen.getByLabelText(/Date d'inscription/)
+    await user.clear(date)
+    await user.type(date, '01/03/2024')
+    await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+
+    await waitFor(() => {
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith('habilitation_dosimetrie_set', {
+        travailleurId: 1,
+        typeDosimetrie: 'operationnelle',
+        dateInscription: '2024-03-01',
+        numero: 'OP-77',
+      })
+    })
+  })
+
+  it("relit la fiche du travailleur (clé de l'URL) après l'inscription : le numéro y est à jour", async () => {
+    const user = await openDosimetrie('Dosimétrie passive')
+    const lecturesAvant = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'travailleur_get').length
+    await user.click(screen.getByLabelText('Inscrit'))
+    await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+
+    await waitFor(() => expect(appelsDosimetrie()).toHaveLength(1))
+    // Deux requêtes lisent le travailleur : la fiche (id de l'URL) et l'onglet (id numérique).
+    await waitFor(() => {
+      expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'travailleur_get').length).toBeGreaterThanOrEqual(lecturesAvant + 2)
+    })
+  })
+
+  it('le numéro est facultatif : un numéro vide est envoyé comme null', async () => {
+    const user = await openDosimetrie('Dosimétrie opérationnelle')
+    await user.click(screen.getByLabelText('Inscrit'))
+    await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+
+    await waitFor(() => expect(appelsDosimetrie()).toHaveLength(1))
+    expect(appelsDosimetrie()[0][1]).toMatchObject({ typeDosimetrie: 'operationnelle', numero: null })
+    expect((appelsDosimetrie()[0][1] as { dateInscription: string }).dateInscription).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+  })
+
+  it("refuse une date d'inscription dans le futur", async () => {
+    const user = await openDosimetrie('Dosimétrie passive')
+    await user.click(screen.getByLabelText('Inscrit'))
+    const date = screen.getByLabelText(/Date d'inscription/)
+    await user.clear(date)
+    await user.type(date, `0101${new Date().getFullYear() + 1}`)
+    await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+
+    expect(await screen.findByText(/ne peut pas être dans le futur/)).toBeInTheDocument()
+    expect(appelsDosimetrie()).toHaveLength(0)
+  })
+
+  it("refuse une date d'inscription vide quand le travailleur est inscrit", async () => {
+    const user = await openDosimetrie('Dosimétrie passive')
+    await user.click(screen.getByLabelText('Inscrit'))
+    await user.clear(screen.getByLabelText(/Date d'inscription/))
+    await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+
+    expect(await screen.findByText(/La date d'inscription est obligatoire/)).toBeInTheDocument()
+    expect(appelsDosimetrie()).toHaveLength(0)
+  })
+
+  it('« Non inscrit » enregistre une date nulle sans toucher au numéro', async () => {
+    const user = await openDosimetrie('Dosimétrie passive')
+    await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+
+    await waitFor(() => {
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith('habilitation_dosimetrie_set', {
+        travailleurId: 1,
+        typeDosimetrie: 'passive',
+        dateInscription: null,
+        numero: null,
+      })
+    })
+  })
+
+  it("affiche l'erreur du serveur sans fermer la fenêtre", async () => {
+    const base = vi.mocked(invoke).getMockImplementation()!
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'habilitation_dosimetrie_set') throw 'Impossible d\'enregistrer la dosimétrie : le travailleur n\'existe plus. Rechargez la page.'
+      return base(cmd, args as never)
+    })
+    try {
+      const user = await openDosimetrie('Dosimétrie passive')
+      await user.click(screen.getByLabelText('Inscrit'))
+      await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+      expect(await screen.findByText(/le travailleur n'existe plus/)).toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: 'Dosimétrie passive' })).toBeInTheDocument()
+    } finally {
+      vi.mocked(invoke).mockImplementation(base)
     }
   })
 })

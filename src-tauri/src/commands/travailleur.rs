@@ -8,7 +8,7 @@ pub async fn travailleur_list(session: tauri::State<'_, auth_totp::SessionState>
     let conn = state.get()?;
     log_acces(&conn, "LECTURE", "travailleur", None, true);
     let mut stmt = conn
-        .prepare("SELECT id, etablissement_id, nom, prenom, sexe, date_naissance, lieu_naissance, pays_naissance, fonction, date_debut_activite, categorie_reglementaire, numero_adeli_rpps, email, telephone, numero_securite_sociale, numero_porteur_dosimetrie_passive, numero_suivi_medical, created_at, updated_at FROM travailleur ORDER BY id")
+        .prepare("SELECT id, etablissement_id, nom, prenom, sexe, date_naissance, lieu_naissance, pays_naissance, fonction, date_debut_activite, categorie_reglementaire, numero_adeli_rpps, email, telephone, numero_securite_sociale, numero_porteur_dosimetrie_passive, numero_suivi_medical, created_at, updated_at, numero_dosimetrie_operationnelle FROM travailleur ORDER BY id")
         .map_err(|e| e.to_string())?;
 
     let travailleurs = stmt
@@ -31,6 +31,7 @@ pub async fn travailleur_list(session: tauri::State<'_, auth_totp::SessionState>
                 numero_securite_sociale: row.get(14)?,
                 numero_porteur_dosimetrie_passive: row.get(15)?,
                 numero_suivi_medical: row.get(16)?,
+                numero_dosimetrie_operationnelle: row.get(19)?,
                 created_at: row.get(17)?,
                 updated_at: row.get(18)?,
             })
@@ -48,7 +49,7 @@ pub async fn travailleur_get(id: i64, session: tauri::State<'_, auth_totp::Sessi
     let conn = state.get()?;
     log_acces(&conn, "LECTURE", "travailleur", Some(id), true);
     let mut stmt = conn
-        .prepare("SELECT id, etablissement_id, nom, prenom, sexe, date_naissance, lieu_naissance, pays_naissance, fonction, date_debut_activite, categorie_reglementaire, numero_adeli_rpps, email, telephone, numero_securite_sociale, numero_porteur_dosimetrie_passive, numero_suivi_medical, created_at, updated_at FROM travailleur WHERE id = ?1")
+        .prepare("SELECT id, etablissement_id, nom, prenom, sexe, date_naissance, lieu_naissance, pays_naissance, fonction, date_debut_activite, categorie_reglementaire, numero_adeli_rpps, email, telephone, numero_securite_sociale, numero_porteur_dosimetrie_passive, numero_suivi_medical, created_at, updated_at, numero_dosimetrie_operationnelle FROM travailleur WHERE id = ?1")
         .map_err(|e| e.to_string())?;
 
     let travailleur = stmt
@@ -71,6 +72,7 @@ pub async fn travailleur_get(id: i64, session: tauri::State<'_, auth_totp::Sessi
                 numero_securite_sociale: row.get(14)?,
                 numero_porteur_dosimetrie_passive: row.get(15)?,
                 numero_suivi_medical: row.get(16)?,
+                numero_dosimetrie_operationnelle: row.get(19)?,
                 created_at: row.get(17)?,
                 updated_at: row.get(18)?,
             })
@@ -98,6 +100,7 @@ pub async fn travailleur_create(
     numero_securite_sociale: Option<String>,
     numero_porteur_dosimetrie_passive: Option<String>,
     numero_suivi_medical: Option<String>,
+    numero_dosimetrie_operationnelle: Option<String>,
     session: tauri::State<'_, auth_totp::SessionState>,
     state: tauri::State<'_, DbState>,
 ) -> Result<i64, String> {
@@ -114,8 +117,8 @@ pub async fn travailleur_create(
     let date_debut_activite = crate::validators::opt_date_field("Date de début d'activité", date_debut_activite)?;
     let conn = state.get()?;
     conn.execute(
-        "INSERT INTO travailleur (etablissement_id, nom, prenom, sexe, date_naissance, lieu_naissance, pays_naissance, fonction, date_debut_activite, categorie_reglementaire, numero_adeli_rpps, email, telephone, numero_securite_sociale, numero_porteur_dosimetrie_passive, numero_suivi_medical)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+        "INSERT INTO travailleur (etablissement_id, nom, prenom, sexe, date_naissance, lieu_naissance, pays_naissance, fonction, date_debut_activite, categorie_reglementaire, numero_adeli_rpps, email, telephone, numero_securite_sociale, numero_porteur_dosimetrie_passive, numero_suivi_medical, numero_dosimetrie_operationnelle)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         rusqlite::params![
             etablissement_id,
             nom,
@@ -133,6 +136,7 @@ pub async fn travailleur_create(
             numero_securite_sociale,
             numero_porteur_dosimetrie_passive,
             numero_suivi_medical,
+            numero_dosimetrie_operationnelle,
         ],
     )
     .map_err(crate::validators::db_err(
@@ -165,6 +169,7 @@ pub async fn travailleur_update(
     numero_securite_sociale: Option<String>,
     numero_porteur_dosimetrie_passive: Option<String>,
     numero_suivi_medical: Option<String>,
+    numero_dosimetrie_operationnelle: Option<String>,
     session: tauri::State<'_, auth_totp::SessionState>,
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
@@ -182,7 +187,7 @@ pub async fn travailleur_update(
     let conn = state.get()?;
     log_acces(&conn, "MODIFICATION", "travailleur", Some(id), numero_securite_sociale.is_some());
     conn.execute(
-        "UPDATE travailleur SET etablissement_id = ?1, nom = ?2, prenom = ?3, sexe = ?4, date_naissance = ?5, lieu_naissance = ?6, pays_naissance = ?7, fonction = ?8, date_debut_activite = ?9, categorie_reglementaire = ?10, numero_adeli_rpps = ?11, email = ?12, telephone = ?13, numero_securite_sociale = ?14, numero_porteur_dosimetrie_passive = ?15, numero_suivi_medical = ?16 WHERE id = ?17",
+        "UPDATE travailleur SET etablissement_id = ?1, nom = ?2, prenom = ?3, sexe = ?4, date_naissance = ?5, lieu_naissance = ?6, pays_naissance = ?7, fonction = ?8, date_debut_activite = ?9, categorie_reglementaire = ?10, numero_adeli_rpps = ?11, email = ?12, telephone = ?13, numero_securite_sociale = ?14, numero_porteur_dosimetrie_passive = ?15, numero_suivi_medical = ?16, numero_dosimetrie_operationnelle = ?17 WHERE id = ?18",
         rusqlite::params![
             etablissement_id,
             nom,
@@ -200,6 +205,7 @@ pub async fn travailleur_update(
             numero_securite_sociale,
             numero_porteur_dosimetrie_passive,
             numero_suivi_medical,
+            numero_dosimetrie_operationnelle,
             id,
         ],
     )

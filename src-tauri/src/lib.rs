@@ -61,6 +61,7 @@ pub fn run() {
             commands::travailleur::travailleur_delete,
             commands::habilitation::habilitation_compute,
             commands::habilitation::habilitation_update,
+            commands::habilitation::habilitation_dosimetrie_set,
             commands::habilitation::habilitation_get_for_travailleur,
             commands::habilitation::habilitation_config_get,
             commands::habilitation::habilitation_alerte_propagate,

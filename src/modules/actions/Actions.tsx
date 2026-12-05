@@ -200,14 +200,19 @@ export default function Actions() {
         label: `${travailleur.prenom} ${travailleur.nom}`,
       };
 
-      // Échéances (null = non renseigné) : dosimétries 2 ans, formation RP travailleurs
-      // 3 ans (CDC §5), patients 7 ans, visite médicale péremption > durée > 1 an.
+      // Échéances (null = non renseigné) : formation RP travailleurs 3 ans (CDC §5),
+      // patients 7 ans, visite médicale péremption > durée > 1 an.
       // Délai d'alerte par item, comme la fiche travailleur : travailleur > établissement > défaut.
+      // Dosimétrie (lot E) : sans échéance ; seule une dosimétrie non inscrite est signalée.
       const it = habilitationItemStatuses(hab, alertConfig);
-      const item = (id: string, categorie: ActionCategory, libelle: string, x: { deadline: string | null; alertMonths: number }): Action =>
-        ({ id: `${id}-${travailleur.id}`, categorie, libelle, deadline: x.deadline, alertMonths: x.alertMonths, cible: cibleTravailleur });
-      actions.push(item('dosimetrie_passive', 'dosimetrie', 'Dosimétrie passive', it.dosimetrie_passive));
-      actions.push(item('dosimetrie_op', 'dosimetrie', 'Dosimétrie opérationnelle', it.dosimetrie_operationnelle));
+      const item = (id: string, categorie: ActionCategory, libelle: string, x: { deadline: string | null; alertMonths: number | null }): Action =>
+        ({ id: `${id}-${travailleur.id}`, categorie, libelle, deadline: x.deadline, alertMonths: x.alertMonths ?? ALERT_MONTHS, cible: cibleTravailleur });
+      if (it.dosimetrie_passive.status === 'non_applicable') {
+        actions.push(item('dosimetrie_passive', 'dosimetrie', 'Dosimétrie passive', it.dosimetrie_passive));
+      }
+      if (it.dosimetrie_operationnelle.status === 'non_applicable') {
+        actions.push(item('dosimetrie_op', 'dosimetrie', 'Dosimétrie opérationnelle', it.dosimetrie_operationnelle));
+      }
       actions.push(item('formation', 'formation', 'Formation radioprotection travailleurs', it.formation_rp_travailleur));
       actions.push(item('formation_patients', 'formation', 'Formation radioprotection patients', it.formation_rp_patient));
       actions.push(item('visite_med', 'visite_med', 'Visite médicale', it.visite_medicale));
@@ -302,6 +307,8 @@ export default function Actions() {
     const status = actionStatus(action);
     // Numéro d'enregistrement / inventaire IRSN : « Échu » plutôt que « En retard ».
     if (action.categorie === 'etablissement') return ETAB_STATUS_LABELS[status];
+    // Dosimétrie (lot E) : inscrit / non inscrit, sans échéance.
+    if (action.categorie === 'dosimetrie') return 'Non inscrit';
     const labels: Record<string, string> = {
       en_retard: 'En retard',
       a_prevoir: 'À prévoir',

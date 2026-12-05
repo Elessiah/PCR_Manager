@@ -85,7 +85,7 @@ describe('visiteMedicaleDeadline', () => {
 });
 
 describe('habilitationDeadlines', () => {
-  it('applique les durées réglementaires', () => {
+  it('applique les durées réglementaires (dosimétrie sans échéance, lot E)', () => {
     expect(habilitationDeadlines(hab({
       dosimetrie_passive_date: '2024-01-15',
       dosimetrie_operationnelle_date: '2024-02-29',
@@ -93,8 +93,6 @@ describe('habilitationDeadlines', () => {
       formation_rp_patients_date: '2024-02-29',
       visite_medicale_date: '2024-01-15',
     }))).toEqual({
-      dosimetriePassive: '2026-01-15',
-      dosimetrieOperationnelle: '2026-02-28',
       formationRpTravailleurs: '2027-03-31',
       formationRpPatients: '2031-02-28',
       visiteMedicale: '2025-01-15',
@@ -103,8 +101,6 @@ describe('habilitationDeadlines', () => {
 
   it('dates absentes : null partout', () => {
     expect(habilitationDeadlines(hab())).toEqual({
-      dosimetriePassive: null,
-      dosimetrieOperationnelle: null,
       formationRpTravailleurs: null,
       formationRpPatients: null,
       visiteMedicale: null,

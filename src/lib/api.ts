@@ -92,6 +92,7 @@ export const api = {
       numeroSecuriteSociale?: string | null;
       numeroPorteurDosimetriePassive?: string | null;
       numeroSuiviMedical?: string | null;
+      numeroDosimetrieOperationnelle?: string | null;
     }) => invoke<number>('travailleur_create', input),
     update: (input: {
       id: number;
@@ -111,6 +112,7 @@ export const api = {
       numeroSecuriteSociale?: string | null;
       numeroPorteurDosimetriePassive?: string | null;
       numeroSuiviMedical?: string | null;
+      numeroDosimetrieOperationnelle?: string | null;
     }) => invoke<void>('travailleur_update', input),
     delete: (id: number) => invoke<void>('travailleur_delete', { id }),
   },
@@ -127,8 +129,6 @@ export const api = {
       visiteMedicaleDate?: string | null;
       visiteMedicaleDureeMois?: number | null;
       visiteMedicaleDatePeremption?: string | null;
-      delaiAlerteDosimetriePassive?: number | null;
-      delaiAlerteDosimetrieOp?: number | null;
       delaiAlerteFormationRpTrav?: number | null;
       delaiAlerteFormationRpPat?: number | null;
       delaiAlerteVisiteMed?: number | null;
@@ -142,11 +142,26 @@ export const api = {
         visiteMedicaleDate: input.visiteMedicaleDate,
         visiteMedicaleDureeMois: input.visiteMedicaleDureeMois,
         visiteMedicaleDatePeremption: input.visiteMedicaleDatePeremption,
-        delaiAlerteDosimetriePassive: input.delaiAlerteDosimetriePassive,
-        delaiAlerteDosimetrieOp: input.delaiAlerteDosimetrieOp,
         delaiAlerteFormationRpTrav: input.delaiAlerteFormationRpTrav,
         delaiAlerteFormationRpPat: input.delaiAlerteFormationRpPat,
         delaiAlerteVisiteMed: input.delaiAlerteVisiteMed,
+      }),
+    /**
+     * Inscription à une dosimétrie (sans échéance) : `dateInscription` null = non inscrit (le
+     * numéro est conservé) ; inscrit = date et numéro du travailleur enregistrés ensemble
+     * (passive : n° porteur chez le fournisseur ; opérationnelle : n° de l'application).
+     */
+    setDosimetrie: (input: {
+      travailleurId: number;
+      typeDosimetrie: 'passive' | 'operationnelle';
+      dateInscription: string | null;
+      numero?: string | null;
+    }) =>
+      invoke<void>('habilitation_dosimetrie_set', {
+        travailleurId: input.travailleurId,
+        typeDosimetrie: input.typeDosimetrie,
+        dateInscription: input.dateInscription,
+        numero: input.numero ?? null,
       }),
     getForTravailleur: (travailleurId: number) =>
       invoke<Habilitation>('habilitation_get_for_travailleur', { travailleurId }),

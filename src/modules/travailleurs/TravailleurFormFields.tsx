@@ -165,6 +165,16 @@ export default function TravailleurFormFields({
         <Input {...text('numeroPorteurDosimetriePassive')} placeholder="Ex. 123456" autoComplete="off" />
       </FormField>
     ),
+    numeroDosimetrieOperationnelle: (
+      <FormField
+        key="numeroDosimetrieOperationnelle"
+        label="N° dosimétrie opérationnelle"
+        hint="N° attribué au travailleur par l'application de dosimétrie opérationnelle"
+        error={errors.numeroDosimetrieOperationnelle}
+      >
+        <Input {...text('numeroDosimetrieOperationnelle')} placeholder="Ex. 123456" autoComplete="off" />
+      </FormField>
+    ),
     numeroSuiviMedical: (
       <FormField
         key="numeroSuiviMedical"

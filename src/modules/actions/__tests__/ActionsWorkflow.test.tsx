@@ -62,6 +62,7 @@ const makeTravailleur = (id: number, nom: string, prenom: string): Travailleur =
   numero_securite_sociale: null,
   numero_porteur_dosimetrie_passive: null,
   numero_suivi_medical: null,
+  numero_dosimetrie_operationnelle: null,
   created_at: '2025-01-01T00:00:00Z',
   updated_at: '2025-01-01T00:00:00Z',
 })
@@ -155,7 +156,7 @@ describe('Actions — travailleurs avec items en retard/à prévoir', () => {
     })
   })
 
-  describe('Un travailleur avec dosimétrie à prévoir apparaît dans Actions', () => {
+  describe('Un travailleur avec formation RP patients à prévoir apparaît dans Actions', () => {
     beforeEach(() => {
       vi.mocked(invoke).mockImplementation(async (cmd) => {
         switch (cmd) {
@@ -163,8 +164,8 @@ describe('Actions — travailleurs avec items en retard/à prévoir', () => {
             return [makeTravailleur(2, 'Martin', 'Marie')]
           case 'habilitation_get_for_travailleur':
             return baseHab(2, {
-              // deadline 2026-06-01 ≤ 2026-08-27 → a_prevoir (alertMonths=3 dans Actions)
-              dosimetrie_passive_date: '2024-06-01',
+              // deadline 2026-06-01 (7 ans) ≤ 2026-06-27 → a_prevoir (délai par défaut 1 mois)
+              formation_rp_patients_date: '2019-06-01',
             })
           case 'appareil_list':
             return []
@@ -248,7 +249,7 @@ describe('Actions — ordre de tri : En retard → À prévoir, deadline croissa
   // Scénario :
   //   En retard  Travailleur : "Jean Dupont"  (formation deadline 2025-01-01) ← le plus en retard
   //   En retard  Appareil : "Alpha Scanner"   (vérif deadline 2026-03-01)
-  //   En retard  Travailleur : "Marie Martin" (dosimétrie deadline 2026-04-01)  ← M avant Z
+  //   En retard  Travailleur : "Marie Martin" (formation RP patients deadline 2026-04-01)  ← M avant Z
   //   En retard  Appareil : "Zeta IRM"        (vérif deadline 2026-04-01)
   //   À prévoir  Travailleur : "Pierre Arnaud" (formation deadline 2026-06-01) ← le plus proche
   //   À prévoir  Appareil : "Beta Gamma"       (CQ deadline 2026-07-01)
@@ -303,8 +304,8 @@ describe('Actions — ordre de tri : En retard → À prévoir, deadline croissa
     const habilitations: Record<number, Partial<Habilitation>> = {
       // Jean Dupont : formation deadline 2025-01-01 → en_retard
       10: { formation_rp_travailleurs_date: '2022-01-01' },
-      // Marie Martin : dosimétrie deadline 2026-04-01 → en_retard
-      20: { dosimetrie_passive_date: '2024-04-01' },
+      // Marie Martin : formation RP patients deadline 2026-04-01 → en_retard
+      20: { formation_rp_patients_date: '2019-04-01' },
       // Pierre Arnaud : formation deadline 2026-06-01 → a_prevoir
       30: { formation_rp_travailleurs_date: '2023-06-01' },
       // Alice Zebra : toutes dates null → aucune action

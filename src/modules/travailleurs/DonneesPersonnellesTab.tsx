@@ -65,6 +65,7 @@ export default function DonneesPersonnellesTab({ travailleur }: DonneesPersonnel
           <div className="form-grid space-y-4">
             <ReadField label="Numéro sécurité sociale" value={travailleur.numero_securite_sociale ? formatNss(travailleur.numero_securite_sociale) : null} mono />
             <ReadField label="Numéro porteur dosimétrie passive" value={travailleur.numero_porteur_dosimetrie_passive} mono />
+            <ReadField label="Numéro dosimétrie opérationnelle" value={travailleur.numero_dosimetrie_operationnelle} mono />
             <ReadField label="Numéro suivi médical" value={travailleur.numero_suivi_medical} mono />
           </div>
         </CardBody>

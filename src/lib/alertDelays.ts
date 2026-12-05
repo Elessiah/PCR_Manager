@@ -1,4 +1,6 @@
-// Délai d'alerte « À prévoir » des items d'habilitation (dosimétries, formations RP, visite médicale).
+// Délai d'alerte « À prévoir » des items d'habilitation datés (formations RP, visite médicale).
+// La dosimétrie (passive, opérationnelle) n'a ni échéance ni délai d'alerte (lot E) : le
+// travailleur est inscrit (date d'inscription) ou non inscrit (« non renseigné »).
 //
 // Règle unique, partagée par la fiche travailleur, la page Actions, le tableau de bord et la sidebar :
 //   1. délai personnalisé du travailleur (habilitation.delai_alerte_*), s'il est renseigné ;
@@ -30,35 +32,44 @@ export const HAB_ITEM_TYPES: readonly HabItemType[] = [
   'visite_medicale',
 ];
 
+/** Items de dosimétrie : inscrit / non inscrit, sans échéance ni délai d'alerte. */
+export type DosimetrieItemType = 'dosimetrie_passive' | 'dosimetrie_operationnelle';
+
+/** Items datés, avec échéance et délai d'alerte. */
+export type HabDelaiItemType = Exclude<HabItemType, DosimetrieItemType>;
+
+export const HAB_DELAI_ITEM_TYPES: readonly HabDelaiItemType[] = [
+  'formation_rp_travailleur',
+  'formation_rp_patient',
+  'visite_medicale',
+];
+
+/** Inscrit à une dosimétrie : date d'inscription renseignée (aucune échéance). */
+export function dosimetrieInscrite(date: string | null | undefined): boolean {
+  return typeof date === 'string' && date.trim() !== '';
+}
+
 /** Délais par défaut (mois) — mêmes valeurs que l'initialisation de habilitation_config (schema.sql). */
-export const DEFAULT_ALERT_DELAYS: Readonly<Record<HabItemType, number>> = {
-  dosimetrie_passive: 1,
-  dosimetrie_operationnelle: 1,
+export const DEFAULT_ALERT_DELAYS: Readonly<Record<HabDelaiItemType, number>> = {
   formation_rp_travailleur: 1,
   formation_rp_patient: 1,
   visite_medicale: 3,
 };
 
 type DelaiField =
-  | 'delai_alerte_dosimetrie_passive'
-  | 'delai_alerte_dosimetrie_op'
   | 'delai_alerte_formation_rp_trav'
   | 'delai_alerte_formation_rp_pat'
   | 'delai_alerte_visite_med';
 
 /** Colonne du délai personnalisé du travailleur pour chaque item. */
-export const HAB_DELAI_FIELD: Readonly<Record<HabItemType, DelaiField>> = {
-  dosimetrie_passive: 'delai_alerte_dosimetrie_passive',
-  dosimetrie_operationnelle: 'delai_alerte_dosimetrie_op',
+export const HAB_DELAI_FIELD: Readonly<Record<HabDelaiItemType, DelaiField>> = {
   formation_rp_travailleur: 'delai_alerte_formation_rp_trav',
   formation_rp_patient: 'delai_alerte_formation_rp_pat',
   visite_medicale: 'delai_alerte_visite_med',
 };
 
 /** Clé de l'échéance correspondante dans habilitationDeadlines(). */
-export const HAB_DEADLINE_KEY: Readonly<Record<HabItemType, keyof HabilitationDeadlines>> = {
-  dosimetrie_passive: 'dosimetriePassive',
-  dosimetrie_operationnelle: 'dosimetrieOperationnelle',
+export const HAB_DEADLINE_KEY: Readonly<Record<HabDelaiItemType, keyof HabilitationDeadlines>> = {
   formation_rp_travailleur: 'formationRpTravailleurs',
   formation_rp_patient: 'formationRpPatients',
   visite_medicale: 'visiteMedicale',
@@ -84,7 +95,7 @@ export function alertDelayConfigMap(config: HabilitationConfig[] | null | undefi
  * `hab` absent (pas encore chargé) → établissement > défaut.
  */
 export function effectiveAlertDelay(
-  itemType: HabItemType,
+  itemType: HabDelaiItemType,
   hab: Partial<Pick<Habilitation, DelaiField>> | null | undefined,
   config: AlertDelayConfig | null | undefined,
 ): number {
@@ -96,18 +107,30 @@ export function effectiveAlertDelay(
 export interface HabItemStatus {
   itemType: HabItemType;
   deadline: string | null;
-  alertMonths: number;
+  /** null pour la dosimétrie (pas de délai d'alerte). */
+  alertMonths: number | null;
   status: StatusColor;
 }
 
-/** Échéance, délai effectif et statut de chaque item d'habilitation d'un travailleur. */
+/**
+ * Échéance, délai effectif et statut de chaque item d'habilitation d'un travailleur.
+ * Dosimétrie : jamais « à prévoir » ni « en retard » ; inscrit → 'valide', non inscrit →
+ * 'non_applicable' (« non renseigné », comme avant le lot E pour une date absente).
+ */
 export function habilitationItemStatuses(
   hab: Habilitation,
   config: AlertDelayConfig | null | undefined,
 ): Record<HabItemType, HabItemStatus> {
   const dl = habilitationDeadlines(hab);
   const out = {} as Record<HabItemType, HabItemStatus>;
-  for (const itemType of HAB_ITEM_TYPES) {
+  const dosimetries: [DosimetrieItemType, string | null][] = [
+    ['dosimetrie_passive', hab.dosimetrie_passive_date],
+    ['dosimetrie_operationnelle', hab.dosimetrie_operationnelle_date],
+  ];
+  for (const [itemType, date] of dosimetries) {
+    out[itemType] = { itemType, deadline: null, alertMonths: null, status: dosimetrieInscrite(date) ? 'valide' : 'non_applicable' };
+  }
+  for (const itemType of HAB_DELAI_ITEM_TYPES) {
     const deadline = dl[HAB_DEADLINE_KEY[itemType]];
     const alertMonths = effectiveAlertDelay(itemType, hab, config);
     out[itemType] = { itemType, deadline, alertMonths, status: statusFromDate(deadline, alertMonths) };

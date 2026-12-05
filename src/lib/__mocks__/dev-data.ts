@@ -197,11 +197,9 @@ function computeHabilitation(travailleurId: number): HabilitationStatus {
     };
   }
 
-  const dosimetries_ok =
-    hab.dosimetrie_passive_date != null &&
-    hab.dosimetrie_operationnelle_date != null &&
-    checkDateWithinYears(hab.dosimetrie_passive_date, 2) &&
-    checkDateWithinYears(hab.dosimetrie_operationnelle_date, 2);
+  // Lot E (dosimetries_inscrites) : inscrit aux deux dosimétries, sans échéance.
+  const inscrit = (d: string | null) => d != null && d.trim() !== '';
+  const dosimetries_ok = inscrit(hab.dosimetrie_passive_date) && inscrit(hab.dosimetrie_operationnelle_date);
 
   const formation_rp_ok = hab.formation_rp_travailleurs_date != null
     ? checkDateWithinYears(hab.formation_rp_travailleurs_date, 3) : false;
@@ -443,8 +441,6 @@ function checkHabilitation(a: Record<string, unknown> | undefined) {
   }
   checkRange(a?.visiteMedicaleDureeMois, 1, 120, n => `La durée de validité de la visite médicale doit être comprise entre 1 et 120 mois (saisi : ${n}). Ex. 24.`);
   const delais: Array<[string, unknown]> = [
-    ['dosimétrie passive', a?.delaiAlerteDosimetriePassive],
-    ['dosimétrie opérationnelle', a?.delaiAlerteDosimetrieOp],
     ['formation RP travailleurs', a?.delaiAlerteFormationRpTrav],
     ['formation RP patients', a?.delaiAlerteFormationRpPat],
     ['visite médicale', a?.delaiAlerteVisiteMed],
@@ -1070,6 +1066,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         numero_securite_sociale: v.numero_securite_sociale,
         numero_porteur_dosimetrie_passive: (a?.numeroPorteurDosimetriePassive as string | null) ?? null,
         numero_suivi_medical: (a?.numeroSuiviMedical as string | null) ?? null,
+        numero_dosimetrie_operationnelle: (a?.numeroDosimetrieOperationnelle as string | null) ?? null,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       };
@@ -1098,6 +1095,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
           numero_securite_sociale: v.numero_securite_sociale,
           numero_porteur_dosimetrie_passive: (a?.numeroPorteurDosimetriePassive as string | null) ?? null,
           numero_suivi_medical: (a?.numeroSuiviMedical as string | null) ?? null,
+          numero_dosimetrie_operationnelle: (a?.numeroDosimetrieOperationnelle as string | null) ?? null,
           updated_at: new Date().toISOString(),
         };
         saveStore();
@@ -1149,12 +1147,53 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         ...dates,
         visite_medicale_duree_mois: (a?.visiteMedicaleDureeMois as number | null) ?? null,
         updated_at: new Date().toISOString(),
-        delai_alerte_dosimetrie_passive: (a?.delaiAlerteDosimetriePassive as number | null) ?? null,
-        delai_alerte_dosimetrie_op: (a?.delaiAlerteDosimetrieOp as number | null) ?? null,
+        // Délais de dosimétrie hérités : plus écrits (lot E), conservés tels quels.
+        delai_alerte_dosimetrie_passive: existing?.delai_alerte_dosimetrie_passive ?? null,
+        delai_alerte_dosimetrie_op: existing?.delai_alerte_dosimetrie_op ?? null,
         delai_alerte_formation_rp_trav: (a?.delaiAlerteFormationRpTrav as number | null) ?? null,
         delai_alerte_formation_rp_pat: (a?.delaiAlerteFormationRpPat as number | null) ?? null,
         delai_alerte_visite_med: (a?.delaiAlerteVisiteMed as number | null) ?? null,
       });
+      saveStore();
+      return undefined as T;
+    }
+    case 'habilitation_dosimetrie_set': {
+      // commands::habilitation::enregistrer_dosimetrie
+      const tId = a?.travailleurId as number;
+      const type = a?.typeDosimetrie;
+      if (type !== 'passive' && type !== 'operationnelle') fail('Type de dosimétrie inconnu.');
+      const label = type === 'passive'
+        ? "Date d'inscription à la dosimétrie passive"
+        : "Date d'inscription à la dosimétrie opérationnelle";
+      const date = optDate(label, a?.dateInscription);
+      const brut = typeof a?.numero === 'string' ? a.numero.trim() : '';
+      const numero = brut === '' ? null : brut;
+      const tIdx = travailleurs.findIndex(t => t.id === tId);
+      if (tIdx < 0) fail("Impossible d'enregistrer la dosimétrie : le travailleur n'existe plus. Rechargez la page.");
+      const existing = habilitationsMap.get(tId);
+      const base: Habilitation = existing ?? {
+        id: newId(), travailleur_id: tId,
+        dosimetrie_passive_date: null, dosimetrie_operationnelle_date: null,
+        formation_rp_travailleurs_date: null, formation_rp_patients_date: null,
+        visite_medicale_date: null, visite_medicale_date_peremption: null,
+        visite_medicale_duree_mois: null, updated_at: '',
+        delai_alerte_dosimetrie_passive: null, delai_alerte_dosimetrie_op: null,
+        delai_alerte_formation_rp_trav: null, delai_alerte_formation_rp_pat: null,
+        delai_alerte_visite_med: null,
+      };
+      habilitationsMap.set(tId, {
+        ...base,
+        ...(type === 'passive' ? { dosimetrie_passive_date: date } : { dosimetrie_operationnelle_date: date }),
+        updated_at: new Date().toISOString(),
+      });
+      // Inscrit : le numéro est enregistré avec la date ; non inscrit : numéro conservé.
+      if (date) {
+        travailleurs[tIdx] = {
+          ...travailleurs[tIdx],
+          ...(type === 'passive' ? { numero_porteur_dosimetrie_passive: numero } : { numero_dosimetrie_operationnelle: numero }),
+          updated_at: new Date().toISOString(),
+        };
+      }
       saveStore();
       return undefined as T;
     }
@@ -1167,21 +1206,20 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       if (typeof delaiMois !== 'number' || delaiMois < 1 || delaiMois > 120) {
         fail(`Délai d'alerte invalide : il doit être compris entre 1 et 120 mois (saisi : ${delaiMois}). Ex. 3.`);
       }
+      // La dosimétrie n'a plus de délai d'alerte (lot E) : type inconnu, comme côté Rust.
+      const colMap: Record<string, keyof Habilitation> = {
+        formation_rp_travailleur:  'delai_alerte_formation_rp_trav',
+        formation_rp_patient:      'delai_alerte_formation_rp_pat',
+        visite_medicale:           'delai_alerte_visite_med',
+      };
+      const col = colMap[itemType];
+      if (!col) fail("Type d'item d'habilitation inconnu");
       const idx = habilitationConfig.findIndex(c => c.item_type === itemType);
       if (idx >= 0) habilitationConfig[idx].delai_alerte_mois = delaiMois;
+      else habilitationConfig.push({ item_type: itemType, delai_alerte_mois: delaiMois });
       if (scope === 'all') {
-        const colMap: Record<string, keyof Habilitation> = {
-          dosimetrie_passive:        'delai_alerte_dosimetrie_passive',
-          dosimetrie_operationnelle: 'delai_alerte_dosimetrie_op',
-          formation_rp_travailleur:  'delai_alerte_formation_rp_trav',
-          formation_rp_patient:      'delai_alerte_formation_rp_pat',
-          visite_medicale:           'delai_alerte_visite_med',
-        };
-        const col = colMap[itemType];
-        if (col) {
-          for (const [tId, hab] of habilitationsMap) {
-            habilitationsMap.set(tId, { ...hab, [col]: null });
-          }
+        for (const [tId, hab] of habilitationsMap) {
+          habilitationsMap.set(tId, { ...hab, [col]: null });
         }
       }
       saveStore();

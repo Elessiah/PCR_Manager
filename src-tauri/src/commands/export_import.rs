@@ -319,7 +319,7 @@ pub async fn data_export_encrypted(
              lieu_naissance, pays_naissance, fonction, date_debut_activite, \
              categorie_reglementaire, numero_adeli_rpps, email, telephone, \
              numero_securite_sociale, numero_porteur_dosimetrie_passive, \
-             numero_suivi_medical, created_at FROM travailleur",
+             numero_suivi_medical, created_at, numero_dosimetrie_operationnelle FROM travailleur",
         )
         .map_err(|e| e.to_string())?;
 
@@ -344,6 +344,7 @@ pub async fn data_export_encrypted(
                 "numero_porteur_dosimetrie_passive": row.get::<_, Option<String>>(15)?,
                 "numero_suivi_medical": row.get::<_, Option<String>>(16)?,
                 "created_at": row.get::<_, Option<String>>(17)?,
+                "numero_dosimetrie_operationnelle": row.get::<_, Option<String>>(18)?,
             }))
         })
         .map_err(|e| e.to_string())?
@@ -784,8 +785,8 @@ fn importer_payload(
               lieu_naissance, pays_naissance, fonction, date_debut_activite, \
               categorie_reglementaire, numero_adeli_rpps, email, telephone, \
               numero_securite_sociale, numero_porteur_dosimetrie_passive, \
-              numero_suivi_medical, created_at) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,COALESCE(?18, datetime('now')))",
+              numero_suivi_medical, created_at, numero_dosimetrie_operationnelle) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,COALESCE(?18, datetime('now')),?19)",
             rusqlite::params![
                 t["id"].as_i64(),
                 etablissement_base(t),
@@ -805,6 +806,8 @@ fn importer_payload(
                 t["numero_porteur_dosimetrie_passive"].as_str(),
                 t["numero_suivi_medical"].as_str(),
                 horodatage(&t["created_at"]),
+                // Absent d'une sauvegarde antérieure au lot E : NULL.
+                t["numero_dosimetrie_operationnelle"].as_str(),
             ],
         ).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
         travailleurs_added += rows;
@@ -6059,6 +6062,39 @@ mod tests {
         let resultat = importer_payload(&tx, payload).unwrap();
         tx.commit().unwrap();
         resultat
+    }
+
+    // ── Lot E : numéro de dosimétrie opérationnelle ──────────────────────────
+
+    fn numero_dosimetrie_operationnelle_importe(travailleur: serde_json::Value) -> Option<String> {
+        let mut cible = db_vide();
+        let payload = ExportPayload {
+            etablissements: vec![json!({"id": 1, "denomination": "Etab E"})],
+            travailleurs: vec![travailleur],
+            ..payload_vide()
+        };
+        importer_tout(&mut cible, &payload);
+        cible
+            .query_row("SELECT numero_dosimetrie_operationnelle FROM travailleur WHERE nom = 'Durand'", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn importer_payload_numero_dosimetrie_operationnelle_importe() {
+        let numero = numero_dosimetrie_operationnelle_importe(
+            json!({"id": 1, "etablissement_id": 1, "nom": "Durand", "prenom": "Léa", "numero_dosimetrie_operationnelle": "OP-1"}),
+        );
+
+        assert_eq!(numero.as_deref(), Some("OP-1"));
+    }
+
+    #[test]
+    fn importer_payload_ancienne_sauvegarde_sans_numero_operationnel_importe_null() {
+        let numero = numero_dosimetrie_operationnelle_importe(
+            json!({"id": 1, "etablissement_id": 1, "nom": "Durand", "prenom": "Léa", "numero_porteur_dosimetrie_passive": "P-1"}),
+        );
+
+        assert_eq!(numero, None);
     }
 
     fn externe_fichier(appareil_id: i64) -> serde_json::Value {

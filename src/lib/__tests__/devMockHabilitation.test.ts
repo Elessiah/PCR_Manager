@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { devMockInvoke } from '../__mocks__/dev-data';
-import type { HabilitationStatus } from '../../types/domain';
+import type { Habilitation, HabilitationStatus, Travailleur } from '../../types/domain';
 
 // Le mock navigateur calcule l'habilitation comme habilitation.rs (check_date_*) : jour local,
 // comparaison de dates ISO, fin de mois bornée, date future refusée, sans calcul de fuseau.
@@ -34,8 +34,15 @@ describe('devMockInvoke habilitation_compute — miroir des contrôles de date R
       expect(s.details.visite_med_ok).toBe(false);
     });
 
-    it('habilitationCompute_dosimetrieFuture_dosimetriesKo', async () => {
-      const s = await statut({ dosimetriePassiveDate: '2026-12-02', dosimetrieOperationnelleDate: '2026-11-01' });
+    // Lot E : dosimétrie sans échéance — inscrit aux deux dosimétries, quelle que soit l'ancienneté.
+    it('habilitationCompute_dosimetriesInscritesIlYaPlusDe2Ans_dosimetriesOk', async () => {
+      const s = await statut({ dosimetriePassiveDate: '2020-01-15', dosimetrieOperationnelleDate: '2019-06-01' });
+
+      expect(s.details.dosimetries_ok).toBe(true);
+    });
+
+    it('habilitationCompute_uneSeuleDosimetrieInscrite_dosimetriesKo', async () => {
+      const s = await statut({ dosimetriePassiveDate: '2026-11-01', dosimetrieOperationnelleDate: null });
 
       expect(s.details.dosimetries_ok).toBe(false);
     });
@@ -63,5 +70,70 @@ describe('devMockInvoke habilitation_compute — miroir des contrôles de date R
     const s = await statut({ visiteMedicaleDate: '2024-01-31', visiteMedicaleDureeMois: 1 });
 
     expect(s.details.visite_med_ok).toBe(false);
+  });
+});
+
+// Miroir de commands::habilitation::enregistrer_dosimetrie (lot E).
+describe('devMockInvoke habilitation_dosimetrie_set — miroir de enregistrer_dosimetrie', () => {
+  async function creerTravailleur(numeroPassif: string | null = null): Promise<{ id: number }> {
+    const id = await devMockInvoke<number>('travailleur_create', {
+      nom: 'Dosi', prenom: 'Test', numeroPorteurDosimetriePassive: numeroPassif,
+    });
+    return { id };
+  }
+  const relire = (id: number) => devMockInvoke<Travailleur>('travailleur_get', { id });
+  const habilitation = (id: number) => devMockInvoke<Habilitation>('habilitation_get_for_travailleur', { travailleurId: id });
+
+  it('habilitationDosimetrieSet_passiveInscrit_enregistreDateEtNumeroNettoye', async () => {
+    const t = await creerTravailleur();
+
+    await devMockInvoke('habilitation_dosimetrie_set', {
+      travailleurId: t.id, typeDosimetrie: 'passive', dateInscription: '2025-02-10', numero: '  FOUR-1  ',
+    });
+
+    expect((await habilitation(t.id)).dosimetrie_passive_date).toBe('2025-02-10');
+    expect((await relire(t.id)).numero_porteur_dosimetrie_passive).toBe('FOUR-1');
+  });
+
+  it('habilitationDosimetrieSet_operationnelleNumeroVide_stockeNull', async () => {
+    const t = await creerTravailleur();
+
+    await devMockInvoke('habilitation_dosimetrie_set', {
+      travailleurId: t.id, typeDosimetrie: 'operationnelle', dateInscription: '2024-03-01', numero: '   ',
+    });
+
+    expect((await habilitation(t.id)).dosimetrie_operationnelle_date).toBe('2024-03-01');
+    expect((await relire(t.id)).numero_dosimetrie_operationnelle).toBeNull();
+  });
+
+  it('habilitationDosimetrieSet_nonInscrit_effaceDateConserveNumero', async () => {
+    const t = await creerTravailleur('P-9');
+    await devMockInvoke('habilitation_dosimetrie_set', {
+      travailleurId: t.id, typeDosimetrie: 'passive', dateInscription: '2025-02-10', numero: 'P-9',
+    });
+
+    await devMockInvoke('habilitation_dosimetrie_set', {
+      travailleurId: t.id, typeDosimetrie: 'passive', dateInscription: null, numero: null,
+    });
+
+    expect((await habilitation(t.id)).dosimetrie_passive_date).toBeNull();
+    expect((await relire(t.id)).numero_porteur_dosimetrie_passive).toBe('P-9');
+  });
+
+  it('habilitationDosimetrieSet_typeInconnu_erreur', async () => {
+    const t = await creerTravailleur();
+
+    await expect(devMockInvoke('habilitation_dosimetrie_set', {
+      travailleurId: t.id, typeDosimetrie: 'xyz', dateInscription: '2025-02-10', numero: null,
+    })).rejects.toBe('Type de dosimétrie inconnu.');
+  });
+
+  it('habilitationDosimetrieSet_travailleurInexistant_erreurSansNumero', async () => {
+    const err = await devMockInvoke('habilitation_dosimetrie_set', {
+      travailleurId: 987654, typeDosimetrie: 'passive', dateInscription: '2025-02-10', numero: 'SECRET-9',
+    }).catch((e: unknown) => String(e));
+
+    expect(err).toContain("le travailleur n'existe plus");
+    expect(err).not.toContain('SECRET-9');
   });
 });

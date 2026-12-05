@@ -26,6 +26,7 @@ const mockTravailleur1: Travailleur = {
   numero_securite_sociale: '1800112345678901',
   numero_porteur_dosimetrie_passive: 'DP001',
   numero_suivi_medical: 'SM001',
+  numero_dosimetrie_operationnelle: null,
   created_at: '2025-01-01T00:00:00Z',
   updated_at: '2025-01-01T00:00:00Z',
 };
@@ -48,6 +49,7 @@ const mockTravailleur2: Travailleur = {
   numero_securite_sociale: '2900520345678901',
   numero_porteur_dosimetrie_passive: 'DP002',
   numero_suivi_medical: 'SM002',
+  numero_dosimetrie_operationnelle: null,
   created_at: '2025-01-01T00:00:00Z',
   updated_at: '2025-01-01T00:00:00Z',
 };
@@ -215,32 +217,33 @@ describe('Actions', () => {
   it('should display filter pills with numeric counters', async () => {
     renderWithProviders(<Actions />, { route: '/actions' });
 
-    // Wait for habilitation-based actions to load (total = 11)
+    // Wait for habilitation-based actions to load (total = 8)
     // 1 vérif annuelle + 1 vérif triennale nr + 1 contrôle (cycle courant uniquement : le CQ externe
-    // du 01/01/2024 appartient à un cycle clos) + 3 formations + 2 visites méd + 3 dosimétrie = 11
-    // (dosimétrie op. et formation patients de Marie sont « À jour » avec le délai par défaut d'1 mois)
+    // du 01/01/2024 appartient à un cycle clos) + 3 formations + 2 visites méd = 8
+    // (formation patients de Marie « À jour » avec le délai par défaut d'1 mois ; dosimétries
+    // inscrites : sans échéance depuis le lot E, absentes d'Actions)
     await waitFor(() => {
       const buttons = screen.getAllByRole('button');
       const toutButton = buttons.find((btn) => btn.textContent?.includes('Tout'));
-      expect(toutButton?.textContent).toContain('11');
+      expect(toutButton?.textContent).toContain('8');
     });
 
     const buttons = screen.getAllByRole('button');
     const toutButton = buttons.find((btn) => btn.textContent?.includes('Tout'));
     const controleButton = buttons.find((btn) => btn.textContent?.includes('Contrôle'));
 
-    expect(toutButton?.textContent).toContain('11');
+    expect(toutButton?.textContent).toContain('8');
     expect(controleButton?.textContent).toContain('1');
   });
 
   it('should update filter counters when filtering', async () => {
     renderWithProviders(<Actions />, { route: '/actions' });
 
-    // Wait for habilitation-based actions to load (11 = 9 actionables + 2 non renseigné)
+    // Wait for habilitation-based actions to load (8 = 6 actionables + 2 non renseigné)
     await waitFor(() => {
       const buttons = screen.getAllByRole('button');
       const toutButton = buttons.find((btn) => btn.textContent?.includes('Tout'));
-      expect(toutButton?.textContent).toContain('11');
+      expect(toutButton?.textContent).toContain('8');
     });
 
     const buttons = screen.getAllByRole('button');
@@ -249,21 +252,19 @@ describe('Actions', () => {
     // CQ 1 (2024-01-01) : cycle clos (remplacé par le CQ externe du 15/10/2025) → ignoré
     // Formation trav Jean (2023-01-01 + 3yr = 2026-01-01) → en_retard
     // Formation pat Jean (2019-01-15 + 7yr = 2026-01-15) → en_retard
-    // Dosimétrie passive Jean (2024-01-15 + 2yr = 2026-01-15) → en_retard
-    // Dosimétrie op Jean (2024-02-15 + 2yr = 2026-02-15) → en_retard
+    // Dosimétries de Jean inscrites : sans échéance (lot E), jamais en retard
     // Visite Marie Martin (peremption 2025-12-15) → en_retard
-    // Total en retard = 5
-    expect(enRetardButton?.textContent).toContain('5');
+    // Total en retard = 3
+    expect(enRetardButton?.textContent).toContain('3');
 
     const aVenirButton = buttons.find((btn) => btn.textContent?.includes('À venir'));
     // Vérification (2025-06-15 + 1yr = 2026-06-15) → a_prevoir
     // CQ 2 (2026-06-15) → a_prevoir
     // Visite Jean Dupont (peremption 2026-06-01) → a_prevoir
-    // Dosimétrie passive Marie (2024-06-15 + 2yr = 2026-06-15 ≤ 2026-06-27, délai 1 mois) → a_prevoir
-    // Formation pat Marie (2026-07-01) et dosimétrie op Marie (2026-07-15) : au-delà du délai
-    // d'1 mois → « À jour », comme sur la fiche travailleur, donc absentes.
-    // Total à venir = 4
-    expect(aVenirButton?.textContent).toContain('4');
+    // Formation pat Marie (2026-07-01) : au-delà du délai d'1 mois → « À jour », comme sur la
+    // fiche travailleur, donc absente. Dosimétries de Marie inscrites : sans échéance (lot E).
+    // Total à venir = 3
+    expect(aVenirButton?.textContent).toContain('3');
   });
 
   it('should filter actions by "En retard" status', async () => {
@@ -393,8 +394,8 @@ describe('Actions', () => {
     await waitFor(() => {
       const buttons = screen.getAllByRole('button');
       const toutButton = buttons.find((btn) => btn.textContent?.includes('Tout'));
-      // 9 actionables (en_retard + a_prevoir) + 2 Non renseigné (verif triennale + formation_trav Marie) = 11
-      expect(toutButton?.textContent).toContain('11');
+      // 6 actionables (en_retard + a_prevoir) + 2 Non renseigné (verif triennale + formation_trav Marie) = 8
+      expect(toutButton?.textContent).toContain('8');
     });
   });
 
@@ -444,11 +445,11 @@ describe('Actions', () => {
   it('should display generated actions with correct categories in badge', async () => {
     renderWithProviders(<Actions />, { route: '/actions' });
 
-    // Wait for habilitation-based actions to load (11 = 9 actionables + 2 Non renseigné)
+    // Wait for habilitation-based actions to load (8 = 6 actionables + 2 Non renseigné)
     await waitFor(() => {
       const buttons = screen.getAllByRole('button');
       const toutButton = buttons.find((btn) => btn.textContent?.includes('Tout'));
-      expect(toutButton?.textContent).toContain('11');
+      expect(toutButton?.textContent).toContain('8');
     });
 
     // Check that Formation badge (span) appears in table rows — span elements carry bg-neutralBg
