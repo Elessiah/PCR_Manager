@@ -111,7 +111,8 @@ describe('Évaluation des compétences (E2E)', { timeout: 180_000 }, () => {
     await waitForText(page, `Supprimer l'évaluation du ${dateFr} ?`);
     // Bouton de la confirmation dans la ligne (pas « Supprimer » le travailleur de l'en-tête).
     const confirmer = await page.waitForSelector('[role="group"][aria-label="Confirmer la suppression"] button');
-    await confirmer!.click();
+    // Clic dans le DOM : les notifications (toasts) peuvent recouvrir le bouton.
+    await confirmer!.evaluate(b => (b as HTMLButtonElement).click());
 
     await waitForText(page, 'Aucune évaluation enregistrée.');
     await waitForText(page, 'Non évalué');
