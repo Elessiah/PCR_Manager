@@ -42,7 +42,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         return;
       }
-      let authenticated = false;
+      let authenticated: boolean;
       try {
         const result = await api.totpAuth.sessionCheck();
         authenticated = result?.authenticated ?? false;

@@ -1,7 +1,7 @@
 import React from 'react';
 import { cn } from '../../lib/cn';
 
-interface TabsProps extends React.HTMLAttributes<HTMLDivElement> {}
+type TabsProps = React.HTMLAttributes<HTMLDivElement>;
 
 export const Tabs = React.forwardRef<HTMLDivElement, TabsProps>(
   ({ className, ...props }, ref) => (
@@ -11,7 +11,7 @@ export const Tabs = React.forwardRef<HTMLDivElement, TabsProps>(
 
 Tabs.displayName = 'Tabs';
 
-interface TabListProps extends React.HTMLAttributes<HTMLDivElement> {}
+type TabListProps = React.HTMLAttributes<HTMLDivElement>;
 
 export const TabList = React.forwardRef<HTMLDivElement, TabListProps>(
   ({ className, ...props }, ref) => (
@@ -47,7 +47,7 @@ export const Tab = React.forwardRef<HTMLButtonElement, TabProps>(
 
 Tab.displayName = 'Tab';
 
-interface TabPanelProps extends React.HTMLAttributes<HTMLDivElement> {}
+type TabPanelProps = React.HTMLAttributes<HTMLDivElement>;
 
 export const TabPanel = React.forwardRef<HTMLDivElement, TabPanelProps>(
   ({ className, ...props }, ref) => (

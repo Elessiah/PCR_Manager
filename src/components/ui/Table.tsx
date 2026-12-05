@@ -1,7 +1,7 @@
 import React from 'react';
 import { cn } from '../../lib/cn';
 
-interface TableProps extends React.TableHTMLAttributes<HTMLTableElement> {}
+type TableProps = React.TableHTMLAttributes<HTMLTableElement>;
 
 export const Table = React.forwardRef<HTMLTableElement, TableProps>(
   ({ className, ...props }, ref) => (
@@ -15,7 +15,7 @@ export const Table = React.forwardRef<HTMLTableElement, TableProps>(
 
 Table.displayName = 'Table';
 
-interface THeadProps extends React.HTMLAttributes<HTMLTableSectionElement> {}
+type THeadProps = React.HTMLAttributes<HTMLTableSectionElement>;
 
 export const THead = React.forwardRef<HTMLTableSectionElement, THeadProps>(
   ({ className, ...props }, ref) => (
@@ -29,7 +29,7 @@ export const THead = React.forwardRef<HTMLTableSectionElement, THeadProps>(
 
 THead.displayName = 'THead';
 
-interface TBodyProps extends React.HTMLAttributes<HTMLTableSectionElement> {}
+type TBodyProps = React.HTMLAttributes<HTMLTableSectionElement>;
 
 export const TBody = React.forwardRef<HTMLTableSectionElement, TBodyProps>(
   ({ className, ...props }, ref) => (
@@ -39,7 +39,7 @@ export const TBody = React.forwardRef<HTMLTableSectionElement, TBodyProps>(
 
 TBody.displayName = 'TBody';
 
-interface TRProps extends React.HTMLAttributes<HTMLTableRowElement> {}
+type TRProps = React.HTMLAttributes<HTMLTableRowElement>;
 
 export const TR = React.forwardRef<HTMLTableRowElement, TRProps>(
   ({ className, ...props }, ref) => (
@@ -53,7 +53,7 @@ export const TR = React.forwardRef<HTMLTableRowElement, TRProps>(
 
 TR.displayName = 'TR';
 
-interface THProps extends React.ThHTMLAttributes<HTMLTableCellElement> {}
+type THProps = React.ThHTMLAttributes<HTMLTableCellElement>;
 
 export const TH = React.forwardRef<HTMLTableCellElement, THProps>(
   ({ className, ...props }, ref) => (
@@ -70,7 +70,7 @@ export const TH = React.forwardRef<HTMLTableCellElement, THProps>(
 
 TH.displayName = 'TH';
 
-interface TDProps extends React.TdHTMLAttributes<HTMLTableCellElement> {}
+type TDProps = React.TdHTMLAttributes<HTMLTableCellElement>;
 
 export const TD = React.forwardRef<HTMLTableCellElement, TDProps>(
   ({ className, ...props }, ref) => (
