@@ -8,7 +8,6 @@ import type {
   AppareilCompetenceLink,
   CompetenceRef,
   CompetenceTravailleur,
-  CompetenceTravailleurGeneral,
   Appareil,
   VerificationTechnique,
   ControleQualite,
@@ -17,6 +16,12 @@ import type {
   ImportResultExtended,
   AnalyseImport,
   ChoixEtablissement,
+  ChoixDelais,
+  ChoixEvaluations,
+  CotationSaisie,
+  LogoEtablissement,
+  Evaluation,
+  EvaluationResume,
 } from '../types/domain';
 
 export const api = {
@@ -70,6 +75,10 @@ export const api = {
       irsnDateEcheance: string | null;
     }) => invoke<void>('etablissement_update_echeances', input),
     delete: (id: number) => invoke<void>('etablissement_delete', { id }),
+    /** Logo de l'en-tête des PDF, stocké dans la base chiffrée (PNG ou JPEG, 512 Ko au plus). */
+    logoGet: (etablissementId: number) => invoke<LogoEtablissement | null>('etablissement_logo_get', { etablissementId }),
+    logoSet: (etablissementId: number, fileB64: string) => invoke<void>('etablissement_logo_set', { etablissementId, fileB64 }),
+    logoDelete: (etablissementId: number) => invoke<void>('etablissement_logo_delete', { etablissementId }),
   },
 
   travailleur: {
@@ -226,22 +235,24 @@ export const api = {
       invoke<CompetenceTravailleur[]>('competence_get_for_travailleur', {
         travailleurId,
       }),
-    generalSet: (input: {
-      travailleurId: number;
-      competenceRefId: number;
-      dateValidation?: string | null;
-      validated: number;
-    }) =>
-      invoke<void>('competence_general_set', {
-        travailleurId: input.travailleurId,
-        competenceRefId: input.competenceRefId,
-        dateValidation: input.dateValidation,
-        validated: input.validated,
-      }),
-    generalGetForTravailleur: (travailleurId: number) =>
-      invoke<CompetenceTravailleurGeneral[]>('competence_general_get_for_travailleur', {
-        travailleurId,
-      }),
+  },
+
+  /** Évaluation des compétences par grille (lot F) : historique, une par travailleur et par date. */
+  evaluation: {
+    /** `brouillon` : grille incomplète permise, hors statut et compteurs. */
+    create: (input: { travailleurId: number; dateEvaluation: string; items: CotationSaisie[]; brouillon: boolean }) =>
+      invoke<Evaluation>('evaluation_create', input),
+    update: (input: { id: number; dateEvaluation: string; items: CotationSaisie[]; brouillon: boolean }) =>
+      invoke<Evaluation>('evaluation_update', input),
+    delete: (id: number) => invoke<void>('evaluation_delete', { id }),
+    listForTravailleur: (travailleurId: number) =>
+      invoke<Evaluation[] | null>('evaluation_list_for_travailleur', { travailleurId }).then((r) => (Array.isArray(r) ? r : [])),
+    /** Dernière évaluation de chaque travailleur évalué. */
+    dernieres: () => invoke<EvaluationResume[] | null>('evaluation_dernieres').then((r) => (Array.isArray(r) ? r : [])),
+    /** Enregistre le PDF (généré localement) à l'emplacement choisi dans la fenêtre
+     *  d'enregistrement ; `false` si l'utilisateur a annulé. */
+    pdfEnregistrer: (input: { evaluationId: number; nomFichier: string; fileB64: string }) =>
+      invoke<boolean>('evaluation_pdf_enregistrer', input),
   },
 
   appareil: {
@@ -380,12 +391,18 @@ export const api = {
       choixEtablissement?: ChoixEtablissement[];
       /** `AnalyseImport.appariement_etablissements` (obligatoire) : refus si l'appariement a changé depuis. */
       appariementVu: string[];
+      /** Délais d'alerte du fichier choisis à l'étape des conflits (H11). */
+      choixDelais?: ChoixDelais;
+      /** Évaluations du fichier choisies à l'étape des conflits. */
+      choixEvaluations?: ChoixEvaluations;
     }) =>
       invoke<ImportResultExtended>('data_import_encrypted', {
         fileB64: input.fileB64,
         code: input.code,
         choixEtablissement: input.choixEtablissement ?? [],
         appariementVu: input.appariementVu,
+        choixDelais: input.choixDelais ?? { delaisImportes: [], delaisVus: [] },
+        choixEvaluations: input.choixEvaluations ?? { evaluationsImportees: [], evaluationsVues: [] },
       }),
   },
 

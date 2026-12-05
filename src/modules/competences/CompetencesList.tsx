@@ -3,7 +3,6 @@ import { useFocusTrap } from '../../lib/useFocusTrap';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import type { Appareil, AppareilCompetenceLink, CompetenceRef } from '../../types/domain';
-import { PageHead } from '../../components/ui/PageHead';
 import { Table, THead, TBody, TR, TH, TD } from '../../components/ui/Table';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
@@ -28,7 +27,7 @@ function useAppareilsEtLiens() {
 
 /** Caches à rafraîchir après une modification de compétence ou de ses appareils concernés. */
 function invalidateCompetenceQueries(qc: ReturnType<typeof useQueryClient>) {
-  for (const key of ['competences', 'competenceRefs', 'competence_list', 'appareilCompetenceLinks', 'appareilCompetences', 'competence', 'competenceGeneral', 'habilitation', 'habilitationRaw']) {
+  for (const key of ['competences', 'competenceRefs', 'competence_list', 'appareilCompetenceLinks', 'appareilCompetences', 'competence', 'habilitation', 'habilitationRaw']) {
     qc.invalidateQueries({ queryKey: [key] });
   }
 }
@@ -121,9 +120,9 @@ function CompetenceModal({
   const [mutError, setMutError] = useState<string | null>(null);
   const [libelle, setLibelle] = useState(mode.type === 'edit' ? mode.competence.libelle : '');
   const [description, setDescription] = useState(mode.type === 'edit' ? mode.competence.description ?? '' : '');
-  const [propreAppareil, setPropreAppareil] = useState(
-    mode.type === 'edit' ? mode.competence.propre_appareil === 1 : true
-  );
+  // Lot F : les compétences générales sont remplacées par l'évaluation des compétences ; toute
+  // compétence de la bibliothèque est propre aux appareils.
+  const propreAppareil = true;
   const [permanente, setPermanente] = useState(
     mode.type === 'edit' ? mode.competence.duree_validite_mois === null : false
   );
@@ -155,9 +154,7 @@ function CompetenceModal({
     dureeAlerteMois: permanente ? 0 : Number(alerteMois.trim()),
   });
 
-  // Les liens ne sont modifiés que pour une compétence propre à l'appareil : décocher « Propre à
-  // l'appareil » conserve les liens existants (ignorés tant que la compétence est générale).
-  const removedAppareils = propreAppareil && linksLoaded ? diffAppareils(initialAppareils, appareilsChoisis).removed : [];
+  const removedAppareils = linksLoaded ? diffAppareils(initialAppareils, appareilsChoisis).removed : [];
 
   const saveMut = useMutation({
     mutationFn: async () => {
@@ -173,7 +170,7 @@ function CompetenceModal({
         setCreated(ref);
         id = ref.id;
       }
-      if (!propreAppareil || !linksLoaded) return;
+      if (!linksLoaded) return;
       // Diff sur les appareils affichés : seuls les retraits affichés sont envoyés (un lien absent
       // de l'affichage n'est jamais supprimé), le tout en une transaction. Les validations des
       // travailleurs sont conservées (décision C4).
@@ -238,25 +235,7 @@ function CompetenceModal({
               rows={3}
             />
           </FormField>
-          <Field>
-            <label className="flex items-center gap-3">
-              <input
-                type="checkbox"
-                checked={propreAppareil}
-                onChange={e => {
-                  setPropreAppareil(e.target.checked);
-                  // Compétence générale : les liens existants sont conservés tels quels, la sélection est oubliée.
-                  if (!e.target.checked) setSelectedAppareils(null);
-                }}
-                className="w-4 h-4"
-              />
-              <span className="text-sm">Propre à l'appareil</span>
-            </label>
-            <p className="text-[11px] leading-snug text-textSoft">
-              Cochée : la compétence est validée appareil par appareil. Décochée : elle est générale.
-            </p>
-          </Field>
-          {propreAppareil && (
+          {(
             <Field>
               <span className="text-sm font-medium">Appareils concernés</span>
               <p className="text-[11px] leading-snug text-textSoft">
@@ -448,16 +427,16 @@ export default function CompetencesList() {
 
   return (
     <div className="space-y-4">
-      <PageHead
-        title="Bibliothèque de compétences"
-        sub="Gérez les compétences radioprotection de votre établissement"
-        actions={
-          <Button variant="primary" onClick={() => setModal({ type: 'create' })} title="Ajouter une compétence (CTRL+N)" className="inline-flex items-center gap-2">
-            <Plus size={14} />
-            Ajouter une compétence
-          </Button>
-        }
-      />
+      <div className="flex items-end justify-between gap-6">
+        <div>
+          <h2 className="text-lg font-semibold tracking-tight m-0">Compétences des appareils</h2>
+          <p className="text-sm text-textMuted mt-1">Compétences validées appareil par appareil pour chaque travailleur</p>
+        </div>
+        <Button variant="primary" onClick={() => setModal({ type: 'create' })} title="Ajouter une compétence (CTRL+N)" className="inline-flex items-center gap-2">
+          <Plus size={14} />
+          Ajouter une compétence
+        </Button>
+      </div>
 
       <div>
         <Card>
@@ -508,18 +487,6 @@ export default function CompetencesList() {
                         <div>
                           <div className="flex items-center gap-2">
                             <span className="font-semibold text-[14px]">{c.libelle}</span>
-                            <span
-                              className={`inline-block px-2 py-1 text-xs font-medium rounded border ${
-                                c.propre_appareil === 1
-                                  ? 'border-accentSoftBorder bg-accentSoft text-accent'
-                                  : 'border-border text-textSoft'
-                              }`}
-                              title={c.propre_appareil === 1
-                                ? 'Validée appareil par appareil pour chaque travailleur'
-                                : 'Validée une seule fois par travailleur, quel que soit l’appareil'}
-                            >
-                              {c.propre_appareil === 1 ? 'Par appareil' : 'Générale'}
-                            </span>
                           </div>
                           {c.description && (
                             <div className="text-textSoft text-xs mt-0.5">{c.description}</div>

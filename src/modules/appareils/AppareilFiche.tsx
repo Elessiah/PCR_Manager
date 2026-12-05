@@ -92,7 +92,7 @@ export default function AppareilFiche() {
     onSuccess: () => {
       // La suppression retire aussi en base les liens, affectations, validations de compétences,
       // vérifications et contrôles qualité de l'appareil.
-      for (const key of ['appareils', 'verifications', 'controles', 'appareilCompetenceLinks', 'appareilCompetences', 'travailleurAppareils', 'competence', 'competenceGeneral', 'habilitation', 'habilitationRaw']) queryClient.invalidateQueries({ queryKey: [key] });
+      for (const key of ['appareils', 'verifications', 'controles', 'appareilCompetenceLinks', 'appareilCompetences', 'travailleurAppareils', 'competence', 'habilitation', 'habilitationRaw']) queryClient.invalidateQueries({ queryKey: [key] });
       navigate('/appareils');
     },
   });

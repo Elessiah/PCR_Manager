@@ -74,8 +74,14 @@ export interface HabilitationDetails {
   formation_rp_ok: boolean;
   formation_rp_patients_ok: boolean;
   dosimetries_ok: boolean;
+  /** Compétences des appareils ET évaluation des compétences (lot F). */
   competences_ok: boolean;
   visite_med_ok: boolean;
+  /** Évaluation des compétences : sans appareil, toujours vrai ; avec un appareil, dernière
+   *  évaluation existante et entièrement « A ». */
+  evaluation_ok?: boolean;
+  /** Compétences propres aux appareils seules (sans l'évaluation). */
+  competences_appareils_ok?: boolean;
 }
 
 export interface HabilitationStatus {
@@ -169,15 +175,65 @@ export interface TravailleurAppareil {
   appareil_id: number;
 }
 
-export interface CompetenceTravailleurGeneral {
+/** Cotation d'un item de la grille d'évaluation : acquis, en cours, non acquis, non vu. */
+export type Cotation = 'A' | 'E' | 'N' | 'NV';
+
+export interface EvaluationItem {
+  code: string;
+  section: string;
+  libelle: string;
+  ordre: number;
+  cotation: Cotation;
+}
+
+/** Évaluation des compétences par grille (lot F) : modifiable et supprimable (journalisé). */
+export interface Evaluation {
   id: number;
   travailleur_id: number;
-  competence_ref_id: number;
-  date_validation: string | null;
-  date_peremption: string | null;
-  validated: number;
-  /** Compétence encore générale et travailleur affecté à au moins un appareil (calculé par le backend, décision C3). */
-  requis?: boolean;
+  /** ISO AAAA-MM-JJ. */
+  date_evaluation: string;
+  grille: string;
+  /** Grille incomplète enregistrée en brouillon : ne compte nulle part, pas de PDF. */
+  brouillon: boolean;
+  created_at: string;
+  /** Items cotés (un brouillon peut en avoir moins que la grille). */
+  items: EvaluationItem[];
+}
+
+/** Logo de l'établissement (base64), pour l'en-tête des PDF. */
+export interface LogoEtablissement {
+  mime: 'image/png' | 'image/jpeg';
+  base64: string;
+}
+
+/** Évaluation dont les cotations diffèrent entre ce poste et le fichier (même travailleur, même date). */
+export interface ConflitEvaluation {
+  cle: string;
+  travailleur: string;
+  date_evaluation: string;
+  resume_actuel: string;
+  resume_importe: string;
+  empreinte_actuelle: string;
+  empreinte_importee: string;
+}
+
+export interface ChoixEvaluations {
+  evaluationsImportees: string[];
+  evaluationsVues: { cle: string; empreinteActuelle: string; empreinteImportee: string }[];
+}
+
+/** Dernière évaluation d'un travailleur. */
+export interface EvaluationResume {
+  travailleur_id: number;
+  evaluation_id: number;
+  date_evaluation: string;
+  /** Libellés des items qui ne sont pas « A » (vide : habilité). */
+  non_acquis: string[];
+}
+
+export interface CotationSaisie {
+  code: string;
+  cotation: Cotation;
 }
 
 export interface ExportEncryptedResult {
@@ -223,6 +279,14 @@ export interface ImportResultExtended {
   dates_non_reprises: string[];
   /** Travailleurs dont un numéro de dosimétrie du fichier (invalide, ou différent de celui déjà saisi ici) n'a pas été repris : « Prénom Nom ». */
   numeros_dosimetrie_non_repris: string[];
+  /** Évaluations des compétences ajoutées (lot F). */
+  evaluations_added?: number;
+  /** Évaluations de ce poste remplacées par la version du fichier (choisie à l'étape des conflits). */
+  evaluations_remplacees?: number;
+  /** Évaluations du fichier invalides ou liées à un travailleur non importé. */
+  evaluations_non_importees?: number;
+  /** Délais d'alerte repris du fichier (H11). */
+  delais_modifies?: number;
 }
 
 /** Champ dont la valeur importée diffère de la valeur actuelle (commands::import_etablissement). */
@@ -251,6 +315,25 @@ export interface AnalyseImport {
    *  et ses valeurs, rattaché, nouveau ou refusé) : renvoyé tel quel à la confirmation, l'import
    *  est refusé s'il a changé depuis. */
   appariement_etablissements: string[];
+  /** Délais d'alerte par défaut différents entre ce poste et le fichier (H11). */
+  conflits_delais?: ConflitDelai[];
+  /** Évaluations dont les cotations diffèrent (même travailleur, même date). */
+  conflits_evaluations?: ConflitEvaluation[];
+}
+
+/** Délai d'alerte (mois) différent entre ce poste et le fichier. `null` : délai par défaut. */
+export interface ConflitDelai {
+  /** `config:<item>` ou `travailleur:<id>:<colonne>`. */
+  cle: string;
+  libelle: string;
+  valeur_actuelle: number | null;
+  valeur_importee: number | null;
+}
+
+/** Délais dont la valeur du fichier remplace celle de ce poste, et différences affichées. */
+export interface ChoixDelais {
+  delaisImportes: string[];
+  delaisVus: { cle: string; valeurActuelle: number | null; valeurImportee: number | null }[];
 }
 
 /** Champs pour lesquels l'utilisateur garde la valeur importée (les autres conflits gardent la valeur actuelle). */

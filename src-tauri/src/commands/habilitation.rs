@@ -24,10 +24,6 @@ fn desactiver_competences_perimees_au(conn: &rusqlite::Connection, today: &str) 
         "UPDATE competence_travailleur SET validated = 0 WHERE validated = 1 AND date_peremption IS NOT NULL AND date_peremption <= ?1",
         [today],
     )?;
-    conn.execute(
-        "UPDATE competence_travailleur_general SET validated = 0 WHERE validated = 1 AND date_peremption IS NOT NULL AND date_peremption <= ?1",
-        [today],
-    )?;
     Ok(())
 }
 
@@ -59,6 +55,8 @@ pub async fn habilitation_compute(travailleur_id: i64, session: tauri::State<'_,
                     dosimetries_ok: false,
                     competences_ok: false,
                     visite_med_ok: false,
+                    evaluation_ok: crate::commands::evaluation::evaluation_ok(&conn, travailleur_id).map_err(|e| e.to_string())?,
+                    competences_appareils_ok: verify_competences_ok(&conn, travailleur_id).map_err(|e| e.to_string())?,
                 },
             });
         }
@@ -101,8 +99,12 @@ pub async fn habilitation_compute(travailleur_id: i64, session: tauri::State<'_,
         false
     };
 
-    // competences_ok
-    let competences_ok = verify_competences_ok(&conn, travailleur_id).map_err(|e| e.to_string())?;
+    // Évaluation des compétences (lot F) : exigée pour un travailleur affecté à un appareil
+    // (dernière évaluation entièrement « A ») ; comptée dans competences_ok.
+    let evaluation_ok = crate::commands::evaluation::evaluation_ok(&conn, travailleur_id).map_err(|e| e.to_string())?;
+    // competences_ok : compétences des appareils ET évaluation des compétences.
+    let competences_appareils_ok = verify_competences_ok(&conn, travailleur_id).map_err(|e| e.to_string())?;
+    let competences_ok = evaluation_ok && competences_appareils_ok;
 
     let details = HabilitationDetails {
         formation_rp_ok,
@@ -110,17 +112,25 @@ pub async fn habilitation_compute(travailleur_id: i64, session: tauri::State<'_,
         dosimetries_ok,
         competences_ok,
         visite_med_ok,
+        evaluation_ok,
+        competences_appareils_ok,
     };
 
-    let statut = if formation_rp_ok && formation_rp_patients_ok && dosimetries_ok && competences_ok && visite_med_ok {
-        "validee".to_string()
-    } else if (formation_rp_ok as i32) + (formation_rp_patients_ok as i32) + (dosimetries_ok as i32) + (competences_ok as i32) + (visite_med_ok as i32) > 0 {
-        "partielle".to_string()
-    } else {
-        "non_validee".to_string()
-    };
+    let statut = statut_habilitation(&details).to_string();
 
     Ok(HabilitationStatus { statut, details })
+}
+
+/// Statut global : « validee » si tout est valide (`competences_ok` comprend l'évaluation des
+/// compétences) ; « partielle » si au moins un item est valide ; sinon « non_validee ».
+fn statut_habilitation(d: &HabilitationDetails) -> &'static str {
+    if d.formation_rp_ok && d.formation_rp_patients_ok && d.dosimetries_ok && d.competences_ok && d.visite_med_ok {
+        "validee"
+    } else if (d.formation_rp_ok as i32) + (d.formation_rp_patients_ok as i32) + (d.dosimetries_ok as i32) + (d.competences_ok as i32) + (d.visite_med_ok as i32) > 0 {
+        "partielle"
+    } else {
+        "non_validee"
+    }
 }
 
 #[tauri::command]
@@ -481,28 +491,8 @@ fn verify_competences_ok_au(conn: &rusqlite::Connection, travailleur_id: i64, to
         }
     }
 
-    let mut stmt = conn.prepare(
-        "SELECT id FROM competence_ref WHERE propre_appareil = 0"
-    )?;
-
-    let general_competence_ids: Vec<i64> = stmt
-        .query_map([], |row| row.get(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-
-    for competence_id in general_competence_ids {
-        let is_validated: bool = conn
-            .query_row(
-                "SELECT COUNT(*) > 0 FROM competence_travailleur_general WHERE travailleur_id = ?1 AND competence_ref_id = ?2 AND validated = 1 AND (date_peremption IS NULL OR date_peremption > ?3)",
-                rusqlite::params![travailleur_id, competence_id, today],
-                |row| row.get(0),
-            )
-            .unwrap_or(false);
-
-        if !is_validated {
-            return Ok(false);
-        }
-    }
-
+    // Les compétences générales sont supprimées (lot F) : remplacées par l'évaluation des
+    // compétences (`evaluation::evaluation_ok`).
     Ok(true)
 }
 
@@ -547,6 +537,59 @@ mod tests {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch(include_str!("../schema.sql")).unwrap();
         conn
+    }
+
+    #[test]
+    fn statut_habilitation_competences_comprennent_l_evaluation() {
+        let tout = HabilitationDetails {
+            formation_rp_ok: true,
+            formation_rp_patients_ok: true,
+            dosimetries_ok: true,
+            competences_ok: true,
+            visite_med_ok: true,
+            evaluation_ok: true,
+            competences_appareils_ok: true,
+        };
+        assert_eq!(statut_habilitation(&tout), "validee");
+        assert_eq!(statut_habilitation(&HabilitationDetails { competences_ok: false, evaluation_ok: false, ..tout.clone() }), "partielle");
+        let rien = HabilitationDetails {
+            formation_rp_ok: false,
+            formation_rp_patients_ok: false,
+            dosimetries_ok: false,
+            competences_ok: false,
+            visite_med_ok: false,
+            evaluation_ok: false,
+            competences_appareils_ok: false,
+        };
+        assert_eq!(statut_habilitation(&rien), "non_validee");
+    }
+
+    #[test]
+    fn evaluation_exigee_seulement_avec_un_appareil() {
+        let conn = setup_db();
+        let (trav, _) = setup_travailleur_avec_appareil(&conn);
+        conn.execute("INSERT INTO travailleur (etablissement_id, nom, prenom) VALUES (1, 'Sans', 'Appareil')", []).unwrap();
+        let sans_appareil = conn.last_insert_rowid();
+        let ok = |t: i64| crate::commands::evaluation::evaluation_ok(&conn, t).unwrap();
+        assert!(ok(sans_appareil), "sans appareil : aucune exigence (C3)");
+        assert!(!ok(trav), "affecté à un appareil, non évalué : à réaliser");
+        let evaluer = |cotation_epi: &str, date: &str| {
+            conn.execute("INSERT INTO evaluation (travailleur_id, date_evaluation, grille) VALUES (?1, ?2, 'g')", rusqlite::params![trav, date]).unwrap();
+            let ev = conn.last_insert_rowid();
+            for (k, i) in crate::commands::evaluation::ITEMS.iter().enumerate() {
+                let cotation = if i.code == "epi" { cotation_epi } else { "A" };
+                conn.execute(
+                    "INSERT INTO evaluation_item (evaluation_id, code, section, libelle, ordre, cotation) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    rusqlite::params![ev, i.code, i.section, i.libelle, k as i64 + 1, cotation],
+                ).unwrap();
+            }
+        };
+        evaluer("E", "2026-01-10");
+        assert!(!ok(trav), "un item en cours : à compléter");
+        evaluer("A", "2026-02-10");
+        assert!(ok(trav), "dernière évaluation entièrement A");
+        evaluer("NV", "2025-12-01");
+        assert!(ok(trav), "une évaluation plus ancienne ne compte pas");
     }
 
     #[test]
@@ -603,18 +646,12 @@ mod tests {
             "INSERT INTO competence_travailleur (travailleur_id, appareil_id, competence_ref_id, validated, date_peremption) VALUES (?1, ?2, 1, 1, '2026-11-30'), (?1, ?2, 2, 1, '2026-12-01')",
             [trav, app],
         ).unwrap();
-        conn.execute(
-            "INSERT INTO competence_travailleur_general (travailleur_id, competence_ref_id, validated, date_peremption) VALUES (?1, 1, 1, '2026-11-30'), (?1, 2, 1, '2026-12-01')",
-            [trav],
-        ).unwrap();
         desactiver_competences_perimees_au(&conn, "2026-11-30").unwrap();
         let v = |table: &str, comp: i64| -> i64 {
             conn.query_row(&format!("SELECT validated FROM {table} WHERE competence_ref_id = ?1"), [comp], |r| r.get(0)).unwrap()
         };
         assert_eq!(v("competence_travailleur", 1), 0, "péremption aujourd'hui : expirée");
         assert_eq!(v("competence_travailleur", 2), 1, "péremption demain : encore valide");
-        assert_eq!(v("competence_travailleur_general", 1), 0);
-        assert_eq!(v("competence_travailleur_general", 2), 1);
         let date: String = conn.query_row("SELECT date_peremption FROM competence_travailleur WHERE competence_ref_id = 1", [], |r| r.get(0)).unwrap();
         assert_eq!(date, "2026-11-30", "la date est conservée");
     }
@@ -645,15 +682,9 @@ mod tests {
             "INSERT INTO competence_travailleur (travailleur_id, appareil_id, competence_ref_id, validated, date_peremption) VALUES (?1, ?2, 1, 1, '2026-12-01')",
             [trav, app],
         ).unwrap();
-        conn.execute(
-            "INSERT INTO competence_travailleur_general (travailleur_id, competence_ref_id, validated, date_peremption) SELECT ?1, id, 1, CASE WHEN id = 2 THEN '2026-12-01' END FROM competence_ref WHERE id <> 1",
-            [trav],
-        ).unwrap();
         assert!(verify_competences_ok_au(&conn, trav, "2026-11-30").unwrap(), "péremption demain : encore valide");
         assert!(!verify_competences_ok_au(&conn, trav, "2026-12-01").unwrap(), "péremption atteinte : non valide");
         conn.execute("UPDATE competence_travailleur SET date_peremption = NULL", []).unwrap();
-        assert!(!verify_competences_ok_au(&conn, trav, "2026-12-01").unwrap(), "compétence générale périmée : non valide");
-        conn.execute("UPDATE competence_travailleur_general SET date_peremption = NULL", []).unwrap();
         assert!(verify_competences_ok_au(&conn, trav, "2026-12-01").unwrap(), "sans péremption : valide");
     }
 
@@ -687,13 +718,9 @@ mod tests {
     fn test_competences_ok_ignore_un_lien_appareil_vers_une_competence_generale() {
         let conn = setup_db();
         let (trav, app) = setup_travailleur_avec_appareil(&conn);
-        // Compétence 1 rendue générale et validée ; le lien hérité vers l'appareil est conservé.
+        // Compétence 1 rendue générale ; le lien hérité vers l'appareil est conservé.
         conn.execute("UPDATE competence_ref SET propre_appareil = 0 WHERE id = 1", []).unwrap();
         conn.execute("INSERT INTO appareil_competence_ref (appareil_id, competence_ref_id) VALUES (?1, 1)", [app]).unwrap();
-        conn.execute(
-            "INSERT INTO competence_travailleur_general (travailleur_id, competence_ref_id, validated) VALUES (?1, 1, 1)",
-            [trav],
-        ).unwrap();
         assert!(verify_competences_ok(&conn, trav).unwrap(), "le lien vers une compétence générale ne bloque plus le statut");
         let liens: i64 = conn.query_row("SELECT COUNT(*) FROM appareil_competence_ref", [], |r| r.get(0)).unwrap();
         assert_eq!(liens, 1, "aucune donnée supprimée");

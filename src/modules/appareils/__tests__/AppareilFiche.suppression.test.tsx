@@ -45,7 +45,7 @@ describe('AppareilFiche — suppression', () => {
       const keys = invalidate.mock.calls.map(([filters]) => filters?.queryKey?.[0]);
       expect(keys).toEqual(expect.arrayContaining([
         'appareils', 'verifications', 'controles', 'appareilCompetenceLinks', 'appareilCompetences', 'travailleurAppareils',
-        'competence', 'competenceGeneral', 'habilitation', 'habilitationRaw',
+        'competence', 'habilitation', 'habilitationRaw',
       ]));
     });
   });

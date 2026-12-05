@@ -1,50 +1,29 @@
 import { describe, it, expect } from 'vitest';
 import { devMockInvoke } from '../__mocks__/dev-data';
-import type { AppareilCompetenceLink, CompetenceTravailleur, CompetenceTravailleurGeneral, HabilitationStatus } from '../../types/domain';
+import type { AppareilCompetenceLink, CompetenceTravailleur, Evaluation, HabilitationStatus } from '../../types/domain';
 
 // Le store du mock est partagé par le fichier : chaque test utilise ses propres identifiants.
 
 describe('dev mock — validations et requis (parité backend)', () => {
-  it('travailleur_delete supprime ses validations par appareil et générales (ON DELETE CASCADE)', async () => {
+  it('travailleur_delete supprime ses validations par appareil et ses évaluations (ON DELETE CASCADE)', async () => {
     const travailleur = await devMockInvoke<number>('travailleur_create', { etablissementId: 1, nom: 'Supprime', prenom: 'Test' });
     await devMockInvoke('competence_set', { travailleurId: travailleur, appareilId: 1, competenceRefId: 1, dateValidation: '2026-01-15', validated: 1 });
-    await devMockInvoke('competence_general_set', { travailleurId: travailleur, competenceRefId: 2, dateValidation: '2026-01-15', validated: 1 });
+    await devMockInvoke('evaluation_create', { travailleurId: travailleur, dateEvaluation: '2026-01-15', items: [], brouillon: true });
 
     await devMockInvoke('travailleur_delete', { id: travailleur });
 
     expect(await devMockInvoke<CompetenceTravailleur[]>('competence_get_for_travailleur', { travailleurId: travailleur })).toEqual([]);
-    expect(await devMockInvoke<CompetenceTravailleurGeneral[]>('competence_general_get_for_travailleur', { travailleurId: travailleur })).toEqual([]);
+    expect(await devMockInvoke<Evaluation[]>('evaluation_list_for_travailleur', { travailleurId: travailleur })).toEqual([]);
   });
 
-  it('competence_general_get_for_travailleur : requis seulement si le travailleur a un appareil (décision C3)', async () => {
-    const generale = await devMockInvoke<{ id: number }>('competence_ref_create', { libelle: 'Générale requis C5', ordre: 951, propreAppareil: 0, dureeValiditeMois: null, dureeAlerteMois: 3 });
-    const appareil = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'Requis C5', utilisationPartagee: 0 });
-    const travailleur = await devMockInvoke<number>('travailleur_create', { etablissementId: 1, nom: 'Requis', prenom: 'C5' });
-    await devMockInvoke('competence_general_set', { travailleurId: travailleur, competenceRefId: generale.id, dateValidation: '2026-01-15', validated: 1 });
-    const sansAppareil = await devMockInvoke<CompetenceTravailleurGeneral[]>('competence_general_get_for_travailleur', { travailleurId: travailleur });
-
-    await devMockInvoke('travailleur_appareil_add', { travailleurId: travailleur, appareilId: appareil });
-    const avecAppareil = await devMockInvoke<CompetenceTravailleurGeneral[]>('competence_general_get_for_travailleur', { travailleurId: travailleur });
-
-    expect(sansAppareil.map(c => c.requis)).toEqual([false]);
-    expect(avecAppareil.map(c => c.requis)).toEqual([true]);
-    // Store partagé : une compétence générale de plus serait exigée des autres travailleurs des tests.
-    await devMockInvoke('competence_ref_delete', { id: generale.id });
+  it('competence_ref_create et competence_ref_update refusent une compétence générale (lot F)', async () => {
+    const msg = "Les compétences générales sont remplacées par l'évaluation des compétences";
+    await expect(devMockInvoke('competence_ref_create', { libelle: 'Générale refusée F', ordre: 951, propreAppareil: 0, dureeValiditeMois: null, dureeAlerteMois: 3 }))
+      .rejects.toContain(msg);
+    await expect(devMockInvoke('competence_ref_update', { id: 1, libelle: 'Mise sous tension', ordre: 1, propreAppareil: 0, dureeValiditeMois: null, dureeAlerteMois: 3 }))
+      .rejects.toContain(msg);
   });
 
-  it('competence_get_for_travailleur : lien hérité vers une compétence devenue générale non requis', async () => {
-    const devenue = await devMockInvoke<{ id: number }>('competence_ref_create', { libelle: 'Devenue générale C5', ordre: 952, propreAppareil: 0, dureeValiditeMois: null, dureeAlerteMois: 3 });
-    const appareil = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'Lien hérité C5', utilisationPartagee: 0 });
-    const travailleur = await devMockInvoke<number>('travailleur_create', { etablissementId: 1, nom: 'Herite', prenom: 'C5' });
-    await devMockInvoke('travailleur_appareil_add', { travailleurId: travailleur, appareilId: appareil });
-    await devMockInvoke('appareil_competence_add', { appareilId: appareil, competenceRefId: devenue.id });
-    await devMockInvoke('competence_set', { travailleurId: travailleur, appareilId: appareil, competenceRefId: devenue.id, dateValidation: '2026-01-15', validated: 1 });
-
-    const res = await devMockInvoke<CompetenceTravailleur[]>('competence_get_for_travailleur', { travailleurId: travailleur });
-
-    expect(res.map(c => c.requis)).toEqual([false]);
-    await devMockInvoke('competence_ref_delete', { id: devenue.id });
-  });
 });
 
 describe('dev mock — compétences requises par appareil', () => {
@@ -170,19 +149,6 @@ describe('dev mock — compétences requises par appareil', () => {
     expect(await devMockInvoke('travailleur_appareil_list', { travailleurId: 841 })).toEqual([]);
   });
 
-  it('habilitation_compute ignore un lien appareil vers une compétence générale', async () => {
-    const ref = await devMockInvoke<{ id: number }>('competence_ref_create', {
-      libelle: 'Générale liée mock', ordre: 921, description: null, propreAppareil: 0, dureeValiditeMois: null, dureeAlerteMois: 0,
-    });
-    await devMockInvoke('competence_general_set', { travailleurId: 821, competenceRefId: ref.id, dateValidation: '2026-01-15', validated: 1 });
-    await devMockInvoke('habilitation_update', { travailleurId: 821 });
-    await devMockInvoke('travailleur_appareil_add', { travailleurId: 821, appareilId: 931 });
-    await devMockInvoke('appareil_competence_add', { appareilId: 931, competenceRefId: ref.id });
-
-    const status = await devMockInvoke<HabilitationStatus>('habilitation_compute', { travailleurId: 821 });
-
-    expect(status.details.competences_ok).toBe(true);
-  });
 });
 
 describe('dev mock — péremption des compétences', () => {
@@ -191,32 +157,37 @@ describe('dev mock — péremption des compétences', () => {
       libelle, ordre, description: null, propreAppareil, dureeValiditeMois: 12, dureeAlerteMois: 3,
     });
 
-  it('competence_general_set calcule date_peremption depuis la durée de validité', async () => {
-    const ref = await creer('Péremption mock A', 0, 941);
-    await devMockInvoke('competence_general_set', { travailleurId: 841, competenceRefId: ref.id, dateValidation: '2026-01-01', validated: 1 });
+  const valider = (travailleurId: number, competenceRefId: number, dateValidation: string | null, validated: number) =>
+    devMockInvoke('competence_set', { travailleurId, appareilId: 1, competenceRefId, dateValidation, validated });
+  const lire = async (travailleurId: number) =>
+    (await devMockInvoke<CompetenceTravailleur[]>('competence_get_for_travailleur', { travailleurId }))[0];
 
-    const [comp] = await devMockInvoke<CompetenceTravailleurGeneral[]>('competence_general_get_for_travailleur', { travailleurId: 841 });
+  it('competence_set calcule date_peremption depuis la durée de validité', async () => {
+    const ref = await creer('Péremption mock A', 1, 941);
+    await valider(841, ref.id, '2026-01-01', 1);
+
+    const comp = await lire(841);
 
     expect(comp.date_peremption).toBe('2027-01-01');
     expect(comp.validated).toBe(1);
   });
 
   it('une validation périmée est renvoyée désactivée avec sa date conservée (comme le backend)', async () => {
-    const ref = await creer('Péremption mock B', 0, 942);
-    await devMockInvoke('competence_general_set', { travailleurId: 842, competenceRefId: ref.id, dateValidation: '2020-01-01', validated: 1 });
+    const ref = await creer('Péremption mock B', 1, 942);
+    await valider(842, ref.id, '2020-01-01', 1);
 
-    const [comp] = await devMockInvoke<CompetenceTravailleurGeneral[]>('competence_general_get_for_travailleur', { travailleurId: 842 });
+    const comp = await lire(842);
 
     expect(comp.validated).toBe(0);
     expect(comp.date_peremption).toBe('2021-01-01');
   });
 
   it('invalider à la main remet date_peremption à null', async () => {
-    const ref = await creer('Péremption mock C', 0, 943);
-    await devMockInvoke('competence_general_set', { travailleurId: 843, competenceRefId: ref.id, dateValidation: '2026-01-01', validated: 1 });
-    await devMockInvoke('competence_general_set', { travailleurId: 843, competenceRefId: ref.id, dateValidation: null, validated: 0 });
+    const ref = await creer('Péremption mock C', 1, 943);
+    await valider(843, ref.id, '2026-01-01', 1);
+    await valider(843, ref.id, null, 0);
 
-    const [comp] = await devMockInvoke<CompetenceTravailleurGeneral[]>('competence_general_get_for_travailleur', { travailleurId: 843 });
+    const comp = await lire(843);
 
     expect(comp.date_peremption).toBeNull();
   });
@@ -233,12 +204,12 @@ describe('dev mock — péremption des compétences', () => {
     expect(status.details.competences_ok).toBe(false);
   });
 
-  it('competence_set et competence_general_set refusent un statut hors 0/1 (valider_statut_competence)', async () => {
+  it('competence_set refuse un statut hors 0/1 (valider_statut_competence)', async () => {
     const msg = 'Statut de compétence invalide : validée ou non validée attendu. Rechargez la page.';
 
     await expect(devMockInvoke('competence_set', { travailleurId: 881, appareilId: 1, competenceRefId: 1, dateValidation: null, validated: 2 }))
       .rejects.toContain(msg);
-    await expect(devMockInvoke('competence_general_set', { travailleurId: 881, competenceRefId: 2, dateValidation: null, validated: -1 }))
+    await expect(devMockInvoke('competence_set', { travailleurId: 881, appareilId: 1, competenceRefId: 1, dateValidation: null, validated: -1 }))
       .rejects.toContain(msg);
   });
 
@@ -254,13 +225,4 @@ describe('dev mock — péremption des compétences', () => {
       .rejects.toContain("Impossible d'enregistrer les appareils concernés : un même appareil est à la fois ajouté et retiré. Rechargez la page.");
   });
 
-  it('appareil_competence_update_links refuse de cocher un appareil pour une compétence générale, sans créer de lien', async () => {
-    const generale = await devMockInvoke<{ id: number }>('competence_ref_create', { libelle: 'Générale liens S1', ordre: 961, propreAppareil: 0, dureeValiditeMois: null, dureeAlerteMois: 3 });
-    const appareil = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'Générale liens S1', utilisationPartagee: 0 });
-
-    await expect(devMockInvoke('appareil_competence_update_links', { competenceRefId: generale.id, ajouts: [appareil], retraits: [] }))
-      .rejects.toContain("Impossible d'enregistrer les appareils concernés : la compétence n'est plus propre à l'appareil. Rechargez la page.");
-    const liens = await devMockInvoke<AppareilCompetenceLink[]>('appareil_competence_links', {});
-    expect(liens.filter(l => l.competence_ref_id === generale.id)).toEqual([]);
-  });
 });

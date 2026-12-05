@@ -124,6 +124,11 @@ pub struct AnalyseImport {
     /// Appariement vu à l'analyse (voir `appariement_vu`) : renvoyé à la confirmation, l'import
     /// est refusé s'il a changé depuis.
     pub appariement_etablissements: Vec<String>,
+    /// Délais d'alerte différents entre ce poste et le fichier (H11) : valeur de ce poste gardée
+    /// par défaut, comme les champs de l'établissement.
+    pub conflits_delais: Vec<crate::commands::import_delais::ConflitDelai>,
+    /// Évaluations des compétences dont les cotations diffèrent (même travailleur, même date).
+    pub conflits_evaluations: Vec<crate::commands::evaluation::ConflitEvaluation>,
 }
 
 /// Choix de l'utilisateur : champs (noms de colonne) pour lesquels la valeur importée remplace
@@ -674,6 +679,8 @@ pub async fn data_import_analyser(
     Ok(AnalyseImport {
         conflits_etablissement: analyser_etablissements(&conn, &payload.etablissements)?,
         appariement_etablissements: appariement_vu(&conn, &payload.etablissements)?,
+        conflits_delais: crate::commands::import_delais::analyser(&conn, &payload)?,
+        conflits_evaluations: crate::commands::evaluation::analyser(&conn, &payload, &crate::commands::controle_qualite::aujourd_hui())?,
     })
 }
 

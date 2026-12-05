@@ -8,9 +8,11 @@
  *  2. Crée le travailleur « E2ETEST Hab » → badge « Non renseigné »
  *  3. Assigne l'appareil, inscrit aux 2 dosimétries et renseigne les 3 autres items (dates valides) → « Partielle »
  *     (dates OK mais compétence requise non validée)
- *  4. Valide la compétence → « À jour » (régression : vacuous truth)
- *  5. Invalide la compétence → « Partielle »
- *  6. Revalide, décoche l'appareil dans la page Compétences (un seul clic, validations
+ *  4. Rédige l'évaluation des compétences (lot F : exigée dès qu'un appareil est assigné), tout
+ *     « Acquis » → « Habilité au poste », toujours « Partielle » (compétence non validée)
+ *  5. Valide la compétence → « À jour » (régression : vacuous truth)
+ *  6. Invalide la compétence → « Partielle »
+ *  7. Revalide, décoche l'appareil dans la page Compétences (un seul clic, validations
  *     conservées : décision C4), le recoche → la validation est retrouvée, « À jour »
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -166,6 +168,23 @@ describe('Habilitation — cycle complet du badge (E2E)', { timeout: 180_000 }, 
 
     await waitForHeaderBadge(page, 'Partielle');
     expect(await headerBadge(page)).toBe('Partielle');
+  });
+
+  it("rédige l'évaluation des compétences (tout « Acquis ») depuis l'onglet → « Habilité au poste », encore « Partielle »", async () => {
+    await clickButton(page, 'Rédiger une évaluation');
+    await waitForText(page, "Enregistrer l'évaluation");
+    // Travailleur présélectionné, date du jour par défaut : on cote les 14 items « A ».
+    const acquis = await page.$$('input[type="radio"][value="A"]');
+    expect(acquis).toHaveLength(14);
+    // Clic dans le DOM : une notification (toast) peut recouvrir les derniers boutons radio,
+    // un clic à la souris tomberait alors sur elle et laisserait un item non coté.
+    for (const radio of acquis) await radio.evaluate(r => (r as HTMLInputElement).click());
+    await clickButton(page, "Enregistrer l'évaluation", { exact: true });
+
+    await waitForText(page, "Items d'habilitation");
+    await waitForText(page, 'Habilité au poste');
+    // La compétence de l'appareil n'est pas encore validée.
+    await waitForHeaderBadge(page, 'Partielle');
   });
 
   it('valide « Mise sous tension de l\'appareil » → « À jour »', async () => {

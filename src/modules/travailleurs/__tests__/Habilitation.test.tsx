@@ -102,7 +102,7 @@ const mockCompetenceRefs: CompetenceRef[] = [
     libelle: 'Compétence sur scanner',
     ordre: 3,
     description: null,
-    propre_appareil: 0,
+    propre_appareil: 1,
     duree_validite_mois: null,
     duree_alerte_mois: 3,
   },
@@ -155,7 +155,7 @@ vi.mocked(invoke).mockImplementation(async (cmd: string) => {
       }
     case 'competence_get_for_travailleur':
       return mockCompetences
-    case 'competence_general_get_for_travailleur':
+    case 'evaluation_list_for_travailleur':
       return []
     case 'competence_list':
       return mockCompetenceRefs
@@ -217,7 +217,6 @@ describe('HabilitationTab and Competences', () => {
       await user.click(habiltationTab)
       await screen.findByText('Compétence sur fluoroscopie')
       expect(screen.getByText('Compétence sur radiographie')).toBeInTheDocument()
-      expect(screen.getByText('Compétence sur scanner')).toBeInTheDocument()
     }
   })
 
@@ -321,8 +320,10 @@ describe('HabilitationTab — saisie des dates', () => {
 })
 
 describe('HabilitationTab — appareils du travailleur', () => {
+  // Le statut (compétences des appareils, évaluation exigée dès un appareil) est relu après
+  // chaque ajout ou retrait d'appareil.
   const appelsCompetencesGenerales = () =>
-    vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'competence_general_get_for_travailleur').length
+    vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'habilitation_compute').length
 
   const ouvrirHabilitation = async (attendu: () => Promise<unknown>) => {
     const user = userEvent.setup()
@@ -335,7 +336,7 @@ describe('HabilitationTab — appareils du travailleur', () => {
     return user
   }
 
-  it('relit les compétences générales après le retrait d\'un appareil (requis selon les appareils)', async () => {
+  it('relit le statut d\'habilitation après le retrait d\'un appareil', async () => {
     const user = await ouvrirHabilitation(() => screen.findByTitle('Retirer cet appareil'))
     const avant = appelsCompetencesGenerales()
 
@@ -344,7 +345,7 @@ describe('HabilitationTab — appareils du travailleur', () => {
     await waitFor(() => expect(appelsCompetencesGenerales()).toBeGreaterThan(avant))
   })
 
-  it('relit les compétences générales après l\'ajout d\'un appareil (requis selon les appareils)', async () => {
+  it('relit le statut d\'habilitation après l\'ajout d\'un appareil', async () => {
     const parDefaut = vi.mocked(invoke).getMockImplementation()!
     vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
       cmd === 'travailleur_appareil_list' ? [] : parDefaut(cmd, args as never))
@@ -360,7 +361,7 @@ describe('HabilitationTab — appareils du travailleur', () => {
       vi.mocked(invoke).mockImplementation(parDefaut)
     }
   })
-  it('relit les compétences générales même si l\'ajout d\'un des appareils échoue', async () => {
+  it('relit le statut d\'habilitation même si l\'ajout d\'un des appareils échoue', async () => {
     const parDefaut = vi.mocked(invoke).getMockImplementation()!
     let ajouts = 0
     vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
@@ -413,23 +414,8 @@ describe('HabilitationTab — appareils du travailleur', () => {
     }
   })
 
-  it('sans appareil : compétences générales « Non exigées » avec une note (décision C3)', async () => {
-    const parDefaut = vi.mocked(invoke).getMockImplementation()!
-    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
-      cmd === 'travailleur_appareil_list' ? [] : parDefaut(cmd, args as never))
-    try {
-      await ouvrirHabilitation(() => screen.findByPlaceholderText('Rechercher un appareil...'))
-      expect(await screen.findByText('Non exigées')).toBeInTheDocument()
-      expect(screen.getByText(/exigées dès qu'un appareil est assigné/)).toBeInTheDocument()
-      expect(screen.queryByText('Partielle')).not.toBeInTheDocument()
-    } finally {
-      vi.mocked(invoke).mockImplementation(parDefaut)
-    }
-  })
-
-  it('avec un appareil : pas de note « Non exigées », bouton de retrait nommé par sa désignation', async () => {
+  it('avec un appareil : bouton de retrait nommé par sa désignation', async () => {
     await ouvrirHabilitation(() => screen.findByTitle('Retirer cet appareil'))
-    expect(screen.queryByText('Non exigées')).not.toBeInTheDocument()
     const retrait = screen.getByTitle('Retirer cet appareil')
     expect(retrait).toHaveAttribute('type', 'button')
     expect(retrait).toHaveAccessibleName(`Retirer ${mockAppareils[0].designation}`)

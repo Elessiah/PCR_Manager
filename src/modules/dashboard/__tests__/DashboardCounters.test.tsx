@@ -18,7 +18,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderWithProviders, screen, waitFor, within } from '../../../test/test-utils'
 import { invoke } from '@tauri-apps/api/core'
 import Dashboard from '../Dashboard'
-import type { CompetenceRef, CompetenceTravailleur, CompetenceTravailleurGeneral, Travailleur, Habilitation, HabilitationStatus } from '../../../types/domain'
+import type { CompetenceRef, CompetenceTravailleur, EvaluationResume, HabilitationDetails, Travailleur, Habilitation, HabilitationStatus } from '../../../types/domain'
 
 const FIXED_DATE = new Date('2026-05-27T00:00:00')
 
@@ -66,7 +66,7 @@ const baseHab = (travailleurId: number, overrides: Partial<Habilitation> = {}): 
   ...overrides,
 })
 
-const habStatus = (statut: HabilitationStatus['statut']): HabilitationStatus => ({
+const habStatus = (statut: HabilitationStatus['statut'], details: Partial<HabilitationDetails> = {}): HabilitationStatus => ({
   statut,
   details: {
     formation_rp_ok: statut === 'validee',
@@ -74,6 +74,7 @@ const habStatus = (statut: HabilitationStatus['statut']): HabilitationStatus => 
     dosimetries_ok: statut === 'validee',
     competences_ok: statut === 'validee',
     visite_med_ok: statut === 'validee',
+    ...details,
   },
 })
 
@@ -81,7 +82,8 @@ function setupMocks(
   travailleurs: Travailleur[],
   habilitations: Record<number, Partial<Habilitation>>,
   habStatuses: Record<number, HabilitationStatus['statut']> = {},
-  competences: { refs: CompetenceRef[]; general: CompetenceTravailleurGeneral[]; parAppareil?: CompetenceTravailleur[] } = { refs: [], general: [] },
+  competences: { refs: CompetenceRef[]; parAppareil?: CompetenceTravailleur[] } = { refs: [] },
+  evaluation: { details?: Partial<HabilitationDetails>; dernieres?: EvaluationResume[] } = {},
 ) {
   vi.mocked(invoke).mockImplementation(async (cmd, args?: unknown) => {
     const a = args as { travailleurId?: number } | undefined
@@ -90,7 +92,7 @@ function setupMocks(
         return travailleurs
       case 'habilitation_compute': {
         const tId = a?.travailleurId ?? 0
-        return habStatus(habStatuses[tId] ?? 'non_validee')
+        return habStatus(habStatuses[tId] ?? 'non_validee', evaluation.details)
       }
       case 'habilitation_get_for_travailleur': {
         const tId = a?.travailleurId ?? 0
@@ -104,8 +106,8 @@ function setupMocks(
         return []
       case 'competence_list':
         return competences.refs
-      case 'competence_general_get_for_travailleur':
-        return competences.general.filter(c => c.travailleur_id === a?.travailleurId)
+      case 'evaluation_dernieres':
+        return evaluation.dernieres ?? []
       case 'competence_get_for_travailleur':
         return (competences.parAppareil ?? []).filter(c => c.travailleur_id === a?.travailleurId)
       default:
@@ -249,16 +251,16 @@ describe('Dashboard — compteurs KPI basés sur les habilitations', () => {
     })
   })
 
-  describe('Compétence désactivée à sa péremption → "1 retard" dans Compétences', () => {
+  describe('Compétence par appareil désactivée à sa péremption → "1 retard" dans Compétences', () => {
     beforeEach(() => {
       setupMocks(
         [makeTravailleur(1, 'Dupont')],
         {},
         {},
         {
-          refs: [{ id: 5, libelle: 'Culture RP', ordre: 5, description: null, propre_appareil: 0, duree_validite_mois: 12, duree_alerte_mois: 3 }],
+          refs: [{ id: 5, libelle: 'Culture RP', ordre: 5, description: null, propre_appareil: 1, duree_validite_mois: 12, duree_alerte_mois: 3 }],
           // validated = 0 + date_peremption conservée : désactivation automatique (desactiver_competences_perimees)
-          general: [{ id: 1, travailleur_id: 1, competence_ref_id: 5, date_validation: '2025-04-01', date_peremption: '2026-04-01', validated: 0 }],
+          parAppareil: [{ id: 1, travailleur_id: 1, appareil_id: 10, competence_ref_id: 5, date_validation: '2025-04-01', date_peremption: '2026-04-01', validated: 0 }],
         },
       )
     })
@@ -271,49 +273,31 @@ describe('Dashboard — compteurs KPI basés sur les habilitations', () => {
     })
   })
 
-  describe('Validation générale d\'une compétence devenue « par appareil » → non comptée', () => {
-    beforeEach(() => {
-      setupMocks(
-        [makeTravailleur(1, 'Dupont')],
-        {},
-        {},
-        {
-          refs: [{ id: 5, libelle: 'Culture RP', ordre: 5, description: null, propre_appareil: 1, duree_validite_mois: 12, duree_alerte_mois: 3 }],
-          general: [{ id: 1, travailleur_id: 1, competence_ref_id: 5, date_validation: '2025-04-01', date_peremption: '2026-04-01', validated: 0 }],
-        },
-      )
-    })
+  describe('Évaluation des compétences (lot F) : « Non évalué » / « à compléter » → non renseigné dans Compétences', () => {
+    const ligneCompetences = () => screen.getByText('Compétences', { selector: 'div' }).parentElement as HTMLElement
 
-    it('competencesCounters_typeDeCompetenceChange_nonCompte', async () => {
+    it('competencesCounters_evaluationManquante_compteNonRenseigne', async () => {
+      setupMocks([makeTravailleur(1, 'Dupont')], {}, {}, { refs: [] },
+        { details: { evaluation_ok: false, competences_appareils_ok: true } })
       renderWithProviders(<Dashboard />, { route: '/' })
-      await screen.findAllByText('Compétences')
-      await waitFor(() => {
-        expect(vi.mocked(invoke)).toHaveBeenCalledWith('competence_general_get_for_travailleur', { travailleurId: 1 })
-      })
-      expect(screen.queryByText('1 retard')).not.toBeInTheDocument()
-    })
-  })
-
-  describe('Validation générale non exigée (travailleur sans appareil, décision C3) → non comptée', () => {
-    beforeEach(() => {
-      setupMocks(
-        [makeTravailleur(1, 'Dupont')],
-        {},
-        {},
-        {
-          refs: [{ id: 5, libelle: 'Culture RP', ordre: 5, description: null, propre_appareil: 0, duree_validite_mois: 12, duree_alerte_mois: 3 }],
-          general: [{ id: 1, travailleur_id: 1, competence_ref_id: 5, date_validation: '2025-04-01', date_peremption: '2026-04-01', validated: 0, requis: false }],
-        },
-      )
+      await waitFor(() => expect(within(ligneCompetences()).getByText('1 non renseigné')).toBeInTheDocument())
     })
 
-    it('competencesCounters_generaleNonRequise_nonCompte', async () => {
+    it('competencesCounters_evaluationEtCompetencesAppareils_compteDeux', async () => {
+      setupMocks([makeTravailleur(1, 'Dupont')], {}, {}, { refs: [] },
+        { details: { evaluation_ok: false, competences_appareils_ok: false },
+          dernieres: [{ travailleur_id: 1, evaluation_id: 1, date_evaluation: '2026-05-01', non_acquis: ['Item'] }] })
       renderWithProviders(<Dashboard />, { route: '/' })
+      await waitFor(() => expect(within(ligneCompetences()).getByText('2 non renseignés')).toBeInTheDocument())
+    })
+
+    it('competencesCounters_evaluationOk_rienACompter', async () => {
+      setupMocks([makeTravailleur(1, 'Dupont')], {}, {}, { refs: [] },
+        { details: { evaluation_ok: true, competences_appareils_ok: true } })
+      renderWithProviders(<Dashboard />, { route: '/' })
+      await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith('habilitation_compute', { travailleurId: 1 }))
       await screen.findAllByText('Compétences')
-      await waitFor(() => {
-        expect(vi.mocked(invoke)).toHaveBeenCalledWith('competence_general_get_for_travailleur', { travailleurId: 1 })
-      })
-      expect(screen.queryByText('1 retard')).not.toBeInTheDocument()
+      expect(within(ligneCompetences()).queryByText(/non renseigné/)).not.toBeInTheDocument()
     })
   })
 
@@ -325,7 +309,6 @@ describe('Dashboard — compteurs KPI basés sur les habilitations', () => {
         {},
         {
           refs: [{ id: 5, libelle: 'Tension', ordre: 5, description: null, propre_appareil: 1, duree_validite_mois: 12, duree_alerte_mois: 3 }],
-          general: [],
           parAppareil: [{ id: 1, travailleur_id: 1, appareil_id: 10, competence_ref_id: 5, date_validation: '2025-04-01', date_peremption: '2026-04-01', validated: 0, requis: false }],
         },
       )
@@ -349,7 +332,6 @@ describe('Dashboard — compteurs KPI basés sur les habilitations', () => {
         {},
         {
           refs: [{ id: 5, libelle: 'Tension', ordre: 5, description: null, propre_appareil: 1, duree_validite_mois: 12, duree_alerte_mois: 3 }],
-          general: [],
           parAppareil: [{ id: 1, travailleur_id: 1, appareil_id: 10, competence_ref_id: 5, date_validation: '2025-04-01', date_peremption: '2026-04-01', validated: 0, requis: true }],
         },
       )

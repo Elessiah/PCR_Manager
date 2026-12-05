@@ -32,6 +32,8 @@ Dépendances clés avec versions exactes :
 | `commands/habilitation.rs` | Calcul habilitation avec logique metier |
 | `commands/appareil.rs` | CRUD appareils |
 | `commands/competence.rs` | Gestion compétences par travailleur/appareil |
+| `commands/evaluation.rs` | Évaluation des compétences par grille (lot F), enregistrement du PDF |
+| `commands/etablissement_logo.rs` | Logo de l'établissement (en-tête des PDF) |
 | `commands/verification.rs` | CRUD vérifications techniques |
 | `commands/controle_qualite.rs` | CRUD contrôles qualité |
 | `commands/document.rs` | Listing, upload, suppression documents |
@@ -142,6 +144,20 @@ Retourne `HabilitationStatus { statut: "validee" \| "partielle" \| "non_validee"
 | `competence_list` | `state: DbState` | `Result<Vec<CompetenceRef>, String>` |
 | `competence_set` | `travailleur_id: i64, appareil_id: i64, competence_ref_id: i64, date_validation?: String, validated: i64, state: DbState` | `Result<(), String>` |
 | `competence_get_for_travailleur` | `travailleur_id: i64, state: DbState` | `Result<Vec<CompetenceTravailleur>, String>` |
+
+### Évaluations (lot F)
+
+| Commande | Entrée | Sortie |
+|----------|--------|--------|
+| `evaluation_create` | `travailleur_id, date_evaluation, items: Vec<{code, cotation}>, brouillon` | `Result<Evaluation, String>` |
+| `evaluation_update` | `id, date_evaluation, items, brouillon` | `Result<Evaluation, String>` |
+| `evaluation_delete` | `id` | `Result<(), String>` |
+| `evaluation_list_for_travailleur` | `travailleur_id` | `Result<Vec<Evaluation>, String>` (plus récente d'abord) |
+| `evaluation_dernieres` | — | `Result<Vec<EvaluationResume>, String>` (dernière évaluation terminée de chaque travailleur) |
+| `evaluation_pdf_enregistrer` | `evaluation_id, nom_fichier, file_b64` | `Result<bool, String>` (boîte d'enregistrement ; `false` si annulée ; refusé pour un brouillon ou un contenu non PDF) |
+| `etablissement_logo_get` / `_set` / `_delete` | `etablissement_id` (+ `file_b64`) | logo PNG/JPEG, 512 Ko et 4000 × 4000 px au plus |
+
+Toutes commencent par `ensure_authenticated` ; création, modification et suppression d'une évaluation sont écrites dans `journal_acces`.
 
 ### Vérifications techniques
 

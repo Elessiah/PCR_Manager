@@ -13,9 +13,21 @@ import type {
   ControleQualite,
   CompetenceRef,
   CompetenceTravailleur,
-  CompetenceTravailleurGeneral,
   Document,
+  Evaluation,
+  LogoEtablissement,
 } from '../../types/domain';
+import {
+  EvaluationMockError,
+  creerEvaluation,
+  dernieresEvaluations,
+  evaluationOk,
+  listerEvaluations,
+  logoRecu,
+  modifierEvaluation,
+  supprimerEvaluation,
+  verifierExportable,
+} from './evaluationMock';
 import { normalizeNss, validateNss, normalizeSiret, validateSiret, validateEmail, validateCodePostal, validatePhone, normalizePhone } from '../formats';
 import { STATUTS_JURIDIQUES, validateSiteInternet } from '../../modules/etablissement/validation';
 import { ETABLISSEMENT_MODIFIE } from '../../modules/dashboard/dataTransfer';
@@ -59,7 +71,9 @@ const controles: ControleQualite[] = [];
 const documents: Document[] = [];
 const travailleurAppareils = new Map<number, Set<number>>();
 const competencesTravailleur = new Map<string, CompetenceTravailleur>();
-const competencesTravailleurGeneral = new Map<string, CompetenceTravailleurGeneral>();
+// Évaluations des compétences (lot F) et logos des établissements (dans la base chiffrée côté Rust).
+const evaluations: Evaluation[] = [];
+const logos = new Map<number, LogoEtablissement>();
 const appareilCompetenceRefs = new Map<number, Set<number>>();
 
 const habilitationConfig: HabilitationConfig[] = [
@@ -99,7 +113,8 @@ function saveStore(): void {
       documents,
       travailleurAppareils: Array.from(travailleurAppareils.entries()).map(([k, v]) => [k, Array.from(v)]),
       competencesTravailleur: Array.from(competencesTravailleur.entries()),
-      competencesTravailleurGeneral: Array.from(competencesTravailleurGeneral.entries()),
+      evaluations,
+      logos: Array.from(logos.entries()),
       appareilCompetenceRefs: Array.from(appareilCompetenceRefs.entries()).map(([k, v]) => [k, Array.from(v)]),
       competenceRefs,
     }));
@@ -135,8 +150,9 @@ function loadStore(): void {
     competencesTravailleur.clear();
     for (const [k, v] of (data.competencesTravailleur as [string, CompetenceTravailleur][])) competencesTravailleur.set(k, v);
 
-    competencesTravailleurGeneral.clear();
-    for (const [k, v] of (data.competencesTravailleurGeneral as [string, CompetenceTravailleurGeneral][])) competencesTravailleurGeneral.set(k, v);
+    if (Array.isArray(data.evaluations)) replace(evaluations, data.evaluations as Evaluation[]);
+    logos.clear();
+    if (Array.isArray(data.logos)) for (const [k, v] of (data.logos as [number, LogoEtablissement][])) logos.set(k, v);
 
     appareilCompetenceRefs.clear();
     for (const [k, v] of (data.appareilCompetenceRefs as [number, number[]][])) appareilCompetenceRefs.set(k, new Set(v));
@@ -190,10 +206,15 @@ function withExpiry<T extends { validated: number; date_peremption: string | nul
 
 function computeHabilitation(travailleurId: number): HabilitationStatus {
   const hab = habilitationsMap.get(travailleurId);
+  const { competences_appareils_ok, evaluation_ok } = competencesEtEvaluation(travailleurId);
   if (!hab) {
+    // Comme habilitation_compute sans ligne d'habilitation : détail des compétences quand même.
     return {
       statut: 'non_validee',
-      details: { formation_rp_ok: false, formation_rp_patients_ok: false, dosimetries_ok: false, competences_ok: false, visite_med_ok: false },
+      details: {
+        formation_rp_ok: false, formation_rp_patients_ok: false, dosimetries_ok: false, competences_ok: false, visite_med_ok: false,
+        evaluation_ok, competences_appareils_ok,
+      },
     };
   }
 
@@ -218,8 +239,19 @@ function computeHabilitation(travailleurId: number): HabilitationStatus {
     visite_med_ok = false;
   }
 
+  const competences_ok = competences_appareils_ok && evaluation_ok;
+
+  const okCount = [formation_rp_ok, formation_rp_patients_ok, dosimetries_ok, competences_ok, visite_med_ok].filter(Boolean).length;
+  const statut: HabilitationStatus['statut'] =
+    okCount === 5 ? 'validee' : okCount > 0 ? 'partielle' : 'non_validee';
+
+  return { statut, details: { formation_rp_ok, formation_rp_patients_ok, dosimetries_ok, competences_ok, visite_med_ok, evaluation_ok, competences_appareils_ok } };
+}
+
+/** verify_competences_ok et evaluation_ok (lot F : évaluation exigée dès qu'un appareil est assigné). */
+function competencesEtEvaluation(travailleurId: number): { competences_appareils_ok: boolean; evaluation_ok: boolean } {
   const appareilIds = travailleurAppareils.get(travailleurId) ?? new Set<number>();
-  let competences_ok = true; // Vacuous truth: no appareils = no requirements = OK
+  let competences_appareils_ok = true; // Vacuous truth: no appareils = no requirements = OK
   if (appareilIds.size > 0) {
     outer: for (const appareilId of appareilIds) {
       const requiredComps = appareilCompetenceRefs.get(appareilId) ?? new Set<number>();
@@ -227,22 +259,11 @@ function computeHabilitation(travailleurId: number): HabilitationStatus {
         // Seules les compétences propres à l'appareil se valident par appareil (cf. verify_competences_ok).
         if (competenceRefs.find(c => c.id === compId)?.propre_appareil !== 1) continue;
         const ct = withExpiry(competencesTravailleur.get(`${travailleurId}_${appareilId}_${compId}`) ?? { validated: 0, date_peremption: null });
-        if (ct.validated !== 1) { competences_ok = false; break outer; }
-      }
-    }
-    if (competences_ok) {
-      for (const comp of competenceRefs.filter(c => c.propre_appareil === 0)) {
-        const ctg = withExpiry(competencesTravailleurGeneral.get(`${travailleurId}_${comp.id}`) ?? { validated: 0, date_peremption: null });
-        if (ctg.validated !== 1) { competences_ok = false; break; }
+        if (ct.validated !== 1) { competences_appareils_ok = false; break outer; }
       }
     }
   }
-
-  const okCount = [formation_rp_ok, formation_rp_patients_ok, dosimetries_ok, competences_ok, visite_med_ok].filter(Boolean).length;
-  const statut: HabilitationStatus['statut'] =
-    okCount === 5 ? 'validee' : okCount > 0 ? 'partielle' : 'non_validee';
-
-  return { statut, details: { formation_rp_ok, formation_rp_patients_ok, dosimetries_ok, competences_ok, visite_med_ok } };
+  return { competences_appareils_ok, evaluation_ok: evaluationOk(evaluations, travailleurId, appareilIds.size > 0) };
 }
 
 // ── Validations (miroir de src-tauri/src/validators.rs et des commandes) ──────
@@ -439,6 +460,10 @@ function checkAppareil(a: Record<string, unknown> | undefined, excludeId: number
 
 /** commands::competence::check_competence_ref_fields + contrainte UNIQUE(ordre) */
 function checkCompetenceRef(a: Record<string, unknown> | undefined, action: string, excludeId: number | null): void {
+  // Lot F (verifier_propre_appareil) : plus de compétence générale.
+  if (a?.propreAppareil !== undefined && a?.propreAppareil !== 1) {
+    fail("Les compétences générales sont remplacées par l'évaluation des compétences (« Rédiger une évaluation ») : seule une compétence propre à l'appareil peut être enregistrée.");
+  }
   required(a?.libelle, 'Le libellé de la compétence est obligatoire. Ex. Mise sous tension de l\'appareil.');
   const ordre = a?.ordre;
   if (typeof ordre === 'number' && ordre < 1) fail(`Le numéro d'ordre doit être un entier positif (saisi : ${ordre}). Ex. 10.`);
@@ -1004,7 +1029,7 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
     return await handleCommand<T>(cmd, args);
   } catch (e) {
     // Comme Tauri : rejet avec une chaîne (pas une Error).
-    if (e instanceof MockCommandError) return Promise.reject(e.message);
+    if (e instanceof MockCommandError || e instanceof EvaluationMockError) return Promise.reject(e.message);
     throw e;
   }
 }
@@ -1161,12 +1186,12 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       if (idx >= 0) travailleurs.splice(idx, 1);
       habilitationsMap.delete(id);
       travailleurAppareils.delete(id);
-      // Comme SQLite (ON DELETE CASCADE) : validations par appareil et générales du travailleur.
+      // Comme SQLite (ON DELETE CASCADE) : validations par appareil et évaluations du travailleur.
       for (const [key, ct] of Array.from(competencesTravailleur.entries())) {
         if (ct.travailleur_id === id) competencesTravailleur.delete(key);
       }
-      for (const [key, ctg] of Array.from(competencesTravailleurGeneral.entries())) {
-        if (ctg.travailleur_id === id) competencesTravailleurGeneral.delete(key);
+      for (let i = evaluations.length - 1; i >= 0; i--) {
+        if (evaluations[i].travailleur_id === id) evaluations.splice(i, 1);
       }
       saveStore();
       return undefined as T;
@@ -1404,9 +1429,6 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       for (const key of Array.from(competencesTravailleur.keys())) {
         if (key.endsWith(`_${delId}`)) competencesTravailleur.delete(key);
       }
-      for (const key of Array.from(competencesTravailleurGeneral.keys())) {
-        if (key.endsWith(`_${delId}`)) competencesTravailleurGeneral.delete(key);
-      }
       saveStore();
       return undefined as T;
     }
@@ -1443,35 +1465,54 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return undefined as T;
     }
 
-    // ── Compétences générales ───────────────────────────────────────────────
-    case 'competence_general_get_for_travailleur': {
+    // ── Évaluations des compétences (lot F) ─────────────────────────────────
+    case 'evaluation_create': {
       const tId = a?.travailleurId as number;
-      // Comme list_competences_generales : `requis` = compétence toujours générale ET travailleur
-      // affecté à au moins un appareil (décision C3).
-      const aDesAppareils = (travailleurAppareils.get(tId)?.size ?? 0) > 0;
-      return Array.from(competencesTravailleurGeneral.values())
-        .filter(ct => ct.travailleur_id === tId)
-        .map(ct => ({
-          ...withExpiry(ct),
-          requis: aDesAppareils && competenceRefs.find(c => c.id === ct.competence_ref_id)?.propre_appareil === 0,
-        })) as T;
+      const ev = creerEvaluation(evaluations, {
+        travailleurId: tId, dateEvaluation: a?.dateEvaluation, items: a?.items, brouillon: a?.brouillon === true,
+      }, { id: newId(), today: todayIso(), travailleurExiste: travailleurs.some(t => t.id === tId) });
+      saveStore();
+      return structuredClone(ev) as T;
     }
-    case 'competence_general_set': {
-      const key = `${a?.travailleurId}_${a?.competenceRefId}`;
-      const existing = competencesTravailleurGeneral.get(key);
-      const dv = optDate('Date de validation', a?.dateValidation);
-      const validated = statutCompetence(a?.validated);
-      competencesTravailleurGeneral.set(key, {
-        id: existing?.id ?? newId(),
-        travailleur_id: a?.travailleurId as number,
-        competence_ref_id: a?.competenceRefId as number,
-        date_validation: dv,
-        date_peremption: competencePeremption(a?.competenceRefId as number, validated, dv),
-        validated,
-      });
+    case 'evaluation_update': {
+      const ev = modifierEvaluation(evaluations, {
+        id: a?.id as number, dateEvaluation: a?.dateEvaluation, items: a?.items, brouillon: a?.brouillon === true,
+      }, todayIso());
+      saveStore();
+      return structuredClone(ev) as T;
+    }
+    case 'evaluation_delete':
+      supprimerEvaluation(evaluations, a?.id as number);
+      saveStore();
+      return undefined as T;
+    case 'evaluation_list_for_travailleur':
+      return structuredClone(listerEvaluations(evaluations, a?.travailleurId as number)) as T;
+    case 'evaluation_dernieres':
+      return dernieresEvaluations(evaluations) as T;
+    case 'evaluation_pdf_enregistrer': {
+      // Pas de fenêtre d'enregistrement dans le navigateur : le PDF reste en mémoire pour les
+      // vérifications (jamais écrit sur disque ni envoyé).
+      verifierExportable(evaluations, a?.evaluationId as number);
+      const b64 = String(a?.fileB64 ?? '');
+      if (!atob(b64).startsWith('%PDF-')) fail("Le PDF de l'évaluation est invalide. Relancez l'export.");
+      (globalThis as { __dernierPdfMock?: { nomFichier: unknown; fileB64: string } }).__dernierPdfMock = { nomFichier: a?.nomFichier, fileB64: b64 };
+      return true as T;
+    }
+
+    // ── Logo de l'établissement (lot F) ─────────────────────────────────────
+    case 'etablissement_logo_get':
+      return (logos.get(a?.etablissementId as number) ?? null) as T;
+    case 'etablissement_logo_set': {
+      const id = a?.etablissementId as number;
+      if (!etablissements.some(e => e.id === id)) fail("Impossible d'enregistrer le logo : l'établissement n'existe plus. Rechargez la page.");
+      logos.set(id, logoRecu(a?.fileB64));
       saveStore();
       return undefined as T;
     }
+    case 'etablissement_logo_delete':
+      logos.delete(a?.etablissementId as number);
+      saveStore();
+      return undefined as T;
 
     // ── Travailleur ↔ Appareil ──────────────────────────────────────────────
     case 'travailleur_appareil_list': {
@@ -1791,6 +1832,9 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return {
         conflits_etablissement: fichier ? analyserImportEtablissements(fichier) : [],
         appariement_etablissements: fichier ? appariementVuMock(fichier) : [],
+        // Délais d'alerte et évaluations : fusion simulée seulement côté Rust (tests Rust).
+        conflits_delais: [],
+        conflits_evaluations: [],
       } as T;
     }
     case 'data_import_encrypted': {
@@ -1804,7 +1848,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
         etablissements_added: bilan.ajoutes, etablissement_champs_modifies: bilan.champsModifies,
         verifications_added: 0, controles_added: 0, competences_type_a_verifier: 0, peremptions_recalculees: 0,
-        habilitations_mises_a_jour: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [], numeros_dosimetrie_non_repris: numerosDosimetrieNonReprisMock(a?.fileB64),
+        habilitations_mises_a_jour: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [], evaluations_added: 0, evaluations_remplacees: 0, evaluations_non_importees: 0, delais_modifies: 0, numeros_dosimetrie_non_repris: numerosDosimetrieNonReprisMock(a?.fileB64),
       } as T;
     }
 

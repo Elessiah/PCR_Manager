@@ -60,12 +60,7 @@ export default function Topbar() {
     queryFn: () => api.competence.list(),
     staleTime: 60_000,
   });
-  const competencesGeneralesQueries = useQueries({
-    queries: travailleurs.map((t) => ({
-      queryKey: ['competenceGeneral', t.id],
-      queryFn: () => api.competence.generalGetForTravailleur(t.id),
-    })),
-  });
+
   const competencesAppareilQueries = useQueries({
     queries: travailleurs.map((t) => ({
       queryKey: ['competence', t.id],
@@ -152,7 +147,6 @@ export default function Topbar() {
     travailleurs.forEach((t, idx) => {
       competenceDeadlines(
         competenceRefs,
-        competencesGeneralesQueries[idx]?.data ?? [],
         competencesAppareilQueries[idx]?.data ?? [],
         (appareilId) => appareilMap.get(appareilId)?.designation,
       ).forEach((c) => {
@@ -174,7 +168,7 @@ export default function Topbar() {
     });
 
     return items;
-  }, [verifications, controleQualites, travailleurs, habilitationQueries, competenceRefs, competencesGeneralesQueries, competencesAppareilQueries, appareils, etablissement, jour]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [verifications, controleQualites, travailleurs, habilitationQueries, competenceRefs, competencesAppareilQueries, appareils, etablissement, jour]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const count = retardActions.length;
 
@@ -205,7 +199,8 @@ export default function Topbar() {
       return appareil.designation;
     }
     if (pathname === '/actions') return 'Actions';
-    if (pathname === '/competences') return 'Compétences';
+    if (pathname === '/competences') return 'Évaluations';
+    if (pathname.startsWith('/evaluations/')) return 'Évaluation des compétences';
 
     return 'PCR Manager';
   };

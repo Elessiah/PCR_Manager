@@ -219,9 +219,9 @@ const COLONNES_DATES: &[(&str, &[&str])] = &[
         ],
     ),
     ("competence_travailleur", &["date_validation", "date_peremption"]),
-    ("competence_travailleur_general", &["date_validation", "date_peremption"]),
     ("verification_technique", &["date_realisation"]),
     ("controle_qualite", &["date_realisation", "date_echeance"]),
+    ("evaluation", &["date_evaluation"]),
 ];
 
 /// Triggers `updated_at` des tables de `COLONNES_DATES` : une conversion de format n'est pas
@@ -577,6 +577,41 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
         tx.commit().context("Migration 7 : commit")?;
     }
 
+    if user_version < 8 {
+        // Migration 8 (lot F) : les compétences générales sont remplacées par l'évaluation des
+        // compétences par grille (tables `evaluation` / `evaluation_item`, créées par
+        // schema.sql). Décision de l'utilisateur (05/12/2026, aucun poste n'a encore de
+        // données) : validations générales et compétences générales supprimées, avec leurs
+        // liens hérités vers un appareil. Les compétences propres à un appareil sont gardées.
+        let tx = conn.transaction().context("Migration 8 : begin")?;
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS competence_travailleur_general;
+             DELETE FROM appareil_competence_ref WHERE competence_ref_id IN (SELECT id FROM competence_ref WHERE propre_appareil = 0);
+             DELETE FROM competence_travailleur WHERE competence_ref_id IN (SELECT id FROM competence_ref WHERE propre_appareil = 0);
+             DELETE FROM competence_ref WHERE propre_appareil = 0;",
+        )
+        .context("Migration 8 : suppression des compétences générales")?;
+        // Logo de l'en-tête des PDF (décision de l'utilisateur) : dans la base chiffrée.
+        ajouter_colonne_si_absente(&tx, "etablissement", "logo", "BLOB")
+            .context("Migration 8 : colonne etablissement.logo")?;
+        ajouter_colonne_si_absente(
+            &tx,
+            "etablissement",
+            "logo_mime",
+            "TEXT CHECK(logo_mime IS NULL OR logo_mime IN ('image/png', 'image/jpeg'))",
+        )
+        .context("Migration 8 : colonne etablissement.logo_mime")?;
+        // Comme les migrations 5 à 7 : version 8 seulement si les migrations précédentes sont passées.
+        let version_courante: i64 = tx
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .context("Migration 8 : lecture de user_version")?;
+        if version_courante >= 7 {
+            tx.pragma_update(None, "user_version", 8i64)
+                .context("Migration 8 : user_version")?;
+        }
+        tx.commit().context("Migration 8 : commit")?;
+    }
+
     // Production : garantit qu'une ligne établissement id=1 existe (requise par FirstSetupModal).
     // Non exécuté en debug car le seed_demo insère lui-même la ligne avec INSERT OR IGNORE.
     #[cfg(not(debug_assertions))]
@@ -714,11 +749,12 @@ mod tests {
             "appareil_competence_ref",
             "competence_ref",
             "competence_travailleur",
-            "competence_travailleur_general",
             "controle_qualite",
             "cq_generation_suspendue",
             "document",
             "etablissement",
+            "evaluation",
+            "evaluation_item",
             "habilitation",
             "habilitation_config",
             "journal_acces",
@@ -821,7 +857,7 @@ mod tests {
     }
 
     /// Version finale après `run_migrations` : migration 4 (lot A), 5 (lot D), 6 (lot B) puis 7 (lot E).
-    const VERSION_ATTENDUE: i64 = 7;
+    const VERSION_ATTENDUE: i64 = 8;
 
     /// Base antérieure au lot D : table `etablissement` sans les colonnes de la migration 5.
     fn base_v3_sans_colonnes_lot_d(conn: &mut Connection) {
@@ -971,6 +1007,82 @@ mod tests {
     }
 
     #[test]
+    fn test_migration_8_supprime_les_competences_generales_et_garde_celles_des_appareils() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("première exécution");
+        // Base en version 7 : compétence 1 générale (validation générale, lien hérité vers un
+        // appareil, validation par appareil), compétence 2 propre à l'appareil et validée.
+        conn.execute_batch(
+            "INSERT OR IGNORE INTO etablissement (id, denomination) VALUES (1, 'Etab v7');
+             INSERT INTO travailleur (id, etablissement_id, nom, prenom) VALUES (900, 1, 'Dupont', 'Jean');
+             INSERT INTO appareil (id, etablissement_id, designation) VALUES (900, 1, 'Arceau');
+             CREATE TABLE competence_travailleur_general (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 travailleur_id INTEGER NOT NULL REFERENCES travailleur(id) ON DELETE CASCADE,
+                 competence_ref_id INTEGER NOT NULL REFERENCES competence_ref(id) ON DELETE CASCADE,
+                 date_validation TEXT, date_peremption TEXT,
+                 validated INTEGER NOT NULL DEFAULT 0, UNIQUE(travailleur_id, competence_ref_id));
+             UPDATE competence_ref SET propre_appareil = 0 WHERE id = 1;
+             INSERT INTO competence_travailleur_general (travailleur_id, competence_ref_id, validated) VALUES (900, 1, 1);
+             INSERT INTO appareil_competence_ref (appareil_id, competence_ref_id) VALUES (900, 1), (900, 2);
+             INSERT INTO competence_travailleur (travailleur_id, appareil_id, competence_ref_id, validated) VALUES (900, 900, 1, 1), (900, 900, 2, 1);
+             PRAGMA user_version = 7;",
+        )
+        .unwrap();
+        run_migrations(&mut conn).expect("migration 8");
+        fn compte_sql(conn: &Connection, sql: &str) -> i64 {
+            conn.query_row(sql, [], |r| r.get(0)).unwrap()
+        }
+        assert_eq!(compte_sql(&conn, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'competence_travailleur_general'"), 0);
+        assert_eq!(compte_sql(&conn, "SELECT COUNT(*) FROM competence_ref WHERE propre_appareil = 0"), 0);
+        assert_eq!(compte_sql(&conn, "SELECT COUNT(*) FROM competence_ref WHERE id = 1"), 0, "compétence générale supprimée");
+        assert_eq!(compte_sql(&conn, "SELECT COUNT(*) FROM competence_ref WHERE id = 2"), 1, "compétences des appareils gardées");
+        assert_eq!(compte_sql(&conn, "SELECT COUNT(*) FROM appareil_competence_ref WHERE appareil_id = 900"), 1);
+        assert_eq!(compte_sql(&conn, "SELECT competence_ref_id FROM competence_travailleur WHERE travailleur_id = 900"), 2);
+        assert_eq!(compte_sql(&conn, "SELECT COUNT(*) FROM competence_travailleur WHERE travailleur_id = 900"), 1);
+        assert_eq!(compte_sql(&conn, "PRAGMA user_version"), VERSION_ATTENDUE);
+        assert_eq!(compte_sql(&conn, "SELECT COUNT(*) FROM pragma_table_info('etablissement') WHERE name IN ('logo', 'logo_mime')"), 2);
+        // schema.sql rejoué à chaque ouverture : la compétence supprimée ne revient pas.
+        let refs = compte_sql(&conn, "SELECT COUNT(*) FROM competence_ref");
+        run_migrations(&mut conn).expect("ré-exécution idempotente");
+        assert_eq!(compte_sql(&conn, "SELECT COUNT(*) FROM competence_ref"), refs);
+        assert_eq!(compte_sql(&conn, "SELECT COUNT(*) FROM competence_ref WHERE id = 1"), 0);
+        assert_eq!(compte_sql(&conn, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'competence_travailleur_general'"), 0);
+    }
+
+    #[test]
+    fn test_seed_des_competences_seulement_a_l_installation() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("installation");
+        conn.execute("DELETE FROM competence_ref WHERE id IN (3, 9)", []).unwrap();
+        run_migrations(&mut conn).expect("redémarrage");
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM competence_ref", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 7, "compétences supprimées par l'utilisateur non recréées");
+    }
+
+    #[test]
+    fn test_evaluation_cotation_controlee_et_suppression_en_cascade() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("migrations");
+        conn.execute_batch(
+            "INSERT OR IGNORE INTO etablissement (id, denomination) VALUES (1, 'E');
+             INSERT INTO travailleur (id, etablissement_id, nom, prenom) VALUES (900, 1, 'Dupont', 'Jean');
+             INSERT INTO evaluation (id, travailleur_id, date_evaluation, grille) VALUES (1, 900, '2026-12-05', 'g');",
+        )
+        .unwrap();
+        assert!(
+            conn.execute("INSERT INTO evaluation_item (evaluation_id, code, section, libelle, ordre, cotation) VALUES (1, 'x', 's', 'l', 1, 'B')", [])
+                .is_err(),
+            "cotation hors A / E / N / NV refusée"
+        );
+        conn.execute("INSERT INTO evaluation_item (evaluation_id, code, section, libelle, ordre, cotation) VALUES (1, 'x', 's', 'l', 1, 'A')", [])
+            .unwrap();
+        conn.execute("DELETE FROM travailleur", []).unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM evaluation_item", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0, "évaluations supprimées avec le travailleur (ON DELETE CASCADE)");
+    }
+
+    #[test]
     fn test_ajouter_colonne_si_absente_remonte_les_erreurs() {
         let (conn, _dir) = create_test_db().expect("Failed to create test DB");
         assert!(ajouter_colonne_si_absente(&conn, "table_inexistante", "x", "TEXT").is_err());
@@ -1026,9 +1138,9 @@ mod tests {
              INSERT INTO habilitation (travailleur_id) VALUES (900);
              INSERT INTO appareil (id, etablissement_id, designation, utilisation_partagee) VALUES (900, 1, 'App', 0);
              INSERT INTO competence_travailleur (id, travailleur_id, appareil_id, competence_ref_id, validated) VALUES (900, 900, 900, 1, 1);
-             INSERT INTO competence_travailleur_general (id, travailleur_id, competence_ref_id, validated) VALUES (900, 900, 1, 1);
              INSERT INTO verification_technique (id, appareil_id, type, date_realisation) VALUES (900, 900, 'annuelle_interne', 'x');
              INSERT INTO controle_qualite (id, appareil_id, type, date_echeance, statut) VALUES (900, 900, 'partiel_interne', 'x', 'realise');
+             INSERT INTO evaluation (id, travailleur_id, date_evaluation, grille) VALUES (900, 900, 'x', 'manipulateur_ci_v1');
              PRAGMA user_version = 5;",
         )
         .unwrap();
@@ -1204,20 +1316,15 @@ mod tests {
     }
 
     fn poser_competences_900(conn: &Connection, peremption: &str, validated: i64) {
-        for table in ["competence_travailleur", "competence_travailleur_general"] {
-            conn.execute(
-                &format!("UPDATE {table} SET date_peremption = ?1, validated = ?2 WHERE id = 900"),
-                rusqlite::params![peremption, validated],
-            )
-            .unwrap();
-        }
+        conn.execute(
+            "UPDATE competence_travailleur SET date_peremption = ?1, validated = ?2 WHERE id = 900",
+            rusqlite::params![peremption, validated],
+        )
+        .unwrap();
     }
 
-    fn validated_competences_900(conn: &Connection) -> (i64, i64) {
-        let v = |table: &str| -> i64 {
-            conn.query_row(&format!("SELECT validated FROM {table} WHERE id = 900"), [], |r| r.get(0)).unwrap()
-        };
-        (v("competence_travailleur"), v("competence_travailleur_general"))
+    fn validated_competences_900(conn: &Connection) -> i64 {
+        conn.query_row("SELECT validated FROM competence_travailleur WHERE id = 900", [], |r| r.get(0)).unwrap()
     }
 
     #[test]
@@ -1227,8 +1334,8 @@ mod tests {
 
         let bilan = convertir_dates_heritees_au(&conn, AUJ).unwrap();
 
-        assert_eq!(validated_competences_900(&conn), (1, 1));
-        assert_eq!(bilan.competences_revalidees, 2);
+        assert_eq!(validated_competences_900(&conn), 1);
+        assert_eq!(bilan.competences_revalidees, 1);
     }
 
     #[test]
@@ -1238,7 +1345,7 @@ mod tests {
 
         let bilan = convertir_dates_heritees_au(&conn, AUJ).unwrap();
 
-        assert_eq!(validated_competences_900(&conn), (0, 0));
+        assert_eq!(validated_competences_900(&conn), 0);
         assert_eq!(bilan.competences_revalidees, 0);
     }
 
@@ -1249,7 +1356,7 @@ mod tests {
 
         convertir_dates_heritees_au(&conn, AUJ).unwrap();
 
-        assert_eq!(validated_competences_900(&conn), (0, 0));
+        assert_eq!(validated_competences_900(&conn), 0);
     }
 
     #[test]
@@ -1259,7 +1366,7 @@ mod tests {
 
         convertir_dates_heritees_au(&conn, AUJ).unwrap();
 
-        assert_eq!(validated_competences_900(&conn), (0, 0));
+        assert_eq!(validated_competences_900(&conn), 0);
     }
 
     // ── Lot B, revue données 2 : revalidation limitée, externe de référence, portée ──
@@ -1272,7 +1379,7 @@ mod tests {
 
         let bilan = convertir_dates_heritees_au(&conn, AUJ).unwrap();
 
-        assert_eq!(validated_competences_900(&conn), (0, 0));
+        assert_eq!(validated_competences_900(&conn), 0);
         assert_eq!(bilan.competences_revalidees, 0);
     }
 
@@ -1284,7 +1391,7 @@ mod tests {
 
         convertir_dates_heritees_au(&conn, AUJ).unwrap();
 
-        assert_eq!(validated_competences_900(&conn), (0, 0));
+        assert_eq!(validated_competences_900(&conn), 0);
     }
 
     #[test]
@@ -1612,9 +1719,7 @@ mod tests {
     // ── Lot B, revue sécurité 1 : revalidation sans validation, point de sauvegarde ──
 
     fn poser_validation_900(conn: &Connection, validation: Option<&str>) {
-        for table in ["competence_travailleur", "competence_travailleur_general"] {
-            conn.execute(&format!("UPDATE {table} SET date_validation = ?1 WHERE id = 900"), [validation]).unwrap();
-        }
+        conn.execute("UPDATE competence_travailleur SET date_validation = ?1 WHERE id = 900", [validation]).unwrap();
     }
 
     #[test]
@@ -1625,7 +1730,7 @@ mod tests {
 
         let bilan = convertir_dates_heritees_au(&conn, AUJ).unwrap();
 
-        assert_eq!(validated_competences_900(&conn), (0, 0));
+        assert_eq!(validated_competences_900(&conn), 0);
         assert_eq!(bilan.competences_revalidees, 0);
     }
 
@@ -1637,7 +1742,7 @@ mod tests {
 
         convertir_dates_heritees_au(&conn, AUJ).unwrap();
 
-        assert_eq!(validated_competences_900(&conn), (0, 0));
+        assert_eq!(validated_competences_900(&conn), 0);
     }
 
     #[test]
@@ -1648,7 +1753,7 @@ mod tests {
 
         convertir_dates_heritees_au(&conn, AUJ).unwrap();
 
-        assert_eq!(validated_competences_900(&conn), (1, 1));
+        assert_eq!(validated_competences_900(&conn), 1);
     }
 
     #[test]
@@ -1662,7 +1767,7 @@ mod tests {
     #[test]
     fn convertir_dates_heritees_au_erreur_hors_transaction_annulee_et_triggers_restaures() {
         let (conn, _dir) = base_v5_avec_dates("2016/11/02");
-        conn.execute_batch("ALTER TABLE competence_travailleur_general RENAME TO competence_travailleur_general_x;").unwrap();
+        conn.execute_batch("ALTER TABLE competence_travailleur RENAME TO competence_travailleur_x;").unwrap();
         assert!(conn.is_autocommit());
 
         let resultat = convertir_dates_heritees_au(&conn, AUJ);

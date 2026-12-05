@@ -138,7 +138,8 @@ Breadcrumb de navigation + barre de recherche + avatar utilisateur. Sticky.
 | `actions` | `Actions.tsx` |
 | `appareils` | `AppareilsList.tsx`, `AppareilFiche.tsx`, `VerificationsSection.tsx` |
 | `dashboard` | `Dashboard.tsx`, `AlertesCard.tsx` |
-| `etablissement` | `Etablissement.tsx`, `EcheancesSections.tsx`, `DocumentPdfRow.tsx` |
+| `etablissement` | `Etablissement.tsx`, `EcheancesSections.tsx`, `DocumentPdfRow.tsx`, `LogoSection.tsx` |
+| `evaluations` | `EvaluationsPage.tsx` (entrée « Évaluations » du menu), `EvaluationForm.tsx`, `EvaluationHistorique.tsx`, `useEvaluationPdf.ts` |
 | `travailleurs` | `TravailleursList.tsx`, `TravailleurFiche.tsx`, `DonneesPersonnellesTab.tsx`, `HabilitationTab.tsx`, `CompetencesAppareilSubsheet.tsx` |
 
 ## Types Partagés

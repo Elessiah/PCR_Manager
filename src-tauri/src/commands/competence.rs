@@ -1,5 +1,5 @@
 use crate::db::DbState;
-use crate::models::{AppareilCompetenceLink, CompetenceRef, CompetenceTravailleur, CompetenceTravailleurGeneral};
+use crate::models::{AppareilCompetenceLink, CompetenceRef, CompetenceTravailleur};
 use crate::auth_totp;
 use chrono::{NaiveDate, Months};
 
@@ -16,6 +16,7 @@ pub async fn competence_ref_create(
 ) -> Result<CompetenceRef, String> {
     auth_totp::ensure_authenticated(&session)?;
     check_competence_ref_fields(&libelle, ordre, duree_validite_mois, duree_alerte_mois)?;
+    verifier_propre_appareil(propre_appareil)?;
     let conn = state.get()?;
     conn.execute(
         "INSERT INTO competence_ref (libelle, ordre, description, propre_appareil, duree_validite_mois, duree_alerte_mois) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -44,6 +45,7 @@ pub async fn competence_ref_update(
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
     check_competence_ref_fields(&libelle, ordre, duree_validite_mois, duree_alerte_mois)?;
+    verifier_propre_appareil(propre_appareil)?;
     let conn = state.get()?;
     conn.execute(
         "UPDATE competence_ref SET libelle = ?1, ordre = ?2, description = ?3, propre_appareil = ?4, duree_validite_mois = ?5, duree_alerte_mois = ?6 WHERE id = ?7",
@@ -177,91 +179,6 @@ fn list_competences_travailleur(conn: &rusqlite::Connection, travailleur_id: i64
                 validated: row.get(5)?,
                 date_peremption: row.get(6)?,
                 requis: row.get(7)?,
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(competences)
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Compétences générales (table competence_travailleur_general, V6)
-// ─────────────────────────────────────────────────────────────────────────────
-
-#[tauri::command]
-pub async fn competence_general_set(
-    travailleur_id: i64,
-    competence_ref_id: i64,
-    date_validation: Option<String>,
-    validated: i64,
-    session: tauri::State<'_, auth_totp::SessionState>,
-    state: tauri::State<'_, DbState>,
-) -> Result<(), String> {
-    auth_totp::ensure_authenticated(&session)?;
-    crate::validators::valider_statut_competence(validated)?;
-    let date_validation = crate::validators::opt_date_field("Date de validation", date_validation)?;
-    let conn = state.get()?;
-
-    let date_peremption = if validated == 1 {
-        match &date_validation {
-            Some(dv) => calc_date_peremption(&conn, competence_ref_id, dv)?,
-            None => {
-                let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-                calc_date_peremption(&conn, competence_ref_id, &today)?
-            }
-        }
-    } else {
-        None
-    };
-
-    conn.execute(
-        "INSERT INTO competence_travailleur_general (travailleur_id, competence_ref_id, date_validation, validated, date_peremption)
-         VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(travailleur_id, competence_ref_id) DO UPDATE SET
-         date_validation = ?3, validated = ?4, date_peremption = ?5",
-        rusqlite::params![travailleur_id, competence_ref_id, date_validation, validated, date_peremption],
-    )
-    .map_err(crate::validators::db_err(
-        "Impossible d'enregistrer la compétence",
-        "cette compétence est déjà enregistrée.",
-        "le travailleur ou la compétence n'existe plus. Rechargez la page.",
-    ))?;
-
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn competence_general_get_for_travailleur(
-    travailleur_id: i64,
-    session: tauri::State<'_, auth_totp::SessionState>,
-    state: tauri::State<'_, DbState>,
-) -> Result<Vec<CompetenceTravailleurGeneral>, String> {
-    auth_totp::ensure_authenticated(&session)?;
-    let conn = state.get()?;
-    crate::commands::habilitation::appliquer_peremption_competences(&conn);
-    list_competences_generales(&conn, travailleur_id).map_err(|e| e.to_string())
-}
-
-/// Validations générales d'un travailleur. `requis` : la compétence est toujours générale ET le
-/// travailleur a au moins un appareil (décision C3 : sans appareil, aucune compétence n'est
-/// exigée, comme `verify_competences_ok`) ; sinon ni les échéances ni le tableau de bord ne la
-/// comptent.
-fn list_competences_generales(conn: &rusqlite::Connection, travailleur_id: i64) -> rusqlite::Result<Vec<CompetenceTravailleurGeneral>> {
-    let mut stmt = conn.prepare(
-        "SELECT ctg.id, ctg.travailleur_id, ctg.competence_ref_id, ctg.date_validation, ctg.date_peremption, ctg.validated,
-                EXISTS(SELECT 1 FROM travailleur_appareil ta WHERE ta.travailleur_id = ctg.travailleur_id)
-                AND EXISTS(SELECT 1 FROM competence_ref cr WHERE cr.id = ctg.competence_ref_id AND cr.propre_appareil = 0)
-         FROM competence_travailleur_general ctg WHERE ctg.travailleur_id = ?1 ORDER BY ctg.id",
-    )?;
-    let competences = stmt
-        .query_map([travailleur_id], |row| {
-            Ok(CompetenceTravailleurGeneral {
-                id: row.get(0)?,
-                travailleur_id: row.get(1)?,
-                competence_ref_id: row.get(2)?,
-                date_validation: row.get(3)?,
-                date_peremption: row.get(4)?,
-                validated: row.get(5)?,
-                requis: row.get(6)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -427,6 +344,15 @@ fn list_appareil_competence_links(conn: &rusqlite::Connection) -> rusqlite::Resu
 }
 
 /// Contrôles de saisie d'une compétence de référence.
+/// Lot F : les compétences générales sont supprimées, remplacées par l'évaluation des
+/// compétences. Seule une compétence propre à l'appareil peut être créée ou enregistrée.
+fn verifier_propre_appareil(propre_appareil: i64) -> Result<(), String> {
+    if propre_appareil != 1 {
+        return Err("Les compétences générales sont remplacées par l'évaluation des compétences (« Rédiger une évaluation ») : seule une compétence propre à l'appareil peut être enregistrée.".to_string());
+    }
+    Ok(())
+}
+
 fn check_competence_ref_fields(
     libelle: &str,
     ordre: i64,
@@ -716,48 +642,11 @@ mod tests {
         assert!(!c.requis, "lien hérité ignoré, comme verify_competences_ok");
     }
 
-    /// Travailleur avec une validation générale de la compétence 2 (rendue générale).
-    fn setup_validation_generale(conn: &rusqlite::Connection) -> (i64, i64) {
-        let (trav, [a1, _, _]) = setup_trois_appareils(conn);
-        conn.execute("UPDATE competence_ref SET propre_appareil = 0 WHERE id = 2", []).unwrap();
-        conn.execute(
-            "INSERT INTO competence_travailleur_general (travailleur_id, competence_ref_id, validated) VALUES (?1, 2, 1)",
-            [trav],
-        ).unwrap();
-        (trav, a1)
-    }
-
     #[test]
-    fn list_competences_generales_travailleur_sans_appareil_non_requise() {
-        let conn = setup_db();
-        let (trav, _) = setup_validation_generale(&conn);
-
-        let c = list_competences_generales(&conn, trav).unwrap().remove(0);
-
-        assert!(!c.requis, "décision C3 : sans appareil, rien n'est exigé");
-    }
-
-    #[test]
-    fn list_competences_generales_travailleur_avec_appareil_requise() {
-        let conn = setup_db();
-        let (trav, a1) = setup_validation_generale(&conn);
-        conn.execute("INSERT INTO travailleur_appareil (travailleur_id, appareil_id) VALUES (?1, ?2)", [trav, a1]).unwrap();
-
-        let c = list_competences_generales(&conn, trav).unwrap().remove(0);
-
-        assert!(c.requis);
-    }
-
-    #[test]
-    fn list_competences_generales_competence_devenue_propre_non_requise() {
-        let conn = setup_db();
-        let (trav, a1) = setup_validation_generale(&conn);
-        conn.execute("INSERT INTO travailleur_appareil (travailleur_id, appareil_id) VALUES (?1, ?2)", [trav, a1]).unwrap();
-        conn.execute("UPDATE competence_ref SET propre_appareil = 1 WHERE id = 2", []).unwrap();
-
-        let c = list_competences_generales(&conn, trav).unwrap().remove(0);
-
-        assert!(!c.requis);
+    fn verifier_propre_appareil_refuse_une_competence_generale() {
+        assert!(verifier_propre_appareil(1).is_ok());
+        assert!(verifier_propre_appareil(0).unwrap_err().contains("évaluation des compétences"));
+        assert!(verifier_propre_appareil(2).is_err());
     }
 
     #[test]

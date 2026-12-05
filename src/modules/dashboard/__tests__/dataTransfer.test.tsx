@@ -219,6 +219,32 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     expect((importCalls()[0][1] as { appariementVu: unknown }).appariementVu).toEqual(['existant:1:[]']);
   });
 
+  it('import_seulementConflitsEvaluations_etapeAfficheePuisChoixEnvoye (revue données cycle 1)', async () => {
+    const conflitEvaluation = {
+      cle: 'evaluation:1:2026-03-01', travailleur: 'Jean Dupont', date_evaluation: '2026-03-01',
+      resume_actuel: 'Habilité au poste', resume_importe: 'Non habilité au poste : 1 item à acquérir',
+      empreinte_actuelle: 'T|a=A', empreinte_importee: 'T|a=E',
+    };
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_analyser') {
+        return { conflits_etablissement: [], conflits_delais: [], conflits_evaluations: [conflitEvaluation], appariement_etablissements: ['existant:1:[]'] };
+      }
+      if (cmd === 'data_import_encrypted') return resultat;
+      return [];
+    });
+    const user = await lancerImport();
+
+    await user.click(await screen.findByLabelText(/^Jean Dupont — 01\/03\/2026 : prendre la valeur importée/));
+    expect(importCalls()).toHaveLength(0);
+    await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
+
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    expect((importCalls()[0][1] as { choixEvaluations: unknown }).choixEvaluations).toEqual({
+      evaluationsImportees: ['evaluation:1:2026-03-01'],
+      evaluationsVues: [{ cle: 'evaluation:1:2026-03-01', empreinteActuelle: 'T|a=A', empreinteImportee: 'T|a=E' }],
+    });
+  });
+
   it('import_sansConflitsEtablissementModifie_messageSansDifferences', async () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_analyser') return { conflits_etablissement: [], appariement_etablissements: ['nouveau'] };
@@ -290,7 +316,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
     expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
     const cles = spy.mock.calls.map(([f]) => JSON.stringify((f as { queryKey?: unknown })?.queryKey));
-    for (const k of ['competences', 'competence', 'competenceRefs', 'competenceGeneral']) {
+    for (const k of ['competences', 'competence', 'competenceRefs', 'evaluations', 'etablissementLogo', 'habilitationConfig']) {
       expect(cles).toContain(JSON.stringify([k]));
     }
     spy.mockRestore();
@@ -541,7 +567,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     await user.click(screen.getByRole('button', { name: 'Importer' }));
 
     expect(await screen.findByText(/2 compétence\(s\) importée\(s\)/)).toBeInTheDocument();
-    expect(screen.getByText(/1 compétence\(s\) d'un ancien export dont le type .*n'a pas pu être confirmé : vérifiez leur type dans la page Compétences/)).toBeInTheDocument();
+    expect(screen.getByText(/1 compétence\(s\) d'un ancien export importée\(s\) comme propre\(s\) aux appareils : vérifiez les appareils concernés dans la page Évaluations/)).toBeInTheDocument();
   });
 
   it('signale les validations de compétences dont la péremption a été recalculée', async () => {
@@ -558,5 +584,25 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     await user.click(screen.getByRole('button', { name: 'Importer' }));
 
     expect(await screen.findByText(/3 validation\(s\) de compétence dont la date de péremption a été recalculée avec la durée de validité de ce poste/)).toBeInTheDocument();
+  });
+
+  it('import_evaluationsEtDelais_afficheLesCompteurs (lot F, H11)', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_encrypted') {
+        return { travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
+          etablissements_added: 0, verifications_added: 0, controles_added: 0, competences_type_a_verifier: 0,
+          evaluations_added: 2, evaluations_remplacees: 1, evaluations_non_importees: 1, delais_modifies: 3 };
+      }
+      return [];
+    });
+    const user = await openImport();
+    await user.upload(screen.getByLabelText(/Fichier d'export/), new File(['PCREXP01xxxx'], 'export.pcrexp'));
+    await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
+    await user.click(screen.getByRole('button', { name: 'Importer' }));
+
+    expect(await screen.findByText('2 évaluation(s) des compétences importée(s)')).toBeInTheDocument();
+    expect(screen.getByText('1 évaluation(s) des compétences remplacée(s) par la version du fichier')).toBeInTheDocument();
+    expect(screen.getByText(/1 évaluation\(s\) des compétences non importée\(s\)/)).toBeInTheDocument();
+    expect(screen.getByText("3 délai(s) d'alerte repris du fichier")).toBeInTheDocument();
   });
 });

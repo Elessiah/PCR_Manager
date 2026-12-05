@@ -8,7 +8,8 @@ import TravailleurFiche from './modules/travailleurs/TravailleurFiche';
 import AppareilsList from './modules/appareils/AppareilsList';
 import AppareilFiche from './modules/appareils/AppareilFiche';
 import Actions from './modules/actions/Actions';
-import CompetencesList from './modules/competences/CompetencesList';
+import EvaluationsPage from './modules/evaluations/EvaluationsPage';
+import EvaluationForm from './modules/evaluations/EvaluationForm';
 import LoginPage from './modules/auth/LoginPage';
 import TotpSetupPage from './modules/auth/TotpSetupPage';
 import StartupScreen from './components/StartupScreen';
@@ -42,7 +43,9 @@ function App() {
         <Route path="travailleurs/:id" element={<TravailleurFiche />} />
         <Route path="appareils" element={<AppareilsList />} />
         <Route path="appareils/:id" element={<AppareilFiche />} />
-        <Route path="competences" element={<CompetencesList />} />
+        <Route path="competences" element={<EvaluationsPage />} />
+        <Route path="evaluations/nouvelle" element={<EvaluationForm />} />
+        <Route path="evaluations/:id/modifier" element={<EvaluationForm />} />
         <Route path="actions" element={<Actions />} />
       </Route>
     </Routes>

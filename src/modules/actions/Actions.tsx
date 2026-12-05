@@ -19,6 +19,7 @@ import { habilitationItemStatuses, useAlertDelayConfig } from '../../lib/alertDe
 import { relativeDayLabel } from '../../lib/relativeDays';
 import { currentCycleLabels, filterCurrentCycles, isRealise } from '../../lib/cqCycles';
 import { competenceDeadlines } from '../../lib/competenceDeadlines';
+import { competenceActions } from '../../lib/evaluationActions';
 
 type FilterValue = 'tout' | 'en_retard' | 'a_venir' | 'non_renseigne' | 'formation' | 'controle' | 'visite_med' | 'dosimetrie' | 'competence' | 'etablissement';
 type ActionCategory = 'verification' | 'controle' | 'formation' | 'visite_med' | 'dosimetrie' | 'competence' | 'etablissement';
@@ -98,11 +99,10 @@ export default function Actions() {
     queryKey: ['competenceRefs'],
     queryFn: () => api.competence.list(),
   });
-  const competencesGeneralesQueries = useQueries({
-    queries: travailleurs.map((t) => ({
-      queryKey: ['competenceGeneral', t.id],
-      queryFn: () => api.competence.generalGetForTravailleur(t.id),
-    })),
+  // Dernière évaluation terminée de chaque travailleur (lot F).
+  const { data: dernieresEvaluations = [], isSuccess: dernieresConnues } = useQuery({
+    queryKey: ['evaluations', 'dernieres'],
+    queryFn: () => api.evaluation.dernieres(),
   });
   const competencesAppareilQueries = useQueries({
     queries: travailleurs.map((t) => ({
@@ -222,7 +222,6 @@ export default function Actions() {
     travailleurs.forEach((travailleur, idx) => {
       competenceDeadlines(
         competenceRefs,
-        competencesGeneralesQueries[idx]?.data ?? [],
         competencesAppareilQueries[idx]?.data ?? [],
         (appareilId) => appareilMap.get(appareilId)?.designation,
       ).forEach((c) => {
@@ -237,14 +236,16 @@ export default function Actions() {
       });
     });
 
-    // Compétences non validées : une action par travailleur concerné
+    // Compétences des appareils non validées, évaluation des compétences « Non évalué » ou
+    // « Évaluation à compléter » (lot F) : une action par travailleur concerné, sans échéance.
     travailleurs.forEach((travailleur) => {
       const status = habStatuses.get(travailleur.id);
-      if (status?.details?.competences_ok === false) {
+      const derniere = dernieresEvaluations.find((e) => e.travailleur_id === travailleur.id);
+      competenceActions(status?.details, derniere, dernieresConnues).forEach((c) => {
         actions.push({
-          id: `competences-${travailleur.id}`,
+          id: `${c.id}-${travailleur.id}`,
           categorie: 'competence',
-          libelle: 'Compétences non validées',
+          libelle: c.libelle,
           deadline: null,
           alertMonths: ALERT_MONTHS,
           cible: {
@@ -253,7 +254,7 @@ export default function Actions() {
             label: `${travailleur.prenom} ${travailleur.nom}`,
           },
         });
-      }
+      });
     });
 
     // Établissement : numéro d'enregistrement (rappel 6 mois) et inventaire IRSN (rappel 1 mois).

@@ -6,7 +6,7 @@ import {
   choixEtablissement,
   clesLiees,
 } from '../ImportConflitsEtablissement';
-import type { ChampConflitEtablissement, ConflitEtablissement } from '../../../types/domain';
+import type { ChampConflitEtablissement, ConflitDelai, ConflitEtablissement, ConflitEvaluation } from '../../../types/domain';
 
 const champ = (c: Partial<ChampConflitEtablissement> & { champ: string }): ChampConflitEtablissement => ({
   libelle: c.champ,
@@ -64,14 +64,14 @@ describe('ImportConflitsEtablissement', () => {
   it('confirmer_parDefaut_gardeToutesLesValeursActuelles', async () => {
     const { onConfirm, user } = renderStep();
     await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
-    expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ etablissementId: 1, champsImportes: [] })]);
+    expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ etablissementId: 1, champsImportes: [] })], expect.anything(), expect.anything());
   });
 
   it('confirmer_valeurImporteeChoisie_envoieLeChamp', async () => {
     const { onConfirm, user } = renderStep();
     await user.click(screen.getByLabelText(/^Dénomination : prendre la valeur importée/));
     await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
-    expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ etablissementId: 1, champsImportes: ['denomination'] })]);
+    expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ etablissementId: 1, champsImportes: ['denomination'] })], expect.anything(), expect.anything());
   });
 
   it('choix_champDeGroupe_basculeToutLeGroupe', async () => {
@@ -82,7 +82,7 @@ describe('ImportConflitsEtablissement', () => {
     expect(screen.getByLabelText(/^Numéro d'enregistrement : garder la valeur actuelle/)).toBeChecked();
     await user.click(screen.getByLabelText(/^Numéro d'enregistrement : prendre la valeur importée/));
     await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
-    expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ etablissementId: 1, champsImportes: ['numero_enregistrement', 'enregistrement_date_echeance'] })]);
+    expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ etablissementId: 1, champsImportes: ['numero_enregistrement', 'enregistrement_date_echeance'] })], expect.anything(), expect.anything());
   });
 
   it('toutImporter_tousLesChamps', async () => {
@@ -92,7 +92,7 @@ describe('ImportConflitsEtablissement', () => {
     expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({
       etablissementId: 1,
       champsImportes: ['denomination', 'numero_enregistrement', 'enregistrement_date_echeance', 'irsn_date_echeance'],
-    })]);
+    })], expect.anything(), expect.anything());
   });
 
   it('toutGarder_apresToutImporter_aucunChamp', async () => {
@@ -100,7 +100,7 @@ describe('ImportConflitsEtablissement', () => {
     await user.click(screen.getByRole('button', { name: 'Tout importer' }));
     await user.click(screen.getByRole('button', { name: 'Tout garder' }));
     await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
-    expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ etablissementId: 1, champsImportes: [] })]);
+    expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ etablissementId: 1, champsImportes: [] })], expect.anything(), expect.anything());
   });
 
   it('annuler_appelleOnCancelSansConfirmer', async () => {
@@ -142,11 +142,92 @@ describe('ImportConflitsEtablissement', () => {
     await user.keyboard('{ArrowDown}');
     expect(screen.getByLabelText(/^Dénomination : prendre la valeur importée/)).toBeChecked();
     await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
-    expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ champsImportes: ['denomination'] })]);
+    expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ champsImportes: ['denomination'] })], expect.anything(), expect.anything());
   });
 
   it('affichage_erreur_messageVisible', () => {
     renderStep({ error: 'Import interrompu : choix incohérent' });
     expect(screen.getByText('Import interrompu : choix incohérent')).toBeInTheDocument();
+  });
+});
+
+describe('ImportConflitsEtablissement — délais et évaluations (revue données cycle 1)', () => {
+  const conflitsDelais: ConflitDelai[] = [
+    { cle: 'config:visite_medicale', libelle: 'Visite médicale', valeur_actuelle: 2, valeur_importee: null },
+  ];
+  const conflitsEvaluations: ConflitEvaluation[] = [{
+    cle: 'evaluation:1:2026-03-01',
+    travailleur: 'Jean Dupont',
+    date_evaluation: '2026-03-01',
+    resume_actuel: 'Habilité au poste',
+    resume_importe: 'Non habilité au poste : 1 item à acquérir',
+    empreinte_actuelle: 'T|a=A',
+    empreinte_importee: 'T|a=E',
+  }];
+  const renderSimple = () => renderStep({ conflits: [], conflitsDelais, conflitsEvaluations });
+  const evaluationsVues = [{ cle: 'evaluation:1:2026-03-01', empreinteActuelle: 'T|a=A', empreinteImportee: 'T|a=E' }];
+  const delaisVus = [{ cle: 'config:visite_medicale', valeurActuelle: 2, valeurImportee: null }];
+
+  it('affichage_seulementDelaisEtEvaluations_titreGeneriqueEtLignes', () => {
+    renderSimple();
+    expect(screen.getByRole('heading', { name: 'Valeurs différentes' })).toHaveFocus();
+    expect(screen.getByLabelText("Délai d'alerte par défaut : Visite médicale : garder la valeur actuelle, 2 mois")).toBeChecked();
+    expect(screen.getByLabelText("Délai d'alerte par défaut : Visite médicale : prendre la valeur importée, délai par défaut")).not.toBeChecked();
+    expect(screen.getByLabelText('Jean Dupont — 01/03/2026 : prendre la valeur importée, Non habilité au poste : 1 item à acquérir')).toBeInTheDocument();
+  });
+
+  it('confirmer_parDefaut_aucuneValeurImporteeMaisDifferencesVuesEnvoyees', async () => {
+    const { onConfirm, user } = renderSimple();
+    await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
+    expect(onConfirm).toHaveBeenCalledWith(
+      [],
+      { delaisImportes: [], delaisVus },
+      { evaluationsImportees: [], evaluationsVues },
+    );
+  });
+
+  it('confirmer_evaluationImportee_envoieSaCle', async () => {
+    const { onConfirm, user } = renderSimple();
+    await user.click(screen.getByLabelText(/^Jean Dupont — 01\/03\/2026 : prendre la valeur importée/));
+    await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
+    expect(onConfirm).toHaveBeenCalledWith(
+      [],
+      { delaisImportes: [], delaisVus },
+      { evaluationsImportees: ['evaluation:1:2026-03-01'], evaluationsVues },
+    );
+  });
+
+  it('confirmer_delaiImporte_envoieSaCle', async () => {
+    const { onConfirm, user } = renderSimple();
+    await user.click(screen.getByLabelText(/^Délai d'alerte par défaut : Visite médicale : prendre la valeur importée/));
+    await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
+    expect(onConfirm).toHaveBeenCalledWith(
+      [],
+      { delaisImportes: ['config:visite_medicale'], delaisVus },
+      { evaluationsImportees: [], evaluationsVues },
+    );
+  });
+
+  it('toutImporter_inclutDelaisEtEvaluations', async () => {
+    const { onConfirm, user } = renderSimple();
+    await user.click(screen.getByRole('button', { name: 'Tout importer' }));
+    await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
+    expect(onConfirm).toHaveBeenCalledWith(
+      [],
+      { delaisImportes: ['config:visite_medicale'], delaisVus },
+      { evaluationsImportees: ['evaluation:1:2026-03-01'], evaluationsVues },
+    );
+  });
+
+  it('toutGarder_apresToutImporter_aucuneCle', async () => {
+    const { onConfirm, user } = renderSimple();
+    await user.click(screen.getByRole('button', { name: 'Tout importer' }));
+    await user.click(screen.getByRole('button', { name: 'Tout garder' }));
+    await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
+    expect(onConfirm).toHaveBeenCalledWith(
+      [],
+      { delaisImportes: [], delaisVus },
+      { evaluationsImportees: [], evaluationsVues },
+    );
   });
 });

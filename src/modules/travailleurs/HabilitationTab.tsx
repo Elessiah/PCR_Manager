@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { api } from '../../lib/api';
 import { Badge } from '../../components/ui/Badge';
-import { statusFromDate, statusToBadgeVariant, competenceStatus } from '../../lib/status';
+import { statusFromDate, statusToBadgeVariant } from '../../lib/status';
 import { Card, CardBody, CardHead, CardTitle } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
 import { DateInput, FormError, FormField, Input } from '../../components/ui';
@@ -15,7 +15,7 @@ import { dosimetrieInscrite, effectiveAlertDelay, useAlertDelayConfig, type HabD
 import { Activity, ArrowUpRight, ChevronRight, GraduationCap, X, Monitor, Search, Users, Star } from 'lucide-react';
 import type { Habilitation, Travailleur } from '../../types/domain';
 import CompetencesAppareilSubsheet from './CompetencesAppareilSubsheet';
-import CompetenceCard from './CompetenceCard';
+import EvaluationHistorique from '../evaluations/EvaluationHistorique';
 
 interface HabilitationTabProps {
   travailleurId: number;
@@ -23,14 +23,6 @@ interface HabilitationTabProps {
 
 type EditModalType = 'dosimetries' | 'dosimetries_op' | 'formationRpTravailleur' | 'formationRpPatient' | 'visiteMedicale' | null;
 type VisiteMedicaleMode = 'duree' | 'dateDirecte';
-
-interface EditingGeneralComp {
-  competenceRefId: number;
-  libelle: string;
-  isValidated: boolean;
-  /** Validée ou expirée : « Invalider » la repasse à « Non validée ». */
-  canInvalidate: boolean;
-}
 
 interface PendingAlerte {
   itemType: string;
@@ -46,13 +38,6 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
   const [isLoadingUpdate, setIsLoadingUpdate] = useState(false);
   const [selectedAppareilIds, setSelectedAppareilIds] = useState<number[]>([]);
   const [appareilSearchQuery, setAppareilSearchQuery] = useState('');
-  const [editingGeneralComp, setEditingGeneralComp] = useState<EditingGeneralComp | null>(null);
-  const generalDialogRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(generalDialogRef, editingGeneralComp !== null);
-  const [editGeneralDate, setEditGeneralDate] = useState('');
-  const [generalDateTouched, setGeneralDateTouched] = useState(false);
-  const [generalSaveError, setGeneralSaveError] = useState<string | null>(null);
-  const [isSavingGeneral, setIsSavingGeneral] = useState(false);
   const closeModal = useCallback(() => setEditingModal(null), []);
   const [pendingAlerte, setPendingAlerte] = useState<PendingAlerte | null>(null);
   const [isPropagating, setIsPropagating] = useState(false);
@@ -78,29 +63,12 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     queryFn: () => api.travailleur.get(travailleurId),
   });
 
-  const { data: competenceRefs = [] } = useQuery({
-    queryKey: ['competenceRefs'],
-    queryFn: () => api.competence.list(),
-  });
-
-  const { data: generalCompetences = [] } = useQuery({
-    queryKey: ['competenceGeneral', travailleurId],
-    queryFn: () => api.competence.generalGetForTravailleur(travailleurId),
-  });
-
   const { data: travailleurAppareils = [] } = useQuery({
     queryKey: ['travailleurAppareils', travailleurId],
     queryFn: () => api.travailleurAppareil.list(travailleurId),
   });
 
   const alertConfig = useAlertDelayConfig();
-
-  useEffect(() => {
-    if (!editingGeneralComp) return;
-    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') setEditingGeneralComp(null); };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [editingGeneralComp]);
 
   if (!habStatus || !travailleur || !habilitation) {
     return (
@@ -115,22 +83,6 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
   const availableAppareils = appareils.filter(
     a => !assignedSet.has(a.id)
   );
-  const competencesGenerales = competenceRefs.filter(c => c.propre_appareil === 0);
-
-  // Décision C3 : un travailleur sans appareil n'est pas tenu aux compétences générales.
-  const generalesExigees = travailleurAppareils.length > 0;
-
-  const validatedGeneralCount = competencesGenerales.filter(ref => {
-    const comp = generalCompetences.find(c => c.competence_ref_id === ref.id);
-    const st = competenceStatus(comp?.validated, comp?.date_peremption, ref.duree_alerte_mois);
-    return st === 'valide' || st === 'a_prevoir';
-  }).length;
-
-  const aRenouvelerGeneralCount = competencesGenerales.filter(ref => {
-    const comp = generalCompetences.find(c => c.competence_ref_id === ref.id);
-    return competenceStatus(comp?.validated, comp?.date_peremption, ref.duree_alerte_mois) === 'a_prevoir';
-  }).length;
-
   const handleUpdateHabilitation = async (
     input: Parameters<typeof api.habilitation.update>[0],
     alerte?: { itemType: string; itemLabel: string; oldDelai: number; newDelai: number },
@@ -182,74 +134,11 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     }
   };
 
-  const handleClickGeneralCompetence = (competenceRefId: number, libelle: string) => {
-    const existing = generalCompetences.find(c => c.competence_ref_id === competenceRefId);
-    const isValidated = existing?.validated === 1;
-    const canInvalidate = competenceStatus(existing?.validated, existing?.date_peremption, 0) !== null;
-    setEditingGeneralComp({ competenceRefId, libelle, isValidated, canInvalidate });
-    // Préremplissage : date existante, sinon date du jour.
-    setEditGeneralDate(isValidated ? (existing?.date_validation || todayIso()) : todayIso());
-    setGeneralDateTouched(false);
-    setGeneralSaveError(null);
-  };
-
-  const generalDateError = validateDate(editGeneralDate, { label: 'La date de validation', required: true, notFuture: true });
-
-  const refreshGeneralComp = () => {
-    queryClient.invalidateQueries({ queryKey: ['competenceGeneral', travailleurId] });
-    queryClient.invalidateQueries({ queryKey: ['habilitation', travailleurId] });
-    queryClient.invalidateQueries({ queryKey: ['habilitationRaw', travailleurId] });
-  };
-
-  const handleSaveGeneralComp = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    if (!editingGeneralComp || isSavingGeneral) return;
-    setGeneralDateTouched(true);
-    if (generalDateError) return;
-    setGeneralSaveError(null);
-    setIsSavingGeneral(true);
-    try {
-      await api.competence.generalSet({
-        travailleurId,
-        competenceRefId: editingGeneralComp.competenceRefId,
-        dateValidation: editGeneralDate,
-        validated: 1,
-      });
-      refreshGeneralComp();
-      setEditingGeneralComp(null);
-    } catch (err) {
-      setGeneralSaveError(getErrorMessage(err, 'Impossible de valider la compétence'));
-    } finally {
-      setIsSavingGeneral(false);
-    }
-  };
-
-  const handleInvalidateGeneralComp = async () => {
-    if (!editingGeneralComp || isSavingGeneral) return;
-    setGeneralSaveError(null);
-    setIsSavingGeneral(true);
-    try {
-      await api.competence.generalSet({
-        travailleurId,
-        competenceRefId: editingGeneralComp.competenceRefId,
-        validated: 0,
-      });
-      refreshGeneralComp();
-      setEditingGeneralComp(null);
-    } catch (err) {
-      setGeneralSaveError(getErrorMessage(err, 'Impossible d\'invalider la compétence'));
-    } finally {
-      setIsSavingGeneral(false);
-    }
-  };
-
   const handleRemoveAppareil = async (appareilId: number) => {
     try {
       await api.travailleurAppareil.remove(travailleurId, appareilId);
       queryClient.invalidateQueries({ queryKey: ['travailleurAppareils', travailleurId] });
       queryClient.invalidateQueries({ queryKey: ['competence', travailleurId] });
-      // `requis` des compétences générales dépend des appareils du travailleur (C3).
-      queryClient.invalidateQueries({ queryKey: ['competenceGeneral', travailleurId] });
       queryClient.invalidateQueries({ queryKey: ['habilitation', travailleurId] });
     } catch (err) {
       toast.error(getErrorMessage(err, 'Impossible de retirer l\'appareil'));
@@ -273,8 +162,6 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
       // Relu même après un échec partiel : les appareils déjà ajoutés sont affichés.
       queryClient.invalidateQueries({ queryKey: ['travailleurAppareils', travailleurId] });
       queryClient.invalidateQueries({ queryKey: ['competence', travailleurId] });
-      // `requis` des compétences générales dépend des appareils du travailleur (C3).
-      queryClient.invalidateQueries({ queryKey: ['competenceGeneral', travailleurId] });
       queryClient.invalidateQueries({ queryKey: ['habilitation', travailleurId] });
     }
   };
@@ -581,56 +468,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
         </CardBody>
       </Card>
 
-      <Card>
-        <CardHead>
-          <CardTitle>Compétences générales</CardTitle>
-        </CardHead>
-        <CardBody className="space-y-4">
-          {competencesGenerales.length === 0 ? (
-            <div className="text-sm text-textMuted">Aucune compétence générale définie.</div>
-          ) : (
-            <>
-              <div className="flex items-center justify-between mb-4">
-                <div></div>
-                <div className="flex items-center gap-2">
-                  <span className="text-textMuted text-xs mono">
-                    {validatedGeneralCount}/{competencesGenerales.length}{aRenouvelerGeneralCount > 0 && ` · ${aRenouvelerGeneralCount} à renouveler`}
-                  </span>
-                  {generalesExigees ? (
-                    <Badge variant={
-                      validatedGeneralCount === competencesGenerales.length ? 'ok' :
-                      validatedGeneralCount > 0 ? 'warn' : 'neutral'
-                    }>
-                      {validatedGeneralCount === competencesGenerales.length ? 'Complète' :
-                       validatedGeneralCount > 0 ? 'Partielle' : 'Non validée'}
-                    </Badge>
-                  ) : (
-                    <Badge variant="neutral">Non exigées</Badge>
-                  )}
-                </div>
-              </div>
-
-              {!generalesExigees && (
-                <p className="text-[12.5px] text-textMuted">
-                  Les compétences générales sont exigées dès qu'un appareil est assigné.
-                </p>
-              )}
-
-              <div className="grid grid-cols-2 gap-1">
-                {competencesGenerales.map((ref) => (
-                  <CompetenceCard
-                    key={ref.id}
-                    libelle={ref.libelle}
-                    alertMonths={ref.duree_alerte_mois}
-                    competence={generalCompetences.find(c => c.competence_ref_id === ref.id)}
-                    onClick={() => handleClickGeneralCompetence(ref.id, ref.libelle)}
-                  />
-                ))}
-              </div>
-            </>
-          )}
-        </CardBody>
-      </Card>
+      <EvaluationHistorique travailleur={travailleur} />
 
       <Card>
         <CardHead>
@@ -659,51 +497,6 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
         </CardBody>
       </Card>
 
-      {editingGeneralComp && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div ref={generalDialogRef} role="dialog" aria-modal="true" aria-label="Validation de la compétence" className="bg-surface rounded-lg shadow-lg w-80 p-6">
-            <div className="flex items-center justify-between mb-1">
-              <h2 className="text-lg font-semibold">
-                {editingGeneralComp.isValidated ? 'Modifier la validation' : 'Valider la compétence'}
-              </h2>
-              <button type="button" onClick={() => setEditingGeneralComp(null)} className="text-textMuted hover:text-text" aria-label="Fermer">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <p className="text-xs text-textMuted mb-4">{editingGeneralComp.libelle}</p>
-            <form noValidate onSubmit={handleSaveGeneralComp} className="space-y-4">
-              <FormField
-                label="Date de validation"
-                required
-                hint="Ex. 15/03/2025 — la date de péremption est calculée automatiquement."
-                error={generalDateTouched ? generalDateError : null}
-              >
-                <DateInput
-                  value={editGeneralDate}
-                  onChange={setEditGeneralDate}
-                  onBlur={() => setGeneralDateTouched(true)}
-                  max={todayIso()}
-                  autoFocus
-                />
-              </FormField>
-              <FormError>{generalSaveError}</FormError>
-              <div className="flex gap-2 justify-end mt-2">
-                {editingGeneralComp.canInvalidate && (
-                  <Button type="button" variant="dangerGhost" onClick={handleInvalidateGeneralComp} disabled={isSavingGeneral}>
-                    Invalider
-                  </Button>
-                )}
-                <Button type="button" variant="ghost" onClick={() => setEditingGeneralComp(null)} disabled={isSavingGeneral}>
-                  Annuler
-                </Button>
-                <Button type="submit" variant="primary" disabled={isSavingGeneral}>
-                  {isSavingGeneral ? 'Enregistrement…' : editingGeneralComp.isValidated ? 'Mettre à jour' : 'Valider'}
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

@@ -30,12 +30,13 @@ import {
   formatImportCode,
   importErrorMessage,
   estEtablissementModifie,
-  ETABLISSEMENT_MODIFIE,
+  messageAnalysePerimee,
   ETABLISSEMENTS_MODIFIES_PENDANT_IMPORT,
   validateImportCode,
   validateImportFile,
 } from './dataTransfer';
-import type { ControleQualite, Habilitation, VerificationTechnique,HabilitationStatus, CompetenceTravailleurGeneral, CompetenceTravailleur, ImportResultExtended, ChoixEtablissement, ConflitEtablissement } from '../../types/domain';
+import type { ControleQualite, Habilitation, VerificationTechnique, HabilitationStatus, CompetenceTravailleur, ImportResultExtended, ChoixEtablissement, ConflitEtablissement, ChoixDelais, ChoixEvaluations, ConflitDelai, ConflitEvaluation } from '../../types/domain';
+import { competenceActions } from '../../lib/evaluationActions';
 import { ImportConflitsEtablissement } from './ImportConflitsEtablissement';
 import { RefreshCw, FileCheck, CheckCircle, ShieldCheck, Activity, Zap, Database, ChevronDown, GraduationCap, X, Building2 } from 'lucide-react';
 
@@ -119,7 +120,14 @@ export default function Dashboard() {
   const [importFileError, setImportFileError] = useState<string | null>(null);
   const [importCodeError, setImportCodeError] = useState<string | null>(null);
   // Étape « conflits » : fichier déjà lu et analysé, en attente des choix de l'utilisateur.
-  const [importConflits, setImportConflits] = useState<{ fileB64: string; code: string; conflits: ConflitEtablissement[]; appariement: string[] } | null>(null);
+  const [importConflits, setImportConflits] = useState<{
+    fileB64: string;
+    code: string;
+    conflits: ConflitEtablissement[];
+    delais: ConflitDelai[];
+    evaluations: ConflitEvaluation[];
+    appariement: string[];
+  } | null>(null);
   const [importAnnule, setImportAnnule] = useState(false);
 
   // Close menu on outside click
@@ -204,12 +212,11 @@ export default function Dashboard() {
     })),
   });
 
-  const competencesGeneralesQueries = useQueries({
-    queries: travailleurs.map(t => ({
-      queryKey: ['competenceGeneral', t.id],
-      queryFn: () => api.competence.generalGetForTravailleur(t.id),
-      retry: 1,
-    })),
+  // Dernière évaluation terminée de chaque travailleur (lot F).
+  const { data: dernieresEvaluations = [], isLoading: loadingEvaluations } = useQuery({
+    queryKey: ['evaluations', 'dernieres'],
+    queryFn: () => api.evaluation.dernieres(),
+    retry: 1,
   });
 
   const competencesAppareilQueries = useQueries({
@@ -232,7 +239,7 @@ export default function Dashboard() {
   // `jour` : recalcule les statuts à minuit même si `etablissement` n'a pas changé.
   const etabEcheances = useMemo(() => etablissementEcheances(etablissement), [etablissement, jour]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const isLoading = loadingTrav || loadingApp || loadingVerif || loadingControle || loadingCompRefs || habilitationQueries.some(q => q.isPending) || habilitationRawQueries.some(q => q.isPending) || competencesGeneralesQueries.some(q => q.isPending) || competencesAppareilQueries.some(q => q.isPending);
+  const isLoading = loadingTrav || loadingApp || loadingVerif || loadingControle || loadingCompRefs || loadingEvaluations || habilitationQueries.some(q => q.isPending) || habilitationRawQueries.some(q => q.isPending) || competencesAppareilQueries.some(q => q.isPending);
 
   const habitationsData = useMemo(() => {
     return habilitationQueries.map((q, idx) => ({
@@ -385,12 +392,10 @@ export default function Dashboard() {
 
     const checkCompetenceExpiry = (
       comp: { validated: number; date_peremption: string | null; competence_ref_id: number },
-      propreAppareil: 0 | 1,
     ) => {
       const compRef = competenceRefs.find(r => r.id === comp.competence_ref_id);
-      // Une validation d'un type que la compétence n'a plus (générale ↔ par appareil) est conservée
-      // en base mais masquée dans l'Habilitation : elle n'est pas comptée non plus.
-      if (!compRef || compRef.propre_appareil !== propreAppareil) return;
+      // Seules les compétences propres aux appareils restent (lot F : générales supprimées).
+      if (!compRef || compRef.propre_appareil !== 1) return;
       // Même statut que l'onglet Habilitation : une compétence désactivée à sa péremption reste « expirée ».
       const st = competenceStatus(comp.validated, comp.date_peremption, compRef.duree_alerte_mois);
       if (st === 'en_retard') {
@@ -400,14 +405,9 @@ export default function Dashboard() {
       }
     };
 
-    competencesGeneralesQueries.forEach((query) => {
-      // Comme competenceDeadlines : sans appareil (décision C3), une compétence générale n'est pas exigée.
-      (query.data || []).forEach((comp: CompetenceTravailleurGeneral) => { if (comp.requis !== false) checkCompetenceExpiry(comp, 0); });
-    });
-
     competencesAppareilQueries.forEach((query) => {
       // Comme competenceDeadlines : une validation par appareil qui n'est plus exigée ne compte pas.
-      (query.data || []).forEach((comp: CompetenceTravailleur) => { if (comp.requis !== false) checkCompetenceExpiry(comp, 1); });
+      (query.data || []).forEach((comp: CompetenceTravailleur) => { if (comp.requis !== false) checkCompetenceExpiry(comp); });
     });
 
     // Habilitations : délai d'alerte par item, comme la page Actions et la fiche travailleur ;
@@ -438,10 +438,13 @@ export default function Dashboard() {
     const etablissementBucket = { danger: 0, warn: 0, missing: 0 };
     etabEcheances.forEach(e => tally(etablissementBucket, e.status));
 
-    // Compétences non validées (statut calculé par le backend), comme la page Actions.
-    const competencesMissing = habilitationQueries.filter(
-      q => (q.data as HabilitationStatus | undefined)?.details?.competences_ok === false,
-    ).length;
+    // Compétences des appareils non validées et évaluations « Non évalué » / « à compléter »
+    // (statut calculé par le backend), comme la page Actions.
+    const competencesMissing = habilitationQueries.reduce((n, q, idx) => {
+      const tid = travailleurs[idx]?.id;
+      const derniere = dernieresEvaluations.find(e => e.travailleur_id === tid);
+      return n + competenceActions((q.data as HabilitationStatus | undefined)?.details, derniere).length;
+    }, 0);
 
     return {
       formations: { ...formations, hasData: hasTravailleurs },
@@ -452,7 +455,7 @@ export default function Dashboard() {
       competences: { danger: competencesDanger, warn: competencesWarn, missing: competencesMissing, hasData: hasTravailleurs },
       etablissement: { ...etablissementBucket, hasData: etabEcheances.length > 0 },
     };
-  }, [etabEcheances, actions, travailleurs, appareils, verifications, controles, competencesGeneralesQueries, competencesAppareilQueries, competenceRefs, habilitationRawQueries, habilitationQueries, alertConfig]);
+  }, [etabEcheances, actions, travailleurs, appareils, verifications, controles, dernieresEvaluations, competencesAppareilQueries, competenceRefs, habilitationRawQueries, habilitationQueries, alertConfig]);
 
   const habilitationsStats = useMemo(() => {
     const stats = { validee: 0, partielle: 0, non_validee: 0 };
@@ -569,8 +572,10 @@ export default function Dashboard() {
     code: string,
     choixEtablissement: ChoixEtablissement[],
     appariementVu: string[],
+    choixDelais?: ChoixDelais,
+    choixEvaluations?: ChoixEvaluations,
   ) => {
-    const result = await api.data.importEncrypted({ fileB64, code, choixEtablissement, appariementVu });
+    const result = await api.data.importEncrypted({ fileB64, code, choixEtablissement, appariementVu, choixDelais, choixEvaluations });
     setImportSuccess(result);
     resetImportForm();
 
@@ -582,8 +587,10 @@ export default function Dashboard() {
     await qc.invalidateQueries({ queryKey: ['controles'] });
     await qc.invalidateQueries({ queryKey: ['habilitation'] });
     await qc.invalidateQueries({ queryKey: ['habilitationRaw'] });
-    await qc.invalidateQueries({ queryKey: ['competenceGeneral'] });
     await qc.invalidateQueries({ queryKey: ['travailleurAppareils'] });
+    await qc.invalidateQueries({ queryKey: ['evaluations'] });
+    await qc.invalidateQueries({ queryKey: ['etablissementLogo'] });
+    await qc.invalidateQueries({ queryKey: ['habilitationConfig'] });
     for (const key of ['competence', 'competenceRefs', 'competences', 'competence_list', 'appareilCompetenceLinks', 'appareilCompetences']) {
       await qc.invalidateQueries({ queryKey: [key] });
     }
@@ -596,20 +603,21 @@ export default function Dashboard() {
     }
   }, [importModalOpen, importConflits]);
 
-  const handleConfirmConflits = async (choix: ChoixEtablissement[]) => {
+  const handleConfirmConflits = async (choix: ChoixEtablissement[], choixDelais: ChoixDelais, choixEvaluations: ChoixEvaluations) => {
     if (!importConflits || importLoading) return;
     setImportLoading(true);
     setImportError('');
     try {
-      await appliquerImport(importConflits.fileB64, importConflits.code, choix, importConflits.appariement);
+      await appliquerImport(importConflits.fileB64, importConflits.code, choix, importConflits.appariement, choixDelais, choixEvaluations);
     } catch (err) {
       // L'étape reste affichée : l'utilisateur peut corriger ses choix (rien n'a été écrit).
-      // Établissement modifié depuis l'analyse : les différences affichées sont périmées,
-      // retour au formulaire (fichier et code conservés) pour relancer l'analyse.
-      if (estEtablissementModifie(err)) {
+      // Établissement, délais ou évaluations modifiés depuis l'analyse : les différences
+      // affichées sont périmées, retour au formulaire (fichier et code conservés).
+      const perime = messageAnalysePerimee(err);
+      if (perime) {
         setImportConflits(null);
         setImportFichierConserve(true);
-        setImportError(ETABLISSEMENT_MODIFIE);
+        setImportError(perime);
         retourFormulaire.current = true;
       } else {
         setImportError(importErrorMessage(err));
@@ -660,8 +668,10 @@ export default function Dashboard() {
           // Analyse d'abord (rien n'est écrit) : si l'établissement du fichier diffère de
           // celui de ce poste, l'utilisateur choisit champ par champ avant tout import.
           const analyse = await api.data.analyseImport({ fileB64, code });
-          if (analyse.conflits_etablissement.length > 0) {
-            setImportConflits({ fileB64, code, conflits: analyse.conflits_etablissement, appariement: analyse.appariement_etablissements });
+          const delais = analyse.conflits_delais ?? [];
+          const evaluations = analyse.conflits_evaluations ?? [];
+          if (analyse.conflits_etablissement.length > 0 || delais.length > 0 || evaluations.length > 0) {
+            setImportConflits({ fileB64, code, conflits: analyse.conflits_etablissement, delais, evaluations, appariement: analyse.appariement_etablissements });
             return;
           }
           await appliquerImport(fileB64, code, [], analyse.appariement_etablissements);
@@ -1123,6 +1133,8 @@ export default function Dashboard() {
             {importConflits && !importSuccess ? (
               <ImportConflitsEtablissement
                 conflits={importConflits.conflits}
+                conflitsDelais={importConflits.delais}
+                conflitsEvaluations={importConflits.evaluations}
                 loading={importLoading}
                 error={importError}
                 onConfirm={handleConfirmConflits}
@@ -1233,7 +1245,19 @@ export default function Dashboard() {
                     <p>{importSuccess.competences_added} compétence(s) importée(s)</p>
                   )}
                   {importSuccess.competences_type_a_verifier > 0 && (
-                    <p>{importSuccess.competences_type_a_verifier} compétence(s) d'un ancien export dont le type (générale ou propre à l'appareil) n'a pas pu être confirmé : vérifiez leur type dans la page Compétences.</p>
+                    <p>{importSuccess.competences_type_a_verifier} compétence(s) d'un ancien export importée(s) comme propre(s) aux appareils : vérifiez les appareils concernés dans la page Évaluations.</p>
+                  )}
+                  {(importSuccess.evaluations_added ?? 0) > 0 && (
+                    <p>{importSuccess.evaluations_added} évaluation(s) des compétences importée(s)</p>
+                  )}
+                  {(importSuccess.evaluations_remplacees ?? 0) > 0 && (
+                    <p>{importSuccess.evaluations_remplacees} évaluation(s) des compétences remplacée(s) par la version du fichier</p>
+                  )}
+                  {(importSuccess.evaluations_non_importees ?? 0) > 0 && (
+                    <p>{importSuccess.evaluations_non_importees} évaluation(s) des compétences non importée(s) : invalides ou liées à un travailleur non importé.</p>
+                  )}
+                  {(importSuccess.delais_modifies ?? 0) > 0 && (
+                    <p>{importSuccess.delais_modifies} délai(s) d'alerte repris du fichier</p>
                   )}
                   {(importSuccess.peremptions_recalculees ?? 0) > 0 && (
                     <p>{importSuccess.peremptions_recalculees} validation(s) de compétence dont la date de péremption a été recalculée avec la durée de validité de ce poste : vérifiez leur statut dans l'onglet Habilitation.</p>

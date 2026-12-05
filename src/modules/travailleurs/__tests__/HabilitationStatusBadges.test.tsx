@@ -476,4 +476,41 @@ describe('HabilitationTab — statuts des badges par item', () => {
       })
     })
   })
+
+  // ── Scénario 10 (lot F, revue données cycle 1) : évaluation des compétences exigée ──
+  describe('Scénario 10 : dates à jour, compétences des appareils validées, évaluation non tout-A → "Partielle"', () => {
+    const datesAJour = {
+      dosimetrie_passive_date: '2025-01-01',
+      dosimetrie_operationnelle_date: '2025-01-01',
+      formation_rp_travailleurs_date: '2024-08-01',
+      formation_rp_patients_date: '2020-08-01',
+      visite_medicale_date_peremption: '2027-01-01',
+    }
+
+    it('evaluationKo_badgeEnTetePartielle', async () => {
+      setupMocks(datesAJour, {
+        statut: 'partielle',
+        details: {
+          formation_rp_ok: true, formation_rp_patients_ok: true, dosimetries_ok: true, visite_med_ok: true,
+          competences_ok: false, competences_appareils_ok: true, evaluation_ok: false,
+        },
+      })
+      await openHabilitationTab()
+      expect(screen.getByText('Partielle').closest('span')).toHaveClass('bg-warnBg')
+      expect(screen.getAllByText('À jour')).toHaveLength(3)
+    })
+
+    it('evaluationOk_badgeEnTeteAJour', async () => {
+      setupMocks(datesAJour, {
+        statut: 'validee',
+        details: {
+          formation_rp_ok: true, formation_rp_patients_ok: true, dosimetries_ok: true, visite_med_ok: true,
+          competences_ok: true, competences_appareils_ok: true, evaluation_ok: true,
+        },
+      })
+      await openHabilitationTab()
+      expect(screen.queryByText('Partielle')).toBeNull()
+      expect(screen.getAllByText('À jour')).toHaveLength(4)
+    })
+  })
 })

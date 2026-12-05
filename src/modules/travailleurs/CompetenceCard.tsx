@@ -2,7 +2,7 @@ import { Check } from 'lucide-react';
 import { competenceStatus, competenceStatusLabel } from '../../lib/status';
 import { formatDateFr } from '../../lib/dates';
 
-/** Validation d'une compétence (générale ou par appareil) pour un travailleur. */
+/** Validation d'une compétence propre à un appareil pour un travailleur. */
 export interface CompetenceValidation {
   validated: number;
   date_validation: string | null;

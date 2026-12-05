@@ -120,12 +120,12 @@ describe('Topbar', () => {
     });
   });
 
-  it('affiche « Compétences » (et non « PCR Manager ») sur /competences', async () => {
+  it('affiche « Évaluations » (et non « PCR Manager ») sur /competences', async () => {
     renderWithProviders(<Topbar />, { route: '/competences' });
 
     // Attendre l'établissement : avant son chargement, le 1er segment affiche « PCR Manager ».
     await screen.findByText('Centre Hospitalier Universitaire');
-    expect(screen.getByText('Compétences')).toHaveClass('font-semibold');
+    expect(screen.getByText('Évaluations')).toHaveClass('font-semibold');
     expect(screen.queryByText('PCR Manager')).not.toBeInTheDocument();
   });
 
@@ -245,26 +245,25 @@ describe('Topbar', () => {
     expect(screen.queryByText(/Contrôle qualité — partiel_interne/)).not.toBeInTheDocument();
   });
 
-  it('liste une compétence expirée (comme Actions, tableau de bord et barre latérale) avec la date de péremption', async () => {
+  it('bell_evaluationManquante_absenteDeLaCloche (décision lot F : seulement Actions, tableau de bord et barre latérale)', async () => {
     const user = userEvent.setup();
     const base = mockInvoke.getMockImplementation()!;
     mockInvoke.mockImplementation((command: string, args?: unknown) => {
       if (command === 'travailleur_list') return Promise.resolve([{ id: 7, nom: 'Martin', prenom: 'Anne', etablissement_id: 1 }]);
-      if (command === 'competence_list') {
-        return Promise.resolve([{ id: 3, libelle: 'Détection patients à risque', propre_appareil: 0, duree_alerte_mois: 3 }]);
+      if (command === 'habilitation_compute') {
+        return Promise.resolve({ statut: 'partielle', details: { formation_rp_ok: true, formation_rp_patients_ok: true, dosimetries_ok: true,
+          competences_ok: false, visite_med_ok: true, evaluation_ok: false, competences_appareils_ok: true } });
       }
-      if (command === 'competence_general_get_for_travailleur') {
-        return Promise.resolve([{ competence_ref_id: 3, validated: 1, date_peremption: '28/02/2025', requis: true }]);
-      }
-      if (command === 'competence_get_for_travailleur') return Promise.resolve([]);
+      if (command === 'evaluation_dernieres') return Promise.resolve([]);
       return base(command, args as never);
     });
     renderWithProviders(<Topbar />, { route: '/' });
     await waitFor(() => expect(screen.getByText('Tableau de bord')).toBeInTheDocument());
     const buttons = screen.getAllByRole('button');
     await user.click(buttons[buttons.length - 1]);
-    expect(await screen.findByText('Compétence expirée : Détection patients à risque — Anne Martin')).toBeInTheDocument();
-    expect(screen.getByText('Échue le 28/02/2025')).toBeInTheDocument();
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith('travailleur_list'));
+    expect(screen.queryByText(/Non évalué/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Évaluation à compléter/)).not.toBeInTheDocument();
   });
 
   it('bell_competenceParAppareilExpiree_afficheLaDesignation', async () => {
@@ -276,7 +275,6 @@ describe('Topbar', () => {
       if (command === 'competence_list') {
         return Promise.resolve([{ id: 4, libelle: 'Utilisation arceau', propre_appareil: 1, duree_alerte_mois: 3 }]);
       }
-      if (command === 'competence_general_get_for_travailleur') return Promise.resolve([]);
       if (command === 'competence_get_for_travailleur') {
         return Promise.resolve([{ appareil_id: 5, competence_ref_id: 4, validated: 0, date_peremption: '2025-02-28', requis: true }]);
       }

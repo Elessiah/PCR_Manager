@@ -1,11 +1,12 @@
 import { LayoutDashboard, Building2, Users, Wrench, ListChecks, BookOpen, LogOut } from 'lucide-react';
 import { filterCurrentCycles, isRealise } from '../../lib/cqCycles';
-import { NavLink, useNavigate } from 'react-router';
+import { NavLink, useLocation, useNavigate } from 'react-router';
 import { useQuery, useQueries } from '@tanstack/react-query';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../lib/api';
 import { statusFromDate } from '../../lib/status';
 import { competenceDeadlines } from '../../lib/competenceDeadlines';
+import { competenceActions } from '../../lib/evaluationActions';
 import { formatSiret } from '../../lib/formats';
 import { latestVerifications, verificationDeadline } from '../../lib/deadlines';
 import { ALERT_MONTHS } from '../../lib/appareilStatus';
@@ -33,9 +34,15 @@ function getInitials(denomination: string | null | undefined): string {
     .slice(0, 3);
 }
 
+/** L'entrée « Évaluations » reste active sur les pages de rédaction / modification. */
+function estEvaluation(to: string, pathname: string): boolean {
+  return to === '/competences' && pathname.startsWith('/evaluations/');
+}
+
 export default function Sidebar() {
   const { logout } = useAuth();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
 
   const handleLogout = () => {
     logout();
@@ -91,11 +98,9 @@ export default function Sidebar() {
     queryFn: () => api.competence.list(),
     staleTime: 60_000,
   });
-  const competencesGeneralesQueries = useQueries({
-    queries: travailleurs.map((t) => ({
-      queryKey: ['competenceGeneral', t.id],
-      queryFn: () => api.competence.generalGetForTravailleur(t.id),
-    })),
+  const { data: dernieresEvaluations = [] } = useQuery({
+    queryKey: ['evaluations', 'dernieres'],
+    queryFn: () => api.evaluation.dernieres(),
   });
   const competencesAppareilQueries = useQueries({
     queries: travailleurs.map((t) => ({
@@ -155,13 +160,19 @@ export default function Sidebar() {
     travailleurs.forEach((_t, idx) => {
       competenceDeadlines(
         competenceRefs,
-        competencesGeneralesQueries[idx]?.data ?? [],
         competencesAppareilQueries[idx]?.data ?? [],
         () => undefined,
       ).forEach((c) => tallyStatus(statusFromDate(c.deadline, c.alertMonths)));
     });
 
     travailleurs.forEach((t) => {
+      // Compétences des appareils et évaluation des compétences (lot F) : sans échéance,
+      // comptées d'après le statut calculé (même sans ligne d'habilitation lue).
+      nonRenseigne += competenceActions(
+        habStatusMap.get(t.id)?.details,
+        dernieresEvaluations.find((e) => e.travailleur_id === t.id),
+      ).length;
+
       const hab = habMap.get(t.id);
       if (!hab) return;
 
@@ -169,9 +180,6 @@ export default function Sidebar() {
       // Échéance absente → « non renseigné ».
       const it = habilitationItemStatuses(hab, alertConfig);
       HAB_ITEM_TYPES.forEach(k => tallyStatus(it[k].status));
-
-      const status = habStatusMap.get(t.id);
-      if (status?.details?.competences_ok === false) nonRenseigne++;
     });
 
     // Établissement : numéro d'enregistrement (rappel 6 mois) et inventaire IRSN (1 mois).
@@ -189,7 +197,7 @@ export default function Sidebar() {
     { to: '/etablissement', icon: <Building2 size={16} strokeWidth={1.75} />, label: 'Établissement' },
     { to: '/travailleurs', icon: <Users size={16} strokeWidth={1.75} />, label: 'Travailleurs', count: travailleurs.length, countVariant: 'accent' },
     { to: '/appareils', icon: <Wrench size={16} strokeWidth={1.75} />, label: 'Appareils', count: appareils.length, countVariant: 'accent' },
-    { to: '/competences', icon: <BookOpen size={16} strokeWidth={1.75} />, label: 'Compétences' },
+    { to: '/competences', icon: <BookOpen size={16} strokeWidth={1.75} />, label: 'Évaluations' },
     { to: '/actions', icon: <ListChecks size={16} strokeWidth={1.75} />, label: 'Actions', count: actionsCounter.count, countVariant: actionsCounter.variant },
   ];
 
@@ -219,13 +227,15 @@ export default function Sidebar() {
             key={item.to}
             to={item.to}
             className={({ isActive }) => `flex items-center gap-2.5 px-2.5 py-[7px] rounded text-[13.5px] font-medium ${
-              isActive
+              isActive || estEvaluation(item.to, pathname)
                 ? 'bg-accentSoft text-accent'
                 : 'text-textMuted hover:bg-surfaceHover hover:text-text'
             }`}
             end={item.to === '/'}
           >
-            {({ isActive }) => (
+            {({ isActive: actifRoute }) => {
+              const isActive = actifRoute || estEvaluation(item.to, pathname);
+              return (
               <>
                 <span className="flex-shrink-0">{item.icon}</span>
                 <span className="flex-1">{item.label}</span>
@@ -247,7 +257,8 @@ export default function Sidebar() {
                   </span>
                 )}
               </>
-            )}
+              );
+            }}
           </NavLink>
         ))}
 
