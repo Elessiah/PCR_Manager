@@ -148,8 +148,8 @@ Retourne `HabilitationStatus { statut: "validee" \| "partielle" \| "non_validee"
 | `preventive_create` / `preventive_update` | `appareil_id` ou `id`, `date_maintenance`, `constat?`, `intervenant?` | `Result<i64 \| (), String>` |
 | `panne_delete` / `preventive_delete` | `id` | `Result<(), String>` (documents joints supprimés) |
 | `vt_interne_grille_list` | — | `Result<Vec<VtInterneGrille>, String>` |
-| `vt_interne_grille_create` | `appareil_id`, `grille` | `Result<i64, String>` (crée la vérification `annuelle_interne` et sa grille) |
-| `vt_interne_grille_update` | `verification_id`, `grille` | `Result<(), String>` (un item resté AR garde sa réalisation) |
+| `vt_interne_grille_create` | `appareil_id`, `grille`, `observations: Option<String>` | `Result<i64, String>` (crée la vérification `annuelle_interne` et sa grille ; observations facultatives, 2 000 caractères au plus) |
+| `vt_interne_grille_update` | `verification_id`, `grille`, `observations: Option<String>` | `Result<(), String>` (un item resté AR garde sa réalisation ; les observations sont remplacées : `null` ou vide les efface, notes d'import comprises) |
 | `vt_interne_ar_fait` | `item_id`, `date`, `commentaire?` | `Result<(), String>` |
 | `vt_interne_pdf_enregistrer` | `verification_id`, `nom_fichier`, `file_b64` | `Result<bool, String>` (boîte d'enregistrement ; `false` si annulée ; contenu PDF vérifié) |
 | `document_save_as` | `id` | `Result<bool, String>` (« Enregistrer sous… » ; `false` si annulé) |

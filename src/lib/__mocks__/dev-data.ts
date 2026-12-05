@@ -342,6 +342,9 @@ function texteSaisi(label: string, v: unknown, max: number, obligatoire: boolean
     return null;
   }
   if ([...t].length > max) fail(`${label} : ${max} caractères au maximum.`);
+  // validators::texte_saisi : caractère de contrôle (Unicode Cc) refusé, sauf \n, \r et \t.
+  if ([...t].some(c => { const n = c.codePointAt(0)!; return (n < 0x20 || (n >= 0x7f && n <= 0x9f)) && !'\n\r\t'.includes(c); }))
+    fail(`${label} contient un caractère non autorisé.`);
   return t;
 }
 

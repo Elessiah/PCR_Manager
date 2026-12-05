@@ -84,3 +84,32 @@ describe('dev mock — observations d\'une VT interne à grille (cycle 4)', () =
       .rejects.toMatch(/2000 caractères/);
   });
 });
+
+describe('dev mock — caractères de contrôle des observations (cycle 5, miroir de texte_saisi)', () => {
+  async function nouvelAppareil() {
+    return devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'Arceau contrôle mock', utilisationPartagee: 0 });
+  }
+
+  it('grilleCreate_observationsAvecCaractereDeControle_refuse', async () => {
+    const appareilId = await nouvelAppareil();
+
+    await expect(devMockInvoke('vt_interne_grille_create', { appareilId, grille: saisie('2025-06-10'), observations: 'RAS\u0007' }))
+      .rejects.toMatch('Les observations contient un caractère non autorisé.');
+  });
+
+  it('grilleCreate_observationsAvecControleC1_refuse', async () => {
+    const appareilId = await nouvelAppareil();
+
+    await expect(devMockInvoke('vt_interne_grille_create', { appareilId, grille: saisie('2025-06-10'), observations: 'RAS\u0085x' }))
+      .rejects.toMatch('caractère non autorisé');
+  });
+
+  it('grilleCreate_observationsMultiLignesEtTabulation_acceptees', async () => {
+    const appareilId = await nouvelAppareil();
+
+    const id = await devMockInvoke<number>('vt_interne_grille_create', { appareilId, grille: saisie('2025-06-10'), observations: 'L1\r\nL2\tfin' });
+
+    const vs = await devMockInvoke<Array<{ id: number; observations: string | null }>>('verification_list');
+    expect(vs.find(v => v.id === id)!.observations).toBe('L1\r\nL2\tfin');
+  });
+});

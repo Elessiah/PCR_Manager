@@ -188,7 +188,7 @@ export function VtGrilleModal({ appareil, grille, observations: observationsInit
   const modifiee = JSON.stringify(valeurs) !== JSON.stringify(initiales) || observations !== (observationsInitiales ?? '');
   const errors: GrilleErreurs = {
     ...validateGrille(valeurs),
-    ...(observations.trim().length > OBSERVATIONS_MAX ? { observations: `Les observations : ${OBSERVATIONS_MAX} caractères au maximum.` } : {}),
+    ...([...observations.trim()].length > OBSERVATIONS_MAX ? { observations: `Les observations : ${OBSERVATIONS_MAX} caractères au maximum.` } : {}),
   };
   const shown = (k: string) => (attempted ? errors[k] : undefined);
   const set = (k: keyof Omit<GrilleValeurs, 'cotations'>) => (val: string) => setValeurs(v => ({ ...v, [k]: val }));

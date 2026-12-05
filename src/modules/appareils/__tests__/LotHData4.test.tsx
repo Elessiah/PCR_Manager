@@ -70,3 +70,19 @@ describe('VtGrilleModal — observations', () => {
     expect(invoke).not.toHaveBeenCalledWith('vt_interne_grille_update', expect.anything());
   });
 });
+
+// Revue data-integrity cycle 5 : longueur comptée en caractères (points de code), comme Rust.
+describe('VtGrilleModal — observations (cycle 5)', () => {
+  it('modifier_observationsAvecEmojiSousLimiteEnPointsDeCode_envoyees', async () => {
+    const user = ouvrirModification();
+    await user.click(screen.getByRole('button', { name: /^Modifier :/ }));
+    await user.clear(screen.getByLabelText('Observations'));
+    await user.click(screen.getByLabelText('Observations'));
+    await user.paste(`${'x'.repeat(1990)}😀😀😀😀😀😀`);
+
+    await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('vt_interne_grille_update', expect.objectContaining({ verificationId: 1 })));
+    expect(screen.queryByText('Les observations : 2000 caractères au maximum.')).not.toBeInTheDocument();
+  });
+});
