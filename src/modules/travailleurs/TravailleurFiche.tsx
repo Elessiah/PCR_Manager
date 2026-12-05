@@ -22,7 +22,8 @@ import type { Travailleur, Habilitation, HabilitationStatus } from '../../types/
 /** Calcule le statut global de l'habilitation à partir des données brutes,
  *  avec les mêmes délais d'alerte par item que HabilitationTab (travailleur > établissement > défaut).
  *  competences_ok : résultat du calcul backend (inclut la vérification des compétences).
- *  Si les dates sont toutes à jour mais les compétences non validées → badge "Partielle". */
+ *  Si les dates saisies sont à jour mais qu'un item manque (dosimétrie non inscrite, date non
+ *  renseignée) ou que les compétences ne sont pas validées → badge "Partielle". */
 function computeHabBadgeFromRaw(hab: Habilitation | undefined, alertConfig: AlertDelayConfig, competences_ok?: boolean) {
   if (!hab) return null;
 
@@ -34,8 +35,10 @@ function computeHabBadgeFromRaw(hab: Habilitation | undefined, alertConfig: Aler
   else if (statuses.includes('a_prevoir')) worst = 'a_prevoir';
   else if (statuses.includes('valide')) worst = 'valide';
 
-  // Toutes les dates sont à jour mais des compétences ne sont pas validées → Partielle
-  if (worst === 'valide' && competences_ok === false) {
+  // Toutes les dates saisies sont à jour mais un item manque (dosimétrie « Non inscrit »,
+  // date non renseignée) ou des compétences ne sont pas validées → Partielle,
+  // comme le statut backend (TravailleursList, Dashboard).
+  if (worst === 'valide' && (statuses.includes('non_applicable') || competences_ok === false)) {
     return { label: 'Partielle', variant: statusToBadgeVariant['a_prevoir'] };
   }
 

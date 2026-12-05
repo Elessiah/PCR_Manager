@@ -50,12 +50,13 @@ Décisions (05/12/2026) : la dosimétrie n'a pas d'échéance ; on est inscrit o
   - Fait : badges « Inscrit » / « Non inscrit » avec date d'inscription (JJ/MM/AAAA), plus d'échéance ni de délai d'alerte (fiche, tableau de bord, Actions, barre latérale, cloche, Rust `habilitation_compute`) ; colonnes `delai_alerte_dosimetrie_*` et lignes `habilitation_config` conservées mais plus utilisées (anciennes sauvegardes importables). Comportement « non inscrit » inchangé : signalé « Non inscrit » dans Actions et compté non renseigné (tableau de bord, barre latérale) ; `dosimetries_ok` exige les deux inscriptions.
 - [x] **E2 · Numéro du travailleur demandé à l'inscription** : dosimétrie passive → numéro du travailleur chez le fournisseur des dosimètres (champ existant `numero_porteur_dosimetrie_passive`, saisi/modifié depuis l'habilitation) ; dosimétrie opérationnelle → numéro attribué par l'application de dosimétrie (nouveau champ, migration). Les deux sont des données personnelles : base chiffrée, import/export, mock `dev-data.ts`, jamais en clair hors de la base.
   - Fait : modale d'inscription par dosimétrie (date + numéro, facultatif) via `habilitation_dosimetrie_set` ; migration 7 `travailleur.numero_dosimetrie_operationnelle`, fiche travailleur, import/export (absent d'une ancienne sauvegarde → vide), mock et données de démonstration.
-- [ ] **E3 · Points à arbitrer (lot E)**
-  - décision requise : un travailleur non inscrit à une dosimétrie doit-il rester signalé (Actions « Non inscrit », compteurs « non renseigné », habilitation « partielle ») ? Comportement actuel conservé.
-  - décision requise : le numéro est-il obligatoire pour marquer « Inscrit » ? Actuellement facultatif.
-  - décision requise : passer à « Non inscrit » efface la date mais conserve le numéro du travailleur ; faut-il aussi l'effacer ?
-  - décision requise : badge d'en-tête de la fiche (préexistant) — un travailleur à jour mais non inscrit à une dosimétrie affiche « À jour » alors que le statut calculé est « partielle » ; faut-il afficher « Partielle » ?
-  - décision requise : le n° de dosimétrie opérationnelle doit-il servir à reconnaître un travailleur à l'import (comme le n° de porteur passif) ? Actuellement non.
+- [x] **E3 · Points à arbitrer (lot E)**
+  - Décision (05/12/2026) : un travailleur « Non inscrit » (passive ou opérationnelle) reste signalé incomplet : Actions « Non inscrit », compteurs « non renseigné », habilitation « partielle ».
+  - Décision (05/12/2026) : le numéro reste facultatif pour marquer « Inscrit ».
+  - Décision (05/12/2026) : « Il ne peut pas repasser à non inscrit parce que c'est fait une fois puis c'est bon » — l'inscription est définitive ; la date d'inscription et le numéro restent modifiables.
+  - Décision (05/12/2026) : badge d'en-tête de la fiche aligné sur le statut calculé : « Partielle » quand un item manque (dont une dosimétrie non inscrite).
+  - Décision (05/12/2026) : le n° de dosimétrie opérationnelle ne sert pas à reconnaître un travailleur à l'import.
+  - Fait : retour à « Non inscrit » retiré (modale sans choix inscrit / non inscrit, date obligatoire côté Rust et mock), badge d'en-tête « Partielle » ; numéro facultatif et import inchangés.
 
 ## Lot F — Évaluation des compétences (feat)
 

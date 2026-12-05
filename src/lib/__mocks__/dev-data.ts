@@ -1167,7 +1167,8 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       const label = type === 'passive'
         ? "Date d'inscription à la dosimétrie passive"
         : "Date d'inscription à la dosimétrie opérationnelle";
-      const date = optDate(label, a?.dateInscription);
+      // Pas de désinscription (décision E3) : date obligatoire, sinon rien n'est écrit.
+      const date = requiredDate(label, a?.dateInscription);
       // Numéro absent = inchangé ; présent = remplacé (vide = effacé).
       const numeroFourni = typeof a?.numero === 'string';
       const brut = numeroFourni ? (a?.numero as string).trim() : '';
@@ -1190,8 +1191,8 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         ...(type === 'passive' ? { dosimetrie_passive_date: date } : { dosimetrie_operationnelle_date: date }),
         updated_at: new Date().toISOString(),
       });
-      // Inscrit : le numéro est enregistré avec la date ; non inscrit : numéro conservé.
-      if (date && numeroFourni) {
+      // Le numéro est enregistré avec la date (absent = inchangé).
+      if (numeroFourni) {
         travailleurs[tIdx] = {
           ...travailleurs[tIdx],
           ...(type === 'passive' ? { numero_porteur_dosimetrie_passive: numero } : { numero_dosimetrie_operationnelle: numero }),

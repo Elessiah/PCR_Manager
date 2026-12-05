@@ -94,14 +94,6 @@ async function openItem(page: Page, title: string) {
   await waitForModalOpen(page);
 }
 
-/** Clique sur le libellé d'un bouton radio (le libellé englobe le bouton). */
-async function chooseRadio(page: Page, text: string) {
-  const radio = await page.waitForFunction((t: string) =>
-    Array.from(document.querySelectorAll('[role="dialog"] label')).find(l => l.textContent?.trim() === t) ?? null,
-  {}, text);
-  await (radio.asElement() as ElementHandle<Element>).click();
-}
-
 describe('Habilitation — items, échéances et badges (E2E)', { timeout: 180_000 }, () => {
   let s: Session;
   let page: Page;
@@ -154,7 +146,6 @@ describe('Habilitation — items, échéances et badges (E2E)', { timeout: 180_0
 
   it("refuse une date d'inscription à la dosimétrie dans le futur", async () => {
     await openItem(page, DOSIMETRIES.passive.title);
-    await chooseRadio(page, 'Inscrit');
     await fill(page, "Date d'inscription", isoToKeys(addDaysIso(TODAY, 1)));
     await pressEnterIn(page, "Date d'inscription");
     await waitForFieldError(page, "Date d'inscription", 'ne peut pas être dans le futur');
@@ -166,8 +157,7 @@ describe('Habilitation — items, échéances et badges (E2E)', { timeout: 180_0
   it("inscrit aux dosimétries avec date d'inscription et numéro → « Inscrit », sans échéance", async () => {
     for (const d of Object.values(DOSIMETRIES)) {
       await openItem(page, d.title);
-      await chooseRadio(page, 'Inscrit');
-      await fill(page, "Date d'inscription", isoToKeys(d.date));
+        await fill(page, "Date d'inscription", isoToKeys(d.date));
       await fill(page, d.numeroLabel, d.numero);
       await pressEnterIn(page, "Date d'inscription");
       await waitForModalClosed(page);

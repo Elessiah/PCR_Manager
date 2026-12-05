@@ -481,10 +481,8 @@ describe('HabilitationTab — inscription aux dosimétries (sans échéance)', (
 
   it('passive : inscrit le travailleur avec la date en ISO et le numéro du fournisseur prérempli depuis la fiche', async () => {
     const user = await openDosimetrie('Dosimétrie passive')
-    expect(screen.getByLabelText('Non inscrit')).toBeChecked()
     expect(screen.queryByLabelText(/Délai d'alerte/)).toBeNull()
 
-    await user.click(screen.getByLabelText('Inscrit'))
     const numero = screen.getByLabelText(/fournisseur des dosimètres/)
     expect(numero).toHaveValue('DP001')
     const date = screen.getByLabelText(/Date d'inscription/)
@@ -505,7 +503,6 @@ describe('HabilitationTab — inscription aux dosimétries (sans échéance)', (
 
   it("opérationnelle : enregistre le numéro de l'application de dosimétrie saisi (espaces retirés)", async () => {
     const user = await openDosimetrie('Dosimétrie opérationnelle')
-    await user.click(screen.getByLabelText('Inscrit'))
     const numero = screen.getByLabelText(/application de dosimétrie/)
     expect(numero).toHaveValue('')
     await user.type(numero, '  OP-77  ')
@@ -527,7 +524,6 @@ describe('HabilitationTab — inscription aux dosimétries (sans échéance)', (
   it("relit la fiche du travailleur (clé de l'URL) après l'inscription : le numéro y est à jour", async () => {
     const user = await openDosimetrie('Dosimétrie passive')
     const lecturesAvant = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'travailleur_get').length
-    await user.click(screen.getByLabelText('Inscrit'))
     await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
 
     await waitFor(() => expect(appelsDosimetrie()).toHaveLength(1))
@@ -539,7 +535,6 @@ describe('HabilitationTab — inscription aux dosimétries (sans échéance)', (
 
   it('le numéro est facultatif : un numéro vidé est envoyé vide (effacé)', async () => {
     const user = await openDosimetrie('Dosimétrie opérationnelle')
-    await user.click(screen.getByLabelText('Inscrit'))
     await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
 
     await waitFor(() => expect(appelsDosimetrie()).toHaveLength(1))
@@ -549,7 +544,6 @@ describe('HabilitationTab — inscription aux dosimétries (sans échéance)', (
 
   it("refuse une date d'inscription dans le futur", async () => {
     const user = await openDosimetrie('Dosimétrie passive')
-    await user.click(screen.getByLabelText('Inscrit'))
     const date = screen.getByLabelText(/Date d'inscription/)
     await user.clear(date)
     await user.type(date, `0101${new Date().getFullYear() + 1}`)
@@ -559,9 +553,8 @@ describe('HabilitationTab — inscription aux dosimétries (sans échéance)', (
     expect(appelsDosimetrie()).toHaveLength(0)
   })
 
-  it("refuse une date d'inscription vide quand le travailleur est inscrit", async () => {
+  it("refuse une date d'inscription vide", async () => {
     const user = await openDosimetrie('Dosimétrie passive')
-    await user.click(screen.getByLabelText('Inscrit'))
     await user.clear(screen.getByLabelText(/Date d'inscription/))
     await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
 
@@ -569,12 +562,12 @@ describe('HabilitationTab — inscription aux dosimétries (sans échéance)', (
     expect(appelsDosimetrie()).toHaveLength(0)
   })
 
-  it('« Non inscrit » enregistre une date nulle sans envoyer de numéro (numéro inchangé)', async () => {
-    const user = await openDosimetrie('Dosimétrie passive')
-    await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+  it("modaleDosimetrie_nouvelleInscription_aucuneOptionNonInscritEtInscriptionDefinitiveAnnoncee", async () => {
+    await openDosimetrie('Dosimétrie passive')
 
-    await waitFor(() => expect(appelsDosimetrie()).toHaveLength(1))
-    expect(appelsDosimetrie()[0][1]).toStrictEqual({ travailleurId: 1, typeDosimetrie: 'passive', dateInscription: null })
+    expect(screen.queryByRole('radio')).toBeNull()
+    expect(screen.queryByLabelText('Non inscrit')).toBeNull()
+    expect(screen.getByText(/L'inscription est définitive/)).toBeInTheDocument()
   })
 
   it("l'enregistrement d'une formation n'envoie plus les dates de dosimétrie", async () => {
@@ -600,8 +593,7 @@ describe('HabilitationTab — inscription aux dosimétries (sans échéance)', (
     })
     try {
       const user = await openDosimetrie('Dosimétrie passive')
-      await user.click(screen.getByLabelText('Inscrit'))
-      await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+        await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
       expect(await screen.findByText(/le travailleur n'existe plus/)).toBeInTheDocument()
       expect(screen.getByRole('heading', { name: 'Dosimétrie passive' })).toBeInTheDocument()
     } finally {

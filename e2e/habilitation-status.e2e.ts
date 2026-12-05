@@ -74,14 +74,10 @@ async function renseignerItem(page: Page, title: string, dateLabel: string, iso:
   await waitForModalClosed(page);
 }
 
-/** Inscrit le travailleur à une dosimétrie (lot E : pas d'échéance, date d'inscription). */
+/** Inscrit le travailleur à une dosimétrie (lot E : pas d'échéance, date d'inscription ; pas de choix inscrit / non inscrit). */
 async function inscrireDosimetrie(page: Page, title: string, iso: string) {
   await clickButton(page, title);
   await waitForModalOpen(page);
-  const radio = await page.waitForFunction(() =>
-    Array.from(document.querySelectorAll('[role="dialog"] label')).find(l => l.textContent?.trim() === 'Inscrit') ?? null,
-  );
-  await (radio.asElement() as ElementHandle<Element>).click();
   await fill(page, "Date d'inscription", isoToKeys(iso));
   await pressEnterIn(page, "Date d'inscription");
   await waitForModalClosed(page);

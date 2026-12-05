@@ -15,7 +15,7 @@
  * la formation de Marie DELAI est donc « À jour » partout (et non « À prévoir » via un seuil fixe de 3 mois).
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import type { ElementHandle, Page } from 'puppeteer';
+import type { Page } from 'puppeteer';
 import {
   settle,
   addMonthsIso,
@@ -101,14 +101,10 @@ async function ficheStatuses(page: Page): Promise<Record<string, string>> {
   );
 }
 
-/** Inscrit le travailleur à une dosimétrie (lot E : date d'inscription, sans échéance). */
+/** Inscrit le travailleur à une dosimétrie (lot E : date d'inscription, sans échéance ; pas de choix inscrit / non inscrit). */
 async function inscrireDosimetrie(page: Page, item: string, iso: string) {
   await clickButton(page, item);
   await waitForModalOpen(page);
-  const radio = await page.waitForFunction(() =>
-    Array.from(document.querySelectorAll('[role="dialog"] label')).find(l => l.textContent?.trim() === 'Inscrit') ?? null,
-  );
-  await (radio.asElement() as ElementHandle<Element>).click();
   await fillDate(page, "Date d'inscription", iso);
   await pressEnterIn(page, "Date d'inscription");
   await waitForModalClosed(page);

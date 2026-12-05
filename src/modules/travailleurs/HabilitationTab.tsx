@@ -769,7 +769,7 @@ function TodayButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-// ── Dosimétrie : inscrit / non inscrit, sans échéance (lot E) ───────────────
+// ── Dosimétrie : inscription définitive, sans échéance (lot E) ──────────────
 
 const DOSIMETRIE_CONFIG = {
   passive: {
@@ -784,7 +784,9 @@ const DOSIMETRIE_CONFIG = {
   },
 } as const;
 
-/** Enregistre l'inscription d'un travailleur à une dosimétrie (date d'inscription + numéro). */
+/** Enregistre l'inscription d'un travailleur à une dosimétrie (date d'inscription + numéro).
+ *  Inscription définitive (décision E3) : pas de retour à « Non inscrit » ; la date et le
+ *  numéro restent modifiables. */
 export function EditModalDosimetrie({
   isOpen,
   onClose,
@@ -805,7 +807,7 @@ export function EditModalDosimetrie({
   const config = DOSIMETRIE_CONFIG[type];
   const currentDate = type === 'passive' ? habilitation.dosimetrie_passive_date : habilitation.dosimetrie_operationnelle_date;
   const currentNumero = (type === 'passive' ? travailleur.numero_porteur_dosimetrie_passive : travailleur.numero_dosimetrie_operationnelle) ?? '';
-  const [inscrit, setInscrit] = useState(false);
+  const dejaInscrit = dosimetrieInscrite(currentDate);
   const [date, setDate] = useState('');
   const [numero, setNumero] = useState('');
   const [attempted, setAttempted] = useState(false);
@@ -815,10 +817,8 @@ export function EditModalDosimetrie({
 
   useEffect(() => {
     if (isOpen) {
-      const dejaInscrit = dosimetrieInscrite(currentDate);
-      setInscrit(dejaInscrit);
       // Préremplissage : date existante, sinon date du jour (nouvelle inscription).
-      setDate(dejaInscrit ? (currentDate ?? '') : todayIso());
+      setDate(dosimetrieInscrite(currentDate) ? (currentDate ?? '') : todayIso());
       setNumero(currentNumero);
       setAttempted(false);
       setDateTouched(false);
@@ -830,9 +830,7 @@ export function EditModalDosimetrie({
 
   if (!isOpen) return null;
 
-  const dateError = inscrit
-    ? validateDate(date, { label: 'La date d\'inscription', required: true, notFuture: true })
-    : null;
+  const dateError = validateDate(date, { label: 'La date d\'inscription', required: true, notFuture: true });
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -849,9 +847,9 @@ export function EditModalDosimetrie({
       await api.habilitation.setDosimetrie({
         travailleurId: travailleur.id,
         typeDosimetrie: type,
-        dateInscription: inscrit ? date : null,
-        // Inscrit : numéro saisi (vide = effacé) ; non inscrit : numéro inchangé.
-        numero: inscrit ? numero.trim() : undefined,
+        dateInscription: date,
+        // Numéro saisi (vide = effacé), enregistré avec la date.
+        numero: numero.trim(),
       });
       queryClient.invalidateQueries({ queryKey: ['habilitation', travailleur.id] });
       queryClient.invalidateQueries({ queryKey: ['habilitationRaw', travailleur.id] });
@@ -869,8 +867,6 @@ export function EditModalDosimetrie({
     }
   };
 
-  const radioName = `${titleId}-inscription`;
-
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} className="bg-surface rounded-lg shadow-lg w-96 p-6">
@@ -882,39 +878,20 @@ export function EditModalDosimetrie({
         </div>
 
         <form noValidate onSubmit={handleSubmit} className="space-y-4">
-          <fieldset className="space-y-2">
-            <legend className="text-[13px] font-semibold text-textMuted mb-1">Inscription</legend>
-            <label className="flex items-center gap-2 text-[13px] cursor-pointer">
-              <input type="radio" name={radioName} checked={inscrit} onChange={() => setInscrit(true)} />
-              Inscrit
-            </label>
-            <label className="flex items-center gap-2 text-[13px] cursor-pointer">
-              <input type="radio" name={radioName} checked={!inscrit} onChange={() => setInscrit(false)} />
-              Non inscrit
-            </label>
-          </fieldset>
-
-          {inscrit && (
-            <>
-              <FormField
-                label="Date d'inscription"
-                required
-                hint="Ex. 15/03/2025. Pas d'échéance ni de renouvellement."
-                error={attempted || dateTouched ? dateError : null}
-              >
-                <DateInput value={date} onChange={setDate} onBlur={() => setDateTouched(true)} max={todayIso()} />
-              </FormField>
-              {!date && <TodayButton onClick={() => setDate(todayIso())} />}
-              <FormField label={config.numeroLabel} hint={config.numeroHint}>
-                <Input value={numero} onChange={(e) => setNumero(e.target.value)} placeholder="Ex. 123456" autoComplete="off" />
-              </FormField>
-            </>
-          )}
-          {!inscrit && dosimetrieInscrite(currentDate) && (
-            <p className="text-xs text-textMuted">
-              La date d'inscription sera effacée ; le numéro du travailleur est conservé.
-            </p>
-          )}
+          <FormField
+            label="Date d'inscription"
+            required
+            hint={dejaInscrit
+              ? 'Ex. 15/03/2025. Pas d\'échéance ni de renouvellement.'
+              : 'Ex. 15/03/2025. L\'inscription est définitive : pas d\'échéance ni de retour à « Non inscrit ».'}
+            error={attempted || dateTouched ? dateError : null}
+          >
+            <DateInput value={date} onChange={setDate} onBlur={() => setDateTouched(true)} max={todayIso()} />
+          </FormField>
+          {!date && <TodayButton onClick={() => setDate(todayIso())} />}
+          <FormField label={config.numeroLabel} hint={config.numeroHint}>
+            <Input value={numero} onChange={(e) => setNumero(e.target.value)} placeholder="Ex. 123456" autoComplete="off" />
+          </FormField>
 
           <FormError>{saveError}</FormError>
 

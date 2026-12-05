@@ -168,8 +168,13 @@ async function seed(): Promise<void> {
       const { dosimetriePassiveDate, dosimetrieOperationnelleDate, ...autres } = t.habilitation;
       await call('habilitation_update', { travailleurId: tId, ...autres });
       // Dosimétries (lot E) : inscription par habilitation_dosimetrie_set, numéros déjà sur la fiche.
-      await call('habilitation_dosimetrie_set', { travailleurId: tId, typeDosimetrie: 'passive', dateInscription: dosimetriePassiveDate ?? null });
-      await call('habilitation_dosimetrie_set', { travailleurId: tId, typeDosimetrie: 'operationnelle', dateInscription: dosimetrieOperationnelleDate ?? null });
+      // Inscription définitive (décision E3) : non inscrit = aucun appel.
+      if (dosimetriePassiveDate) {
+        await call('habilitation_dosimetrie_set', { travailleurId: tId, typeDosimetrie: 'passive', dateInscription: dosimetriePassiveDate });
+      }
+      if (dosimetrieOperationnelleDate) {
+        await call('habilitation_dosimetrie_set', { travailleurId: tId, typeDosimetrie: 'operationnelle', dateInscription: dosimetrieOperationnelleDate });
+      }
     }
 
     for (const i of t.appareils) {

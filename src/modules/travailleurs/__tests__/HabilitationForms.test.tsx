@@ -546,36 +546,50 @@ describe('HabilitationTab — modale de dosimétrie', () => {
     expect(dialog).toHaveAttribute('aria-modal', 'true')
     expect(within(dialog).queryByLabelText(/Délai d'alerte/)).toBeNull()
 
-    await user.click(within(dialog).getByLabelText('Inscrit'))
     expect(within(dialog).getByLabelText(/Date d'inscription/)).toHaveValue('01/03/2026')
     expect(within(dialog).queryByText(/Prochaine échéance/)).toBeNull()
   })
 
-  it('travailleur déjà inscrit : date existante préremplie ; passer à « Non inscrit » prévient que la date sera effacée', async () => {
+  it('travailleur déjà inscrit : date existante préremplie et modifiable, aucun retour à « Non inscrit »', async () => {
     const user = setup({ habilitation: hab({ dosimetrie_passive_date: '2025-03-10' }) })
     await screen.findByText("Items d'habilitation")
     await user.click(itemRow('Dosimétrie passive'))
     const dialog = screen.getByRole('dialog', { name: 'Dosimétrie passive' })
-    expect(within(dialog).getByLabelText('Inscrit')).toBeChecked()
-    await waitFor(() => expect(within(dialog).getByLabelText(/Date d'inscription/)).toHaveValue('10/03/2025'))
+    const date = within(dialog).getByLabelText(/Date d'inscription/)
+    await waitFor(() => expect(date).toHaveValue('10/03/2025'))
+    expect(within(dialog).queryByRole('radio')).toBeNull()
+    expect(within(dialog).queryByText(/Non inscrit/)).toBeNull()
 
-    await user.click(within(dialog).getByLabelText('Non inscrit'))
-    expect(within(dialog).queryByLabelText(/Date d'inscription/)).toBeNull()
-    expect(within(dialog).getByText(/La date d'inscription sera effacée ; le numéro du travailleur est conservé/)).toBeInTheDocument()
-
+    await user.clear(date)
+    await user.type(date, '20/04/2025')
     await user.click(within(dialog).getByRole('button', { name: /^Enregistrer$/ }))
+
     await waitFor(() => {
-      expect(vi.mocked(invoke)).toHaveBeenCalledWith('habilitation_dosimetrie_set', {
-        travailleurId: 1, typeDosimetrie: 'passive', dateInscription: null,
-      })
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith('habilitation_dosimetrie_set', expect.objectContaining({
+        travailleurId: 1, typeDosimetrie: 'passive', dateInscription: '2025-04-20',
+      }))
     })
+  })
+
+  it('travailleur déjà inscrit : date vidée refusée, rien n\'est envoyé', async () => {
+    const user = setup({ habilitation: hab({ dosimetrie_passive_date: '2025-03-10' }) })
+    await screen.findByText("Items d'habilitation")
+    await user.click(itemRow('Dosimétrie passive'))
+    const dialog = screen.getByRole('dialog', { name: 'Dosimétrie passive' })
+    const date = within(dialog).getByLabelText(/Date d'inscription/)
+    await waitFor(() => expect(date).toHaveValue('10/03/2025'))
+
+    await user.clear(date)
+    await user.click(within(dialog).getByRole('button', { name: /^Enregistrer$/ }))
+
+    expect(await within(dialog).findByText(/La date d'inscription est obligatoire/)).toBeInTheDocument()
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('habilitation_dosimetrie_set', expect.anything())
   })
 
   it('erreur backend traduite, modale conservée', async () => {
     const user = setup({ overrides: { habilitation_dosimetrie_set: () => Promise.reject('database is locked') } })
     await screen.findByText("Items d'habilitation")
     await user.click(itemRow('Dosimétrie passive'))
-    await user.click(screen.getByLabelText('Inscrit'))
     await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
     expect(await screen.findByText(/Impossible d'enregistrer : dosimétrie passive : la base de données est occupée/)).toBeInTheDocument()
     expect(screen.getByRole('dialog', { name: 'Dosimétrie passive' })).toBeInTheDocument()

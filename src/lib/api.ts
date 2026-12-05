@@ -143,15 +143,15 @@ export const api = {
         delaiAlerteVisiteMed: input.delaiAlerteVisiteMed,
       }),
     /**
-     * Inscription à une dosimétrie (sans échéance) : `dateInscription` null = non inscrit (le
-     * numéro est conservé) ; inscrit = date et numéro du travailleur enregistrés ensemble
+     * Inscription à une dosimétrie (sans échéance), définitive (décision E3 : pas de retour à
+     * « Non inscrit ») : date d'inscription obligatoire ; date et numéro du travailleur enregistrés ensemble
      * (passive : n° porteur chez le fournisseur ; opérationnelle : n° de l'application).
      * `numero` absent = numéro inchangé ; chaîne vide = numéro effacé.
      */
     setDosimetrie: (input: {
       travailleurId: number;
       typeDosimetrie: 'passive' | 'operationnelle';
-      dateInscription: string | null;
+      dateInscription: string;
       numero?: string;
     }) =>
       invoke<void>('habilitation_dosimetrie_set', {

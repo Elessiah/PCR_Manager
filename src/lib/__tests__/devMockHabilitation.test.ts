@@ -16,8 +16,9 @@ async function statut(dates: Record<string, unknown>): Promise<HabilitationStatu
 /** Dosimétries (lot E) : inscription par habilitation_dosimetrie_set, pour un travailleur créé. */
 async function statutDosimetries(passive: string | null, operationnelle: string | null): Promise<HabilitationStatus> {
   const id = await devMockInvoke<number>('travailleur_create', { nom: 'Dosi', prenom: 'Statut' });
-  await devMockInvoke('habilitation_dosimetrie_set', { travailleurId: id, typeDosimetrie: 'passive', dateInscription: passive });
-  await devMockInvoke('habilitation_dosimetrie_set', { travailleurId: id, typeDosimetrie: 'operationnelle', dateInscription: operationnelle });
+  // Non inscrit (null) : aucun appel, l'inscription est définitive (décision E3).
+  if (passive) await devMockInvoke('habilitation_dosimetrie_set', { travailleurId: id, typeDosimetrie: 'passive', dateInscription: passive });
+  if (operationnelle) await devMockInvoke('habilitation_dosimetrie_set', { travailleurId: id, typeDosimetrie: 'operationnelle', dateInscription: operationnelle });
   return devMockInvoke<HabilitationStatus>('habilitation_compute', { travailleurId: id });
 }
 
@@ -114,18 +115,28 @@ describe('devMockInvoke habilitation_dosimetrie_set — miroir de enregistrer_do
     expect((await relire(t.id)).numero_dosimetrie_operationnelle).toBeNull();
   });
 
-  it('habilitationDosimetrieSet_nonInscrit_effaceDateConserveNumero', async () => {
+  it('habilitationDosimetrieSet_dateNulle_refuseeInscriptionConservee', async () => {
     const t = await creerTravailleur('P-9');
     await devMockInvoke('habilitation_dosimetrie_set', {
       travailleurId: t.id, typeDosimetrie: 'passive', dateInscription: '2025-02-10', numero: 'P-9',
     });
 
-    await devMockInvoke('habilitation_dosimetrie_set', {
-      travailleurId: t.id, typeDosimetrie: 'passive', dateInscription: null, numero: null,
-    });
+    await expect(devMockInvoke('habilitation_dosimetrie_set', {
+      travailleurId: t.id, typeDosimetrie: 'passive', dateInscription: null, numero: 'P-10',
+    })).rejects.toBe("Date d'inscription à la dosimétrie passive est obligatoire. Ex. 15/03/2025.");
 
-    expect((await habilitation(t.id)).dosimetrie_passive_date).toBeNull();
+    expect((await habilitation(t.id)).dosimetrie_passive_date).toBe('2025-02-10');
     expect((await relire(t.id)).numero_porteur_dosimetrie_passive).toBe('P-9');
+  });
+
+  it('habilitationDosimetrieSet_dateVide_refuseeSansCreerHabilitation', async () => {
+    const t = await creerTravailleur(null);
+
+    await expect(devMockInvoke('habilitation_dosimetrie_set', {
+      travailleurId: t.id, typeDosimetrie: 'operationnelle', dateInscription: '   ', numero: 'OP-1',
+    })).rejects.toMatch(/opérationnelle est obligatoire/);
+
+    expect((await relire(t.id)).numero_dosimetrie_operationnelle ?? null).toBeNull();
   });
 
   it('habilitationDosimetrieSet_numeroAbsent_conserveLeNumero', async () => {
