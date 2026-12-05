@@ -148,6 +148,58 @@
     return clean.slice(clean.lastIndexOf('/') + 1) || clean;
   }
 
+  function errorMessage(err) {
+    if (!err) return 'erreur inconnue';
+    if (err.message) return (err.name ? err.name + ': ' : '') + err.message;
+    return String(err);
+  }
+
+  // Ajoute une ligne de diagnostic sous l'erreur affichée (jamais journalisée ni envoyée).
+  function addDetail(text) {
+    if (!errorTextEl) return;
+    var line = String(text);
+    if (line.length > MAX_ERROR_LENGTH) line = line.slice(0, MAX_ERROR_LENGTH) + '…';
+    errorTextEl.textContent += '\n' + line;
+  }
+
+  // Blocages par la CSP : l'évènement « error » d'un script n'en donne pas la raison.
+  var cspViolations = [];
+  document.addEventListener(
+    'securitypolicyviolation',
+    function (event) {
+      cspViolations.push(event.violatedDirective + ' → ' + fileName(event.blockedURI || ''));
+    },
+    true,
+  );
+
+  // Un script de l'application ne s'est pas chargé : on cherche pourquoi, pour que l'erreur
+  // affichée dise si le fichier est introuvable, bloqué par la CSP, mal typé ou invalide.
+  function diagnoseScript(url, isModule) {
+    if (cspViolations.length) addDetail('Bloqué par la CSP : ' + cspViolations.join(', '));
+    if (typeof fetch !== 'function') return;
+    fetch(url).then(
+      function (res) {
+        addDetail(
+          'Fichier : HTTP ' + res.status + ', type ' + (res.headers.get('content-type') || 'non précisé'),
+        );
+        if (!res.ok || !isModule) return;
+        // Nouvel essai en module : l'échec donne le message exact (ex. syntaxe non reconnue
+        // par la version de macOS / WebKit).
+        return import(url).then(
+          function () {
+            addDetail('Nouvel essai : fichier chargé. Cliquez sur « Recharger ».');
+          },
+          function (err) {
+            addDetail('Erreur : ' + errorMessage(err));
+          },
+        );
+      },
+      function (err) {
+        addDetail('Lecture du fichier impossible : ' + errorMessage(err));
+      },
+    );
+  }
+
   // Phase de capture : attrape aussi les fichiers (script, style) qui ne se chargent pas.
   window.addEventListener(
     'error',
@@ -158,7 +210,9 @@
         // Seuls les fichiers de l'application sont indispensables : une ressource externe
         // (police en ligne, Mac hors connexion) ne doit pas faire croire à une panne.
         if (url && url.indexOf(window.location.origin + '/') === 0) {
+          var alreadyFailed = failed;
           fail("Impossible de charger un fichier de l'application (" + fileName(url) + ').');
+          if (!alreadyFailed && target.tagName === 'SCRIPT') diagnoseScript(url, target.type === 'module');
         }
         return;
       }

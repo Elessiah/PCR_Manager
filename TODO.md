@@ -86,13 +86,23 @@ Décisions (05/12/2026) : les compétences générales sont remplacées par une 
 Décision (05/12/2026) : une seule compétence par appareil, permanente.
 
 - [ ] **G1 · « Formé à utiliser l'appareil »** : par couple travailleur ↔ appareil, une date de formation ; permanente, sans péremption ni rappel. Affichée dans l'habilitation du travailleur.
-  - décision requise : un appareil assigné sans date de formation doit-il apparaître « à former » dans Actions / tableau de bord ?
-- [ ] **G2 · Anciennes compétences par appareil** (`competence_travailleur`, `appareil_competence_ref`, `CompetencesAppareilSubsheet.tsx`) : décision « supprimer après export » → même export de sauvegarde chiffrée préalable que F5, puis suppression par migration. Import d'une ancienne sauvegarde : ces données sont ignorées sans erreur.
+  - Décisions (05/12/2026) : appareil assigné sans date → « À former » (Actions, tableau de bord, compteur ; habilitation « Partielle » ; pas dans la cloche) ; libellés « Formé le JJ/MM/AAAA » / « À former », filtre « Formation appareils » ; saisie possible sur un appareil non assigné (l'assigne) ; date conservée si l'appareil est retiré ; date modifiable et « Effacer » avec confirmation, journalisé ; suppression d'un appareil : formations supprimées, nombre indiqué dans la confirmation ; carte « Appareils et formation » dans l'onglet Habilitation + « Travailleurs affectés » avec saisie groupée sur la fiche appareil ; pas de date à l'assignation ; gestion du référentiel de compétences retirée ; import : date différente → étape « conflits ».
+- [ ] **G2 · Anciennes compétences par appareil** (`competence_travailleur`, `appareil_competence_ref`, `competence_ref` et son seed dans `schema.sql`, `CompetencesAppareilSubsheet.tsx`) : supprimées directement par migration (05/12/2026 : aucun poste n'a de données, pas d'export préalable ni de reprise).
 - À faire après le lot F (mêmes tables et écrans).
 
 ## Lot H — Rework de la gestion des appareils (feat)
 
 Décisions (05/12/2026), d'après le schéma « Évènements appareil » fourni : un appareil a deux volets, **Contrôles** (contrôles qualité + vérifications techniques) et **Maintenances** (pannes + préventives). À faire après les lots F et G (réutilise l'export PDF de grille du lot F). Données existantes (CQ, vérifications techniques) conservées.
+
+Décisions détaillées (05/12/2026, réponses aux questions de pré-implémentation) :
+- Rapports PDF (CQ, VT, pannes, préventives) **en clair dans `documents/` comme le K-bis — confirmé explicitement par l'utilisateur après rappel du risque** ; un seul PDF par contrôle, remplaçable, facultatif à la saisie, « Rapport manquant » en action (Actions, tableau de bord) ; tous les documents (rapports, K-bis, documents de l'établissement) inclus dans la sauvegarde chiffrée ; suppression d'un appareil / contrôle → lignes et fichiers supprimés.
+- Cycle CQ **en chaîne** (modifie A3) : échéance de chaque contrôle = réalisation du précédent + 3 mois ; CQE suivant = réalisation du CQIp à 9 mois + 3 mois (à défaut CQE + 12 mois).
+- Délais de rappel **réglables** pour l'établissement (défauts CQ 2 mois, VT interne 1 mois, VT externe 3 mois), exportés avec la sauvegarde.
+- Nouveau champ « Date de mise en service » : appareil sans contrôle → 1ʳᵉ VT interne + 1 an, 1ʳᵉ VT externe + 3 ans, 1ᵉʳ CQE + 12 mois.
+- Statut de l'appareil = VT interne + VT externe + cycle CQ + éléments AR ouverts ; pannes et préventives sans effet.
+- VT interne : grille (tout obligatoire, détecteur et réglages repris de la précédente, salle modifiable dans la grille) ou saisie simple (date + rapport PDF) ; AR → action « À réaliser » (orange, pas de cloche), clos par « Marquer comme fait » ou par la VT interne suivante ; doses en µSv/h sans seuil ; étalonnage = simple date.
+- Pannes : type (suggestions de tous les appareils), date, constat, bon d'intervention PDF facultatif, sans effet sur le statut. Préventives : date, constat, intervenant / société, PDF facultatifs.
+- Fiche appareil en 3 onglets « Informations » / « Contrôles » / « Maintenances » ; liste inchangée + pastille AR ; libellés « Vérification technique interne / externe », « 1 an » / « 3 ans ».
 
 - [ ] **H5 · Maintenances › Pannes** : chaque panne = intervention avec type (texte libre, types déjà saisis proposés en suggestion), date et constat (texte libre). Historique sur la fiche appareil. Pas d'échéance ni de rappel.
 - [ ] **H6 · Maintenances › Préventives** : date de chaque maintenance préventive (+ constat facultatif). Pas d'échéance ni de rappel.

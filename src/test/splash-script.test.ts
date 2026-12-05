@@ -131,6 +131,87 @@ describe('écran de démarrage (public/splash.js)', () => {
     );
   });
 
+  describe("diagnostic d'un script de l'application qui ne se charge pas", () => {
+    const url = () => `${window.location.origin}/assets/index-abc123.js`;
+    const text = () => $('[data-splash-error-text]').textContent ?? '';
+
+    function failScript(type = 'module') {
+      const script = document.createElement('script');
+      script.type = type;
+      script.src = url();
+      document.body.appendChild(script);
+      script.dispatchEvent(new Event('error'));
+    }
+
+    function mockFetch(impl: () => Promise<unknown>) {
+      const fetchMock = vi.fn(impl);
+      vi.stubGlobal('fetch', fetchMock);
+      return fetchMock;
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('affiche le statut HTTP quand le fichier est introuvable, sans nouvel essai', async () => {
+      const fetchMock = mockFetch(() =>
+        Promise.resolve({ ok: false, status: 404, headers: new Headers({ 'content-type': 'text/plain' }) }),
+      );
+      failScript();
+      await vi.waitFor(() => expect(text()).toContain('Fichier : HTTP 404, type text/plain'));
+      expect(fetchMock).toHaveBeenCalledWith(url());
+      expect(text()).not.toContain('Erreur :');
+      expect(text().startsWith("Impossible de charger un fichier de l'application (index-abc123.js).")).toBe(true);
+    });
+
+    it("affiche le message exact de l'échec du nouvel essai quand le fichier est lisible", async () => {
+      mockFetch(() =>
+        Promise.resolve({ ok: true, status: 200, headers: new Headers({ 'content-type': 'text/javascript' }) }),
+      );
+      failScript();
+      await vi.waitFor(() => expect(text()).toContain('Fichier : HTTP 200, type text/javascript'));
+      await vi.waitFor(() => expect(text()).toMatch(/\nErreur : .+/));
+    });
+
+    it('signale un fichier illisible', async () => {
+      mockFetch(() => Promise.reject(new TypeError('Load failed')));
+      failScript();
+      await vi.waitFor(() =>
+        expect(text()).toContain('Lecture du fichier impossible : TypeError: Load failed'),
+      );
+    });
+
+    it('signale un blocage par la CSP', async () => {
+      mockFetch(() => new Promise(() => {}));
+      const violation = new Event('securitypolicyviolation') as Event & {
+        violatedDirective: string;
+        blockedURI: string;
+      };
+      violation.violatedDirective = 'script-src';
+      violation.blockedURI = url();
+      document.dispatchEvent(violation);
+      failScript();
+      expect(text()).toContain('Bloqué par la CSP : script-src → index-abc123.js');
+    });
+
+    it("ne tente pas de nouvel essai en module pour un script classique", async () => {
+      mockFetch(() =>
+        Promise.resolve({ ok: true, status: 200, headers: new Headers({ 'content-type': 'text/javascript' }) }),
+      );
+      failScript('text/javascript');
+      await vi.waitFor(() => expect(text()).toContain('Fichier : HTTP 200'));
+      await Promise.resolve();
+      expect(text()).not.toContain('Erreur :');
+    });
+
+    it("ne diagnostique qu'une fois", async () => {
+      const fetchMock = mockFetch(() => new Promise(() => {}));
+      failScript();
+      failScript();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('ignore une ressource externe qui ne se charge pas (police en ligne, Mac hors connexion)', () => {
     const link = document.createElement('link');
     link.href = 'https://fonts.googleapis.com/css2?family=Public+Sans';
