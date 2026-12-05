@@ -44,6 +44,7 @@ export default function LogoSection({ etablissementId }: { etablissementId: numb
   const input = useRef<HTMLInputElement>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [envoi, setEnvoi] = useState(false);
+  const [confirmerRetrait, setConfirmerRetrait] = useState(false);
   const { data: logo } = useQuery({
     queryKey: logoKey(etablissementId),
     queryFn: () => api.etablissement.logoGet(etablissementId),
@@ -74,6 +75,7 @@ export default function LogoSection({ etablissementId }: { etablissementId: numb
     try {
       await api.etablissement.logoDelete(etablissementId);
       await qc.invalidateQueries({ queryKey: logoKey(etablissementId) });
+      setConfirmerRetrait(false);
       toast.success('Logo retiré');
     } catch (err) {
       setErreur(getErrorMessage(err, 'Impossible de retirer le logo'));
@@ -113,10 +115,21 @@ export default function LogoSection({ etablissementId }: { etablissementId: numb
               <Button type="button" size="sm" disabled={envoi} onClick={() => input.current?.click()} className="gap-1.5">
                 <ImageUp size={13} /> {logo ? 'Remplacer le logo' : 'Choisir un logo'}
               </Button>
-              {logo && (
-                <Button type="button" size="sm" variant="dangerGhost" disabled={envoi} onClick={retirer} className="gap-1.5">
+              {logo && !confirmerRetrait && (
+                <Button type="button" size="sm" variant="dangerGhost" disabled={envoi} onClick={() => setConfirmerRetrait(true)} className="gap-1.5">
                   <Trash2 size={13} /> Retirer le logo
                 </Button>
+              )}
+              {logo && confirmerRetrait && (
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Confirmer le retrait du logo">
+                  <span className="text-xs text-danger">Retirer le logo ?</span>
+                  <Button type="button" size="sm" variant="dangerGhost" disabled={envoi} onClick={retirer}>
+                    {envoi ? 'Retrait…' : 'Retirer'}
+                  </Button>
+                  <Button type="button" size="sm" variant="ghost" disabled={envoi} onClick={() => setConfirmerRetrait(false)} autoFocus>
+                    Annuler
+                  </Button>
+                </div>
               )}
             </div>
           </div>

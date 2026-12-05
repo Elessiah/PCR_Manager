@@ -53,6 +53,8 @@ export default function EvaluationForm() {
   const [erreur, setErreur] = useState<string | null>(null);
   const [envoi, setEnvoi] = useState(false);
   const [chargee, setChargee] = useState(evaluationId === null);
+  const [confirmerAnnuler, setConfirmerAnnuler] = useState(false);
+  const [modifie, setModifie] = useState(false);
 
   const { data: travailleurs = [] } = useQuery({
     queryKey: ['travailleurs'],
@@ -83,6 +85,14 @@ export default function EvaluationForm() {
 
   const retour = (tid: number | null) =>
     navigate(tid ? `/travailleurs/${tid}?tab=hab` : '/competences');
+
+  const annuler = () => {
+    if (modifie && !confirmerAnnuler) {
+      setConfirmerAnnuler(true);
+      return;
+    }
+    retour(travailleurId ?? travailleurParam);
+  };
 
   const enregistrer = async (brouillon: boolean, e?: React.FormEvent) => {
     e?.preventDefault();
@@ -129,7 +139,7 @@ export default function EvaluationForm() {
     return <div className="text-sm text-textMuted">Chargement de l'évaluation…</div>;
   }
 
-  const coter = (code: string, c: Cotation) => setCotations((prev) => ({ ...prev, [code]: c }));
+  const coter = (code: string, c: Cotation) => { setModifie(true); setConfirmerAnnuler(false); setCotations((prev) => ({ ...prev, [code]: c })); };
   const titre = evaluationId !== null ? "Modifier l'évaluation" : 'Rédiger une évaluation';
 
   return (
@@ -147,8 +157,8 @@ export default function EvaluationForm() {
               <Select
                 id="evaluation-travailleur"
                 value={travailleurId ?? ''}
-                disabled={evaluationId !== null || travailleurParam !== null}
-                onChange={(e) => setTravailleurId(Number(e.target.value) || null)}
+                disabled={evaluationId !== null || (travailleurParam !== null && travailleurs.some((t) => t.id === travailleurParam))}
+                onChange={(e) => { setModifie(true); setTravailleurId(Number(e.target.value) || null); }}
               >
                 <option value="">Choisir un travailleur…</option>
                 {[...travailleurs]
@@ -164,7 +174,7 @@ export default function EvaluationForm() {
               hint="JJ/MM/AAAA, ex. 15/03/2026 (aujourd'hui par défaut)."
               error={tente ? dateErreur : null}
             >
-              <DateInput id="evaluation-date" value={date} onChange={setDate} max={todayIso()} />
+              <DateInput id="evaluation-date" value={date} onChange={(v) => { setModifie(true); setDate(v); }} max={todayIso()} />
             </FormField>
           </CardBody>
         </Card>
@@ -204,7 +214,8 @@ export default function EvaluationForm() {
                               value={c}
                               checked={cotations[i.code] === c}
                               onChange={() => coter(i.code, c)}
-                              aria-label={`${i.libelle} : ${COTATION_LABELS[c]}`}
+                              aria-label={COTATION_LABELS[c]}
+                              aria-describedby={`item-${i.code}`}
                               className="w-4 h-4 accent-accent cursor-pointer"
                             />
                           </td>
@@ -220,8 +231,13 @@ export default function EvaluationForm() {
 
         <FormError>{erreur}</FormError>
         <div className="flex flex-wrap gap-2 justify-end">
-          <Button type="button" variant="ghost" onClick={() => retour(travailleurParam)} disabled={envoi}>
-            Annuler
+          {confirmerAnnuler && (
+            <span role="alert" className="self-center text-sm text-danger">
+              Abandonner la saisie ? Les cotations non enregistrées seront perdues.
+            </span>
+          )}
+          <Button type="button" variant="ghost" onClick={annuler} disabled={envoi}>
+            {confirmerAnnuler ? 'Abandonner la saisie' : 'Annuler'}
           </Button>
           <Button type="button" onClick={() => enregistrer(true)} disabled={envoi}>
             Enregistrer en brouillon

@@ -2,7 +2,7 @@
 // terminée, bouton « Rédiger une évaluation » et historique (voir, modifier, supprimer avec
 // confirmation, exporter en PDF ; « Brouillon » pour une grille incomplète, sans PDF).
 
-import { Fragment, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -62,6 +62,15 @@ export default function EvaluationHistorique({ travailleur }: { travailleur: Tra
   const [aSupprimer, setASupprimer] = useState<number | null>(null);
   const [suppression, setSuppression] = useState(false);
   const { exporter, enCours } = useEvaluationPdf();
+  // Focus : après « Annuler », retour sur le bouton « Supprimer » de la ligne ; après une
+  // suppression, sur « Rédiger une évaluation » (le bouton supprimé n'existe plus).
+  const focusApres = useRef<string | null>(null);
+  useEffect(() => {
+    if (focusApres.current) {
+      document.getElementById(focusApres.current)?.focus();
+      focusApres.current = null;
+    }
+  });
 
   const { data: evaluations = [], isLoading, error } = useQuery({
     queryKey: evaluationsKey(travailleur.id),
@@ -76,6 +85,7 @@ export default function EvaluationHistorique({ travailleur }: { travailleur: Tra
     setSuppression(true);
     try {
       await api.evaluation.delete(ev.id);
+      focusApres.current = 'evaluation-rediger';
       setASupprimer(null);
       invalidateEvaluations(qc, travailleur.id);
       toast.success('Évaluation supprimée');
@@ -105,7 +115,7 @@ export default function EvaluationHistorique({ travailleur }: { travailleur: Tra
               <Badge variant="neutral">{NON_EVALUE}</Badge>
             )}
           </div>
-          <Button variant="primary" size="sm" onClick={rediger} className="gap-1.5">
+          <Button id="evaluation-rediger" variant="primary" size="sm" onClick={rediger} className="gap-1.5">
             <Plus size={13} /> Rédiger une évaluation
           </Button>
         </div>
@@ -136,17 +146,6 @@ export default function EvaluationHistorique({ travailleur }: { travailleur: Tra
                         {libelleHistorique(ev)}
                       </td>
                       <td className="py-2">
-                        {aSupprimer === ev.id ? (
-                          <div className="flex flex-wrap gap-1.5 justify-end items-center" role="group" aria-label="Confirmer la suppression">
-                            <span className="text-danger">Supprimer l'évaluation du {date} ?</span>
-                            <Button size="sm" variant="dangerGhost" disabled={suppression} onClick={() => supprimer(ev)}>
-                              {suppression ? 'Suppression…' : 'Supprimer'}
-                            </Button>
-                            <Button size="sm" variant="ghost" disabled={suppression} onClick={() => setASupprimer(null)} autoFocus>
-                              Annuler
-                            </Button>
-                          </div>
-                        ) : (
                           <div className="flex flex-wrap gap-1 justify-end">
                             <Button
                               size="sm"
@@ -182,6 +181,7 @@ export default function EvaluationHistorique({ travailleur }: { travailleur: Tra
                             <Button
                               size="sm"
                               variant="dangerGhost"
+                              id={`evaluation-suppr-${ev.id}`}
                               onClick={() => setASupprimer(ev.id)}
                               aria-label={`Supprimer l'évaluation du ${date}`}
                               className="gap-1"
@@ -189,9 +189,29 @@ export default function EvaluationHistorique({ travailleur }: { travailleur: Tra
                               <Trash2 size={12} /> Supprimer
                             </Button>
                           </div>
-                        )}
                       </td>
                     </tr>
+                    {aSupprimer === ev.id && (
+                      <tr className="border-b border-border">
+                        <td colSpan={3} className="py-2">
+                          <div className="flex flex-wrap gap-2 justify-end items-center" role="group" aria-label="Confirmer la suppression">
+                            <span className="text-danger">Supprimer l'évaluation du {date} ?</span>
+                            <Button size="sm" variant="dangerGhost" disabled={suppression} onClick={() => supprimer(ev)}>
+                              {suppression ? 'Suppression…' : 'Supprimer'}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              disabled={suppression}
+                              onClick={() => { focusApres.current = `evaluation-suppr-${ev.id}`; setASupprimer(null); }}
+                              autoFocus
+                            >
+                              Annuler
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
                     {ouverte === ev.id && (
                       <tr className="border-b border-border">
                         <td colSpan={3}>

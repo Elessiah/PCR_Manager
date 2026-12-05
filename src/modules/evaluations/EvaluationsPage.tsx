@@ -24,7 +24,7 @@ export default function EvaluationsPage() {
     queryKey: ['travailleurs'],
     queryFn: () => api.travailleur.list(),
   });
-  const { data: dernieres = [] } = useQuery({
+  const { data: dernieres = [], error: erreurDernieres } = useQuery({
     queryKey: DERNIERES_KEY,
     queryFn: () => api.evaluation.dernieres(),
   });
@@ -49,6 +49,11 @@ export default function EvaluationsPage() {
         <Card>
           {isLoading && <div className="p-8 text-center text-textSoft text-[14px]">Chargement…</div>}
           {error && <div className="p-8 text-center text-danger text-[14px]">{getErrorMessage(error, 'Impossible de charger les travailleurs')}</div>}
+          {erreurDernieres && (
+            <div role="alert" className="p-4 text-danger text-[13px]">
+              {getErrorMessage(erreurDernieres, 'Impossible de charger les dernières évaluations')} Les résultats ci-dessous ne sont pas fiables.
+            </div>
+          )}
           {!isLoading && !error && (
             <Table aria-label="Dernière évaluation de chaque travailleur">
               <THead>
@@ -80,9 +85,13 @@ export default function EvaluationsPage() {
                         </button>
                       </TD>
                       <TD><span className="text-[13px]">{fonctionLabel(t.fonction) ?? '—'}</span></TD>
-                      <TD><span className="text-[13px] mono">{d ? formatDateFr(d.date_evaluation) : '—'}</span></TD>
+                      <TD><span className="text-[13px] mono">{erreurDernieres ? '?' : d ? formatDateFr(d.date_evaluation) : '—'}</span></TD>
                       <TD>
-                        <Badge variant={!d ? 'neutral' : d.non_acquis.length === 0 ? 'ok' : 'warn'}>{resultatDerniere(d)}</Badge>
+                        {erreurDernieres ? (
+                          <Badge variant="neutral">Indisponible</Badge>
+                        ) : (
+                          <Badge variant={!d ? 'neutral' : d.non_acquis.length === 0 ? 'ok' : 'warn'}>{resultatDerniere(d)}</Badge>
+                        )}
                       </TD>
                       <TD className="text-right">
                         <Button

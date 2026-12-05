@@ -44,9 +44,12 @@ function mockInvoke(handlers: Record<string, (args: unknown) => unknown> = {}) {
 
 const callsOf = (cmd: string) => vi.mocked(invoke).mock.calls.filter(([c]) => c === cmd).map(([, a]) => a);
 
+const radio = (libelle: string, cotation: string) =>
+  screen.getByRole('radio', { name: cotation, description: libelle });
+
 const coterTout = async (user: ReturnType<typeof userEvent.setup>, sauf = 0) => {
   for (const i of ITEMS_GRILLE.slice(sauf)) {
-    await user.click(screen.getByRole('radio', { name: `${i.libelle} : Acquis` }));
+    await user.click(radio(i.libelle, 'Acquis'));
   }
 };
 
@@ -115,7 +118,7 @@ describe('EvaluationForm', () => {
     renderWithProviders(<EvaluationForm />, { route: '/evaluations/nouvelle?travailleur=1', path: '/evaluations/nouvelle' });
     await screen.findByRole('heading', { name: 'Rédiger une évaluation' });
 
-    await user.click(screen.getByRole('radio', { name: `${ITEMS_GRILLE[0].libelle} : En cours` }));
+    await user.click(radio(ITEMS_GRILLE[0].libelle, 'En cours'));
     await user.click(screen.getByRole('button', { name: 'Enregistrer en brouillon' }));
 
     await waitFor(() => expect(callsOf('evaluation_create')).toEqual([
@@ -158,8 +161,8 @@ describe('EvaluationForm', () => {
     renderWithProviders(<EvaluationForm />, { route: '/evaluations/7/modifier?travailleur=1', path: '/evaluations/:id/modifier' });
     await screen.findByRole('heading', { name: "Modifier l'évaluation" });
 
-    expect(screen.getByRole('radio', { name: `${ITEMS_GRILLE[0].libelle} : Acquis` })).toBeChecked();
-    await user.click(screen.getByRole('radio', { name: `${ITEMS_GRILLE[0].libelle} : Non acquis` }));
+    expect(radio(ITEMS_GRILLE[0].libelle, 'Acquis')).toBeChecked();
+    await user.click(radio(ITEMS_GRILLE[0].libelle, 'Non acquis'));
     await user.click(screen.getByRole('button', { name: "Enregistrer l'évaluation" }));
 
     await waitFor(() => expect(callsOf('evaluation_update')).toEqual([
@@ -281,5 +284,42 @@ describe('EvaluationsPage', () => {
 
     const ligne = (await screen.findByText(/Durand/)).closest('tr')!;
     expect(ligne).toHaveTextContent('Non évalué');
+  });
+});
+
+describe('lot F — revue UI/UX cycle 1', () => {
+  it('annuler_saisieModifiee_demandeConfirmationPuisAbandonne', async () => {
+    mockInvoke();
+    const user = userEvent.setup();
+    renderWithProviders(<EvaluationForm />, { route: '/evaluations/nouvelle?travailleur=1', path: '/evaluations/nouvelle' });
+    await screen.findByRole('heading', { name: 'Rédiger une évaluation' });
+
+    await user.click(radio(ITEMS_GRILLE[0].libelle, 'Acquis'));
+    await user.click(screen.getByRole('button', { name: 'Annuler' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Abandonner la saisie ?');
+    expect(screen.getByRole('button', { name: 'Abandonner la saisie' })).toBeInTheDocument();
+  });
+
+  it('travailleurPeriime_urlInconnue_listeResteChoisissable', async () => {
+    mockInvoke();
+    renderWithProviders(<EvaluationForm />, { route: '/evaluations/nouvelle?travailleur=999', path: '/evaluations/nouvelle' });
+    await screen.findByRole('option', { name: /Durand Alice/ });
+    expect(screen.getByLabelText(/Travailleur/)).toBeEnabled();
+  });
+
+  it('supprimer_annuler_rendLeFocusAuBoutonSupprimer', async () => {
+    mockInvoke({ evaluation_list_for_travailleur: () => [evaluation({ id: 3 })] });
+    const user = userEvent.setup();
+    renderWithProviders(<EvaluationHistorique travailleur={travailleur} />);
+    await user.click(await screen.findByRole('button', { name: "Supprimer l'évaluation du 10/02/2026" }));
+    await user.click(screen.getByRole('button', { name: 'Annuler' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: "Supprimer l'évaluation du 10/02/2026" })).toHaveFocus());
+  });
+
+  it('page_dernieresEnErreur_affichageIndisponibleEtAlerte', async () => {
+    mockInvoke({ evaluation_dernieres: () => { throw new Error('boom'); } });
+    renderWithProviders(<EvaluationsPage />);
+    expect(await screen.findByText(/ne sont pas fiables/)).toBeInTheDocument();
+    expect(screen.queryByText('Non évalué')).not.toBeInTheDocument();
   });
 });

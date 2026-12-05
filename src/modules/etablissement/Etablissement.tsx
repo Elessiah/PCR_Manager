@@ -537,7 +537,7 @@ export default function Etablissement() {
           </CardBody>
         </Card>
 
-        <LogoSection etablissementId={etablissement?.id ?? 1} />
+        {etablissement && <LogoSection etablissementId={etablissement.id} />}
 
         {/* Numéro d'enregistrement et inventaire IRSN (rappels : 6 mois / 1 mois avant l'échéance) */}
         <EnregistrementSection

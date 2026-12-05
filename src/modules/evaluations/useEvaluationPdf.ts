@@ -19,7 +19,7 @@ export function useEvaluationPdf() {
     setEnCours(evaluation.id);
     try {
       const [etablissement, logo] = await Promise.all([
-        api.etablissement.get(travailleur.etablissement_id).catch(() => null),
+        api.etablissement.get(travailleur.etablissement_id),
         api.etablissement.logoGet(travailleur.etablissement_id).catch(() => null),
       ]);
       const octets = buildEvaluationPdf(etablissement, logo, travailleur, evaluation);
