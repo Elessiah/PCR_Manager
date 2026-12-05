@@ -27,7 +27,7 @@ function EtatBadge({ controle, closDate }: { controle: Interne; closDate?: strin
       <Badge
         variant="danger"
         className="opacity-70"
-        title={`Échéance du ${formatDateFr(controle.date_echeance)} dépassée avant le contrôle externe suivant du ${formatDateFr(closDate)}`}
+        title={`Échéance du ${formatDateFr(controle.echeance)} dépassée avant le contrôle externe suivant du ${formatDateFr(closDate)}`}
       >
         Manqué
       </Badge>
@@ -54,7 +54,7 @@ function InterneRow({ controle, cycle, closDate, action, onCompleterDate, rappor
       <div className="flex items-center gap-4">
         <div className="flex-1 text-[13px]">{interneLabel(controle, cycle)}</div>
         <div className="text-right">
-          <div className="text-[12.5px] font-mono">{formatDateFr(controle.date_echeance)}</div>
+          <div className="text-[12.5px] font-mono">{formatDateFr(controle.echeance)}</div>
           {controle.etat === 'realise' && (
             <div className="text-[11.5px] mt-0.5">
               {dateSaisie(controle.date_realisation) ? `Réalisé le ${formatDateFr(dateSaisie(controle.date_realisation))}` : 'Date de réalisation non saisie'}
@@ -64,7 +64,7 @@ function InterneRow({ controle, cycle, closDate, action, onCompleterDate, rappor
         <EtatBadge controle={controle} closDate={closDate} />
         <CqDateBadge controle={controle} />
         {onCompleterDate && <CqDateButton controle={controle} libelle={interneLabel(controle, cycle)} onClick={onCompleterDate} />}
-        {rapport?.(controle, `${interneLabel(controle, cycle)}, échéance du ${formatDateFr(controle.date_echeance)}`)}
+        {rapport?.(controle, `${interneLabel(controle, cycle)}, échéance du ${formatDateFr(controle.echeance)}`)}
         {action}
       </div>
       {children}
@@ -80,7 +80,7 @@ function DetacheNonRealiseRow({ controle, onDeleted }: { controle: Interne; onDe
   const [confirmation, setConfirmation] = useState(false);
   const annulerRef = useRef<HTMLButtonElement>(null);
   const boutonRef = useRef<HTMLButtonElement>(null);
-  const libelle = `${interneLabel(controle)} non réalisé, échéance du ${formatDateFr(controle.date_echeance)}`;
+  const libelle = `${interneLabel(controle)} non réalisé, échéance du ${formatDateFr(controle.echeance)}`;
 
   const mutation = useMutation({
     mutationFn: () => api.controleQualite.delete(controle.id),

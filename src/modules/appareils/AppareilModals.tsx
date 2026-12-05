@@ -539,13 +539,15 @@ export function ControleExterneModal({ appareilId, onClose }: { appareilId: numb
  * résultat. Le contrôle garde son type, son échéance et son rattachement au CQ externe
  * (le cycle reste à exactement 3 contrôles internes).
  */
-export function ControleInterneRealisationModal({ controle: snapshot, libelle, externeDate, onClose }: {
+export function ControleInterneRealisationModal({ controle: snapshot, libelle, externeDate, echeance, onClose }: {
   controle: ControleQualite;
   /** Ex. « Contrôle qualité partiel interne (3 mois) ». */
   libelle: string;
   /** Date (ISO) du CQ externe du cycle (réalisation, à défaut échéance, comme le backend) :
    *  un interne ne peut pas la précéder. */
   externeDate?: string | null;
+  /** Échéance affichée (AAAA-MM-JJ) : celle de la chaîne CQ ; à défaut l'échéance enregistrée. */
+  echeance?: string | null;
   onClose: () => void;
 }) {
   const qc = useQueryClient();
@@ -616,7 +618,7 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
   return (
     <ModalShell title={estExterne ? (aCompleter ? 'Compléter la date du contrôle externe' : 'Corriger la date du contrôle externe') : aCompleter ? 'Compléter la date de réalisation' : dejaRealise ? 'Modifier la réalisation' : 'Saisir la réalisation'} onClose={onClose}>
       <p className="text-[13px] text-textSoft">
-        {libelle} · échéance le <span className="font-mono">{formatDateFr(controle.date_echeance)}</span>
+        {libelle} · échéance le <span className="font-mono">{formatDateFr(echeance ?? controle.date_echeance)}</span>
       </p>
       <form onSubmit={handleSubmit} className="space-y-4" noValidate>
         <FormField label="Date de réalisation" required hint="Date à laquelle le contrôle a été fait. Ex. 15/03/2025." error={shownErr}>

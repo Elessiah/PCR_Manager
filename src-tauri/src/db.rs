@@ -200,6 +200,14 @@ fn elargir_types_document(conn: &Connection) -> Result<()> {
     if sql.contains("'preventive'") {
         return Ok(());
     }
+    // Plus grand id déjà attribué (documents supprimés compris) : conservé, pour qu'un id du
+    // journal d'accès ne désigne jamais un autre document après la reconstruction.
+    let sequence: Option<i64> = {
+        use rusqlite::OptionalExtension;
+        conn.query_row("SELECT seq FROM sqlite_sequence WHERE name = 'document'", [], |r| r.get(0))
+            .optional()
+            .context("Lecture de la séquence de la table document")?
+    };
     conn.execute_batch(
         "CREATE TABLE document_v10 (
              id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -218,6 +226,15 @@ fn elargir_types_document(conn: &Connection) -> Result<()> {
          ALTER TABLE document_v10 RENAME TO document;",
     )
     .context("Reconstruction de la table document")?;
+    if let Some(seq) = sequence {
+        let n = conn
+            .execute("UPDATE sqlite_sequence SET seq = MAX(seq, ?1) WHERE name = 'document'", [seq])
+            .context("Séquence de la table document")?;
+        if n == 0 {
+            conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('document', ?1)", [seq])
+                .context("Séquence de la table document")?;
+        }
+    }
     Ok(())
 }
 
@@ -1145,6 +1162,36 @@ mod tests {
         conn.execute_batch("PRAGMA user_version = 9;").unwrap();
         run_migrations(&mut conn).expect("migration 10 rejouée");
         assert_eq!(compte_sql(&conn, "SELECT COUNT(*) FROM document"), 2);
+    }
+
+    #[test]
+    fn test_migration_10_conserve_la_sequence_des_ids_de_document() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("première exécution");
+        // Base v9 : documents 8 à 20 supprimés (séquence 20, plus grand id restant 7).
+        conn.execute_batch(
+            "DROP TABLE document;
+             CREATE TABLE document (
+                 id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                 entity_type    TEXT    NOT NULL CHECK(entity_type IN ('etablissement', 'travailleur', 'appareil')),
+                 entity_id      INTEGER NOT NULL,
+                 type_document  TEXT    NOT NULL,
+                 nom_fichier    TEXT    NOT NULL,
+                 chemin_relatif TEXT    NOT NULL,
+                 uploaded_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+             );
+             INSERT INTO document (id, entity_type, entity_id, type_document, nom_fichier, chemin_relatif) VALUES (20, 'etablissement', 1, 'kbis', 'k.pdf', 'documents/k.pdf');
+             UPDATE document SET id = 7 WHERE id = 20;
+             PRAGMA user_version = 9;",
+        )
+        .unwrap();
+        run_migrations(&mut conn).expect("migration 10");
+        conn.execute(
+            "INSERT INTO document (entity_type, entity_id, type_document, nom_fichier, chemin_relatif) VALUES ('preventive', 1, 'rapport', 'r.pdf', 'documents/r.pdf')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(conn.last_insert_rowid(), 21, "aucun id déjà attribué n'est réutilisé");
     }
 
     #[test]

@@ -32,7 +32,6 @@ pub(crate) const DOCUMENT_MAX: usize = 50 * 1024 * 1024;
 pub(crate) const DOCUMENTS_TOTAL_MAX: usize = 150 * 1024 * 1024;
 pub(crate) const TROP_DE_LIGNES: &str = "Import refusé : le fichier contient trop de pannes, de maintenances ou de vérifications. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
 pub(crate) const TROP_DE_DOCUMENTS: &str = "Import refusé : le fichier contient trop de documents. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
-pub(crate) const DOCUMENTS_TROP_VOLUMINEUX: &str = "Export impossible : les documents joints dépassent 150 Mo au total. Retirez ou compressez les documents les plus volumineux (fiches des appareils, des travailleurs et de l'établissement) puis recommencez.";
 pub const MAINTENANCES_MODIFIEES: &str = "Import interrompu, aucune donnée n'a été modifiée : les pannes, maintenances ou vérifications techniques internes de ce poste ont été modifiées depuis l'analyse du fichier. Relancez l'import pour voir les valeurs à jour.";
 /// Extensions acceptées pour un document importé (comme à l'ajout).
 const EXTENSIONS: [&str; 6] = ["pdf", "jpg", "jpeg", "png", "doc", "docx"];
@@ -83,12 +82,20 @@ pub(crate) fn exporter_grilles(conn: &rusqlite::Connection) -> rusqlite::Result<
 pub(crate) struct DocumentsExportes {
     pub documents: Vec<serde_json::Value>,
     pub manquants: usize,
+    /// Documents de plus de 50 Mo, ou au-delà de 150 Mo au total : non exportés, signalés.
+    pub trop_volumineux: usize,
 }
 
 /// Tous les documents avec leur contenu (base64), lus dans `base` (dossier de l'application).
-/// Un fichier introuvable ou illisible est compté dans `manquants` ; plus de 150 Mo au total :
-/// export refusé.
+/// Un fichier introuvable ou illisible est compté dans `manquants` ; un fichier de plus de
+/// 50 Mo, ou qui ferait dépasser 150 Mo au total, dans `trop_volumineux` : jamais d'échec de
+/// toute la sauvegarde (les données et les autres documents restent exportés).
 pub(crate) fn exporter_documents(conn: &rusqlite::Connection, base: &Path) -> Result<DocumentsExportes, String> {
+    exporter_documents_bornes(conn, base, DOCUMENT_MAX, DOCUMENTS_TOTAL_MAX)
+}
+
+/// `exporter_documents` avec ses limites (par document, au total) en paramètres.
+fn exporter_documents_bornes(conn: &rusqlite::Connection, base: &Path, max_document: usize, max_total: usize) -> Result<DocumentsExportes, String> {
     #[allow(clippy::type_complexity)]
     let lignes: Vec<(i64, String, i64, String, String, String, Option<String>)> = conn
         .prepare("SELECT id, entity_type, entity_id, type_document, nom_fichier, chemin_relatif, uploaded_at FROM document ORDER BY id")
@@ -104,21 +111,23 @@ pub(crate) fn exporter_documents(conn: &rusqlite::Connection, base: &Path) -> Re
             bilan.manquants += 1;
             continue;
         };
-        let taille = std::fs::metadata(&abs).map(|m| m.len() as usize);
-        let octets = match taille {
-            Ok(t) if t <= DOCUMENT_MAX => std::fs::read(&abs).ok(),
-            _ => None,
-        };
-        let Some(octets) = octets else {
+        let Ok(taille) = std::fs::metadata(&abs).map(|m| m.len() as usize) else {
             // Ni chemin ni nom de fichier dans la trace.
-            eprintln!("[export] document {id} : fichier introuvable ou trop volumineux, non exporté");
+            eprintln!("[export] document {id} : fichier introuvable, non exporté");
+            bilan.manquants += 1;
+            continue;
+        };
+        if taille > max_document || total + taille > max_total {
+            eprintln!("[export] document {id} : trop volumineux, non exporté");
+            bilan.trop_volumineux += 1;
+            continue;
+        }
+        let Some(octets) = std::fs::read(&abs).ok().filter(|o| o.len() <= max_document && total + o.len() <= max_total) else {
+            eprintln!("[export] document {id} : fichier illisible, non exporté");
             bilan.manquants += 1;
             continue;
         };
         total += octets.len();
-        if total > DOCUMENTS_TOTAL_MAX {
-            return Err(DOCUMENTS_TROP_VOLUMINEUX.to_string());
-        }
         bilan.documents.push(json!({
             "id": id,
             "entity_type": entity_type,
@@ -681,6 +690,7 @@ pub(crate) fn importer(
         match (cible, valide) {
             (Some(id), true) => {
                 ecrire_grille_importee(tx, id, &f, false)?;
+                crate::db::journaliser(tx, "CREATION", "vt_interne_grille", Some(id), false).map_err(fail())?;
                 bilan.grilles_ajoutees += 1;
             }
             _ => bilan.non_importees += 1,
@@ -726,6 +736,9 @@ fn ecrire_grille_importee(tx: &rusqlite::Connection, id: i64, f: &GrilleFichier,
         )
         .map_err(fail())?;
     }
+    // « Réalisé par » de la vérification = intervenant de la grille (comme creer_grille / modifier_grille).
+    tx.execute("UPDATE verification_technique SET realise_par = ?2 WHERE id = ?1", rusqlite::params![id, g.intervenant])
+        .map_err(fail())?;
     Ok(())
 }
 
@@ -1071,6 +1084,28 @@ mod tests {
         assert_eq!(bilan.documents.len(), 1);
         assert_eq!(bilan.manquants, 2);
         assert_eq!(contenu_document(&bilan.documents[0]).unwrap(), b"%PDF-1.4 a");
+    }
+
+    #[test]
+    fn export_des_documents_trop_volumineux_ignores_sans_echec() {
+        let conn = db();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("documents")).unwrap();
+        for (nom, taille) in [("a.pdf", 4), ("gros.pdf", 11), ("b.pdf", 5), ("c.pdf", 3), ("d.pdf", 1)] {
+            std::fs::write(dir.path().join("documents").join(nom), vec![b'x'; taille]).unwrap();
+            conn.execute(
+                "INSERT INTO document (entity_type, entity_id, type_document, nom_fichier, chemin_relatif) VALUES ('appareil', 10, ?1, ?1, ?2)",
+                rusqlite::params![nom, format!("documents/{nom}")],
+            )
+            .unwrap();
+        }
+        // 10 octets par document, 12 au total : « gros » (11) dépasse la limite par document ;
+        // a (4) + b (5) = 9, c (3) = 12 tient, d (1) dépasserait le total.
+        let bilan = exporter_documents_bornes(&conn, dir.path(), 10, 12).unwrap();
+        let noms: Vec<&str> = bilan.documents.iter().map(|d| d["nom_fichier"].as_str().unwrap()).collect();
+        assert_eq!(noms, vec!["a.pdf", "b.pdf", "c.pdf"]);
+        assert_eq!(bilan.trop_volumineux, 2);
+        assert_eq!(bilan.manquants, 0);
     }
 
     #[test]

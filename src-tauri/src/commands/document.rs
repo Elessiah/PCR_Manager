@@ -73,6 +73,8 @@ fn delete_document_record(tx: &rusqlite::Transaction, id: i64) -> Result<String,
         .map_err(|e| { eprintln!("[ERR] {}", e); "Une erreur est survenue".to_string() })?;
     tx.execute("DELETE FROM document WHERE id = ?1", [id])
         .map_err(|e| { eprintln!("[ERR] {}", e); "Une erreur est survenue".to_string() })?;
+    crate::db::journaliser(tx, "SUPPRESSION", "document", Some(id), false)
+        .map_err(|e| { eprintln!("[ERR] {}", e); "Une erreur est survenue".to_string() })?;
     Ok(chemin_relatif)
 }
 
@@ -125,6 +127,7 @@ fn enregistrer_document(
         "l'élément auquel rattacher le document n'existe plus. Rechargez la page.",
     ))?;
     let id = tx.last_insert_rowid();
+    crate::db::journaliser(&tx, "CREATION", "document", Some(id), false).map_err(erreur)?;
 
     if let Some(old_id) = remplace {
         let n = tx
@@ -136,6 +139,7 @@ fn enregistrer_document(
         if n != 1 {
             return Err(ERR_REMPLACEMENT.to_string());
         }
+        crate::db::journaliser(&tx, "SUPPRESSION", "document", Some(old_id), false).map_err(erreur)?;
     }
 
     let uploaded_at = horodatage_document(&tx, id);
@@ -703,30 +707,41 @@ mod tests {
 
     #[test]
     fn test_delete_document_record_returns_chemin() {
-        let mut conn = rusqlite::Connection::open_in_memory()
-            .expect("Failed to open in-memory DB");
-        conn.execute(
-            "CREATE TABLE document(id INTEGER PRIMARY KEY, chemin_relatif TEXT)",
-            [],
-        )
-        .expect("Failed to create table");
-        conn.execute(
-            "INSERT INTO document(id, chemin_relatif) VALUES(1, 'documents/test.txt')",
-            [],
-        )
-        .expect("Failed to insert");
+        let mut conn = db_documents();
+        let id = inserer(&conn, "etablissement", 1, "kbis", "documents/test.txt");
 
         let tx = conn.transaction().expect("Failed to start transaction");
-        let chemin = delete_document_record(&tx, 1).expect("Failed to delete");
+        let chemin = delete_document_record(&tx, id).expect("Failed to delete");
         tx.commit().expect("Failed to commit");
 
         assert_eq!(chemin, "documents/test.txt");
-        let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM document WHERE id = 1", [], |row| {
-                row.get(0)
-            })
-            .expect("Failed to count");
-        assert_eq!(count, 0);
+        assert_eq!(nb_documents(&conn), 0);
+        assert_eq!(journal(&conn), vec![("SUPPRESSION".to_string(), id)], "suppression manuelle tracée (id seul)");
+    }
+
+    #[test]
+    fn test_enregistrer_document_journalise_creation_et_remplacement() {
+        let mut conn = db_documents();
+        let ancien = inserer(&conn, "etablissement", 1, "kbis", "documents/a.pdf");
+        let (doc, _) = enregistrer_document(&mut conn, &nouveau("kbis", "documents/b.pdf"), Some(ancien)).unwrap();
+        assert_eq!(journal(&conn), vec![("CREATION".to_string(), doc.id), ("SUPPRESSION".to_string(), ancien)]);
+    }
+
+    #[test]
+    fn test_enregistrer_document_refus_ne_journalise_rien() {
+        let mut conn = db_documents();
+        let autre = inserer(&conn, "etablissement", 1, "inventaire_irsn", "documents/a.pdf");
+        assert!(enregistrer_document(&mut conn, &nouveau("kbis", "documents/b.pdf"), Some(autre)).is_err());
+        assert!(journal(&conn).is_empty(), "transaction annulée : aucune trace d'un document non enregistré");
+    }
+
+    fn journal(conn: &rusqlite::Connection) -> Vec<(String, i64)> {
+        conn.prepare("SELECT operation, entite_id FROM journal_acces WHERE entite = 'document' ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
     }
 
     #[test]

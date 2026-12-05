@@ -5,6 +5,7 @@ import {
   dateACompleter,
   dateAVerifier,
   dateSaisie,
+  echeancesInternesEnChaine,
   externeDate,
   NOTE_ANCIEN_REALISE,
   observationsEnregistrees,
@@ -245,5 +246,55 @@ describe('dates faites de blancs et consigne de la migration 4 (cycle 5)', () =>
 describe('dates entourées de blancs (cycle 8)', () => {
   it('externeDate : une date de réalisation entourée de blancs donne le jour', () => {
     expect(externeDate({ ...ext(1, '2026-01-15'), date_realisation: ' 2026-01-14 ' })).toBe('2026-01-14');
+  });
+});
+
+describe('echeancesInternesEnChaine', () => {
+  const fait = (id: number, type_: string, echeance: string, realise: string) =>
+    ({ ...int(id, type_, echeance, 10, 'realise'), date_realisation: realise });
+
+  it('echeancesInternesEnChaine_rienDeRealise_referencePlus3kSansDeriveFinDeMois', () => {
+    const { current } = splitCqCycles([ext(10, '2025-11-30'), ...cycle(10, '2026-02-28', '2026-05-30', '2026-08-30')]);
+
+    expect([...echeancesInternesEnChaine(current).values()]).toEqual(['2026-02-28', '2026-05-30', '2026-08-30']);
+  });
+
+  it('echeancesInternesEnChaine_realisationTardive_suivantsDepuisLaRealisation', () => {
+    const { current } = splitCqCycles([
+      ext(10, '2026-01-10'),
+      fait(11, 'partiel_interne', '2026-04-10', '2026-05-20'),
+      int(12, 'complet_interne', '2026-07-10', 10),
+      int(13, 'partiel_interne', '2026-10-10', 10),
+    ]);
+
+    expect([...echeancesInternesEnChaine(current).values()]).toEqual(['2026-04-10', '2026-08-20', '2026-11-20']);
+  });
+
+  it('echeancesInternesEnChaine_realiseApresUnNonRealise_repartDeSaRealisation', () => {
+    const { current } = splitCqCycles([
+      ext(10, '2026-01-31'),
+      int(11, 'partiel_interne', '2026-04-30', 10),
+      fait(12, 'complet_interne', '2026-07-31', '2026-08-15'),
+      int(13, 'partiel_interne', '2026-10-31', 10),
+    ]);
+
+    expect([...echeancesInternesEnChaine(current).values()]).toEqual(['2026-04-30', '2026-07-31', '2026-11-15']);
+  });
+
+  it('echeancesInternesEnChaine_sansCycle_vide', () => {
+    expect(echeancesInternesEnChaine(null).size).toBe(0);
+  });
+
+  it('splitCqCycles_historique_manqueSelonEcheanceEnChaine', () => {
+    // Échéance enregistrée (trigger) 2025-07-01, mais 1er interne réalisé le 2025-05-20 :
+    // échéance en chaîne du complet = 2025-08-20, après l'externe suivant du 2025-08-01.
+    const [h] = splitCqCycles([
+      ext(10, '2025-01-01'),
+      fait(11, 'partiel_interne', '2025-04-01', '2025-05-20'),
+      int(12, 'complet_interne', '2025-07-01', 10),
+      ext(20, '2025-08-01'),
+    ]).history;
+
+    expect(h.internes.map(c => [c.id, c.echeance, c.etat])).toEqual([[11, '2025-04-01', 'realise'], [12, '2025-08-20', 'clos']]);
   });
 });

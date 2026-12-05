@@ -108,6 +108,7 @@ export default function Dashboard() {
   const [exportFileB64, setExportFileB64] = useState<string>('');
   // Documents joints dont le fichier est introuvable : non exportés (lot H).
   const [exportDocumentsManquants, setExportDocumentsManquants] = useState(0);
+  const [exportDocumentsVolumineux, setExportDocumentsVolumineux] = useState(0);
   const [exportLoading, setExportLoading] = useState(false);
   const [exportError, setExportError] = useState<string>('');
 
@@ -449,6 +450,7 @@ export default function Dashboard() {
       setExportCode(result.code);
       setExportFileB64(result.file_b64);
       setExportDocumentsManquants(result.documents_manquants ?? 0);
+      setExportDocumentsVolumineux(result.documents_trop_volumineux ?? 0);
     } catch (err) {
       setExportError(exportErrorMessage(err, 'generate'));
     } finally {
@@ -1030,6 +1032,12 @@ export default function Dashboard() {
                   <p role="status" className="p-3 bg-orange-50 border border-orange-200 rounded-md text-xs text-orange-800" data-testid="export-documents-manquants">
                     {exportDocumentsManquants} document(s) joint(s) introuvable(s) sur ce poste n'ont pas été inclus dans la sauvegarde.
                     Les autres données et documents sont bien exportés. Joignez de nouveau ces documents depuis les fiches concernées.
+                  </p>
+                )}
+                {exportDocumentsVolumineux > 0 && (
+                  <p role="status" className="p-3 bg-orange-50 border border-orange-200 rounded-md text-xs text-orange-800" data-testid="export-documents-volumineux">
+                    {exportDocumentsVolumineux} document(s) joint(s) trop volumineux (plus de 50 Mo, ou au-delà de 150 Mo de documents au total) n'ont pas été inclus dans la sauvegarde.
+                    Les autres données et documents sont bien exportés. Compressez ces documents puis joignez-les de nouveau depuis les fiches concernées.
                   </p>
                 )}
                 <div className="p-3 bg-orange-50 border border-orange-200 rounded-md text-xs text-orange-800">

@@ -14,7 +14,7 @@
 // Pur calcul côté front : rien ne change dans le schéma ni le backend.
 
 import type { ControleQualite } from '../types/domain';
-import { jourIso } from './dates';
+import { addMonthsIso, jourIso } from './dates';
 
 export type CqLike = Pick<ControleQualite, 'id' | 'type_' | 'statut' | 'date_echeance' | 'controle_externe_id'> & {
   date_realisation?: string | null;
@@ -27,7 +27,9 @@ export interface CqCycle<T extends CqLike> {
   internes: T[];
 }
 
-export type CqInterneHistorique<T extends CqLike> = T & { etat: CqEtatHistorique };
+/** `echeance` : échéance EN CHAÎNE (cf. `echeancesInternesEnChaine`), à défaut l'échéance
+ *  enregistrée (internes détachés). */
+export type CqInterneHistorique<T extends CqLike> = T & { etat: CqEtatHistorique; echeance: string };
 
 export interface CqCycleHistorique<T extends CqLike> {
   externe: T;
@@ -112,6 +114,34 @@ function compareInterneAsc(a: CqLike, b: CqLike): number {
   return a.date_echeance.localeCompare(b.date_echeance) || a.id - b.id;
 }
 
+/** Pas (mois) entre deux contrôles de la chaîne CQ. */
+export const CQ_PAS_MOIS = 3;
+
+/**
+ * Échéances EN CHAÎNE des internes d'un cycle (id → AAAA-MM-JJ) : chaque interne est dû
+ * 3 mois après la réalisation du précédent (le 1ᵉʳ, 3 mois après le CQ externe). Un interne
+ * non réalisé ne décale pas la référence : les suivants restent comptés depuis la dernière
+ * réalisation (référence + 3 × k mois), sans dérive de fin de mois (30/11 → 28/02 → 30/05).
+ * Source unique de la fiche, des actions, de la modale de saisie et de l'historique.
+ */
+export function echeancesInternesEnChaine<T extends CqLike>(cycle: CqCycle<T> | null | undefined): Map<number, string> {
+  const out = new Map<number, string>();
+  if (!cycle) return out;
+  let reference = externeDate(cycle.externe);
+  let pas = 1;
+  for (const i of cycle.internes) {
+    out.set(i.id, addMonthsIso(reference, CQ_PAS_MOIS * pas));
+    const realise = dateSaisie(i.date_realisation);
+    if (realise) {
+      reference = realise;
+      pas = 1;
+    } else {
+      pas += 1;
+    }
+  }
+  return out;
+}
+
 /**
  * Découpe les CQ d'UN appareil en cycle courant, historique et orphelins.
  * L'ordre d'entrée est indifférent (le backend trie par id).
@@ -129,19 +159,21 @@ export function splitCqCycles<T extends CqLike>(controles: T[]): CqCycles<T> {
   const history = older.map((externe, idx): CqCycleHistorique<T> => {
     // externes[idx] est le CQ externe immédiatement plus récent (celui qui a clos ce cycle).
     const closDate = externeDate(externes[idx]);
+    const cycleInternes = internesOf(externe.id);
+    const chaine = echeancesInternesEnChaine({ externe, internes: cycleInternes });
     return {
       externe,
       closDate,
-      internes: internesOf(externe.id).map(i => ({
-        ...i,
-        etat: isRealise(i) ? 'realise' : jourIso(i.date_echeance) < closDate ? 'manque' : 'clos',
-      })),
+      internes: cycleInternes.map((i) => {
+        const echeance = chaine.get(i.id) ?? jourIso(i.date_echeance);
+        return { ...i, echeance, etat: isRealise(i) ? 'realise' : echeance < closDate ? 'manque' : 'clos' };
+      }),
     };
   });
 
   const orphans = internes
     .filter(i => i.controle_externe_id == null || !externeIds.has(i.controle_externe_id))
-    .map(i => ({ ...i, etat: (isRealise(i) ? 'realise' : 'clos') as CqEtatHistorique }));
+    .map(i => ({ ...i, echeance: jourIso(i.date_echeance), etat: (isRealise(i) ? 'realise' : 'clos') as CqEtatHistorique }));
 
   return { current, history, orphans };
 }

@@ -326,6 +326,8 @@ export interface ExportEncryptedResult {
   file_b64: string;
   /** Documents référencés en base dont le fichier est introuvable (non exportés). */
   documents_manquants?: number;
+  /** Documents trop volumineux (plus de 50 Mo, ou au-delà de 150 Mo au total) : non exportés. */
+  documents_trop_volumineux?: number;
 }
 
 export interface ImportResultExtended {

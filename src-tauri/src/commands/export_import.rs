@@ -161,6 +161,8 @@ pub struct ExportEncryptedResult {
     pub file_b64: String,
     /// Documents dont le fichier est introuvable dans l'application : non exportés (lot H).
     pub documents_manquants: usize,
+    /// Documents trop volumineux (plus de 50 Mo, ou au-delà de 150 Mo au total) : non exportés.
+    pub documents_trop_volumineux: usize,
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -581,6 +583,7 @@ pub async fn data_export_encrypted(
         code: format_short_code(&code),
         file_b64: general_purpose::STANDARD.encode(&file_bytes),
         documents_manquants: documents.manquants,
+        documents_trop_volumineux: documents.trop_volumineux,
     })
 }
 
@@ -999,7 +1002,7 @@ fn importer_payload_complet(
              (id, etablissement_id, designation, marque, modele, numero_serie, \
               type, annee_mise_en_service, lieu_utilisation, utilisation_partagee, \
               tension_nominale_kv, intensite_maximale_ma, created_at, date_mise_en_service) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,COALESCE(?13, datetime('now')),?14)",
+             VALUES (?1,?2,?3,?4,?5,?6,?7,COALESCE(CAST(substr(?14, 1, 4) AS INTEGER), ?8),?9,?10,?11,?12,COALESCE(?13, datetime('now')),?14)",
             rusqlite::params![
                 a["id"].as_i64(),
                 etablissement_base(a),
@@ -1030,10 +1033,11 @@ fn importer_payload_complet(
             if en_base.is_some_and(|base| meme_appareil(&fichier, &base))
                 && let Some(date) = mise_en_service_fichier(a, jour)
             {
-                // Même appareil : date de mise en service reprise seulement si elle manque ici.
+                // Même appareil : date de mise en service reprise seulement si elle manque ici,
+                // et si elle ne contredit pas l'année de ce poste (année déduite de la date).
                 let n = tx
                     .execute(
-                        "UPDATE appareil SET date_mise_en_service = ?2 WHERE id = ?1 AND NULLIF(TRIM(date_mise_en_service), '') IS NULL",
+                        "UPDATE appareil SET date_mise_en_service = ?2, annee_mise_en_service = CAST(substr(?2, 1, 4) AS INTEGER) WHERE id = ?1 AND NULLIF(TRIM(date_mise_en_service), '') IS NULL AND (annee_mise_en_service IS NULL OR annee_mise_en_service = CAST(substr(?2, 1, 4) AS INTEGER))",
                         rusqlite::params![id, date],
                     )
                     .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
@@ -1453,11 +1457,11 @@ fn importer_payload_complet(
             // Champ vide en base : texte du fichier ; texte du fichier qui prolonge celui de la
             // base (note complétée sur l'autre poste) : texte du fichier ; sinon celui de la base.
             // Textes contradictoires (même horodatage) : ceux de la base, inchangés.
-            let (base, date_base): ([Option<String>; 3], Option<String>) = tx
+            let (base, date_base, appareil_base, type_base): ([Option<String>; 3], Option<String>, i64, String) = tx
                 .query_row(
-                    "SELECT realise_par, organisme, observations, date_realisation FROM verification_technique WHERE id = ?1",
+                    "SELECT realise_par, organisme, observations, date_realisation, appareil_id, type FROM verification_technique WHERE id = ?1",
                     [id],
-                    |r| Ok(([r.get(0)?, r.get(1)?, r.get(2)?], r.get(3)?)),
+                    |r| Ok(([r.get(0)?, r.get(1)?, r.get(2)?], r.get(3)?, r.get(4)?, r.get(5)?)),
                 )
                 .map_err(fail())?;
             // Date corrigée sur un poste (même horodatage) : la plus ancienne des dates valides
@@ -1468,7 +1472,13 @@ fn importer_payload_complet(
             };
             let (jour_fichier, jour_base) =
                 (date_fichier(&v["date_realisation"]), crate::commands::controle_qualite::jour_saisi(date_base.as_deref()));
-            let date = if valide(&jour_fichier) && (!valide(&jour_base) || jour_fichier < jour_base) { jour_fichier } else { date_base };
+            let mut date = if valide(&jour_fichier) && (!valide(&jour_base) || jour_fichier < jour_base) { jour_fichier } else { date_base.clone() };
+            // Une seule VT interne par appareil et par jour : jamais déplacée sur un jour déjà pris.
+            if let Some(jour) = date.as_deref().filter(|_| type_base == "annuelle_interne")
+                && vt_interne_du_jour(tx, appareil_base, jour, Some(id)).map_err(fail())?.is_some()
+            {
+                date = date_base;
+            }
             let contradictoires = !compatibles(
                 &textes_verification(base[0].as_deref(), base[1].as_deref(), base[2].as_deref()),
                 &textes_fichier(v),
@@ -1495,6 +1505,28 @@ fn importer_payload_complet(
                 rusqlite::params![id, realise_par, organisme, observations, date],
             )
             .map_err(fail())?;
+            continue;
+        }
+        // Une seule VT interne par appareil et par jour (comme à la saisie) : une VT interne du
+        // fichier tombant sur un jour déjà pris est rattachée à celle de ce poste (textes de ce
+        // poste gardés, signalée ; sa grille passe par l'étape des conflits).
+        if v["type_"].as_str() == Some("annuelle_interne")
+            && let (Some(appareil), Some(jour)) = (v["appareil_id"].as_i64(), date_fichier(&v["date_realisation"]))
+            && let Some(existante) = vt_interne_du_jour(tx, appareil, &jour, None).map_err(fail())?
+        {
+            if let Some(f) = v["id"].as_i64() {
+                correspondances_verifications.entry(f).or_insert(existante);
+            }
+            let base: [Option<String>; 3] = tx
+                .query_row(
+                    "SELECT realise_par, organisme, observations FROM verification_technique WHERE id = ?1",
+                    [existante],
+                    |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?]),
+                )
+                .map_err(fail())?;
+            if !compatibles(&textes_verification(base[0].as_deref(), base[1].as_deref(), base[2].as_deref()), &textes_fichier(v)) {
+                verifications_divergentes.insert(existante);
+            }
             continue;
         }
         let rows = tx.execute(
@@ -1744,6 +1776,17 @@ fn importer_payload_complet(
 
 /// Date de mise en service d'un appareil du fichier (lot H) : jour valide, jamais dans le
 /// futur ni avant 1950 ; sinon ignorée.
+/// VT interne de ce poste pour cet appareil à ce jour (`exclure` : la vérification elle-même).
+fn vt_interne_du_jour(conn: &rusqlite::Connection, appareil_id: i64, jour: &str, exclure: Option<i64>) -> rusqlite::Result<Option<i64>> {
+    use rusqlite::OptionalExtension;
+    conn.query_row(
+        "SELECT id FROM verification_technique WHERE appareil_id = ?1 AND type = 'annuelle_interne' AND substr(trim(date_realisation), 1, 10) = ?2 AND id <> ?3 ORDER BY id LIMIT 1",
+        rusqlite::params![appareil_id, jour, exclure.unwrap_or(-1)],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
 fn mise_en_service_fichier(a: &serde_json::Value, jour: &str) -> Option<String> {
     let d = crate::commands::controle_qualite::jour_saisi(a["date_mise_en_service"].as_str())?;
     crate::validators::required_past_date("", &d, jour).ok()
@@ -5740,8 +5783,8 @@ mod tests {
         let mut dst = db_avec_appareil();
         let mut payload = payload_vide();
         payload.verifications = vec![
-            json!({"id": 1, "appareil_id": 1, "type_": "annuelle_interne", "date_realisation": "2026-03-01", "observations": "contrôle"}),
-            json!({"id": 2, "appareil_id": 1, "type_": "annuelle_interne", "date_realisation": "2026-03-01", "observations": "contre-contrôle après réparation"}),
+            json!({"id": 1, "appareil_id": 1, "type_": "triennale_externe", "date_realisation": "2026-03-01", "observations": "contrôle"}),
+            json!({"id": 2, "appareil_id": 1, "type_": "triennale_externe", "date_realisation": "2026-03-01", "observations": "contre-contrôle après réparation"}),
         ];
 
         importer_tout(&mut dst, &payload);
@@ -5912,11 +5955,11 @@ mod tests {
     #[test]
     fn importer_payload_contre_controle_avant_le_controle_notes_non_reportees() {
         let mut dst = db_avec_appareil();
-        dst.execute("INSERT INTO verification_technique (id, appareil_id, type, date_realisation) VALUES (12, 1, 'annuelle_interne', '2026-03-01')", []).unwrap();
+        dst.execute("INSERT INTO verification_technique (id, appareil_id, type, date_realisation) VALUES (12, 1, 'triennale_externe', '2026-03-01')", []).unwrap();
         let mut payload = payload_vide();
         payload.verifications = vec![
-            json!({"id": 2, "appareil_id": 1, "type_": "annuelle_interne", "date_realisation": "2026-03-01", "observations": "après réparation"}),
-            json!({"id": 12, "appareil_id": 1, "type_": "annuelle_interne", "date_realisation": "2026-03-01"}),
+            json!({"id": 2, "appareil_id": 1, "type_": "triennale_externe", "date_realisation": "2026-03-01", "observations": "après réparation"}),
+            json!({"id": 12, "appareil_id": 1, "type_": "triennale_externe", "date_realisation": "2026-03-01"}),
         ];
 
         let resultat = importer_tout(&mut dst, &payload);
@@ -5932,13 +5975,13 @@ mod tests {
     fn importer_payload_verification_memes_textes_prioritaire_sur_l_ordre() {
         let mut dst = db_avec_appareil();
         dst.execute(
-            "INSERT INTO verification_technique (id, appareil_id, type, date_realisation, observations) VALUES (12, 1, 'annuelle_interne', '2026-03-01', 'contrôle')",
+            "INSERT INTO verification_technique (id, appareil_id, type, date_realisation, observations) VALUES (12, 1, 'triennale_externe', '2026-03-01', 'contrôle')",
             [],
         ).unwrap();
         let mut payload = payload_vide();
         payload.verifications = vec![
-            json!({"id": 3, "appareil_id": 1, "type_": "annuelle_interne", "date_realisation": "2026-03-01", "observations": "contre-contrôle", "organisme": "Apave"}),
-            json!({"id": 4, "appareil_id": 1, "type_": "annuelle_interne", "date_realisation": "2026-03-01", "observations": "contrôle"}),
+            json!({"id": 3, "appareil_id": 1, "type_": "triennale_externe", "date_realisation": "2026-03-01", "observations": "contre-contrôle", "organisme": "Apave"}),
+            json!({"id": 4, "appareil_id": 1, "type_": "triennale_externe", "date_realisation": "2026-03-01", "observations": "contrôle"}),
         ];
 
         importer_tout(&mut dst, &payload);
@@ -5964,7 +6007,7 @@ mod tests {
     // ── Cycle 18 : vérifications jamais appariées sur des textes contradictoires, identifiants normalisés ──
 
     fn verification(id: i64, realise_par: Option<&str>, observations: Option<&str>) -> serde_json::Value {
-        json!({"id": id, "appareil_id": 1, "type_": "annuelle_interne", "date_realisation": "2026-03-01", "realise_par": realise_par, "observations": observations})
+        json!({"id": id, "appareil_id": 1, "type_": "triennale_externe", "date_realisation": "2026-03-01", "realise_par": realise_par, "observations": observations})
     }
 
     fn observations_verifications(dst: &rusqlite::Connection) -> Vec<Option<String>> {
@@ -5980,8 +6023,8 @@ mod tests {
     fn importer_payload_verification_meme_id_textes_contradictoires_importee_a_part() {
         let mut dst = db_avec_appareil();
         dst.execute_batch(
-            "INSERT INTO verification_technique (id, appareil_id, type, date_realisation, observations) VALUES (12, 1, 'annuelle_interne', '2026-03-01', 'contrôle');
-             INSERT INTO verification_technique (id, appareil_id, type, date_realisation, observations) VALUES (13, 1, 'annuelle_interne', '2026-03-01', 'contrôle');",
+            "INSERT INTO verification_technique (id, appareil_id, type, date_realisation, observations) VALUES (12, 1, 'triennale_externe', '2026-03-01', 'contrôle');
+             INSERT INTO verification_technique (id, appareil_id, type, date_realisation, observations) VALUES (13, 1, 'triennale_externe', '2026-03-01', 'contrôle');",
         ).unwrap();
         let mut payload = payload_vide();
         payload.verifications = vec![
@@ -6003,7 +6046,7 @@ mod tests {
     #[test]
     fn importer_payload_verification_textes_contradictoires_jamais_appariee() {
         let mut dst = db_avec_appareil();
-        dst.execute("INSERT INTO verification_technique (id, appareil_id, type, date_realisation, realise_par) VALUES (12, 1, 'annuelle_interne', '2026-03-01', 'Dupont')", []).unwrap();
+        dst.execute("INSERT INTO verification_technique (id, appareil_id, type, date_realisation, realise_par) VALUES (12, 1, 'triennale_externe', '2026-03-01', 'Dupont')", []).unwrap();
         let mut payload = payload_vide();
         payload.verifications = vec![verification(1, Some("Martin"), Some("contre-contrôle")), verification(2, Some("Durand"), Some("RAS"))];
 
@@ -6017,7 +6060,7 @@ mod tests {
     #[test]
     fn importer_payload_verification_texte_prolonge_remplace() {
         let mut dst = db_avec_appareil();
-        dst.execute("INSERT INTO verification_technique (id, appareil_id, type, date_realisation, observations) VALUES (12, 1, 'annuelle_interne', '2026-03-01', 'fuite')", []).unwrap();
+        dst.execute("INSERT INTO verification_technique (id, appareil_id, type, date_realisation, observations) VALUES (12, 1, 'triennale_externe', '2026-03-01', 'fuite')", []).unwrap();
         let mut payload = payload_vide();
         payload.verifications = vec![verification(3, None, Some("fuite au joint, réparée le 02/03"))];
 
@@ -6030,7 +6073,7 @@ mod tests {
     #[test]
     fn importer_payload_verification_texte_plus_court_garde_la_base() {
         let mut dst = db_avec_appareil();
-        dst.execute("INSERT INTO verification_technique (id, appareil_id, type, date_realisation, observations) VALUES (12, 1, 'annuelle_interne', '2026-03-01', 'fuite au joint')", []).unwrap();
+        dst.execute("INSERT INTO verification_technique (id, appareil_id, type, date_realisation, observations) VALUES (12, 1, 'triennale_externe', '2026-03-01', 'fuite au joint')", []).unwrap();
         let mut payload = payload_vide();
         payload.verifications = vec![verification(3, None, Some("fuite"))];
 
@@ -6043,11 +6086,11 @@ mod tests {
     fn importer_payload_verification_organisme_contradictoire_importee_a_part() {
         let mut dst = db_avec_appareil();
         dst.execute(
-            "INSERT INTO verification_technique (id, appareil_id, type, date_realisation, organisme) VALUES (12, 1, 'annuelle_interne', '2026-03-01', 'Apave')",
+            "INSERT INTO verification_technique (id, appareil_id, type, date_realisation, organisme) VALUES (12, 1, 'triennale_externe', '2026-03-01', 'Apave')",
             [],
         ).unwrap();
         let mut payload = payload_vide();
-        payload.verifications = vec![json!({"id": 3, "appareil_id": 1, "type_": "annuelle_interne", "date_realisation": "2026-03-01", "realise_par": "Dupont", "organisme": "Bureau Veritas"})];
+        payload.verifications = vec![json!({"id": 3, "appareil_id": 1, "type_": "triennale_externe", "date_realisation": "2026-03-01", "realise_par": "Dupont", "organisme": "Bureau Veritas"})];
 
         let resultat = importer_tout(&mut dst, &payload);
 
@@ -6166,14 +6209,14 @@ mod tests {
     }
 
     fn verification_textes(id: i64, realise_par: Option<&str>, organisme: Option<&str>) -> serde_json::Value {
-        json!({"id": id, "appareil_id": 1, "type_": "annuelle_interne", "date_realisation": "2026-03-01", "realise_par": realise_par, "organisme": organisme})
+        json!({"id": id, "appareil_id": 1, "type_": "triennale_externe", "date_realisation": "2026-03-01", "realise_par": realise_par, "organisme": organisme})
     }
 
     fn base_dupont_et_apave() -> rusqlite::Connection {
         let dst = db_avec_appareil();
         dst.execute_batch(
-            "INSERT INTO verification_technique (id, appareil_id, type, date_realisation, realise_par) VALUES (5, 1, 'annuelle_interne', '2026-03-01', 'Dupont');
-             INSERT INTO verification_technique (id, appareil_id, type, date_realisation, organisme) VALUES (6, 1, 'annuelle_interne', '2026-03-01', 'Apave');",
+            "INSERT INTO verification_technique (id, appareil_id, type, date_realisation, realise_par) VALUES (5, 1, 'triennale_externe', '2026-03-01', 'Dupont');
+             INSERT INTO verification_technique (id, appareil_id, type, date_realisation, organisme) VALUES (6, 1, 'triennale_externe', '2026-03-01', 'Apave');",
         ).unwrap();
         dst
     }
@@ -6246,7 +6289,7 @@ mod tests {
     fn importer_payload_verification_texte_prolonge_retour_ligne_remplace() {
         let mut dst = db_avec_appareil();
         dst.execute(
-            "INSERT INTO verification_technique (id, appareil_id, type, date_realisation, observations) VALUES (12, 1, 'annuelle_interne', '2026-03-01', ?1)",
+            "INSERT INTO verification_technique (id, appareil_id, type, date_realisation, observations) VALUES (12, 1, 'triennale_externe', '2026-03-01', ?1)",
             ["Fuite\njoint"],
         ).unwrap();
         let mut payload = payload_vide();
@@ -6275,7 +6318,7 @@ mod tests {
         let mut dst = db_avec_appareil();
         dst.execute(
             "INSERT INTO verification_technique (id, appareil_id, type, date_realisation, organisme, created_at) \
-             VALUES (6, 1, 'annuelle_interne', '2026-03-01', 'Apave', '2026-03-01 09:00:00')",
+             VALUES (6, 1, 'triennale_externe', '2026-03-01', 'Apave', '2026-03-01 09:00:00')",
             [],
         ).unwrap();
         let mut payload = payload_vide();
@@ -6347,7 +6390,7 @@ mod tests {
         let mut dst = db_avec_appareil();
         dst.execute(
             "INSERT INTO verification_technique (id, appareil_id, type, date_realisation, organisme, created_at) \
-             VALUES (12, 1, 'annuelle_interne', '2026-03-01', 'Apave', '2026-03-01 09:00:00')",
+             VALUES (12, 1, 'triennale_externe', '2026-03-01', 'Apave', '2026-03-01 09:00:00')",
             [],
         ).unwrap();
         let mut payload = payload_vide();
@@ -6389,8 +6432,8 @@ mod tests {
     fn base_dupont_apave_et_dupont() -> rusqlite::Connection {
         let dst = db_avec_appareil();
         dst.execute_batch(
-            "INSERT INTO verification_technique (id, appareil_id, type, date_realisation, realise_par, organisme) VALUES (5, 1, 'annuelle_interne', '2026-03-01', 'Dupont', 'Apave');
-             INSERT INTO verification_technique (id, appareil_id, type, date_realisation, realise_par) VALUES (6, 1, 'annuelle_interne', '2026-03-01', 'Dupont');",
+            "INSERT INTO verification_technique (id, appareil_id, type, date_realisation, realise_par, organisme) VALUES (5, 1, 'triennale_externe', '2026-03-01', 'Dupont', 'Apave');
+             INSERT INTO verification_technique (id, appareil_id, type, date_realisation, realise_par) VALUES (6, 1, 'triennale_externe', '2026-03-01', 'Dupont');",
         ).unwrap();
         dst
     }
@@ -6622,7 +6665,7 @@ mod tests {
     fn importer_lignes_sans_id(organismes: [&str; 2]) -> (rusqlite::Connection, ImportResultExtended) {
         let mut dst = db_avec_appareil();
         dst.execute(
-            "INSERT INTO verification_technique (id, appareil_id, type, date_realisation, realise_par) VALUES (5, 1, 'annuelle_interne', '2026-03-01', 'Dupont')",
+            "INSERT INTO verification_technique (id, appareil_id, type, date_realisation, realise_par) VALUES (5, 1, 'triennale_externe', '2026-03-01', 'Dupont')",
             [],
         ).unwrap();
         let mut payload = payload_vide();
@@ -6770,7 +6813,7 @@ mod tests {
 
     fn verifications_meme_jour(n: usize) -> Vec<serde_json::Value> {
         (0..n)
-            .map(|k| json!({"appareil_id": 1, "type_": "annuelle_interne", "date_realisation": "2026-03-01", "observations": format!("ligne {k}")}))
+            .map(|k| json!({"appareil_id": 1, "type_": "triennale_externe", "date_realisation": "2026-03-01", "observations": format!("ligne {k}")}))
             .collect()
     }
 
@@ -7864,6 +7907,120 @@ mod tests {
         tx.commit().unwrap();
         assert_eq!((r.pannes_added, r.preventives_added, r.grilles_vt_interne_added, r.documents_added), (0, 0, 0, 0));
         assert_eq!(compter(&dst, "document"), 5);
+    }
+
+    fn dst_lot_h_vt_interne() -> rusqlite::Connection {
+        let dst = db_vide();
+        dst.execute_batch(
+            "INSERT INTO etablissement (id, denomination) VALUES (1, 'Etab');
+             INSERT INTO appareil (id, etablissement_id, designation, lieu_utilisation, utilisation_partagee) VALUES (10, 1, 'Arceau', 'Bloc A', 0);
+             INSERT INTO verification_technique (id, appareil_id, type, date_realisation, realise_par, created_at)
+                 VALUES (5, 10, 'annuelle_interne', '2026-11-02', 'M. Martin', '2026-11-02 08:00:00');",
+        )
+        .unwrap();
+        dst
+    }
+
+    fn payload_lot_h(verifications: Vec<serde_json::Value>) -> ExportPayload {
+        ExportPayload {
+            version: 4,
+            etablissements: vec![json!({"id": 1, "denomination": "Etab"})],
+            appareils: vec![json!({"id": 10, "etablissement_id": 1, "designation": "Arceau", "lieu_utilisation": "Bloc A", "utilisation_partagee": 0})],
+            verifications,
+            ..payload_vide()
+        }
+    }
+
+    fn importer_lot_h(dst: &mut rusqlite::Connection, payload: &ExportPayload) -> ImportResultExtended {
+        let tx = dst.transaction().unwrap();
+        let r = super::importer_payload(&tx, payload, &[], None, &Default::default(), &Default::default(), &Default::default(), "2026-12-05").unwrap();
+        tx.commit().unwrap();
+        r
+    }
+
+    #[test]
+    fn import_vt_interne_meme_jour_textes_differents_rattachee_sans_doublon_et_signalee() {
+        let mut dst = dst_lot_h_vt_interne();
+        let mut grille = serde_json::to_value(crate::commands::vt_interne::tests_support::grille("2026-11-02", "C")).unwrap();
+        grille["verification_id"] = json!(7);
+        grille["appareil_id"] = json!(10);
+        grille["intervenant"] = json!("Mme Durand");
+        grille["items"] = json!(crate::commands::vt_interne::CODES_ITEMS.iter().map(|c| json!({"code": c, "cotation": "C"})).collect::<Vec<_>>());
+        let mut payload = payload_lot_h(vec![json!({"id": 7, "appareil_id": 10, "type_": "annuelle_interne", "date_realisation": "2026-11-02", "realise_par": "Mme Durand", "created_at": "2026-11-03 09:00:00"})]);
+        payload.grilles_vt_interne = vec![grille];
+
+        let r = importer_lot_h(&mut dst, &payload);
+
+        assert_eq!(compter(&dst, "verification_technique"), 1, "une seule VT interne par jour");
+        assert_eq!(r.verifications_added, 0);
+        assert_eq!(r.verifications_a_verifier.len(), 1);
+        assert_eq!(r.grilles_vt_interne_added, 1, "grille du fichier posée sur la VT de ce poste");
+        let (grille_de, realise_par): (i64, String) = dst
+            .query_row("SELECT g.verification_id, v.realise_par FROM vt_interne_grille g JOIN verification_technique v ON v.id = g.verification_id", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((grille_de, realise_par.as_str()), (5, "Mme Durand"), "réalisé par = intervenant de la grille");
+        let trace: i64 = dst
+            .query_row("SELECT COUNT(*) FROM journal_acces WHERE operation = 'CREATION' AND entite = 'vt_interne_grille' AND entite_id = 5", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(trace, 1);
+    }
+
+    #[test]
+    fn import_vt_interne_reconnue_jamais_deplacee_sur_un_jour_deja_pris() {
+        let mut dst = dst_lot_h_vt_interne();
+        dst.execute(
+            "INSERT INTO verification_technique (id, appareil_id, type, date_realisation, created_at) VALUES (6, 10, 'annuelle_interne', '2026-11-01', '2026-11-01 08:00:00')",
+            [],
+        )
+        .unwrap();
+        // Même horodatage que la VT 5, date corrigée au 01/11 sur l'autre poste : jour déjà pris ici.
+        let payload = payload_lot_h(vec![json!({"id": 5, "appareil_id": 10, "type_": "annuelle_interne", "date_realisation": "2026-11-01", "realise_par": "M. Martin", "created_at": "2026-11-02 08:00:00"})]);
+
+        importer_lot_h(&mut dst, &payload);
+
+        let date: String = dst.query_row("SELECT date_realisation FROM verification_technique WHERE id = 5", [], |r| r.get(0)).unwrap();
+        assert_eq!(date, "2026-11-02");
+        assert_eq!(compter(&dst, "verification_technique"), 2);
+    }
+
+    #[test]
+    fn import_appareil_nouveau_annee_deduite_de_la_date_de_mise_en_service() {
+        let mut dst = db_vide();
+        dst.execute("INSERT INTO etablissement (id, denomination) VALUES (1, 'Etab')", []).unwrap();
+        let mut payload = payload_lot_h(vec![]);
+        payload.appareils = vec![json!({"id": 10, "etablissement_id": 1, "designation": "Arceau", "date_mise_en_service": "2019-03-15", "annee_mise_en_service": 2018, "utilisation_partagee": 0})];
+
+        importer_lot_h(&mut dst, &payload);
+
+        let annee: i64 = dst.query_row("SELECT annee_mise_en_service FROM appareil WHERE id = 10", [], |r| r.get(0)).unwrap();
+        assert_eq!(annee, 2019);
+    }
+
+    #[test]
+    fn import_appareil_existant_date_reprise_avec_son_annee_si_aucune_annee_ici() {
+        let mut dst = dst_lot_h_vt_interne();
+        let mut payload = payload_lot_h(vec![]);
+        payload.appareils[0]["date_mise_en_service"] = json!("2019-03-15");
+
+        importer_lot_h(&mut dst, &payload);
+
+        let (date, annee): (Option<String>, Option<i64>) =
+            dst.query_row("SELECT date_mise_en_service, annee_mise_en_service FROM appareil WHERE id = 10", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((date.as_deref(), annee), (Some("2019-03-15"), Some(2019)));
+    }
+
+    #[test]
+    fn import_appareil_existant_date_contredisant_l_annee_d_ici_non_reprise() {
+        let mut dst = dst_lot_h_vt_interne();
+        dst.execute("UPDATE appareil SET annee_mise_en_service = 2018 WHERE id = 10", []).unwrap();
+        let mut payload = payload_lot_h(vec![]);
+        payload.appareils[0]["date_mise_en_service"] = json!("2019-03-15");
+
+        importer_lot_h(&mut dst, &payload);
+
+        let (date, annee): (Option<String>, Option<i64>) =
+            dst.query_row("SELECT date_mise_en_service, annee_mise_en_service FROM appareil WHERE id = 10", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((date, annee), (None, Some(2018)), "année de ce poste gardée, date incohérente non reprise");
     }
 
     #[test]

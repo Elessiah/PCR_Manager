@@ -11,7 +11,7 @@ import { formatDateFr, jourIso, todayIso } from '../../lib/dates';
 import { statusFromDate } from '../../lib/status';
 import { chaineCq, appareilAlertDelay, type AppareilEcheance } from '../../lib/appareilEcheances';
 import { useAlertDelayConfig } from '../../lib/alertDelays';
-import { dateACompleter, dateSaisie, externeDate, interneLabel, isRealise, splitCqCycles } from '../../lib/cqCycles';
+import { dateACompleter, dateSaisie, echeancesInternesEnChaine, externeDate, interneLabel, isRealise, splitCqCycles } from '../../lib/cqCycles';
 import type { Appareil, ControleQualite, Document } from '../../types/domain';
 import { ControleExterneModal, ControleInterneRealisationModal } from './AppareilModals';
 import { CqDateBadge, CqDateButton, cqDateEtat } from './CqDateAction';
@@ -70,6 +70,10 @@ export default function ControleQualiteCard({ appareil, echeances, controles, do
     const cycle = c.type_ === 'externe' ? null : cycleDe(c);
     return cycle ? externeDate(cycle.externe) : null;
   };
+  // Échéance montrée dans la modale de saisie : celle de la chaîne (comme la carte et les Actions).
+  const echeanceDe = (c: ControleQualite) => (c.type_ === 'externe'
+    ? jourIso(c.date_echeance)
+    : echeancesInternesEnChaine(cycleDe(c)).get(c.id) ?? jourIso(c.date_echeance));
   const libelleDate = (c: ControleQualite) => { const e = cqDateEtat(c); return e === 'completer' ? 'Compléter la date' : e === 'verifier' ? 'Corriger la date' : null; };
   const rapport = (c: ControleQualite, libelle: string) => (isRealise(c)
     ? <RapportPdf entite="controle_qualite" entiteId={c.id} documents={documents} libelle={libelle} />
@@ -200,6 +204,7 @@ export default function ControleQualiteCard({ appareil, echeances, controles, do
           controle={cqEnSaisie}
           libelle={cqEnSaisie.type_ === 'externe' ? 'Contrôle qualité externe' : interneLabel(cqEnSaisie, cycleDe(cqEnSaisie))}
           externeDate={externeDeLInterne(cqEnSaisie)}
+          echeance={echeanceDe(cqEnSaisie)}
           onClose={() => {
             const id = cqEnSaisie.id;
             setCqEnSaisie(null);

@@ -516,7 +516,7 @@ describe('AppareilFiche', () => {
         expect(within(section).getByText('Réalisé le 08/04/2025')).toBeInTheDocument();
         const manque = within(section).getByText('Manqué');
         expect(manque).toHaveClass('bg-dangerBg', 'opacity-70');
-        expect(manque).toHaveAttribute('title', 'Échéance du 10/07/2025 dépassée avant le contrôle externe suivant du 01/09/2025');
+        expect(manque).toHaveAttribute('title', 'Échéance du 08/07/2025 dépassée avant le contrôle externe suivant du 01/09/2025' /* échéance en chaîne : réalisé le 08/04 + 3 mois */);
         expect(within(section).getByText('Non réalisé (cycle clos)')).toBeInTheDocument();
         expect(within(section).queryByRole('button', { name: /réalisation/ })).not.toBeInTheDocument();
         // Toujours aucune alerte globale.

@@ -5,7 +5,8 @@
 //    (défaut 1 mois).
 //  - VT externe : dernière + 3 ans ; à défaut, mise en service + 3 ans ; rappel défaut 3 mois.
 //  - Contrôle qualité EN CHAÎNE (cycle courant, cf. cqCycles) : 1ᵉʳ interne = CQ externe + 3 mois,
-//    chaque interne suivant = réalisation du précédent (à défaut son échéance) + 3 mois ; CQ
+//    chaque interne suivant = réalisation du précédent + 3 mois (à défaut dernière réalisation
+//    + 3 × k mois, sans dérive de fin de mois) ; CQ
 //    externe suivant = réalisation de l'interne à 9 mois + 3 mois, à défaut CQ externe + 12 mois.
 //    Sans aucun CQ : 1ᵉʳ CQ externe = mise en service + 12 mois. Rappel défaut 2 mois.
 //  - Éléments « À réaliser » (AR) de la dernière VT interne, non marqués faits : « À prévoir »
@@ -19,7 +20,7 @@ import { api } from './api';
 import { addMonthsIso, formatDateFr, jourIso } from './dates';
 import { statusFromDate, type StatusColor } from './status';
 import { jourDeTri } from './deadlines';
-import { dateSaisie, externeDate, interneLabel, isRealise, splitCqCycles, type CqCycle, type CqLike } from './cqCycles';
+import { CQ_PAS_MOIS, dateSaisie, echeancesInternesEnChaine, externeDate, interneLabel, isRealise, splitCqCycles, type CqCycle, type CqLike } from './cqCycles';
 import { vtItemLibelle } from './vtInterne';
 import { useAlertDelayConfig, type AlertDelayConfig } from './alertDelays';
 import type {
@@ -45,7 +46,7 @@ export function appareilAlertDelay(item: AppareilDelaiItem, config: AlertDelayCo
 
 export const VT_INTERNE_MOIS = 12;
 export const VT_EXTERNE_MOIS = 36;
-export const CQ_PAS_MOIS = 3;
+export { CQ_PAS_MOIS };
 export const CQ_CYCLE_MOIS = 12;
 
 export type EcheanceKind = 'vt_interne' | 'vt_externe' | 'cq_interne' | 'cq_externe' | 'ar' | 'rapport_manquant';
@@ -114,14 +115,8 @@ export interface ChaineCq {
 
 /** Échéances en chaîne d'un cycle CQ (voir l'en-tête). */
 export function chaineCq<T extends CqLike>(cycle: CqCycle<T> | null | undefined): ChaineCq {
-  const internes = new Map<number, string>();
+  const internes = echeancesInternesEnChaine(cycle);
   if (!cycle) return { internes, prochainExterne: null };
-  let ref = externeDate(cycle.externe);
-  for (const i of cycle.internes) {
-    const due = addMonthsIso(ref, CQ_PAS_MOIS);
-    internes.set(i.id, due);
-    ref = dateSaisie(i.date_realisation) ?? due;
-  }
   if (!isRealise(cycle.externe)) return { internes, prochainExterne: null };
   const neufMois = cycle.internes.length >= 3 ? cycle.internes[2] : undefined;
   const realiseNeuf = neufMois ? dateSaisie(neufMois.date_realisation) : null;
