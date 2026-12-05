@@ -21,7 +21,10 @@ PCR Manager contient des **données ultra sensibles** : données de santé et de
 ```bash
 npm run tauri:dev        # Full Tauri dev (backend + frontend HMR)
 npm run dev              # Vite frontend only (no Rust backend)
+npm run dev:remote       # Same mock preview, reachable from another PC via Tailscale only
 ```
+
+`dev:remote` (`scripts/dev-remote.mjs`) écoute uniquement sur l'adresse Tailscale de ce PC (100.64.0.0/10) et refuse de démarrer sans Tailscale. Ne jamais exposer l'aperçu sur `0.0.0.0` ni via un tunnel public (ngrok, Cloudflare…).
 
 ### Dev auth bypass (browser-only mode)
 
