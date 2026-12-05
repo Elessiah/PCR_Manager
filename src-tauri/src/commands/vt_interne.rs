@@ -239,14 +239,25 @@ fn ecrire_grille(tx: &rusqlite::Transaction, verification_id: i64, g: &GrilleSai
     Ok(())
 }
 
+/// Observations d'une VT interne à grille (facultatives, comme à la saisie simple) : seul
+/// endroit où corriger ou retirer les notes qu'un import y a ajoutées.
+pub(crate) fn verifier_observations(observations: Option<&str>) -> Result<Option<String>, String> {
+    crate::validators::texte_saisi("Les observations", observations, crate::commands::export_import::OBSERVATIONS_MAX, false)
+}
+
 /// Crée la vérification interne et sa grille en une transaction (une par appareil et par jour).
-pub(crate) fn creer_grille(conn: &mut rusqlite::Connection, appareil_id: i64, g: &GrilleSaisie) -> Result<i64, String> {
+pub(crate) fn creer_grille(
+    conn: &mut rusqlite::Connection,
+    appareil_id: i64,
+    g: &GrilleSaisie,
+    observations: Option<&str>,
+) -> Result<i64, String> {
     let err = err_grille;
     let tx = conn.transaction().map_err(err())?;
     crate::commands::verification::verifier_interne_unique(&tx, appareil_id, "annuelle_interne", &g.date_realisation, None)?;
     tx.execute(
-        "INSERT INTO verification_technique (appareil_id, type, date_realisation, realise_par) VALUES (?1, 'annuelle_interne', ?2, ?3)",
-        rusqlite::params![appareil_id, g.date_realisation, g.intervenant],
+        "INSERT INTO verification_technique (appareil_id, type, date_realisation, realise_par, observations) VALUES (?1, 'annuelle_interne', ?2, ?3, ?4)",
+        rusqlite::params![appareil_id, g.date_realisation, g.intervenant, observations],
     )
     .map_err(err())?;
     let id = tx.last_insert_rowid();
@@ -265,7 +276,12 @@ pub(crate) fn creer_grille(conn: &mut rusqlite::Connection, appareil_id: i64, g:
 
 /// Modifie une grille existante. Un item toujours AR garde son « fait le » ; un item qui
 /// n'est plus AR le perd. Refusée si la nouvelle date suit un « fait le » conservé.
-pub(crate) fn modifier_grille(conn: &mut rusqlite::Connection, verification_id: i64, g: &GrilleSaisie) -> Result<(), String> {
+pub(crate) fn modifier_grille(
+    conn: &mut rusqlite::Connection,
+    verification_id: i64,
+    g: &GrilleSaisie,
+    observations: Option<&str>,
+) -> Result<(), String> {
     let err = err_grille;
     let tx = conn.transaction().map_err(err())?;
     let appareil_id: Option<i64> = tx
@@ -282,8 +298,8 @@ pub(crate) fn modifier_grille(conn: &mut rusqlite::Connection, verification_id: 
     };
     crate::commands::verification::verifier_interne_unique(&tx, appareil_id, "annuelle_interne", &g.date_realisation, Some(verification_id))?;
     tx.execute(
-        "UPDATE verification_technique SET date_realisation = ?2, realise_par = ?3 WHERE id = ?1",
-        rusqlite::params![verification_id, g.date_realisation, g.intervenant],
+        "UPDATE verification_technique SET date_realisation = ?2, realise_par = ?3, observations = ?4 WHERE id = ?1",
+        rusqlite::params![verification_id, g.date_realisation, g.intervenant, observations],
     )
     .map_err(err())?;
     ecrire_grille(&tx, verification_id, g).map_err(err())?;
@@ -328,26 +344,30 @@ pub(crate) fn modifier_grille(conn: &mut rusqlite::Connection, verification_id: 
 pub async fn vt_interne_grille_create(
     appareil_id: i64,
     grille: GrilleSaisie,
+    observations: Option<String>,
     session: tauri::State<'_, auth_totp::SessionState>,
     state: tauri::State<'_, DbState>,
 ) -> Result<i64, String> {
     auth_totp::ensure_authenticated(&session)?;
     let g = verifier_grille(&grille, &crate::commands::controle_qualite::aujourd_hui())?;
+    let observations = verifier_observations(observations.as_deref())?;
     let mut conn = state.get()?;
-    creer_grille(&mut conn, appareil_id, &g)
+    creer_grille(&mut conn, appareil_id, &g, observations.as_deref())
 }
 
 #[tauri::command]
 pub async fn vt_interne_grille_update(
     verification_id: i64,
     grille: GrilleSaisie,
+    observations: Option<String>,
     session: tauri::State<'_, auth_totp::SessionState>,
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
     let g = verifier_grille(&grille, &crate::commands::controle_qualite::aujourd_hui())?;
+    let observations = verifier_observations(observations.as_deref())?;
     let mut conn = state.get()?;
-    modifier_grille(&mut conn, verification_id, &g)
+    modifier_grille(&mut conn, verification_id, &g, observations.as_deref())
 }
 
 /// AAAA-MM-JJ → JJ/MM/AAAA (messages d'erreur).
@@ -588,7 +608,7 @@ mod tests {
     fn creation_liste_et_une_par_jour() {
         let mut conn = db();
         let g = verifier_grille(&grille("2026-11-02", "AR"), JOUR).unwrap();
-        let id = creer_grille(&mut conn, 10, &g).unwrap();
+        let id = creer_grille(&mut conn, 10, &g, None).unwrap();
         let liste = lister_grilles(&conn).unwrap();
         assert_eq!(liste.len(), 1);
         assert_eq!(liste[0].verification_id, id);
@@ -599,38 +619,38 @@ mod tests {
             .query_row("SELECT type, realise_par FROM verification_technique WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap();
         assert_eq!((type_.as_str(), par.as_str()), ("annuelle_interne", "M. Martin"));
-        assert_eq!(creer_grille(&mut conn, 10, &g).unwrap_err(), crate::commands::verification::VT_INTERNE_MEME_JOUR);
-        assert!(creer_grille(&mut conn, 99, &verifier_grille(&grille("2026-11-03", "C"), JOUR).unwrap()).is_err());
+        assert_eq!(creer_grille(&mut conn, 10, &g, None).unwrap_err(), crate::commands::verification::VT_INTERNE_MEME_JOUR);
+        assert!(creer_grille(&mut conn, 99, &verifier_grille(&grille("2026-11-03", "C"), JOUR).unwrap(), None).is_err());
     }
 
     #[test]
     fn modification_garde_le_fait_des_items_toujours_ar() {
         let mut conn = db();
         let g = verifier_grille(&grille("2026-11-02", "AR"), JOUR).unwrap();
-        let id = creer_grille(&mut conn, 10, &g).unwrap();
+        let id = creer_grille(&mut conn, 10, &g, None).unwrap();
         let items = lister_grilles(&conn).unwrap()[0].items.clone();
         marquer_ar_fait(&mut conn, items[0].id, "2026-11-10", Some("ok"), JOUR).unwrap();
         marquer_ar_fait(&mut conn, items[1].id, "2026-11-10", None, JOUR).unwrap();
         let mut g2 = g.clone();
         g2.items[1].cotation = "C".into();
         g2.date_realisation = "2026-11-03".into();
-        modifier_grille(&mut conn, id, &g2).unwrap();
+        modifier_grille(&mut conn, id, &g2, None).unwrap();
         let apres = &lister_grilles(&conn).unwrap()[0];
         assert_eq!(apres.date_realisation, "2026-11-03");
         assert_eq!(apres.items[0].ar_fait_le.as_deref(), Some("2026-11-10"));
         assert_eq!(apres.items[0].ar_commentaire.as_deref(), Some("ok"));
         assert_eq!(apres.items[1].cotation, "C");
         assert_eq!(apres.items[1].ar_fait_le, None);
-        assert!(modifier_grille(&mut conn, 999, &g2).unwrap_err().contains("n'existe plus"));
+        assert!(modifier_grille(&mut conn, 999, &g2, None).unwrap_err().contains("n'existe plus"));
     }
 
     #[test]
     fn modification_refuse_un_jour_deja_pris() {
         let mut conn = db();
-        creer_grille(&mut conn, 10, &verifier_grille(&grille("2026-11-02", "C"), JOUR).unwrap()).unwrap();
-        let id = creer_grille(&mut conn, 10, &verifier_grille(&grille("2026-11-05", "C"), JOUR).unwrap()).unwrap();
+        creer_grille(&mut conn, 10, &verifier_grille(&grille("2026-11-02", "C"), JOUR).unwrap(), None).unwrap();
+        let id = creer_grille(&mut conn, 10, &verifier_grille(&grille("2026-11-05", "C"), JOUR).unwrap(), None).unwrap();
         let g = verifier_grille(&grille("2026-11-02", "C"), JOUR).unwrap();
-        assert_eq!(modifier_grille(&mut conn, id, &g).unwrap_err(), crate::commands::verification::VT_INTERNE_MEME_JOUR);
+        assert_eq!(modifier_grille(&mut conn, id, &g, None).unwrap_err(), crate::commands::verification::VT_INTERNE_MEME_JOUR);
     }
 
     #[test]
@@ -638,7 +658,7 @@ mod tests {
         let mut conn = db();
         let mut g = verifier_grille(&grille("2026-11-02", "AR"), JOUR).unwrap();
         g.items[0].cotation = "C".into();
-        creer_grille(&mut conn, 10, &g).unwrap();
+        creer_grille(&mut conn, 10, &g, None).unwrap();
         let items = lister_grilles(&conn).unwrap()[0].items.clone();
         assert!(marquer_ar_fait(&mut conn, items[0].id, "2026-11-10", None, JOUR).unwrap_err().contains("pas « à réaliser »"));
         assert!(marquer_ar_fait(&mut conn, items[1].id, "2026-11-01", None, JOUR).unwrap_err().contains("précéder"));
@@ -656,25 +676,25 @@ mod tests {
     fn modification_refuse_une_date_apres_un_fait_le_conserve() {
         let mut conn = db();
         let g = verifier_grille(&grille("2026-11-02", "AR"), JOUR).unwrap();
-        let id = creer_grille(&mut conn, 10, &g).unwrap();
+        let id = creer_grille(&mut conn, 10, &g, None).unwrap();
         let item = lister_grilles(&conn).unwrap()[0].items[0].clone();
         marquer_ar_fait(&mut conn, item.id, "2026-11-10", None, JOUR).unwrap();
         let mut g2 = g.clone();
         g2.date_realisation = "2026-11-20".into();
-        let e = modifier_grille(&mut conn, id, &g2).unwrap_err();
+        let e = modifier_grille(&mut conn, id, &g2, None).unwrap_err();
         assert!(e.contains("10/11/2026"), "{e}");
         assert_eq!(lister_grilles(&conn).unwrap()[0].date_realisation, "2026-11-02");
         // Le même jour que le « fait le » reste accepté.
         g2.date_realisation = "2026-11-10".into();
-        modifier_grille(&mut conn, id, &g2).unwrap();
+        modifier_grille(&mut conn, id, &g2, None).unwrap();
     }
 
     #[test]
     fn marquer_ar_fait_refuse_un_item_clos_par_une_vt_plus_recente() {
         let mut conn = db();
-        creer_grille(&mut conn, 10, &verifier_grille(&grille("2026-10-01", "AR"), JOUR).unwrap()).unwrap();
+        creer_grille(&mut conn, 10, &verifier_grille(&grille("2026-10-01", "AR"), JOUR).unwrap(), None).unwrap();
         let ancien = lister_grilles(&conn).unwrap()[0].items[0].clone();
-        creer_grille(&mut conn, 10, &verifier_grille(&grille("2026-11-02", "C"), JOUR).unwrap()).unwrap();
+        creer_grille(&mut conn, 10, &verifier_grille(&grille("2026-11-02", "C"), JOUR).unwrap(), None).unwrap();
         let e = marquer_ar_fait(&mut conn, ancien.id, "2026-11-10", None, JOUR).unwrap_err();
         assert!(e.contains("plus récente"), "{e}");
     }
@@ -682,7 +702,7 @@ mod tests {
     #[test]
     fn suppression_de_la_verification_retire_grille_et_items() {
         let mut conn = db();
-        let id = creer_grille(&mut conn, 10, &verifier_grille(&grille("2026-11-02", "AR"), JOUR).unwrap()).unwrap();
+        let id = creer_grille(&mut conn, 10, &verifier_grille(&grille("2026-11-02", "AR"), JOUR).unwrap(), None).unwrap();
         crate::commands::verification::supprimer_verification(&mut conn, id).unwrap();
         let n: i64 = conn.query_row("SELECT (SELECT COUNT(*) FROM vt_interne_grille) + (SELECT COUNT(*) FROM vt_interne_item)", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 0);
@@ -699,4 +719,51 @@ mod tests {
         assert!(pdf_recu("***").is_err());
         assert!(pdf_recu(&"A".repeat(PDF_MAX.div_ceil(3) * 4 + 4)).unwrap_err().contains("volumineux"));
     }
+
+    fn observations(conn: &rusqlite::Connection, id: i64) -> Option<String> {
+        conn.query_row("SELECT observations FROM verification_technique WHERE id = ?1", [id], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn creer_grille_avec_observations_enregistrees() {
+        let mut conn = db();
+        let g = verifier_grille(&grille("2026-11-02", "C"), JOUR).unwrap();
+
+        let id = creer_grille(&mut conn, 10, &g, Some("RAS")).unwrap();
+
+        assert_eq!(observations(&conn, id).as_deref(), Some("RAS"));
+    }
+
+    #[test]
+    fn modifier_grille_observations_remplacees() {
+        let mut conn = db();
+        let g = verifier_grille(&grille("2026-11-02", "C"), JOUR).unwrap();
+        let id = creer_grille(&mut conn, 10, &g, Some("RAS\n\nAutre saisie de cette vérification (import d'une sauvegarde) — Organisme : X")).unwrap();
+
+        modifier_grille(&mut conn, id, &g, Some("RAS")).unwrap();
+
+        assert_eq!(observations(&conn, id).as_deref(), Some("RAS"));
+    }
+
+    #[test]
+    fn modifier_grille_observations_absentes_effacees() {
+        let mut conn = db();
+        let g = verifier_grille(&grille("2026-11-02", "C"), JOUR).unwrap();
+        let id = creer_grille(&mut conn, 10, &g, Some("RAS")).unwrap();
+
+        modifier_grille(&mut conn, id, &g, None).unwrap();
+
+        assert_eq!(observations(&conn, id), None);
+    }
+
+    #[test]
+    fn verifier_observations_2000_caracteres_acceptees() {
+        assert!(verifier_observations(Some(&"é".repeat(2000))).is_ok());
+    }
+
+    #[test]
+    fn verifier_observations_2001_caracteres_refusees() {
+        assert!(verifier_observations(Some(&"é".repeat(2001))).unwrap_err().contains("2000 caractères"));
+    }
+
 }

@@ -58,7 +58,7 @@ function LigneVerification({ appareil, verification, grille, documents, exporter
         <div className="text-[12px] text-textSoft">
           {[grille?.intervenant ?? verification.realise_par, verification.organisme].filter(Boolean).join(' · ') || '—'}
         </div>
-        {/* Observations d'une VT à grille (non modifiables depuis la grille) : notes ajoutées par
+        {/* Observations d'une VT à grille (modifiables depuis « Modifier ») : notes ajoutées par
             un import (ancien « Réalisé par », autre saisie du même jour), jamais cachées. */}
         {grille && verification.observations?.trim() && (
           <div className="text-[12px] text-textSoft whitespace-pre-line break-words" data-testid="vt-observations">
@@ -101,7 +101,7 @@ function LigneVerification({ appareil, verification, grille, documents, exporter
 }
 
 type Modale =
-  | { kind: 'grille'; grille?: VtInterneGrille }
+  | { kind: 'grille'; grille?: VtInterneGrille; observations?: string | null }
   | { kind: 'simple'; verification?: VerificationTechnique }
   | { kind: 'ar'; echeance: AppareilEcheance }
   | null;
@@ -184,7 +184,7 @@ export default function VerificationTechniqueCard({ appareil, type, echeances, v
                   documents={documents}
                   exporter={exporter}
                   exportEnCours={enCours}
-                  onModifier={() => setModale(grille ? { kind: 'grille', grille } : { kind: 'simple', verification: v })}
+                  onModifier={() => setModale(grille ? { kind: 'grille', grille, observations: v.observations } : { kind: 'simple', verification: v })}
                 />
               );
             })}
@@ -196,7 +196,7 @@ export default function VerificationTechniqueCard({ appareil, type, echeances, v
         )}
       </CardBody>
 
-      {modale?.kind === 'grille' && <VtGrilleModal appareil={appareil} grille={modale.grille} onClose={() => setModale(null)} />}
+      {modale?.kind === 'grille' && <VtGrilleModal appareil={appareil} grille={modale.grille} observations={modale.observations} onClose={() => setModale(null)} />}
       {modale?.kind === 'simple' && (
         <VerificationFormModal appareilId={appareil.id} type={type} verification={modale.verification} onClose={() => setModale(null)} />
       )}

@@ -52,3 +52,35 @@ describe('dev mock — règles des éléments « À réaliser »', () => {
     await expect(devMockInvoke('vt_interne_ar_fait', { itemId, date: '2025-04-12', commentaire: null })).rejects.toMatch(/plus récente/);
   });
 });
+
+describe('dev mock — observations d\'une VT interne à grille (cycle 4)', () => {
+  async function observationsDe(id: number) {
+    const vs = await devMockInvoke<Array<{ id: number; observations: string | null }>>('verification_list');
+    return vs.find(v => v.id === id)!.observations;
+  }
+
+  it('grilleCreate_avecObservations_enregistrees', async () => {
+    const appareilId = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'Arceau obs 1', utilisationPartagee: 0 });
+
+    const id = await devMockInvoke<number>('vt_interne_grille_create', { appareilId, grille: saisie('2025-05-10'), observations: ' RAS ' });
+
+    expect(await observationsDe(id)).toBe('RAS');
+  });
+
+  it('grilleUpdate_observationsRemplacees', async () => {
+    const appareilId = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'Arceau obs 2', utilisationPartagee: 0 });
+    const id = await devMockInvoke<number>('vt_interne_grille_create', { appareilId, grille: saisie('2025-05-10'), observations: 'RAS\n\nAutre saisie' });
+
+    await devMockInvoke('vt_interne_grille_update', { verificationId: id, grille: saisie('2025-05-10'), observations: 'RAS' });
+
+    expect(await observationsDe(id)).toBe('RAS');
+  });
+
+  it('grilleUpdate_observationsTropLongues_refusee', async () => {
+    const appareilId = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'Arceau obs 3', utilisationPartagee: 0 });
+    const id = await devMockInvoke<number>('vt_interne_grille_create', { appareilId, grille: saisie('2025-05-10') });
+
+    await expect(devMockInvoke('vt_interne_grille_update', { verificationId: id, grille: saisie('2025-05-10'), observations: 'x'.repeat(2001) }))
+      .rejects.toMatch(/2000 caractères/);
+  });
+});

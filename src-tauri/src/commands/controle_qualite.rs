@@ -647,7 +647,13 @@ fn nettoyer_doublons(conn: &rusqlite::Connection, cycle: Option<i64>) -> rusqlit
             .query_map([cycle], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         for id in ids {
-            total += conn.execute("DELETE FROM controle_qualite WHERE id = ?1", [id])?;
+            let n = conn.execute("DELETE FROM controle_qualite WHERE id = ?1", [id])?;
+            if n > 0 {
+                // Toute suppression est journalisée (import compris : la ligne journalisée en
+                // CREATION ne disparaît jamais sans trace).
+                crate::db::journaliser(conn, "SUPPRESSION", "controle_qualite", Some(id), false)?;
+            }
+            total += n;
         }
     }
     Ok(total)
@@ -1149,6 +1155,27 @@ mod tests {
         }
         assert_eq!(nettoyer_cq_internes_doublons(&conn).unwrap(), 3);
         assert_eq!(internes(&conn, e).len(), 3);
+    }
+
+    #[test]
+    fn nettoyer_cq_internes_doublons_suppressions_journalisees() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-06-01");
+        for jours in [89, 181, 270] {
+            conn.execute(
+                "INSERT INTO controle_qualite (appareil_id, type, date_echeance, controle_externe_id, statut)
+                 VALUES (1, 'partiel_interne', date('2026-06-01', ?1), ?2, 'planifie')",
+                rusqlite::params![format!("+{} days", jours), e],
+            ).unwrap();
+        }
+
+        let n = nettoyer_cq_internes_doublons(&conn).unwrap();
+
+        let journalisees: i64 = conn
+            .query_row("SELECT COUNT(*) FROM journal_acces WHERE operation = 'SUPPRESSION' AND entite = 'controle_qualite'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(journalisees, 3);
     }
 
     #[test]

@@ -10,7 +10,7 @@ import { todayIso, validateDate } from '../../lib/dates';
 import { getErrorMessage } from '../../lib/errors';
 import { COTATIONS_VT, VT_DOSES, VT_ITEMS, derniereGrille, suggestionsUniques } from '../../lib/vtInterne';
 import { DateInput } from '../../components/ui/DateInput';
-import { FormError, FormField, Input } from '../../components/ui/FormField';
+import { FormError, FormField, Input, Textarea } from '../../components/ui/FormField';
 import type { Appareil, CotationVt, GrilleVtSaisie, VtInterneGrille } from '../../types/domain';
 import { FormActions, ModalShell, focusFirstError } from './AppareilModals';
 import { parseDecimalFr } from './labels';
@@ -99,7 +99,7 @@ export type GrilleErreurs = Partial<Record<string, string>>;
 export const ORDRE_CHAMPS = [
   'date_realisation', 'intervenant', 'salle', 'detecteur_marque', 'detecteur_type', 'detecteur_numero',
   'detecteur_date_etalonnage', 'reglage_distance', 'reglage_kv', 'reglage_ma', 'reglage_mode',
-  'dose_1m', 'dose_paravent', 'dose_poste_commande', 'dose_salle_reveil', ...VT_ITEMS.map(i => `item_${i.code}`),
+  'dose_1m', 'dose_paravent', 'dose_poste_commande', 'dose_salle_reveil', ...VT_ITEMS.map(i => `item_${i.code}`), 'observations',
 ] as const;
 
 /** Validation : tout est obligatoire ; kV et mA > 0, doses ≥ 0 ; dates jamais futures. */
@@ -153,10 +153,15 @@ export function versSaisie(v: GrilleValeurs): GrilleVtSaisie {
   };
 }
 
-export function VtGrilleModal({ appareil, grille, onClose }: {
+/** Longueur maximale des observations (comme à la saisie simple). */
+export const OBSERVATIONS_MAX = 2000;
+
+export function VtGrilleModal({ appareil, grille, observations: observationsInitiales, onClose }: {
   appareil: Pick<Appareil, 'id' | 'designation' | 'lieu_utilisation'>;
   /** Grille modifiée ; absente : nouvelle vérification. */
   grille?: VtInterneGrille;
+  /** Observations de la vérification modifiée (notes d'un import comprises). */
+  observations?: string | null;
   onClose: () => void;
 }) {
   const qc = useQueryClient();
@@ -179,8 +184,12 @@ export function VtGrilleModal({ appareil, grille, onClose }: {
   ]);
 
   const [initiales] = useState(valeurs);
-  const modifiee = JSON.stringify(valeurs) !== JSON.stringify(initiales);
-  const errors = validateGrille(valeurs);
+  const [observations, setObservations] = useState(observationsInitiales ?? '');
+  const modifiee = JSON.stringify(valeurs) !== JSON.stringify(initiales) || observations !== (observationsInitiales ?? '');
+  const errors: GrilleErreurs = {
+    ...validateGrille(valeurs),
+    ...(observations.trim().length > OBSERVATIONS_MAX ? { observations: `Les observations : ${OBSERVATIONS_MAX} caractères au maximum.` } : {}),
+  };
   const shown = (k: string) => (attempted ? errors[k] : undefined);
   const set = (k: keyof Omit<GrilleValeurs, 'cotations'>) => (val: string) => setValeurs(v => ({ ...v, [k]: val }));
   const coter = (code: string, c: CotationVt) => setValeurs(v => ({ ...v, cotations: { ...v.cotations, [code]: c } }));
@@ -188,8 +197,9 @@ export function VtGrilleModal({ appareil, grille, onClose }: {
   const mutation = useMutation({
     mutationFn: async () => {
       const saisie = versSaisie(valeurs);
-      if (grille) await api.vtInterne.update(grille.verification_id, saisie);
-      else await api.vtInterne.create(appareil.id, saisie);
+      const obs = observations.trim() || null;
+      if (grille) await api.vtInterne.update(grille.verification_id, saisie, obs);
+      else await api.vtInterne.create(appareil.id, saisie, obs);
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['vtGrilles'] });
@@ -220,7 +230,7 @@ export function VtGrilleModal({ appareil, grille, onClose }: {
   return (
     <ModalShell title={grille ? 'Modifier la vérification technique interne' : 'Vérification technique interne — grille'} onClose={onClose} wide dirty={modifiee}>
       <form onSubmit={handleSubmit} className="space-y-5" noValidate>
-        <p className="text-[12.5px] text-textMuted">Appareil contrôlé : <strong>{appareil.designation}</strong>. Tous les champs sont obligatoires.</p>
+        <p className="text-[12.5px] text-textMuted">Appareil contrôlé : <strong>{appareil.designation}</strong>. Tous les champs sont obligatoires, sauf les observations.</p>
         <div className="grid grid-cols-2 gap-3">
           <FormField label="Date" required hint="Ex. 15/03/2025. Ne peut pas être dans le futur." error={shown('date_realisation')}>
             <DateInput id="vtg-date_realisation" value={valeurs.date_realisation} onChange={set('date_realisation')} max={todayIso()} autoFocus />
@@ -302,6 +312,16 @@ export function VtGrilleModal({ appareil, grille, onClose }: {
             })}
           </div>
         </fieldset>
+
+        <FormField label="Observations" hint="Facultatif. Les notes ajoutées par un import de sauvegarde peuvent être corrigées ou retirées ici." error={shown('observations')}>
+          <Textarea
+            id="vtg-observations"
+            value={observations}
+            onChange={e => setObservations(e.target.value)}
+            className="resize-none h-20"
+            placeholder="Ex. Conforme, aucune non-conformité relevée"
+          />
+        </FormField>
 
         <FormError>{submitError}</FormError>
         <FormActions onCancel={onClose} pending={mutation.isPending} submitLabel={grille ? 'Enregistrer' : 'Enregistrer la vérification'} />

@@ -1024,7 +1024,8 @@ fn importer_payload_complet(
     let mut appareils_non_rattaches = Vec::new();
     // Une entrée par appareil (libellé avec n° de série ou lieu : deux appareils de même
     // désignation restent distincts).
-    let mut mises_en_service_non_reprises = Vec::new();
+    // Un par appareil (un appareil présent deux fois dans le fichier n'est listé qu'une fois).
+    let mut mises_en_service_non_reprises = std::collections::BTreeMap::new();
     let libelle_appareil_en_base = |id: i64| -> Result<String, String> {
         tx.query_row(concat!("SELECT ", libelle_appareil!(), " FROM appareil a WHERE a.id = ?1"), [id], |r| r.get(0))
             .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))
@@ -1063,7 +1064,7 @@ fn importer_payload_complet(
             crate::db::journaliser(tx, "CREATION", "appareil", Some(id), false)
                 .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
             if date_refusee {
-                mises_en_service_non_reprises.push(libelle_appareil_en_base(id)?);
+                mises_en_service_non_reprises.insert(id, libelle_appareil_en_base(id)?);
             }
         }
         if let (0, Some(id)) = (rows, a["id"].as_i64()) {
@@ -1095,7 +1096,7 @@ fn importer_payload_complet(
                         .query_row("SELECT date_mise_en_service FROM appareil WHERE id = ?1", [id], |r| r.get(0))
                         .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
                     if crate::commands::controle_qualite::jour_saisi(ici.as_deref()).as_deref() != Some(date.as_str()) {
-                        mises_en_service_non_reprises.push(libelle_appareil_en_base(id)?);
+                        mises_en_service_non_reprises.insert(id, libelle_appareil_en_base(id)?);
                     }
                 }
             }
@@ -1103,7 +1104,7 @@ fn importer_payload_complet(
                 .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
             let meme = en_base.as_ref().is_some_and(|base| meme_appareil(&fichier, base));
             if meme && date_refusee {
-                mises_en_service_non_reprises.push(libelle_appareil_en_base(id)?);
+                mises_en_service_non_reprises.insert(id, libelle_appareil_en_base(id)?);
             }
             if !meme {
                 eprintln!("[import] appareil {} : un autre appareil porte cet id (ou appareil invalide), ses lignes liées ne sont pas importées", id);
@@ -1375,8 +1376,10 @@ fn importer_payload_complet(
     let verification_ignoree = |v: &serde_json::Value| appareil_ignore(v) || hors_limites(v);
     type TextesVerification = [Option<String>; 3];
     type LigneVerification = (i64, Option<String>, TextesVerification);
+    // Observations comparées sans les notes d'import (propres à chaque poste).
     let textes_verification = |realise_par: Option<&str>, organisme: Option<&str>, observations: Option<&str>| -> TextesVerification {
-        [realise_par, organisme, observations]
+        let corps = separer_notes(observations).0;
+        [realise_par, organisme, corps.as_deref()]
             .map(|t| t.map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()).filter(|t| !t.is_empty()))
     };
     let compatibles = |a: &TextesVerification, b: &TextesVerification| {
@@ -1450,15 +1453,14 @@ fn importer_payload_complet(
         *horodatages_fichier.entry(cle_horodatage(v)).or_default() += 1;
     }
     for (i, v) in payload.verifications.iter().enumerate() {
-        let [(id, date, base)] = memes_horodatages_de(i) else { continue };
+        let [(id, date, _)] = memes_horodatages_de(i) else { continue };
         if horodatages_fichier.get(&cle_horodatage(v)) == Some(&1) {
             verification_reconnue[i] = Some(*id);
             let type_base: Option<String> =
                 tx.query_row("SELECT type FROM verification_technique WHERE id = ?1", [id], |r| r.get(0)).map_err(fail())?;
-            if *date != date_fichier(&v["date_realisation"])
-                || type_base.as_deref() != v["type_"].as_str()
-                || !compatibles(base, &textes_fichier(v))
-            {
+            // Textes contradictoires : signalés plus bas, seulement si l'import change la ligne
+            // (ou n'a pas pu y noter les textes du fichier).
+            if *date != date_fichier(&v["date_realisation"]) || type_base.as_deref() != v["type_"].as_str() {
                 verifications_divergentes.insert(*id);
             }
         }
@@ -1500,21 +1502,30 @@ fn importer_payload_complet(
     }
     // Textes de la base complétés par ceux du fichier (textes compatibles) : champ vide en base :
     // texte du fichier ; texte du fichier qui prolonge celui de la base (note complétée sur
-    // l'autre poste) : texte du fichier ; sinon celui de la base.
+    // l'autre poste) : texte du fichier ; sinon celui de la base. Observations : comparées et
+    // complétées sans les notes d'import (celles de ce poste gardées, celles du fichier jamais
+    // recopiées).
+    let completer = |b: Option<&str>, f: Option<&str>| -> Option<String> {
+        let f = f.map(str::trim).filter(|t| !t.is_empty())?;
+        // Blancs réduits comme pour l'appariement : un retour à la ligne en base ne
+        // fait pas perdre la suite saisie sur l'autre poste.
+        let blancs = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        match b.map(str::trim).filter(|t| !t.is_empty()) {
+            None => Some(f.to_string()),
+            Some(b) if blancs(f).chars().count() > blancs(b).chars().count() && suite_de(&blancs(f), &blancs(b)) => Some(f.to_string()),
+            Some(_) => None,
+        }
+    };
     let fusionner = |base: &[Option<String>; 3], v: &serde_json::Value| -> [Option<String>; 3] {
-        [(&base[0], "realise_par"), (&base[1], "organisme"), (&base[2], "observations")].map(|(b, c)| {
-            let fichier = v[c].as_str().map(str::trim).filter(|t| !t.is_empty());
-            // Blancs réduits comme pour l'appariement : un retour à la ligne en base ne
-            // fait pas perdre la suite saisie sur l'autre poste.
-            let blancs = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
-            match (b.as_deref().map(str::trim).filter(|t| !t.is_empty()), fichier) {
-                (Some(b), Some(f)) if blancs(f).chars().count() > blancs(b).chars().count() && suite_de(&blancs(f), &blancs(b)) => {
-                    Some(f.to_string())
-                }
-                (None, Some(f)) => Some(f.to_string()),
-                _ => b.clone(),
-            }
-        })
+        let [realise_par, organisme, observations] = base.clone();
+        let realise_par = completer(realise_par.as_deref(), v["realise_par"].as_str()).or(realise_par);
+        let organisme = completer(organisme.as_deref(), v["organisme"].as_str()).or(organisme);
+        let (corps, notes) = separer_notes(observations.as_deref());
+        let observations = match completer(corps.as_deref(), separer_notes(v["observations"].as_str()).0.as_deref()) {
+            Some(c) => joindre_notes(Some(c), &notes),
+            None => observations,
+        };
+        [realise_par, organisme, observations]
     };
     // Vérification du fichier → vérification de ce poste (grilles et documents du lot H).
     let mut correspondances_verifications: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
@@ -1563,10 +1574,15 @@ fn importer_payload_complet(
             );
             let textes = if contradictoires {
                 let [realise_par, organisme, observations] = base.clone();
-                let observations = match note_autre_saisie(v) {
-                    Some(n) => ajouter_note(observations.as_deref(), &n).0,
-                    None => observations,
+                let (observations, entiere) = match note_autre_saisie(v) {
+                    Some(n) => ajouter_note(observations.as_deref(), &n),
+                    None => (observations, true),
                 };
+                // Signalée si la note vient d'être ajoutée ou n'a pas pu l'être ; déjà notée lors
+                // d'un échange précédent : rien de nouveau à vérifier.
+                if !entiere || observations != base[2] {
+                    verifications_divergentes.insert(id);
+                }
                 [realise_par, organisme, observations]
             } else {
                 fusionner(&base, v)
@@ -1606,12 +1622,14 @@ fn importer_payload_complet(
             let textes = if compatibles(&textes_verification(base[0].as_deref(), base[1].as_deref(), base[2].as_deref()), &textes_fichier(v)) {
                 fusionner(&base, v)
             } else {
-                verifications_divergentes.insert(existante);
                 let [realise_par, organisme, observations] = base.clone();
-                let observations = match note_autre_saisie(v) {
-                    Some(n) => ajouter_note(observations.as_deref(), &n).0,
-                    None => observations,
+                let (observations, entiere) = match note_autre_saisie(v) {
+                    Some(n) => ajouter_note(observations.as_deref(), &n),
+                    None => (observations, true),
                 };
+                if !entiere || observations != base[2] {
+                    verifications_divergentes.insert(existante);
+                }
                 [realise_par, organisme, observations]
             };
             if textes != base {
@@ -1687,7 +1705,7 @@ fn importer_payload_complet(
             }
             continue;
         }
-        tx.execute(
+        let rows = tx.execute(
             "INSERT OR IGNORE INTO travailleur_appareil \
              (id, travailleur_id, appareil_id) \
              VALUES (?1,?2,?3)",
@@ -1697,6 +1715,11 @@ fn importer_payload_complet(
                 ta["appareil_id"].as_i64(),
             ],
         ).map_err(fail())?;
+        if rows == 1 {
+            // Comme une affectation saisie (formation.rs).
+            let nouvel = tx.last_insert_rowid();
+            crate::db::journaliser(tx, "CREATION", "travailleur_appareil", Some(nouvel), false).map_err(fail())?;
+        }
     }
 
     // Formations aux appareils (lot G) : une date par travailleur et appareil ; couple absent de
@@ -1861,8 +1884,9 @@ fn importer_payload_complet(
         dates_non_reprises: dates_non_reprises.into_iter().collect(),
         numeros_dosimetrie_non_repris: numeros_dosimetrie_non_repris.into_iter().collect(),
         mises_en_service_non_reprises: {
-            mises_en_service_non_reprises.sort();
-            mises_en_service_non_reprises
+            let mut libelles: Vec<String> = mises_en_service_non_reprises.into_values().collect();
+            libelles.sort();
+            libelles
         },
         evaluations_added,
         evaluations_remplacees,
@@ -1897,30 +1921,47 @@ fn vt_interne_du_jour(conn: &rusqlite::Connection, appareil_id: i64, jour: &str,
 /// Début des notes ajoutées aux observations par l'import (textes contradictoires d'une
 /// vérification de l'autre poste).
 const NOTE_AUTRE_SAISIE: &str = "Autre saisie de cette vérification (import d'une sauvegarde)";
+/// Début de la note gardant l'ancien « Réalisé par » d'une vérification à laquelle un import
+/// a rattaché une grille (import_maintenance).
+pub(crate) const NOTE_ANCIEN_REALISE_PAR: &str = "Réalisé par (saisi sur ce poste avant l'import de la grille)";
 /// Longueur maximale des observations d'une vérification (comme à la saisie).
 pub(crate) const OBSERVATIONS_MAX: usize = 2000;
-/// En deçà de cette place restante, une note n'est pas ajoutée (vérification signalée).
-const NOTE_PLACE_MIN: usize = 40;
 
 /// Texte sur une seule ligne, blancs réduits.
 fn sur_une_ligne(t: &str) -> String {
     t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Ligne d'observations écrite par un import sur ce poste.
+fn est_note_import(ligne: &str) -> bool {
+    let l = ligne.trim_start();
+    l.starts_with(NOTE_AUTRE_SAISIE) || l.starts_with(NOTE_ANCIEN_REALISE_PAR)
+}
+
+/// Observations séparées en (texte saisi, notes d'import). Les notes d'import sont propres à
+/// chaque poste : jamais comparées ni recopiées d'un poste à l'autre (une note retirée ne
+/// revient pas, une contradiction réglée sur les deux postes n'est plus signalée).
+pub(crate) fn separer_notes(observations: Option<&str>) -> (Option<String>, Vec<String>) {
+    let (notes, corps): (Vec<&str>, Vec<&str>) = observations.unwrap_or("").lines().partition(|l| est_note_import(l));
+    let corps = corps.join("\n").trim().to_string();
+    ((!corps.is_empty()).then_some(corps), notes.into_iter().map(|l| l.trim().to_string()).collect())
+}
+
+/// Texte saisi suivi des notes d'import (inverse de [`separer_notes`]).
+fn joindre_notes(corps: Option<String>, notes: &[String]) -> Option<String> {
+    let parties: Vec<String> = corps.into_iter().chain(notes.iter().cloned()).collect();
+    (!parties.is_empty()).then(|| parties.join("\n\n"))
+}
+
 /// Textes d'une VT interne du fichier qui contredisent ceux de ce poste : ajoutés aux
-/// observations de ce poste, pour que rien ne soit perdu. Les notes d'un import précédent
-/// présentes dans les observations du fichier (copies de saisies d'un poste) en sont retirées :
-/// échanger les sauvegardes dans les deux sens ne fait jamais grossir les observations. Une
-/// seule ligne.
+/// observations de ce poste, pour que rien ne soit perdu. Les notes d'import du fichier (propres
+/// à l'autre poste) n'en font pas partie : échanger les sauvegardes dans les deux sens ne fait
+/// jamais grossir les observations. Une seule ligne.
 fn note_autre_saisie(v: &serde_json::Value) -> Option<String> {
-    let observations: Option<String> = v["observations"].as_str().map(|o| {
-        o.lines().filter(|l| !l.trim_start().starts_with(NOTE_AUTRE_SAISIE)).collect::<Vec<_>>().join("
-")
-    });
     let champs: Vec<String> = [
         ("Réalisé par", v["realise_par"].as_str().map(str::to_string)),
         ("Organisme", v["organisme"].as_str().map(str::to_string)),
-        ("Observations", observations),
+        ("Observations", separer_notes(v["observations"].as_str()).0),
     ]
     .into_iter()
     .filter_map(|(libelle, t)| Some(sur_une_ligne(&t?)).filter(|t| !t.is_empty()).map(|t| format!("{libelle} : {t}")))
@@ -1929,41 +1970,26 @@ fn note_autre_saisie(v: &serde_json::Value) -> Option<String> {
 }
 
 /// Ajoute `note` (une ligne) à la suite des observations, une seule fois (réimport du même
-/// fichier : inchangées), sans jamais dépasser la longueur permise à la saisie : note tronquée
-/// (« … »), ou non ajoutée s'il ne reste presque plus de place. Renvoie les observations et
-/// `false` si la note n'a pas pu être ajoutée en entier (vérification à signaler).
+/// fichier : inchangées), sans jamais dépasser la longueur permise à la saisie : une note qui
+/// ne tient pas n'est pas ajoutée (jamais tronquée). Renvoie les observations et `false` si la
+/// note n'a pas pu être ajoutée (vérification à signaler).
 pub(crate) fn ajouter_note(observations: Option<&str>, note: &str) -> (Option<String>, bool) {
     let note = sur_une_ligne(note);
     let base = observations.filter(|o| !o.trim().is_empty());
-    if let Some(o) = base {
-        // Déjà présente, entière ou tronquée par un import précédent.
-        let deja = sur_une_ligne(o).contains(&note)
-            || o.lines().any(|l| {
-                let l = l.trim();
-                l.strip_suffix('…').is_some_and(|debut| {
-                    let debut = sur_une_ligne(debut);
-                    debut.chars().count() >= NOTE_PLACE_MIN / 2 && note.starts_with(&debut)
-                })
-            });
-        if deja {
-            return (Some(o.to_string()), true);
-        }
+    if let Some(o) = base
+        && o.lines().any(|l| sur_une_ligne(l) == note)
+    {
+        return (Some(o.to_string()), true);
     }
     let (prefixe, sep) = match base {
-        Some(o) => (o.trim_end().to_string(), "
-
-"),
+        Some(o) => (o.trim_end().to_string(), "\n\n"),
         None => (String::new(), ""),
     };
-    let place = OBSERVATIONS_MAX.saturating_sub(prefixe.chars().count() + sep.chars().count());
-    if note.chars().count() <= place {
-        return (Some(format!("{prefixe}{sep}{note}")), true);
+    if prefixe.chars().count() + sep.chars().count() + note.chars().count() <= OBSERVATIONS_MAX {
+        (Some(format!("{prefixe}{sep}{note}")), true)
+    } else {
+        (base.map(str::to_string), false)
     }
-    if place < NOTE_PLACE_MIN {
-        return (base.map(str::to_string), false);
-    }
-    let tronquee: String = note.chars().take(place - 1).collect::<String>().trim_end().to_string();
-    (Some(format!("{prefixe}{sep}{tronquee}…")), false)
 }
 
 /// Date de mise en service d'un appareil du fichier (lot H) : jour valide, jamais dans le
@@ -8961,37 +8987,72 @@ mod tests {
         assert_eq!((obs.as_deref(), entiere), (Some("RAS\n\nNote  A"), true));
     }
 
+    // Cycle 4 : une note qui ne tient pas n'est jamais tronquée (remplace la troncature du
+    // cycle 3 ; limite de longueur et signalement gardés).
     #[test]
-    fn ajouter_note_trop_longue_tronquee_a_la_longueur_maximale() {
-        let base = "x".repeat(1900);
-        let note = "n".repeat(300);
+    fn ajouter_note_tient_exactement_a_la_limite_ajoutee() {
+        let base = "x".repeat(OBSERVATIONS_MAX - 2 - 10);
 
-        let (obs, entiere) = ajouter_note(Some(&base), &note);
+        let (obs, entiere) = ajouter_note(Some(&base), &"n".repeat(10));
 
-        let obs = obs.unwrap();
-        assert!(!entiere);
-        assert_eq!(obs.chars().count(), OBSERVATIONS_MAX);
-        assert!(obs.ends_with('…'));
-        assert!(crate::validators::texte_saisi("Les observations", Some(&obs), OBSERVATIONS_MAX, false).is_ok());
+        assert!(entiere);
+        assert_eq!(obs.unwrap().chars().count(), OBSERVATIONS_MAX);
     }
 
     #[test]
-    fn ajouter_note_tronquee_reimportee_observations_inchangees() {
-        let note = format!("Autre saisie {}", "n".repeat(300));
-        let (une_fois, _) = ajouter_note(Some(&"x".repeat(1900)), &note);
+    fn ajouter_note_depasse_d_un_caractere_non_ajoutee_et_signalee() {
+        let base = "x".repeat(OBSERVATIONS_MAX - 2 - 10);
 
-        let (deux_fois, _) = ajouter_note(une_fois.as_deref(), &note);
-
-        assert_eq!(deux_fois, une_fois);
-    }
-
-    #[test]
-    fn ajouter_note_presque_plus_de_place_non_ajoutee_et_signalee() {
-        let base = "x".repeat(OBSERVATIONS_MAX - 10);
-
-        let (obs, entiere) = ajouter_note(Some(&base), "Une note qui ne tient pas dans la place restante");
+        let (obs, entiere) = ajouter_note(Some(&base), &"é".repeat(11));
 
         assert_eq!((obs, entiere), (Some(base), false));
+    }
+
+    #[test]
+    fn ajouter_note_prefixe_commun_note_differente_ajoutee() {
+        let n1 = format!("{NOTE_AUTRE_SAISIE} — Organisme : Apave");
+        let n2 = format!("{NOTE_AUTRE_SAISIE} — Organisme : Bureau Veritas");
+
+        let (obs, entiere) = ajouter_note(Some(&format!("RAS
+
+{n1}")), &n2);
+
+        assert!(entiere);
+        assert_eq!(obs.unwrap(), format!("RAS
+
+{n1}
+
+{n2}"));
+    }
+
+    #[test]
+    fn separer_notes_texte_et_deux_types_de_notes_separes() {
+        let obs = format!("Fuite
+au joint
+
+{NOTE_AUTRE_SAISIE} — Organisme : X
+
+{NOTE_ANCIEN_REALISE_PAR} : M. Martin");
+
+        let (corps, notes) = separer_notes(Some(&obs));
+
+        assert_eq!(corps.as_deref(), Some("Fuite
+au joint"));
+        assert_eq!(
+            notes,
+            vec![format!("{NOTE_AUTRE_SAISIE} — Organisme : X"), format!("{NOTE_ANCIEN_REALISE_PAR} : M. Martin")]
+        );
+    }
+
+    #[test]
+    fn note_autre_saisie_sans_note_realise_par_du_fichier() {
+        let v = json!({"organisme": "Apave", "observations": format!("RAS
+
+{NOTE_ANCIEN_REALISE_PAR} : M. Martin")});
+
+        let note = note_autre_saisie(&v).unwrap();
+
+        assert_eq!(note, format!("{NOTE_AUTRE_SAISIE} — Organisme : Apave — Observations : RAS"));
     }
 
     #[test]
@@ -9069,7 +9130,8 @@ mod tests {
 
         let r = importer_lot_h(&mut dst, &payload);
 
-        assert_eq!(observations_vt(&dst, 5).unwrap().chars().count(), OBSERVATIONS_MAX);
+        // Cycle 4 : note non ajoutée (jamais tronquée), vérification signalée.
+        assert_eq!(observations_vt(&dst, 5).unwrap(), "x".repeat(1900));
         assert_eq!(r.verifications_a_verifier.len(), 1);
     }
 
@@ -9160,4 +9222,126 @@ mod tests {
         assert_eq!(r.verifications_a_verifier, vec!["Arceau (Bloc A) — vérification annuelle interne — 02/11/2026".to_string()]);
         assert!(observations_vt(&dst, 5).unwrap().chars().count() <= OBSERVATIONS_MAX);
     }
+
+    // ── Lot H, revue data-integrity cycle 4 ──────────────────────────────────
+
+    /// Deux postes partageant la VT 5 (même horodatage), organismes différents.
+    fn deux_postes_vt5(organisme_1: &str, organisme_2: &str, observations: &str) -> (rusqlite::Connection, rusqlite::Connection) {
+        let poste = |organisme: &str| {
+            let c = dst_lot_h_vt_interne();
+            c.execute("UPDATE verification_technique SET organisme = ?1, observations = ?2 WHERE id = 5", [organisme, observations]).unwrap();
+            c
+        };
+        (poste(organisme_1), poste(organisme_2))
+    }
+
+    #[test]
+    fn import_vt_note_retiree_sur_un_poste_ne_revient_pas() {
+        let (mut poste_1, mut poste_2) = deux_postes_vt5("Apave", "Socotec", "RAS");
+        importer_lot_h(&mut poste_1, &payload_du_poste(&poste_2));
+        // Poste 2 aligné sur le poste 1 (organisme corrigé, sans note).
+        poste_2.execute("UPDATE verification_technique SET organisme = 'Apave' WHERE id = 5", []).unwrap();
+
+        let r = importer_lot_h(&mut poste_2, &payload_du_poste(&poste_1));
+
+        assert_eq!(observations_vt(&poste_2, 5).as_deref(), Some("RAS"), "note du poste 1 jamais recopiée");
+        assert!(r.verifications_a_verifier.is_empty());
+    }
+
+    #[test]
+    fn import_vt_echanges_a_b_a_b_point_fixe_plus_signalee() {
+        let (mut poste_1, mut poste_2) = deux_postes_vt5("Apave", "Socotec", "RAS");
+        for _ in 0..2 {
+            importer_lot_h(&mut poste_1, &payload_du_poste(&poste_2));
+            importer_lot_h(&mut poste_2, &payload_du_poste(&poste_1));
+        }
+        let (obs_1, obs_2) = (observations_vt(&poste_1, 5), observations_vt(&poste_2, 5));
+
+        let r1 = importer_lot_h(&mut poste_1, &payload_du_poste(&poste_2));
+        let r2 = importer_lot_h(&mut poste_2, &payload_du_poste(&poste_1));
+
+        assert_eq!(observations_vt(&poste_1, 5), obs_1);
+        assert_eq!(observations_vt(&poste_2, 5), obs_2);
+        assert_eq!(obs_1.unwrap(), format!("RAS\n\n{NOTE_AUTRE_SAISIE} — Réalisé par : M. Martin — Organisme : Socotec — Observations : RAS"));
+        assert!(r1.verifications_a_verifier.is_empty() && r2.verifications_a_verifier.is_empty());
+    }
+
+    #[test]
+    fn import_vt_meme_jour_contradictoire_deja_notee_non_signalee() {
+        let mut dst = dst_lot_h_vt_interne();
+        let payload = payload_lot_h(vec![json!({"id": 7, "appareil_id": 10, "type_": "annuelle_interne", "date_realisation": "2026-11-02", "realise_par": "Mme Durand", "created_at": "2026-11-03 09:00:00"})]);
+        let premier = importer_lot_h(&mut dst, &payload);
+
+        let second = importer_lot_h(&mut dst, &payload);
+
+        assert_eq!(premier.verifications_a_verifier.len(), 1);
+        assert!(second.verifications_a_verifier.is_empty());
+    }
+
+    #[test]
+    fn import_vt_note_qui_ne_tient_pas_signalee_a_chaque_import() {
+        let mut dst = dst_lot_h_vt_interne();
+        dst.execute("UPDATE verification_technique SET observations = ?1 WHERE id = 5", [&"x".repeat(1990)]).unwrap();
+        let payload = payload_lot_h(vec![json!({"id": 7, "appareil_id": 10, "type_": "annuelle_interne", "date_realisation": "2026-11-02", "realise_par": "Mme Durand", "created_at": "2026-11-03 09:00:00"})]);
+        importer_lot_h(&mut dst, &payload);
+
+        let r = importer_lot_h(&mut dst, &payload);
+
+        assert_eq!(r.verifications_a_verifier.len(), 1);
+        assert_eq!(observations_vt(&dst, 5).unwrap(), "x".repeat(1990));
+    }
+
+    #[test]
+    fn import_vt_compatible_observations_prolongees_notes_locales_gardees() {
+        let mut dst = dst_lot_h_vt_interne();
+        let note = format!("{NOTE_AUTRE_SAISIE} — Organisme : Socotec");
+        dst.execute("UPDATE verification_technique SET observations = ?1 WHERE id = 5", [&format!("Fuite\n\n{note}")]).unwrap();
+        let payload = payload_lot_h(vec![json!({"id": 5, "appareil_id": 10, "type_": "annuelle_interne", "date_realisation": "2026-11-02", "realise_par": "M. Martin", "observations": "Fuite au joint", "created_at": "2026-11-02 08:00:00"})]);
+
+        let r = importer_lot_h(&mut dst, &payload);
+
+        assert_eq!(observations_vt(&dst, 5).unwrap(), format!("Fuite au joint\n\n{note}"));
+        assert!(r.verifications_a_verifier.is_empty());
+    }
+
+    #[test]
+    fn import_mise_en_service_appareil_en_double_dans_le_fichier_un_seul_libelle() {
+        let mut dst = dst_lot_h_vt_interne();
+        dst.execute("UPDATE appareil SET annee_mise_en_service = 2018 WHERE id = 10", []).unwrap();
+        let mut payload = payload_lot_h(vec![]);
+        payload.appareils[0]["date_mise_en_service"] = json!("2019-03-15");
+        payload.appareils.push(payload.appareils[0].clone());
+
+        let r = importer_lot_h(&mut dst, &payload);
+
+        assert_eq!(r.mises_en_service_non_reprises, vec!["Arceau (Bloc A)".to_string()]);
+    }
+
+    #[test]
+    fn import_grille_de_vt_non_importee_hors_limites_non_listee_non_rattachee() {
+        let mut dst = dst_lot_h_vt_interne();
+        let mut verifications = vec![json!({"id": 5, "appareil_id": 10, "type_": "annuelle_interne", "date_realisation": "2026-11-02", "realise_par": "M. Martin", "created_at": "2026-11-02 08:00:00"})];
+        verifications.extend((0..=MAX_VERIFICATIONS_MEME_JOUR).map(|k| json!({"id": 1000 + k, "appareil_id": 10, "type_": "triennale_externe", "date_realisation": "2026-10-01"})));
+        let mut payload = payload_lot_h(verifications);
+        payload.grilles_vt_interne = vec![grille_fichier_lot_h(5, "2026-11-02", "Mme Durand")];
+
+        let r = importer_lot_h(&mut dst, &payload);
+
+        assert!(r.grilles_non_rattachees.is_empty(), "{:?}", r.grilles_non_rattachees);
+        assert_eq!(compter(&dst, "vt_interne_grille"), 0);
+    }
+
+    #[test]
+    fn import_affectation_creee_tracee_dans_le_journal() {
+        let mut dst = dst_lot_h_vt_interne();
+        let mut payload = payload_lot_h(vec![]);
+        payload.travailleurs = vec![json!({"id": 4, "etablissement_id": 1, "nom": "Durand", "prenom": "Léa"})];
+        payload.travailleurs_appareils = vec![json!({"id": 9, "travailleur_id": 4, "appareil_id": 10})];
+
+        importer_lot_h(&mut dst, &payload);
+
+        assert_eq!(compter(&dst, "travailleur_appareil"), 1);
+        assert_eq!(journal_creation(&dst, "travailleur_appareil").len(), 1);
+    }
+
 }

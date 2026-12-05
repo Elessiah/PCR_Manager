@@ -826,8 +826,9 @@ pub(crate) fn importer(
                 bilan.non_importees += 1;
                 // Une vérification de ce poste correspond à cette grille mais ne peut pas la
                 // recevoir (type changé ici, grille déjà saisie) : grille signalée, jamais
-                // écrite sur une autre vérification.
-                if cible.is_some() || meme.is_some() {
+                // écrite sur une autre vérification. Vérification du fichier non importée
+                // (date invalide, hors limites) : pas de cible, grille seulement comptée.
+                if cible.is_some() {
                     let appareil: String = tx
                         .query_row(
                             &format!("SELECT {} FROM appareil a WHERE a.id = ?1", crate::commands::export_import::LIBELLE_APPAREIL_SQL),
@@ -894,8 +895,8 @@ fn ecrire_grille_importee(tx: &rusqlite::Connection, id: i64, f: &GrilleFichier,
             .map_err(fail())?;
         let blancs = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
         if let Some(ancien) = realise_par.as_deref().map(str::trim).filter(|r| !r.is_empty() && blancs(r) != blancs(&g.intervenant)) {
-            let note = format!("Réalisé par (saisi sur ce poste avant l'import de la grille) : {ancien}");
-            // Une seule fois, dans la longueur permise à la saisie (sinon tronquée, signalée).
+            let note = format!("{} : {ancien}", crate::commands::export_import::NOTE_ANCIEN_REALISE_PAR);
+            // Une seule fois, dans la longueur permise à la saisie (sinon non ajoutée, signalée).
             let (nouvelles, entiere) = crate::commands::export_import::ajouter_note(observations.as_deref(), &note);
             complete = entiere;
             if nouvelles != observations {

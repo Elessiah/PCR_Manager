@@ -347,10 +347,11 @@ export const api = {
   vtInterne: {
     list: () => invoke<VtInterneGrille[] | null>('vt_interne_grille_list').then(liste),
     /** Crée la vérification interne et sa grille ; renvoie l'id de la vérification. */
-    create: (appareilId: number, grille: GrilleVtSaisie) =>
-      invoke<number>('vt_interne_grille_create', { appareilId, grille }),
-    update: (verificationId: number, grille: GrilleVtSaisie) =>
-      invoke<void>('vt_interne_grille_update', { verificationId, grille }),
+    create: (appareilId: number, grille: GrilleVtSaisie, observations: string | null = null) =>
+      invoke<number>('vt_interne_grille_create', { appareilId, grille, observations }),
+    /** Observations : remplacent celles de la vérification (null : effacées). */
+    update: (verificationId: number, grille: GrilleVtSaisie, observations: string | null) =>
+      invoke<void>('vt_interne_grille_update', { verificationId, grille, observations }),
     /** « Marquer comme fait » un item AR (date AAAA-MM-JJ, commentaire facultatif). */
     arFait: (input: { itemId: number; date: string; commentaire?: string | null }) =>
       invoke<void>('vt_interne_ar_fait', { itemId: input.itemId, date: input.date, commentaire: input.commentaire ?? null }),

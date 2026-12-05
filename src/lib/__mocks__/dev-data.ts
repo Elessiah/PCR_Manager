@@ -1910,11 +1910,12 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         .sort((x, y) => y.date_realisation.localeCompare(x.date_realisation) || y.verification_id - x.verification_id) as T;
     case 'vt_interne_grille_create': {
       const g = verifierGrilleMock(a?.grille as Record<string, unknown>);
+      const observations = texteSaisi('Les observations', a?.observations, 2000, false);
       const appareilId = appareilExiste(a?.appareilId, "Impossible d'enregistrer la vérification");
       verifierInterneUnique(appareilId, 'annuelle_interne', g.date_realisation, null);
       const v: VerificationTechnique = {
         id: newId(), appareil_id: appareilId, type_: 'annuelle_interne', date_realisation: g.date_realisation,
-        realise_par: g.intervenant, organisme: null, observations: null, created_at: new Date().toISOString(),
+        realise_par: g.intervenant, organisme: null, observations, created_at: new Date().toISOString(),
       };
       verifications.push(v);
       const { cotations, ...champs } = g;
@@ -1927,6 +1928,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     }
     case 'vt_interne_grille_update': {
       const g = verifierGrilleMock(a?.grille as Record<string, unknown>);
+      const observations = texteSaisi('Les observations', a?.observations, 2000, false);
       const gi = grilles.findIndex(x => x.verification_id === a?.verificationId);
       const vi = verifications.findIndex(v => v.id === a?.verificationId);
       if (gi < 0 || vi < 0) fail("Impossible d'enregistrer la vérification : elle n'existe plus. Rechargez la page.");
@@ -1941,7 +1943,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       if (faitAvant) {
         fail(`Impossible d'enregistrer la vérification technique interne : un élément « À réaliser » est marqué fait le ${faitAvant.slice(8, 10)}/${faitAvant.slice(5, 7)}/${faitAvant.slice(0, 4)}, avant la nouvelle date. Choisissez une date antérieure ou égale.`);
       }
-      verifications[vi] = { ...verifications[vi], date_realisation: g.date_realisation, realise_par: g.intervenant };
+      verifications[vi] = { ...verifications[vi], date_realisation: g.date_realisation, realise_par: g.intervenant, observations };
       grilles[gi] = {
         ...grilles[gi], ...champs,
         // Un item encore AR garde sa réalisation (commands::vt_interne::modifier_grille).
