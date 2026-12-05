@@ -65,7 +65,7 @@ const habStatus = (statut: HabilitationStatus['statut']): HabilitationStatus => 
   const ok = statut === 'validee'
   return {
     statut,
-    details: { formation_rp_ok: ok, formation_rp_patients_ok: ok, dosimetries_ok: ok, competences_ok: ok, visite_med_ok: ok },
+    details: { formation_rp_ok: ok, formation_rp_patients_ok: ok, dosimetries_ok: ok, competences_ok: ok, visite_med_ok: ok, evaluation_ok: ok, formations_ok: ok },
   }
 }
 

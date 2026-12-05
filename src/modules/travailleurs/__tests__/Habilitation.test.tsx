@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, onTestFinished } from 'vitest'
 import { renderWithProviders, screen, waitFor } from '../../../test/test-utils'
 import userEvent from '@testing-library/user-event'
 import { invoke } from '@tauri-apps/api/core'
@@ -7,9 +7,8 @@ import { EditModalDosimetrie } from '../HabilitationTab'
 import type {
   Travailleur,
   HabilitationStatus,
-  CompetenceTravailleur,
+  FormationAppareil,
   Appareil,
-  CompetenceRef,
 } from '../../../types/domain'
 
 vi.mocked(invoke)
@@ -48,64 +47,8 @@ const mockHabilitationStatus: HabilitationStatus = {
   },
 }
 
-const mockCompetences: CompetenceTravailleur[] = [
-  {
-    id: 1,
-    travailleur_id: 1,
-    appareil_id: 1,
-    competence_ref_id: 1,
-    date_validation: '2024-01-15',
-    validated: 1,
-    date_peremption: null,
-  },
-  {
-    id: 2,
-    travailleur_id: 1,
-    appareil_id: 1,
-    competence_ref_id: 2,
-    date_validation: null,
-    validated: 0,
-    date_peremption: null,
-  },
-  {
-    id: 3,
-    travailleur_id: 1,
-    appareil_id: 1,
-    competence_ref_id: 3,
-    date_validation: '2024-02-20',
-    validated: 1,
-    date_peremption: null,
-  },
-]
-
-const mockCompetenceRefs: CompetenceRef[] = [
-  {
-    id: 1,
-    libelle: 'Compétence sur fluoroscopie',
-    ordre: 1,
-    description: null,
-    propre_appareil: 1,
-    duree_validite_mois: 12,
-    duree_alerte_mois: 3,
-  },
-  {
-    id: 2,
-    libelle: 'Compétence sur radiographie',
-    ordre: 2,
-    description: null,
-    propre_appareil: 1,
-    duree_validite_mois: 24,
-    duree_alerte_mois: 3,
-  },
-  {
-    id: 3,
-    libelle: 'Compétence sur scanner',
-    ordre: 3,
-    description: null,
-    propre_appareil: 1,
-    duree_validite_mois: null,
-    duree_alerte_mois: 3,
-  },
+const mockFormations: FormationAppareil[] = [
+  { travailleur_id: 1, appareil_id: 1, date_formation: '2024-01-15' },
 ]
 
 const mockAppareils: Appareil[] = [
@@ -153,18 +96,14 @@ vi.mocked(invoke).mockImplementation(async (cmd: string) => {
         delai_alerte_formation_rp_pat: null,
         delai_alerte_visite_med: null,
       }
-    case 'competence_get_for_travailleur':
-      return mockCompetences
+    case 'formation_list_for_travailleur':
+      return mockFormations
     case 'evaluation_list_for_travailleur':
       return []
-    case 'competence_list':
-      return mockCompetenceRefs
     case 'appareil_list':
       return mockAppareils
     case 'travailleur_appareil_list':
       return [1]
-    case 'appareil_competence_list':
-      return [1, 2]
     case 'habilitation_config_get':
       return []
     default:
@@ -172,9 +111,13 @@ vi.mocked(invoke).mockImplementation(async (cmd: string) => {
   }
 })
 
-describe('HabilitationTab and Competences', () => {
+describe('HabilitationTab and formation aux appareils', () => {
 
   it('should display habilitation status with partielle badge', async () => {
+    // Date figée : visite (01/06/2024, 12 mois) et formation RP (15/01/2024) à jour.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2024-07-01T10:00:00'))
+    onTestFinished(() => { vi.useRealTimers() })
     const user = userEvent.setup()
     renderWithProviders(<TravailleurFiche />, { route: '/travailleurs/1' })
 
@@ -206,31 +149,14 @@ describe('HabilitationTab and Competences', () => {
     }
   })
 
-  it('should display competences list in formation à l\'utilisation', async () => {
+  it("affiche la carte « Appareils et formation » avec la date de formation de l'appareil assigné", async () => {
     const user = userEvent.setup()
     renderWithProviders(<TravailleurFiche />, { route: '/travailleurs/1' })
+    await user.click(await screen.findByRole('button', { name: /Habilitation/ }))
 
-    const habButtons = await screen.findAllByRole('button')
-    const habiltationTab = habButtons.find(b => b.textContent?.includes('Habilitation'))
-
-    if (habiltationTab) {
-      await user.click(habiltationTab)
-      await screen.findByText('Compétence sur fluoroscopie')
-      expect(screen.getByText('Compétence sur radiographie')).toBeInTheDocument()
-    }
-  })
-
-  it('should display competence toggles for appareil', async () => {
-    const user = userEvent.setup()
-    renderWithProviders(<TravailleurFiche />, { route: '/travailleurs/1' })
-
-    const habButtons = await screen.findAllByRole('button')
-    const habiltationTab = habButtons.find(b => b.textContent?.includes('Habilitation'))
-
-    if (habiltationTab) {
-      await user.click(habiltationTab)
-      await screen.findByText('Compétences par appareil')
-    }
+    expect(await screen.findByText('Appareils et formation')).toBeInTheDocument()
+    expect(await screen.findByText('Formé le 15/01/2024')).toBeInTheDocument()
+    expect(screen.queryByText('Compétences par appareil')).not.toBeInTheDocument()
   })
 
   it('should call all necessary API methods for habilitation tab', async () => {

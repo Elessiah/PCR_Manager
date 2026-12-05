@@ -109,20 +109,10 @@ export interface Habilitation {
     date_validation: Date
     renouvellement: 7 // ans
   }
-  competences_appareils: CompetenceAppareil[]
   visite_medicale?: {
     date_validation: Date
     date_expiration: Date
   }
-}
-
-export interface CompetenceAppareil {
-  id: string
-  travailleur_id: string
-  appareil_id: string
-  competences_validees: number // 0-9
-  date_validation?: Date
-  statut: 'aucune' | 'partielle' | 'complete'
 }
 
 // ============================================================================

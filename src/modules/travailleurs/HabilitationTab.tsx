@@ -12,9 +12,10 @@ import { DateInput, FormError, FormField, Input } from '../../components/ui';
 import { addMonthsIso, formatDateFr, isValidIsoDate, normalizeDateValue, todayIso, validateDate } from '../../lib/dates';
 import { getErrorMessage } from '../../lib/errors';
 import { dosimetrieInscrite, effectiveAlertDelay, useAlertDelayConfig, type HabDelaiItemType } from '../../lib/alertDelays';
-import { Activity, ArrowUpRight, ChevronRight, GraduationCap, X, Monitor, Search, Users, Star } from 'lucide-react';
+import { Activity, ChevronRight, GraduationCap, X, Monitor, Search, Users, Star } from 'lucide-react';
 import type { Habilitation, Travailleur } from '../../types/domain';
-import CompetencesAppareilSubsheet from './CompetencesAppareilSubsheet';
+import FormationAppareilLigne from '../formations/FormationAppareilLigne';
+import { formationsTravailleurKey, invalidateFormations } from '../formations/formationQueries';
 import EvaluationHistorique from '../evaluations/EvaluationHistorique';
 
 interface HabilitationTabProps {
@@ -67,6 +68,13 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     queryKey: ['travailleurAppareils', travailleurId],
     queryFn: () => api.travailleurAppareil.list(travailleurId),
   });
+
+  // Dates de formation aux appareils (lot G), y compris celles d'un appareil retiré.
+  const { data: formationsBrutes } = useQuery({
+    queryKey: formationsTravailleurKey(travailleurId),
+    queryFn: () => api.formation.listForTravailleur(travailleurId),
+  });
+  const formations = Array.isArray(formationsBrutes) ? formationsBrutes : [];
 
   const alertConfig = useAlertDelayConfig();
 
@@ -137,9 +145,8 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
   const handleRemoveAppareil = async (appareilId: number) => {
     try {
       await api.travailleurAppareil.remove(travailleurId, appareilId);
-      queryClient.invalidateQueries({ queryKey: ['travailleurAppareils', travailleurId] });
-      queryClient.invalidateQueries({ queryKey: ['competence', travailleurId] });
-      queryClient.invalidateQueries({ queryKey: ['habilitation', travailleurId] });
+      // Statut, appareils « À former » et travailleurs affectés de la fiche appareil.
+      invalidateFormations(queryClient);
     } catch (err) {
       toast.error(getErrorMessage(err, 'Impossible de retirer l\'appareil'));
     }
@@ -160,9 +167,8 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     } finally {
       setIsAddingAppareils(false);
       // Relu même après un échec partiel : les appareils déjà ajoutés sont affichés.
-      queryClient.invalidateQueries({ queryKey: ['travailleurAppareils', travailleurId] });
-      queryClient.invalidateQueries({ queryKey: ['competence', travailleurId] });
-      queryClient.invalidateQueries({ queryKey: ['habilitation', travailleurId] });
+      // Statut, appareils « À former » et travailleurs affectés de la fiche appareil.
+      invalidateFormations(queryClient);
     }
   };
 
@@ -375,33 +381,25 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
 
       <Card>
         <CardHead>
-          <CardTitle>Appareils assignés</CardTitle>
+          <CardTitle>Appareils et formation</CardTitle>
         </CardHead>
         <CardBody className="space-y-4">
           {appareilsAssignes.length > 0 ? (
-            <div className="flex flex-wrap gap-2">
+            <ul className="divide-y divide-border -my-3" aria-label="Appareils assignés et formation">
               {appareilsAssignes.map(appareil => (
-                <div
+                <FormationAppareilLigne
                   key={appareil.id}
-                  className="inline-flex items-center gap-2 px-3 py-1.5 bg-surface2 border border-border rounded-full text-[13px] font-medium"
-                >
-                  <Monitor size={13} className="text-textMuted flex-shrink-0" />
-                  <span>{appareil.designation}</span>
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveAppareil(appareil.id)}
-                    aria-label={`Retirer ${appareil.designation}`}
-                    className="ml-0.5 inline-flex items-center justify-center w-4 h-4 rounded-full text-textMuted hover:text-danger hover:bg-dangerBg transition-colors"
-                    title="Retirer cet appareil"
-                  >
-                    <X size={11} />
-                  </button>
-                </div>
+                  travailleurId={travailleurId}
+                  appareil={appareil}
+                  dateFormation={formations.find(f => f.appareil_id === appareil.id)?.date_formation ?? null}
+                  onOuvrirAppareil={() => navigate(`/appareils/${appareil.id}`)}
+                  onRetirer={() => handleRemoveAppareil(appareil.id)}
+                />
               ))}
-            </div>
+            </ul>
           ) : (
             <div className="text-[13px] text-textMuted italic">
-              Aucun appareil assigné — les compétences propres ne pourront pas être validées.
+              Aucun appareil assigné — aucune formation aux appareils n'est exigée.
             </div>
           )}
 
@@ -469,33 +467,6 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
       </Card>
 
       <EvaluationHistorique travailleur={travailleur} />
-
-      <Card>
-        <CardHead>
-          <CardTitle>Compétences par appareil</CardTitle>
-        </CardHead>
-        <CardBody className="space-y-4">
-          {appareilsAssignes.length === 0 ? (
-            <div className="text-sm text-textMuted">Aucun appareil assigné — assignez-en via la section « Appareils assignés ».</div>
-          ) : (
-            appareilsAssignes.map((appareil, idx) => (
-              <div key={appareil.id} className={idx > 0 ? 'border-t border-border pt-4' : ''}>
-                <button
-                  onClick={() => navigate(`/appareils/${appareil.id}`)}
-                  className="flex items-center gap-1 text-[12px] font-semibold text-textMuted uppercase tracking-wide mb-3 hover:text-text transition-colors group"
-                >
-                  {appareil.designation}
-                  <ArrowUpRight size={11} className="shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
-                </button>
-                <CompetencesAppareilSubsheet
-                  appareilId={appareil.id}
-                  travailleurId={travailleurId}
-                />
-              </div>
-            ))
-          )}
-        </CardBody>
-      </Card>
 
     </div>
   );

@@ -99,6 +99,8 @@ export default function TravailleurFiche() {
     mutationFn: () => api.travailleur.delete(Number(id!)),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['travailleurs'] });
+      // Ses formations aux appareils sont supprimées avec lui (« À former », fiches appareil).
+      qc.invalidateQueries({ queryKey: ['formations'] });
       navigate('/travailleurs');
     },
     onError: (err: unknown) => {

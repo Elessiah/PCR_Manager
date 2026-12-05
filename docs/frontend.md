@@ -49,9 +49,9 @@ Exemples de signatures :
 
 - `api.travailleur.list()` → `Promise<Travailleur[]>`
 - `api.appareil.create(input)` → `Promise<number>` (retourne l'ID créé)
-- `api.competence.set(input)` → `Promise<void>`
+- `api.formation.set({ travailleurIds, appareilId, dateFormation })` → `Promise<void>`
 
-Domaines : `etablissement`, `travailleur`, `habilitation`, `competence`, `appareil`, `verification`, `controleQualite`, `document`, `passkey`.
+Domaines : `etablissement`, `travailleur`, `habilitation`, `formation`, `evaluation`, `appareil`, `verification`, `controleQualite`, `document`, `passkey`.
 
 ## Design System
 
@@ -140,7 +140,8 @@ Breadcrumb de navigation + barre de recherche + avatar utilisateur. Sticky.
 | `dashboard` | `Dashboard.tsx`, `AlertesCard.tsx` |
 | `etablissement` | `Etablissement.tsx`, `EcheancesSections.tsx`, `DocumentPdfRow.tsx`, `LogoSection.tsx` |
 | `evaluations` | `EvaluationsPage.tsx` (entrée « Évaluations » du menu), `EvaluationForm.tsx`, `EvaluationHistorique.tsx`, `useEvaluationPdf.ts` |
-| `travailleurs` | `TravailleursList.tsx`, `TravailleurFiche.tsx`, `DonneesPersonnellesTab.tsx`, `HabilitationTab.tsx`, `CompetencesAppareilSubsheet.tsx` |
+| `travailleurs` | `TravailleursList.tsx`, `TravailleurFiche.tsx`, `DonneesPersonnellesTab.tsx`, `HabilitationTab.tsx` |
+| `formations` | `FormationAppareilLigne.tsx` (carte « Appareils et formation » de l'onglet Habilitation), `TravailleursAffectes.tsx` (fiche appareil, saisie groupée), `SaisieDateFormation.tsx`, `formationQueries.ts` |
 
 ## Types Partagés
 

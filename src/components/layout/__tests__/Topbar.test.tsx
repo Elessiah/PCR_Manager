@@ -266,26 +266,19 @@ describe('Topbar', () => {
     expect(screen.queryByText(/Évaluation à compléter/)).not.toBeInTheDocument();
   });
 
-  it('bell_competenceParAppareilExpiree_afficheLaDesignation', async () => {
-    const user = userEvent.setup();
+  it('bell_appareilAFormer_rienDansLaCloche', async () => {
+    // Lot G : la formation aux appareils n'a pas d'échéance, jamais dans la cloche.
     const base = mockInvoke.getMockImplementation()!;
     mockInvoke.mockImplementation((command: string, args?: unknown) => {
       if (command === 'travailleur_list') return Promise.resolve([{ id: 7, nom: 'Martin', prenom: 'Anne', etablissement_id: 1 }]);
       if (command === 'appareil_list') return Promise.resolve([{ id: 5, designation: 'Arceau bloc', etablissement_id: 1 }]);
-      if (command === 'competence_list') {
-        return Promise.resolve([{ id: 4, libelle: 'Utilisation arceau', propre_appareil: 1, duree_alerte_mois: 3 }]);
-      }
-      if (command === 'competence_get_for_travailleur') {
-        return Promise.resolve([{ appareil_id: 5, competence_ref_id: 4, validated: 0, date_peremption: '2025-02-28', requis: true }]);
-      }
+      if (command === 'formation_a_former') return Promise.resolve([{ travailleur_id: 7, appareil_id: 5 }]);
       return base(command, args as never);
     });
     renderWithProviders(<Topbar />, { route: '/' });
-    await waitFor(() => expect(screen.getByText('Tableau de bord')).toBeInTheDocument());
-    const buttons = screen.getAllByRole('button');
-    await user.click(buttons[buttons.length - 1]);
-
-    expect(await screen.findByText('Compétence expirée : Utilisation arceau (Arceau bloc) — Anne Martin')).toBeInTheDocument();
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith('travailleur_list'));
+    expect(screen.queryByText(/À former/)).not.toBeInTheDocument();
+    expect(mockInvoke).not.toHaveBeenCalledWith('formation_a_former');
   });
 
   it('should not display alert badge when count is 0', async () => {

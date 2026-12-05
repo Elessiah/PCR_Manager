@@ -6,7 +6,7 @@ import { invoke } from '@tauri-apps/api/core';
 import AppareilFiche from '../AppareilFiche';
 import { renderWithProviders } from '../../../test/test-utils';
 import { NOTE_ANCIEN_REALISE } from '../../../lib/cqCycles';
-import type { Appareil, VerificationTechnique, ControleQualite, CompetenceRef } from '../../../types/domain';
+import type { Appareil, VerificationTechnique, ControleQualite } from '../../../types/domain';
 
 vi.mock('@tauri-apps/api/core');
 
@@ -344,19 +344,18 @@ describe('AppareilFiche', () => {
       appareil?: Appareil;
       verifs?: VerificationTechnique[];
       controles?: ControleQualite[];
-      competences?: CompetenceRef[];
       extra?: Record<string, (args: unknown) => unknown>;
     }
 
-    function mockFiche({ appareil = mockAppareil, verifs = [], controles = [], competences = [], extra = {} }: FicheMock = {}) {
+    function mockFiche({ appareil = mockAppareil, verifs = [], controles = [], extra = {} }: FicheMock = {}) {
       vi.mocked(invoke).mockImplementation((command: string, args?: unknown) => {
         if (extra[command]) return Promise.resolve().then(() => extra[command](args));
         switch (command) {
           case 'appareil_get': return Promise.resolve(appareil);
           case 'verification_list': return Promise.resolve(verifs);
           case 'controle_qualite_list': return Promise.resolve(controles);
-          case 'competence_list': return Promise.resolve(competences);
-          case 'appareil_competence_list': return Promise.resolve([]);
+          case 'formation_list_for_appareil':
+          case 'travailleur_list': return Promise.resolve([]);
           case 'appareil_list': return Promise.resolve([appareil]);
           default: return Promise.resolve(null);
         }
@@ -854,12 +853,12 @@ describe('AppareilFiche', () => {
       expect(await screen.findByText('Marque, modèle et n° de série non renseignés')).toBeInTheDocument();
     });
 
-    it("n'affiche plus les compétences requises (gérées depuis la page Compétences)", async () => {
-      mockFiche({ competences: [{ id: 7, libelle: 'Réglage du collimateur', ordre: 1, description: null, propre_appareil: 1, duree_validite_mois: null, duree_alerte_mois: 3 }] });
+    it("n'affiche plus les compétences requises : carte « Travailleurs affectés » à la place (lot G)", async () => {
+      mockFiche();
       renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
       await screen.findByRole('heading', { name: mockAppareil.designation });
       expect(screen.queryByText('Compétences requises')).not.toBeInTheDocument();
-      expect(screen.queryByText('Réglage du collimateur')).not.toBeInTheDocument();
+      expect(await screen.findByText('Travailleurs affectés')).toBeInTheDocument();
       const commands = vi.mocked(invoke).mock.calls.map(c => c[0]);
       expect(commands).not.toContain('competence_list');
       expect(commands).not.toContain('appareil_competence_list');

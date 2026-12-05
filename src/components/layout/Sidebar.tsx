@@ -5,8 +5,7 @@ import { useQuery, useQueries } from '@tanstack/react-query';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../lib/api';
 import { statusFromDate } from '../../lib/status';
-import { competenceDeadlines } from '../../lib/competenceDeadlines';
-import { competenceActions } from '../../lib/evaluationActions';
+import { competenceActions, formationActions } from '../../lib/evaluationActions';
 import { formatSiret } from '../../lib/formats';
 import { latestVerifications, verificationDeadline } from '../../lib/deadlines';
 import { ALERT_MONTHS } from '../../lib/appareilStatus';
@@ -93,20 +92,14 @@ export default function Sidebar() {
     })),
   });
 
-  const { data: competenceRefs = [] } = useQuery({
-    queryKey: ['competenceRefs'],
-    queryFn: () => api.competence.list(),
-    staleTime: 60_000,
+  // Appareils assignés sans date de formation (lot G) : « À former », comptés « non renseigné ».
+  const { data: aFormer = [] } = useQuery({
+    queryKey: ['formations', 'aFormer'],
+    queryFn: () => api.formation.aFormer(),
   });
   const { data: dernieresEvaluations = [] } = useQuery({
     queryKey: ['evaluations', 'dernieres'],
     queryFn: () => api.evaluation.dernieres(),
-  });
-  const competencesAppareilQueries = useQueries({
-    queries: travailleurs.map((t) => ({
-      queryKey: ['competence', t.id],
-      queryFn: () => api.competence.getForTravailleur(t.id),
-    })),
   });
 
   const alertConfig = useAlertDelayConfig();
@@ -156,18 +149,11 @@ export default function Sidebar() {
       if (q.data && travailleurs[idx]) habStatusMap.set(travailleurs[idx].id, q.data as HabilitationStatus);
     });
 
-    // Compétences à renouveler / expirées : même règle que la page Actions (une par compétence).
-    travailleurs.forEach((_t, idx) => {
-      competenceDeadlines(
-        competenceRefs,
-        competencesAppareilQueries[idx]?.data ?? [],
-        () => undefined,
-      ).forEach((c) => tallyStatus(statusFromDate(c.deadline, c.alertMonths)));
-    });
-
     travailleurs.forEach((t) => {
-      // Compétences des appareils et évaluation des compétences (lot F) : sans échéance,
-      // comptées d'après le statut calculé (même sans ligne d'habilitation lue).
+      // Formation aux appareils (lot G, une par appareil « À former ») et évaluation des
+      // compétences (lot F) : sans échéance, comptées comme la page Actions (même sans ligne
+      // d'habilitation lue).
+      nonRenseigne += formationActions(aFormer, t.id, () => undefined).length;
       nonRenseigne += competenceActions(
         habStatusMap.get(t.id)?.details,
         dernieresEvaluations.find((e) => e.travailleur_id === t.id),

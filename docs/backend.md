@@ -31,7 +31,7 @@ Dépendances clés avec versions exactes :
 | `commands/travailleur.rs` | CRUD travailleurs |
 | `commands/habilitation.rs` | Calcul habilitation avec logique metier |
 | `commands/appareil.rs` | CRUD appareils |
-| `commands/competence.rs` | Gestion compétences par travailleur/appareil |
+| `commands/formation.rs` | Formation des travailleurs aux appareils (lot G) : une date par couple, `formations_ok` |
 | `commands/evaluation.rs` | Évaluation des compétences par grille (lot F), enregistrement du PDF |
 | `commands/etablissement_logo.rs` | Logo de l'établissement (en-tête des PDF) |
 | `commands/verification.rs` | CRUD vérifications techniques |
@@ -137,13 +137,16 @@ Retourne `HabilitationStatus { statut: "validee" \| "partielle" \| "non_validee"
 | `appareil_update` | `id: i64, etablissement_id: i64, designation: String, ..., state: DbState` | `Result<(), String>` |
 | `appareil_delete` | `id: i64, state: DbState` | `Result<(), String>` |
 
-### Compétences
+### Formation aux appareils (lot G)
 
 | Commande | Entrée | Sortie |
 |----------|--------|--------|
-| `competence_list` | `state: DbState` | `Result<Vec<CompetenceRef>, String>` |
-| `competence_set` | `travailleur_id: i64, appareil_id: i64, competence_ref_id: i64, date_validation?: String, validated: i64, state: DbState` | `Result<(), String>` |
-| `competence_get_for_travailleur` | `travailleur_id: i64, state: DbState` | `Result<Vec<CompetenceTravailleur>, String>` |
+| `formation_set` | `travailleur_ids: Vec<i64>, appareil_id: i64, date_formation: String` | `Result<(), String>` (tout ou rien ; assigne l'appareil s'il ne l'est pas ; remplace la date) |
+| `formation_delete` | `travailleur_id: i64, appareil_id: i64` | `Result<(), String>` |
+| `formation_list_for_travailleur` | `travailleur_id: i64` | `Result<Vec<FormationAppareil>, String>` (appareils retirés compris) |
+| `formation_list_for_appareil` | `appareil_id: i64` | `Result<Vec<AffectationFormation>, String>` (travailleurs affectés, date ou `null`) |
+| `formation_a_former` | — | `Result<Vec<AFormer>, String>` (appareils assignés sans date) |
+| `formation_count_for_appareil` | `appareil_id: i64` | `Result<i64, String>` (formations supprimées avec l'appareil) |
 
 ### Évaluations (lot F)
 

@@ -5,9 +5,10 @@ import type {
   Habilitation,
   HabilitationStatus,
   HabilitationConfig,
-  AppareilCompetenceLink,
-  CompetenceRef,
-  CompetenceTravailleur,
+  FormationAppareil,
+  AffectationFormation,
+  AFormer,
+  ChoixFormations,
   Appareil,
   VerificationTechnique,
   ControleQualite,
@@ -187,54 +188,25 @@ export const api = {
       }),
   },
 
-  competence: {
-    list: () => invoke<CompetenceRef[]>('competence_list'),
-    refCreate: (input: {
-      libelle: string;
-      ordre: number;
-      description?: string | null;
-      propreAppareil: number;
-      dureeValiditeMois?: number | null;
-      dureeAlerteMois: number;
-    }) =>
-      invoke<CompetenceRef>('competence_ref_create', {
-        libelle: input.libelle,
-        ordre: input.ordre,
-        description: input.description,
-        propreAppareil: input.propreAppareil,
-        dureeValiditeMois: input.dureeValiditeMois,
-        dureeAlerteMois: input.dureeAlerteMois,
-      }),
-    refUpdate: (input: {
-      id: number;
-      libelle: string;
-      ordre: number;
-      description?: string | null;
-      propreAppareil: number;
-      dureeValiditeMois?: number | null;
-      dureeAlerteMois: number;
-    }) =>
-      invoke<void>('competence_ref_update', {
-        id: input.id,
-        libelle: input.libelle,
-        ordre: input.ordre,
-        description: input.description,
-        propreAppareil: input.propreAppareil,
-        dureeValiditeMois: input.dureeValiditeMois,
-        dureeAlerteMois: input.dureeAlerteMois,
-      }),
-    refDelete: (id: number) => invoke<void>('competence_ref_delete', { id }),
-    set: (input: {
-      travailleurId: number;
-      appareilId: number;
-      competenceRefId: number;
-      dateValidation?: string | null;
-      validated: number;
-    }) => invoke<void>('competence_set', input),
-    getForTravailleur: (travailleurId: number) =>
-      invoke<CompetenceTravailleur[]>('competence_get_for_travailleur', {
-        travailleurId,
-      }),
+  /** Formation aux appareils (lot G) : une date permanente par travailleur et appareil. */
+  formation: {
+    /** Enregistre (ou remplace) la date de plusieurs travailleurs à un appareil, en une fois ;
+     *  un appareil non assigné leur est assigné. Date AAAA-MM-JJ, jamais dans le futur. */
+    set: (input: { travailleurIds: number[]; appareilId: number; dateFormation: string }) =>
+      invoke<void>('formation_set', input),
+    /** Efface la date : l'appareil, s'il est assigné, repasse « À former ». */
+    delete: (travailleurId: number, appareilId: number) =>
+      invoke<void>('formation_delete', { travailleurId, appareilId }),
+    /** Toutes les dates du travailleur (appareils assignés ou non). */
+    listForTravailleur: (travailleurId: number) =>
+      invoke<FormationAppareil[] | null>('formation_list_for_travailleur', { travailleurId }).then((r) => (Array.isArray(r) ? r : [])),
+    /** Travailleurs affectés à l'appareil, avec leur date (`null` : « À former »). */
+    listForAppareil: (appareilId: number) =>
+      invoke<AffectationFormation[] | null>('formation_list_for_appareil', { appareilId }).then((r) => (Array.isArray(r) ? r : [])),
+    /** Appareils assignés sans date de formation, tous travailleurs confondus. */
+    aFormer: () => invoke<AFormer[] | null>('formation_a_former').then((r) => (Array.isArray(r) ? r : [])),
+    /** Nombre de formations supprimées avec l'appareil (confirmation de suppression). */
+    countForAppareil: (appareilId: number) => invoke<number>('formation_count_for_appareil', { appareilId }),
   },
 
   /** Évaluation des compétences par grille (lot F) : historique, une par travailleur et par date. */
@@ -286,19 +258,6 @@ export const api = {
       intensiteMaximaleMa?: number | null;
     }) => invoke<void>('appareil_update', input),
     delete: (id: number) => invoke<void>('appareil_delete', { id }),
-    competenceAdd: (appareilId: number, competenceRefId: number) =>
-      invoke<void>('appareil_competence_add', { appareilId, competenceRefId }),
-    competenceRemove: (appareilId: number, competenceRefId: number) =>
-      invoke<void>('appareil_competence_remove', { appareilId, competenceRefId }),
-    /** Ajouts et retraits d'appareils concernés par une compétence, en une seule transaction. Un retrait
-     *  conserve les validations des travailleurs (plus exigées, retrouvées si l'appareil est recoché). */
-    competenceUpdateLinks: (competenceRefId: number, ajouts: number[], retraits: number[]) =>
-      invoke<void>('appareil_competence_update_links', { competenceRefId, ajouts, retraits }),
-    competenceList: (appareilId: number) =>
-      invoke<number[]>('appareil_competence_list', { appareilId }),
-    /** Tous les liens appareil ↔ compétence requise (gérés depuis la page Compétences). */
-    competenceLinks: () =>
-      invoke<AppareilCompetenceLink[]>('appareil_competence_links'),
   },
 
   verification: {
@@ -395,6 +354,8 @@ export const api = {
       choixDelais?: ChoixDelais;
       /** Évaluations du fichier choisies à l'étape des conflits. */
       choixEvaluations?: ChoixEvaluations;
+      /** Formations aux appareils du fichier choisies à l'étape des conflits (lot G). */
+      choixFormations?: ChoixFormations;
     }) =>
       invoke<ImportResultExtended>('data_import_encrypted', {
         fileB64: input.fileB64,
@@ -403,6 +364,7 @@ export const api = {
         appariementVu: input.appariementVu,
         choixDelais: input.choixDelais ?? { delaisImportes: [], delaisVus: [] },
         choixEvaluations: input.choixEvaluations ?? { evaluationsImportees: [], evaluationsVues: [] },
+        choixFormations: input.choixFormations ?? { formationsImportees: [], formationsVues: [] },
       }),
   },
 

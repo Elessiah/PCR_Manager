@@ -418,7 +418,7 @@ describe('Actions — ordre de tri : En retard → À prévoir, deadline croissa
   })
 })
 
-describe('Actions — compétences non validées', () => {
+describe('Actions — formation aux appareils non renseignée', () => {
 
   beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -429,7 +429,7 @@ describe('Actions — compétences non validées', () => {
     vi.useRealTimers()
   })
 
-  describe('Un travailleur avec compétences non validées apparaît dans Actions', () => {
+  describe('Un travailleur avec un appareil à former apparaît dans Actions (lot G)', () => {
     beforeEach(() => {
       vi.mocked(invoke).mockImplementation(async (cmd) => {
         switch (cmd) {
@@ -446,10 +446,14 @@ describe('Actions — compétences non validées', () => {
                 dosimetries_ok: true,
                 competences_ok: false,
                 visite_med_ok: true,
+                evaluation_ok: true,
+                formations_ok: false,
               },
             }
+          case 'formation_a_former':
+            return [{ travailleur_id: 1, appareil_id: 3 }]
           case 'appareil_list':
-            return []
+            return [{ id: 3, designation: 'Arceau bloc', etablissement_id: 1 }]
           case 'verification_list':
             return []
           case 'controle_qualite_list':
@@ -467,19 +471,21 @@ describe('Actions — compétences non validées', () => {
       })
     })
 
-    it('l\'action est labelisée "Compétences non validées"', async () => {
+    it('l\'action est labelisée « À former : <désignation> », statut « À former »', async () => {
       renderWithProviders(<Actions />, { route: '/actions' })
-      await waitFor(() => {
-        expect(screen.getByText('Compétences non validées')).toBeInTheDocument()
-      })
+      const ligne = (await screen.findByText('À former : Arceau bloc')).closest('tr')!
+      expect(ligne).toHaveTextContent('Jean Dupont')
+      expect(ligne).toHaveTextContent('À former')
+      expect(ligne).not.toHaveTextContent('En retard')
     })
 
-    it('le filtre "Compétences" compte 1 action', async () => {
+    it('le filtre « Formation appareils » compte 1 action ; plus de filtre « Compétences »', async () => {
       renderWithProviders(<Actions />, { route: '/actions' })
       await waitFor(() => {
-        const btn = screen.getByRole('button', { name: /Compétences/ })
+        const btn = screen.getByRole('button', { name: /Formation appareils/ })
         expect(btn.textContent).toContain('1')
       })
+      expect(screen.queryByRole('button', { name: /^Compétences/ })).not.toBeInTheDocument()
     })
   })
 })
