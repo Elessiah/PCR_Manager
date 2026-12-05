@@ -23,7 +23,15 @@ import type {
   LogoEtablissement,
   Evaluation,
   EvaluationResume,
+  Panne,
+  MaintenancePreventive,
+  VtInterneGrille,
+  GrilleVtSaisie,
+  ChoixMaintenances,
 } from '../types/domain';
+
+/** Tolère une réponse invalide (liste attendue). */
+const liste = <T,>(r: T[] | null | undefined): T[] => (Array.isArray(r) ? r : []);
 
 export const api = {
   ping: () => invoke<string>('ping'),
@@ -237,7 +245,8 @@ export const api = {
       modele?: string | null;
       numeroSerie?: string | null;
       type?: string | null;
-      anneeMiseEnService?: number | null;
+      /** Date de mise en service AAAA-MM-JJ (l'année en est déduite par le backend). */
+      dateMiseEnService?: string | null;
       lieuUtilisation?: string | null;
       utilisationPartagee: number;
       tensionNominaleKv?: number | null;
@@ -251,7 +260,7 @@ export const api = {
       modele?: string | null;
       numeroSerie?: string | null;
       type?: string | null;
-      anneeMiseEnService?: number | null;
+      dateMiseEnService?: string | null;
       lieuUtilisation?: string | null;
       utilisationPartagee: number;
       tensionNominaleKv?: number | null;
@@ -313,6 +322,44 @@ export const api = {
     delete: (id: number) => invoke<void>('controle_qualite_delete', { id }),
   },
 
+  /** Pannes des appareils (lot H) : sans échéance, plusieurs par jour possibles. */
+  panne: {
+    list: () => invoke<Panne[] | null>('panne_list').then(liste),
+    create: (input: { appareilId: number; typePanne: string; datePanne: string; constat: string }) =>
+      invoke<number>('panne_create', input),
+    update: (input: { id: number; typePanne: string; datePanne: string; constat: string }) =>
+      invoke<void>('panne_update', input),
+    /** Supprime aussi son bon d'intervention (ligne et fichier). */
+    delete: (id: number) => invoke<void>('panne_delete', { id }),
+  },
+
+  /** Maintenances préventives des appareils (lot H). */
+  preventive: {
+    list: () => invoke<MaintenancePreventive[] | null>('preventive_list').then(liste),
+    create: (input: { appareilId: number; dateMaintenance: string; constat?: string | null; intervenant?: string | null }) =>
+      invoke<number>('preventive_create', input),
+    update: (input: { id: number; dateMaintenance: string; constat?: string | null; intervenant?: string | null }) =>
+      invoke<void>('preventive_update', input),
+    delete: (id: number) => invoke<void>('preventive_delete', { id }),
+  },
+
+  /** Vérification technique interne saisie avec la grille (lot H). */
+  vtInterne: {
+    list: () => invoke<VtInterneGrille[] | null>('vt_interne_grille_list').then(liste),
+    /** Crée la vérification interne et sa grille ; renvoie l'id de la vérification. */
+    create: (appareilId: number, grille: GrilleVtSaisie, observations: string | null = null) =>
+      invoke<number>('vt_interne_grille_create', { appareilId, grille, observations }),
+    /** Observations : remplacent celles de la vérification (null : effacées). */
+    update: (verificationId: number, grille: GrilleVtSaisie, observations: string | null) =>
+      invoke<void>('vt_interne_grille_update', { verificationId, grille, observations }),
+    /** « Marquer comme fait » un item AR (date AAAA-MM-JJ, commentaire facultatif). */
+    arFait: (input: { itemId: number; date: string; commentaire?: string | null }) =>
+      invoke<void>('vt_interne_ar_fait', { itemId: input.itemId, date: input.date, commentaire: input.commentaire ?? null }),
+    /** Enregistre le PDF de la grille là où l'utilisateur le choisit ; `false` s'il annule. */
+    pdfEnregistrer: (input: { verificationId: number; nomFichier: string; fileB64: string }) =>
+      invoke<boolean>('vt_interne_pdf_enregistrer', input),
+  },
+
   document: {
     list: () => invoke<Document[]>('document_list'),
     get: (id: number) => invoke<Document>('document_get', { id }),
@@ -333,6 +380,8 @@ export const api = {
       replaceDocumentId: number | null;
     }) => invoke<Document | null>('document_pick_and_upload', input),
     open: (id: number) => invoke<void>('document_open', { id }),
+    /** « Enregistrer sous… » : copie le document là où l'utilisateur le choisit ; `false` s'il annule. */
+    saveAs: (id: number) => invoke<boolean>('document_save_as', { id }),
   },
 
   data: {
@@ -356,6 +405,8 @@ export const api = {
       choixEvaluations?: ChoixEvaluations;
       /** Formations aux appareils du fichier choisies à l'étape des conflits (lot G). */
       choixFormations?: ChoixFormations;
+      /** Pannes, préventives et VT internes du fichier choisies à l'étape des conflits (lot H). */
+      choixMaintenances?: ChoixMaintenances;
       /** `AnalyseImport.jour_analyse` : jour de référence des dates futures. */
       jourAnalyse?: string;
     }) =>
@@ -367,6 +418,7 @@ export const api = {
         choixDelais: input.choixDelais ?? { delaisImportes: [], delaisVus: [] },
         choixEvaluations: input.choixEvaluations ?? { evaluationsImportees: [], evaluationsVues: [] },
         choixFormations: input.choixFormations ?? { formationsImportees: [], formationsVues: [] },
+        choixMaintenances: input.choixMaintenances ?? { maintenancesImportees: [], maintenancesVues: [] },
         jourAnalyse: input.jourAnalyse ?? null,
       }),
   },

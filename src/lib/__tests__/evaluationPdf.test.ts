@@ -58,6 +58,19 @@ describe('buildGridPdf', () => {
     expect(texte).toMatch(/\/Count [2-9]/);
   });
 
+  it('buildGridPdf_valeursLonguesDansLeBloc_renvoiALaLigne_pasDeCoupure', () => {
+    const longue = 'Salle de radiologie interventionnelle - bloc operatoire 2 - aile nord - niveau 3 - '.repeat(2);
+    const champs: [string, string][] = Array.from({ length: 12 }, (_, i) => [`Champ ${i}`, longue] as [string, string]);
+    const base = grille(1);
+    const court = enTexte(buildGridPdf({ ...base, bloc: { titre: 'Bloc', champs: champs.map(([l]) => [l, 'Court'] as [string, string]) } }));
+    const long = enTexte(buildGridPdf({ ...base, bloc: { titre: 'Bloc', champs } }));
+    expect(long.startsWith('%PDF-')).toBe(true);
+    // Les lignes plus hautes débordent sur davantage de pages que les mêmes champs courts.
+    const pages = (t: string) => Number(/\/Count (\d+)/.exec(t)?.[1] ?? 0);
+    expect(pages(long)).toBeGreaterThanOrEqual(pages(court));
+    expect(long.length).toBeGreaterThan(court.length);
+  });
+
   it('buildGridPdf_logoIllisible_pdfQuandMeme', () => {
     const input = { ...grille(2), entete: { logo: { mime: 'image/png' as const, base64: 'AAAA' }, ligne1: 'X', ligne2: null } };
     expect(enTexte(buildGridPdf(input)).startsWith('%PDF-')).toBe(true);

@@ -363,8 +363,9 @@ pub async fn controle_qualite_create(
     let date_realisation = crate::validators::opt_date_field("Date de réalisation", date_realisation)?;
     verifier_creation(&type_, controle_externe_id)?;
     verifier_controle(&type_, &statut, date_realisation.as_deref(), &date_echeance, &aujourd_hui())?;
-    let conn = state.get()?;
-    conn.execute(
+    let mut conn = state.get()?;
+    ecrire_et_journaliser(
+        &mut conn,
         "INSERT INTO controle_qualite (appareil_id, type, date_realisation, date_echeance, controle_externe_id, organisme, realise_par, statut, observations)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         rusqlite::params![
@@ -378,14 +379,9 @@ pub async fn controle_qualite_create(
             statut,
             observations,
         ],
+        "CREATION",
+        None,
     )
-    .map_err(crate::validators::db_err(
-        "Impossible d'enregistrer le contrôle qualité",
-        "ce contrôle existe déjà.",
-        "l'appareil ou le contrôle externe de rattachement n'existe plus. Rechargez la page.",
-    ))?;
-
-    Ok(conn.last_insert_rowid())
 }
 
 #[tauri::command]
@@ -407,10 +403,11 @@ pub async fn controle_qualite_update(
     let date_echeance = crate::validators::required_date_field("La date d'échéance", &date_echeance)?;
     let date_realisation = crate::validators::opt_date_field("Date de réalisation", date_realisation)?;
     verifier_controle(&type_, &statut, date_realisation.as_deref(), &date_echeance, &aujourd_hui())?;
-    let conn = state.get()?;
+    let mut conn = state.get()?;
     verifier_modification(&conn, id, appareil_id, &type_, controle_externe_id, &date_echeance, date_realisation.as_deref(), &statut)?;
     let observations = observations_enregistrees(&statut, observations);
-    conn.execute(
+    ecrire_et_journaliser(
+        &mut conn,
         "UPDATE controle_qualite SET appareil_id = ?1, type = ?2, date_realisation = ?3, date_echeance = ?4, controle_externe_id = ?5, organisme = ?6, realise_par = ?7, statut = ?8, observations = ?9 WHERE id = ?10",
         rusqlite::params![
             appareil_id,
@@ -424,20 +421,67 @@ pub async fn controle_qualite_update(
             observations,
             id,
         ],
-    )
-    .map_err(crate::validators::db_err(
-        "Impossible d'enregistrer le contrôle qualité",
-        "ce contrôle existe déjà.",
-        "l'appareil ou le contrôle externe de rattachement n'existe plus. Rechargez la page.",
-    ))?;
-
+        "MODIFICATION",
+        Some(id),
+    )?;
     Ok(())
 }
 
+/// Écrit un contrôle qualité et sa trace `journal_acces` dans UNE transaction (rien n'est
+/// enregistré sans sa trace). `id` : contrôle modifié ; `None` : id de la ligne insérée.
+fn ecrire_et_journaliser(
+    conn: &mut rusqlite::Connection,
+    sql: &str,
+    params: &[&dyn rusqlite::ToSql],
+    operation: &str,
+    id: Option<i64>,
+) -> Result<i64, String> {
+    let err = crate::validators::db_err(
+        "Impossible d'enregistrer le contrôle qualité",
+        "ce contrôle existe déjà.",
+        "l'appareil ou le contrôle externe de rattachement n'existe plus. Rechargez la page.",
+    );
+    let id_cree = id.is_none();
+    let tx = conn.transaction().map_err(&err)?;
+    if tx.execute(sql, params).map_err(&err)? == 0 {
+        // Contrôle supprimé depuis une autre fenêtre : rien d'écrit, aucune trace.
+        return Err("Impossible d'enregistrer le contrôle qualité : ce contrôle n'existe plus. Rechargez la page.".to_string());
+    }
+    let id = id.unwrap_or_else(|| tx.last_insert_rowid());
+    crate::db::journaliser(&tx, operation, "controle_qualite", Some(id), false).map_err(&err)?;
+    if id_cree {
+        // Internes générés par `trg_generer_cq_internes` à la création d'un externe : tracés aussi.
+        let internes: Vec<i64> = tx
+            .prepare("SELECT id FROM controle_qualite WHERE controle_externe_id = ?1 AND id <> ?1 ORDER BY id")
+            .and_then(|mut st| st.query_map([id], |r| r.get(0))?.collect())
+            .map_err(&err)?;
+        for interne in internes {
+            crate::db::journaliser(&tx, "CREATION", "controle_qualite", Some(interne), false).map_err(&err)?;
+        }
+    }
+    tx.commit().map_err(&err)?;
+    Ok(id)
+}
+
 #[tauri::command]
-pub async fn controle_qualite_delete(id: i64, session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<(), String> {
+pub async fn controle_qualite_delete(
+    app_handle: tauri::AppHandle,
+    id: i64,
+    session: tauri::State<'_, auth_totp::SessionState>,
+    state: tauri::State<'_, DbState>,
+) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
     let mut conn = state.get()?;
+    let fichiers = supprimer_controle_et_rapports(&mut conn, id)?;
+    drop(conn);
+    crate::commands::document::supprimer_fichiers_documents(&app_handle, &fichiers);
+    Ok(())
+}
+
+/// Suppression demandée depuis la fiche (lot H) : contrôle (et internes vierges d'un externe),
+/// trace dans `journal_acces`, rapports des contrôles supprimés. Renvoie les fichiers à
+/// supprimer après validation.
+pub(crate) fn supprimer_controle_et_rapports(conn: &mut rusqlite::Connection, id: i64) -> Result<Vec<String>, String> {
     let err = || crate::validators::db_err(
         "Impossible de supprimer le contrôle qualité",
         "conflit de données.",
@@ -445,9 +489,15 @@ pub async fn controle_qualite_delete(id: i64, session: tauri::State<'_, auth_tot
     );
     let tx = conn.transaction().map_err(err())?;
     verifier_suppression(&tx, id)?;
+    let existe: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM controle_qualite WHERE id = ?1)", [id], |r| r.get(0)).map_err(err())?;
+    if !existe {
+        return Err("Impossible de supprimer le contrôle qualité : il n'existe plus. Rechargez la page.".to_string());
+    }
+    crate::db::journaliser(&tx, "SUPPRESSION", "controle_qualite", Some(id), false).map_err(err())?;
     supprimer_controle_qualite(&tx, id).map_err(err())?;
+    let fichiers = crate::commands::document::purger_documents_orphelins(&tx).map_err(err())?;
     tx.commit().map_err(err())?;
-    Ok(())
+    Ok(fichiers)
 }
 
 /// Condition SQL « contrôle non réalisé » pour la table (ou l'alias) donné : ni statut
@@ -597,7 +647,13 @@ fn nettoyer_doublons(conn: &rusqlite::Connection, cycle: Option<i64>) -> rusqlit
             .query_map([cycle], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         for id in ids {
-            total += conn.execute("DELETE FROM controle_qualite WHERE id = ?1", [id])?;
+            let n = conn.execute("DELETE FROM controle_qualite WHERE id = ?1", [id])?;
+            if n > 0 {
+                // Toute suppression est journalisée (import compris : la ligne journalisée en
+                // CREATION ne disparaît jamais sans trace).
+                crate::db::journaliser(conn, "SUPPRESSION", "controle_qualite", Some(id), false)?;
+            }
+            total += n;
         }
     }
     Ok(total)
@@ -810,6 +866,95 @@ mod tests {
         conn
     }
 
+    fn journal_cq(conn: &Connection) -> Vec<(String, i64)> {
+        conn.prepare("SELECT operation, entite_id FROM journal_acces WHERE entite = 'controle_qualite' ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn db_appareil() -> Connection {
+        let conn = init_test_db();
+        conn.execute_batch(
+            "INSERT INTO etablissement (id, denomination) VALUES (1, 'E');
+             INSERT INTO appareil (id, etablissement_id, designation, utilisation_partagee) VALUES (1, 1, 'A', 0);",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn ecrire_et_journaliser_creation_puis_modification_tracees_avec_l_id() {
+        let mut conn = db_appareil();
+        let id = ecrire_et_journaliser(
+            &mut conn,
+            "INSERT INTO controle_qualite (appareil_id, type, date_echeance, statut) VALUES (1, 'externe', '2026-01-10', 'planifie')",
+            &[],
+            "CREATION",
+            None,
+        )
+        .unwrap();
+        ecrire_et_journaliser(&mut conn, "UPDATE controle_qualite SET statut = 'realise', date_realisation = '2026-01-10' WHERE id = ?1", &[&id], "MODIFICATION", Some(id))
+            .unwrap();
+
+        let journal = journal_cq(&conn);
+        assert_eq!(journal.first(), Some(&("CREATION".to_string(), id)));
+        assert_eq!(journal.last(), Some(&("MODIFICATION".to_string(), id)));
+    }
+
+    #[test]
+    fn ecrire_et_journaliser_creation_externe_trace_aussi_les_trois_internes_generes() {
+        let mut conn = db_appareil();
+
+        let id = ecrire_et_journaliser(
+            &mut conn,
+            "INSERT INTO controle_qualite (appareil_id, type, date_echeance, statut) VALUES (1, 'externe', '2026-01-10', 'planifie')",
+            &[],
+            "CREATION",
+            None,
+        )
+        .unwrap();
+
+        let internes: Vec<i64> = conn
+            .prepare("SELECT id FROM controle_qualite WHERE controle_externe_id = ?1 ORDER BY id")
+            .unwrap()
+            .query_map([id], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(internes.len(), 3);
+        let mut attendu = vec![("CREATION".to_string(), id)];
+        attendu.extend(internes.iter().map(|i| ("CREATION".to_string(), *i)));
+        assert_eq!(journal_cq(&conn), attendu);
+    }
+
+    #[test]
+    fn ecrire_et_journaliser_controle_supprime_erreur_sans_trace() {
+        let mut conn = db_appareil();
+
+        let err = ecrire_et_journaliser(&mut conn, "UPDATE controle_qualite SET statut = 'realise' WHERE id = ?1", &[&999i64], "MODIFICATION", Some(999));
+
+        assert!(err.unwrap_err().contains("n'existe plus"));
+        assert!(journal_cq(&conn).is_empty());
+    }
+
+    #[test]
+    fn ecrire_et_journaliser_ecriture_refusee_rien_d_enregistre_ni_trace() {
+        let mut conn = db_appareil();
+        let err = ecrire_et_journaliser(
+            &mut conn,
+            "INSERT INTO controle_qualite (appareil_id, type, date_echeance, statut) VALUES (99, 'externe', '2026-01-10', 'planifie')",
+            &[],
+            "CREATION",
+            None,
+        );
+
+        assert!(err.is_err());
+        assert!(journal_cq(&conn).is_empty());
+    }
+
     #[test]
     fn test_trg_generer_cq_internes() {
         let conn = init_test_db();
@@ -1010,6 +1155,27 @@ mod tests {
         }
         assert_eq!(nettoyer_cq_internes_doublons(&conn).unwrap(), 3);
         assert_eq!(internes(&conn, e).len(), 3);
+    }
+
+    #[test]
+    fn nettoyer_cq_internes_doublons_suppressions_journalisees() {
+        let conn = db_avec_appareil();
+        let e = inserer_externe(&conn, "2026-06-01");
+        for jours in [89, 181, 270] {
+            conn.execute(
+                "INSERT INTO controle_qualite (appareil_id, type, date_echeance, controle_externe_id, statut)
+                 VALUES (1, 'partiel_interne', date('2026-06-01', ?1), ?2, 'planifie')",
+                rusqlite::params![format!("+{} days", jours), e],
+            ).unwrap();
+        }
+
+        let n = nettoyer_cq_internes_doublons(&conn).unwrap();
+
+        let journalisees: i64 = conn
+            .query_row("SELECT COUNT(*) FROM journal_acces WHERE operation = 'SUPPRESSION' AND entite = 'controle_qualite'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(journalisees, 3);
     }
 
     #[test]

@@ -4,7 +4,8 @@
 // Les valeurs importées invalides (validateurs de la fiche) ne sont jamais proposées par le Rust.
 // Même étape pour les délais d'alerte par défaut (H11) et les évaluations des compétences d'un
 // même travailleur à la même date dont les cotations diffèrent (lot F), et les formations aux
-// appareils dont la date diffère (lot G) — décisions de l'utilisateur.
+// appareils dont la date diffère (lot G), et les pannes, maintenances préventives et grilles de
+// vérification technique interne d'un même appareil à la même date (lot H) — décisions de l'utilisateur.
 import React, { useEffect, useRef, useState } from 'react';
 import { FormError } from '../../components/ui/FormField';
 import { formatDateFr } from '../../lib/dates';
@@ -14,10 +15,12 @@ import type {
   ChoixEtablissement,
   ChoixEvaluations,
   ChoixFormations,
+  ChoixMaintenances,
   ConflitDelai,
   ConflitEtablissement,
   ConflitEvaluation,
   ConflitFormation,
+  ConflitMaintenance,
 } from '../../types/domain';
 
 const cle = (etablissementId: number, champ: string) => `${etablissementId}:${champ}`;
@@ -66,6 +69,15 @@ export function choixFormations(conflits: readonly ConflitFormation[], importes:
   return {
     formationsImportees: conflits.filter(c => importes.has(c.cle)).map(c => c.cle),
     formationsVues: conflits.map(c => ({ cle: c.cle, dateActuelle: c.date_actuelle, dateImportee: c.date_importee })),
+  };
+}
+
+/** Choix des pannes, préventives et grilles de VT interne : clés retenues et différences affichées
+ *  (refus si modifiées depuis). */
+export function choixMaintenances(conflits: readonly ConflitMaintenance[], importes: ReadonlySet<string>): ChoixMaintenances {
+  return {
+    maintenancesImportees: conflits.filter(c => importes.has(c.cle)).map(c => c.cle),
+    maintenancesVues: conflits.map(c => ({ cle: c.cle, actuel: c.actuel, importe: c.importe })),
   };
 }
 
@@ -176,9 +188,10 @@ interface Props {
   conflitsDelais?: ConflitDelai[];
   conflitsEvaluations?: ConflitEvaluation[];
   conflitsFormations?: ConflitFormation[];
+  conflitsMaintenances?: ConflitMaintenance[];
   loading: boolean;
   error: string;
-  onConfirm: (choix: ChoixEtablissement[], delais: ChoixDelais, evaluations: ChoixEvaluations, formations: ChoixFormations) => void;
+  onConfirm: (choix: ChoixEtablissement[], delais: ChoixDelais, evaluations: ChoixEvaluations, formations: ChoixFormations, maintenances: ChoixMaintenances) => void;
   onCancel: () => void;
 }
 
@@ -187,6 +200,7 @@ export function ImportConflitsEtablissement({
   conflitsDelais = [],
   conflitsEvaluations = [],
   conflitsFormations = [],
+  conflitsMaintenances = [],
   loading,
   error,
   onConfirm,
@@ -215,6 +229,7 @@ export function ImportConflitsEtablissement({
       ...conflitsDelais.map(c => c.cle),
       ...conflitsEvaluations.map(c => c.cle),
       ...conflitsFormations.map(c => c.cle),
+      ...conflitsMaintenances.map(c => c.cle),
     ]));
   };
 
@@ -226,6 +241,7 @@ export function ImportConflitsEtablissement({
       choixDelais(conflitsDelais, importes),
       choixEvaluations(conflitsEvaluations, importes),
       choixFormations(conflitsFormations, importes),
+      choixMaintenances(conflitsMaintenances, importes),
     );
   };
 
@@ -246,6 +262,13 @@ export function ImportConflitsEtablissement({
     libelle: `${c.travailleur} — ${c.appareil}`,
     actuel: `Formé le ${formatDateFr(c.date_actuelle)}`,
     importe: `Formé le ${formatDateFr(c.date_importee)}`,
+  }));
+
+  const lignesMaintenances: LigneSimple[] = conflitsMaintenances.map(c => ({
+    cle: c.cle,
+    libelle: `${c.appareil} — ${c.libelle}`,
+    actuel: c.actuel,
+    importe: c.importe,
   }));
 
   const btnSecondaire = 'px-3 py-1.5 text-xs font-semibold border border-border rounded-md hover:bg-surface2 disabled:opacity-50';
@@ -345,6 +368,9 @@ export function ImportConflitsEtablissement({
       )}
       {lignesFormations.length > 0 && (
         <TableSimple titre="Formations aux appareils" lignes={lignesFormations} importes={importes} loading={loading} choisir={choisir} />
+      )}
+      {lignesMaintenances.length > 0 && (
+        <TableSimple titre="Maintenances et vérifications techniques internes" lignes={lignesMaintenances} importes={importes} loading={loading} choisir={choisir} />
       )}
 
       <button

@@ -31,9 +31,11 @@ const renderWithProviders = (
 
   // Auto-derive a sensible route pattern when the caller passes e.g. '/travailleurs/1'
   // so that useParams() resolves the id segment.
+  // La requête (« ?onglet=controles ») ne fait pas partie du motif de route.
+  const pathname = route.split(/[?#]/)[0]
   const resolvedPath =
-    path === '*' && /\/\d+(?:\/|$)/.test(route)
-      ? route.replace(/\/\d+(?=\/|$)/g, '/:id')
+    path === '*' && /\/\d+(?:\/|$)/.test(pathname)
+      ? pathname.replace(/\/\d+(?=\/|$)/g, '/:id')
       : path
 
   const Wrapper = ({ children }: { children: React.ReactNode }) => (

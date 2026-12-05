@@ -198,27 +198,28 @@ describe('AppareilsList', () => {
     });
     afterEach(() => { vi.useRealTimers(); });
 
-    it('getNextControleQualite_interneEnRetardEtInterneAVenir_afficheLeRetard', async () => {
+    it('chaineCq_premierInterneEchu_externePlus3Mois_enRetard', async () => {
+      // Lot H : échéance en chaîne (CQ externe + 3 mois), l'échéance stockée est ignorée.
       const row = await ligneCq([
-        cq(20, 'externe', '2026-01-15', 'realise', null),
-        cq(21, 'partiel_interne', '2026-02-15', 'planifie', 20),
+        cq(20, 'externe', '2025-10-15', 'realise', null),
+        cq(21, 'partiel_interne', '2026-06-01', 'planifie', 20),
         cq(22, 'complet_interne', '2026-07-15', 'planifie', 20),
       ]);
 
       expect(within(row).getByText('En retard')).toBeInTheDocument();
-      expect(within(row).getByText('Prochain 15/02/2026')).toBeInTheDocument();
+      expect(within(row).getByText('Prochain 15/01/2026')).toBeInTheDocument();
     });
 
-    it('getNextControleQualite_echeancesHeritees_leRetardEnFormatAncienGagne', async () => {
+    it('chaineCq_interneSuivant_realisationPrecedentePlus3Mois', async () => {
       const row = await ligneCq([
-        cq(20, 'externe', '2026-01-15', 'realise', null),
-        cq(21, 'partiel_interne', '15/02/2026', 'planifie', 20),
-        cq(22, 'complet_interne', '2026-07-15', 'planifie', 20),
+        cq(20, 'externe', '2025-06-01', 'realise', null),
+        { ...cq(21, 'partiel_interne', '2025-09-01', 'realise', 20), date_realisation: '2025-09-20' },
+        cq(22, 'complet_interne', '2025-12-01', 'planifie', 20),
       ]);
 
-      // Tri en texte : « 2026-07-15 » passait avant « 15/02/2026 » (échéance à venir affichée).
+      // 20/09/2025 + 3 mois = 20/12/2025 (et non l'échéance stockée du 01/12/2025).
       expect(within(row).getByText('En retard')).toBeInTheDocument();
-      expect(within(row).getByText('Prochain 15/02/2026')).toBeInTheDocument();
+      expect(within(row).getByText('Prochain 20/12/2025')).toBeInTheDocument();
     });
 
     it('verification_derniereEnFormatAncien_gagneSurUneIsoPlusAncienne', async () => {
@@ -238,7 +239,7 @@ describe('AppareilsList', () => {
       expect(within(row).queryByText('En retard')).not.toBeInTheDocument();
     });
 
-    it('getNextControleQualite_echeanceImpossible_neMasquePasLeRetard', async () => {
+    it('chaineCq_echeanceStockeeImpossible_sansEffet_echeanceCalculee', async () => {
       vi.setSystemTime(new Date(2026, 11, 1, 10, 0, 0));
       const row = await ligneCq([
         cq(20, 'externe', '2026-01-15', 'realise', null),
@@ -247,7 +248,7 @@ describe('AppareilsList', () => {
       ]);
 
       expect(within(row).getByText('En retard')).toBeInTheDocument();
-      expect(within(row).getByText('Prochain 15/07/2026')).toBeInTheDocument();
+      expect(within(row).getByText('Prochain 15/04/2026')).toBeInTheDocument();
     });
 
     it('getVerificationStatus_annuelleIllisibleTriennaleValide_aCompleter', async () => {
@@ -353,7 +354,7 @@ describe('AppareilsList', () => {
     await user.type(screen.getByLabelText(/Désignation/), '  Nouveau tube X  ');
     await user.type(screen.getByLabelText(/Numéro de série/), ' SN-NEW-1 ');
     await user.selectOptions(screen.getByLabelText(/Type d'installation/), 'Deplacable');
-    await user.type(screen.getByLabelText(/Année de mise en service/), '2019');
+    await user.type(screen.getByLabelText(/Date de mise en service/), '15/03/2019');
     await user.type(screen.getByLabelText(/Tension nominale/), '70,5');
     await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
 
@@ -363,7 +364,7 @@ describe('AppareilsList', () => {
         designation: 'Nouveau tube X',
         numeroSerie: 'SN-NEW-1',
         type: 'Deplacable',
-        anneeMiseEnService: 2019,
+        dateMiseEnService: '2019-03-15',
         tensionNominaleKv: 70.5,
       }));
     });
@@ -388,13 +389,48 @@ describe('AppareilsList', () => {
     expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('appareil_create', expect.anything());
   });
 
-  it('rejects an invalid commissioning year', async () => {
+  it('refuse une date de mise en service dans le futur, sans appel backend', async () => {
     const user = await openModal();
     await user.type(screen.getByLabelText(/Désignation/), 'Tube');
-    await user.type(screen.getByLabelText(/Année de mise en service/), '1800');
+    await user.type(screen.getByLabelText(/Date de mise en service/), '15/03/2099');
     await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
 
-    expect(await screen.findByText(/année sur 4 chiffres, entre 1950/)).toBeInTheDocument();
+    expect(await screen.findByText(/La date de mise en service ne peut pas être dans le futur/)).toBeInTheDocument();
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('appareil_create', expect.anything());
+  });
+
+  it('refuse une date de mise en service antérieure à 1950', async () => {
+    const user = await openModal();
+    await user.type(screen.getByLabelText(/Désignation/), 'Tube');
+    await user.type(screen.getByLabelText(/Date de mise en service/), '15/03/1940');
+    await user.click(screen.getByRole('button', { name: /^Ajouter$/ }));
+
+    expect(await screen.findByText(/La date de mise en service/)).toBeInTheDocument();
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('appareil_create', expect.anything());
+  });
+
+  it('badge « AR » quand la dernière VT interne a un élément « À réaliser » non fait', async () => {
+    const base = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation((command: string, args?: unknown) => {
+      if (command === 'verification_list') {
+        return Promise.resolve([{ ...mockVerifications[0], id: 50, appareil_id: 2, type_: 'annuelle_interne', date_realisation: '2026-01-10' }]);
+      }
+      if (command === 'vt_interne_grille_list') {
+        return Promise.resolve([{
+          verification_id: 50, appareil_id: 2, date_realisation: '2026-01-10', intervenant: 'J. Martin', salle: 'S1',
+          detecteur_marque: 'M', detecteur_type: 'T', detecteur_numero: 'N', detecteur_date_etalonnage: '2025-01-01',
+          reglage_distance: '1 m', reglage_kv: 70, reglage_ma: 8, reglage_mode: 'scopie',
+          dose_1m: 1, dose_paravent: 0.5, dose_poste_commande: 0.1, dose_salle_reveil: 0,
+          items: [{ id: 1, code: 'voyants_lumineux', cotation: 'AR', ar_fait_le: null, ar_commentaire: null }],
+        }]);
+      }
+      return base(command, args as never);
+    });
+    renderWithProviders(<AppareilsList />, { route: '/appareils' });
+    const row = (await screen.findByText('Panoramique Digital')).closest('tr')!;
+    expect(await within(row).findByText('AR')).toBeInTheDocument();
+    const autre = screen.getByText('Appareil Radiographique X100').closest('tr')!;
+    expect(within(autre).queryByText('AR')).not.toBeInTheDocument();
   });
 
   it('translates a backend error (string rejection) into a readable message', async () => {

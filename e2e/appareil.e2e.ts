@@ -1,10 +1,12 @@
 /**
  * E2E : appareils — création, vérification annuelle, contrôle qualité externe.
  *
- *  - désignation obligatoire, année « 19 » refusée, doublon de n° de série refusé ;
- *  - vérification annuelle : date future refusée, échéance proposée = réalisation + 12 mois ;
- *  - CQ externe → EXACTEMENT 3 contrôles internes (régression : 6 affichés) ;
- *  - badge global « À compléter » tant qu'une vérification n'est pas saisie.
+ *  - désignation obligatoire, date de mise en service future refusée, doublon de n° de série refusé ;
+ *  - VT interne (saisie simple) : date future refusée, échéance = réalisation + 1 an ;
+ *  - CQ externe → EXACTEMENT 3 contrôles internes, échéances en chaîne (lot H) ;
+ *  - badge global « À compléter » tant qu'une vérification n'est pas saisie ;
+ *  - lot H : grille de VT interne avec un élément « À réaliser » puis « Marquer comme fait »,
+ *    panne avec suggestion de type (onglet Maintenances).
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { Page } from 'puppeteer';
@@ -37,6 +39,8 @@ import {
 
 const TODAY = todayIso();
 const VERIF_DATE = addMonthsIso(TODAY, -1);
+/** Appareil B : mis en service il y a 2 mois, sans contrôle (échéances déduites, lot H). */
+const MISE_EN_SERVICE = addMonthsIso(TODAY, -2);
 
 /** Lignes « Contrôle qualité … interne » affichées sur la fiche. */
 async function internesAffiches(page: Page): Promise<string[]> {
@@ -57,6 +61,20 @@ async function echeancesInternes(page: Page): Promise<string[]> {
         return /\d{2}\/\d{2}\/\d{4}/.exec((row as HTMLElement | null)?.innerText ?? '')?.[0] ?? '';
       }),
   );
+}
+
+/** Ouvre un onglet de la fiche appareil (Informations / Contrôles / Maintenances). */
+async function ouvrirOnglet(page: Page, id: 'informations' | 'controles' | 'maintenances'): Promise<void> {
+  await page.waitForSelector(`#onglet-${id}`);
+  await page.click(`#onglet-${id}`);
+  await page.waitForFunction((i: string) => document.getElementById(`onglet-${i}`)?.getAttribute('aria-selected') === 'true', {}, id);
+}
+
+/** Échéances du cycle CQ en chaîne à partir d'un CQ externe (internes non réalisés). */
+function chaine(externe: string): string[] {
+  const d1 = addMonthsIso(externe, 3);
+  const d2 = addMonthsIso(d1, 3);
+  return [d1, d2, addMonthsIso(d2, 3)];
 }
 
 /** Compteur de la page Actions dans la barre latérale. */
@@ -88,7 +106,7 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
     await s?.close();
   });
 
-  it('refuse une désignation vide et une année sur 2 chiffres, puis crée l\'appareil', async () => {
+  it('refuse une désignation vide, puis crée l\'appareil', async () => {
     await goto(page, '/appareils');
     await clickButton(page, 'Ajouter un appareil');
     await waitForModalOpen(page);
@@ -99,22 +117,20 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
     await fill(page, 'Désignation', 'Arceau E2E A');
     await waitForNoFieldError(page, 'Désignation');
     await fill(page, 'Numéro de série', 'SN-E2E-001');
-    await fill(page, 'Année de mise en service', '19');
-    await waitForFieldError(page, 'Année de mise en service', "Indiquez l'année sur 4 chiffres");
-    await pressEnterIn(page, 'Année de mise en service');
-    await waitForText(page, 'Ajouter un appareil');
-
-    await fill(page, 'Année de mise en service', '2019');
-    await waitForNoFieldError(page, 'Année de mise en service');
     await pressEnterIn(page, 'Désignation');
     await waitForModalClosed(page);
     await waitForText(page, 'Arceau E2E A');
   });
 
-  it('refuse un n° de série déjà utilisé (casse ignorée)', async () => {
+  it('refuse un n° de série déjà utilisé (casse ignorée) et une date de mise en service future', async () => {
     await clickButton(page, 'Ajouter un appareil');
     await waitForModalOpen(page);
     await fill(page, 'Désignation', 'Arceau E2E B');
+    await fill(page, 'Date de mise en service', isoToKeys(addDaysIso(TODAY, 1)));
+    await pressEnterIn(page, 'Désignation');
+    await waitForFieldError(page, 'Date de mise en service', 'ne peut pas être dans le futur');
+    await fill(page, 'Date de mise en service', isoToKeys(MISE_EN_SERVICE));
+    await waitForNoFieldError(page, 'Date de mise en service');
     await fill(page, 'Numéro de série', 'sn-e2e-001');
     await pressEnterIn(page, 'Numéro de série');
     await waitForFieldError(page, 'Numéro de série', 'déjà utilisé par l\'appareil « Arceau E2E A »');
@@ -128,26 +144,27 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
 
   it('badge « À compléter » sur une fiche sans aucune vérification', async () => {
     await clickRow(page, 'Arceau E2E A');
-    await waitForText(page, 'Vérification annuelle interne');
+    await ouvrirOnglet(page, 'controles');
+    await waitForText(page, 'Vérification technique interne');
     await waitForHeaderBadge(page, 'À compléter');
   });
 
-  it('vérification annuelle : date future refusée, échéance proposée à +12 mois', async () => {
-    await clickButton(page, 'Saisir', { exact: true });
-    await waitForText(page, 'Nouvelle vérification technique');
+  it('VT interne en saisie simple : date future refusée, échéance à +1 an', async () => {
+    await clickButton(page, 'Saisie simple', { exact: true });
+    await waitForText(page, 'saisie simple');
 
-    // Préremplie à aujourd'hui → échéance proposée dans 12 mois.
-    await waitForFieldHint(page, 'Date de réalisation', `Prochaine échéance proposée : ${isoToFr(addMonthsIso(TODAY, 12))}`);
+    // Préremplie à aujourd'hui → échéance dans 1 an.
+    await waitForFieldHint(page, 'Date de réalisation', `Prochaine échéance : ${isoToFr(addMonthsIso(TODAY, 12))}`);
 
     await fill(page, 'Date de réalisation', isoToKeys(addDaysIso(TODAY, 1)));
     await pressEnterIn(page, 'Date de réalisation');
     await waitForFieldError(page, 'Date de réalisation', 'ne peut pas être dans le futur');
-    await waitForText(page, 'Nouvelle vérification technique');
+    await waitForText(page, 'saisie simple');
 
     await fill(page, 'Date de réalisation', isoToKeys(VERIF_DATE));
     await waitForNoFieldError(page, 'Date de réalisation');
-    const hint = await waitForFieldHint(page, 'Date de réalisation', `Prochaine échéance proposée : ${isoToFr(addMonthsIso(VERIF_DATE, 12))}`);
-    expect(hint).toContain('réalisation + 12 mois');
+    const hint = await waitForFieldHint(page, 'Date de réalisation', `Prochaine échéance : ${isoToFr(addMonthsIso(VERIF_DATE, 12))}`);
+    expect(hint).toContain('réalisation + 1 an');
 
     await pressEnterIn(page, 'Date de réalisation');
     await waitForModalClosed(page);
@@ -165,14 +182,11 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
     expect(await internesAffiches(page)).toEqual([]);
   });
 
-  let annonces: string[] = [];
-
   it('CQ externe → exactement 3 contrôles internes (partiel 3 mois, complet 6 mois, partiel 9 mois)', async () => {
     await clickButton(page, 'Saisir CQ externe');
     await waitForText(page, 'Nouveau contrôle qualité externe');
     const hint = await waitForFieldHint(page, 'Date de réalisation', 'Contrôles internes planifiés automatiquement');
-    annonces = hint.match(/\d{2}\/\d{2}\/\d{4}/g) ?? [];
-    expect(annonces).toHaveLength(3);
+    expect(hint).toContain(isoToFr(chaine(TODAY)[0]));
 
     await pressEnterIn(page, 'Date de réalisation');
     await waitForModalClosed(page);
@@ -187,20 +201,19 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
     expect(internes[1]).toContain('complet interne (6 mois)');
     expect(internes[2]).toContain('partiel interne (9 mois)');
 
-    // Triennale jamais saisie : jamais « À jour ». Si le 1er CQ interne tombe dans le seuil
-    // d'alerte de 3 mois, le pire statut (« À prévoir ») l'emporte sur « À compléter ».
+    // VT externe jamais saisie : jamais « À jour ». Si le 1er CQ interne tombe dans le rappel
+    // de 2 mois (lot H), le pire statut (« À prévoir ») l'emporte sur « À compléter ».
     const premier = await premiereEcheanceInterne(page);
-    const attendu = expectedStatus(premier, 3) === 'À prévoir' ? 'À prévoir' : 'À compléter';
+    const attendu = expectedStatus(premier, 2) === 'À prévoir' ? 'À prévoir' : 'À compléter';
     await waitForHeaderBadge(page, attendu);
     expect(await headerBadge(page)).not.toBe('À jour');
   });
 
-  it('échéances des contrôles internes = dates annoncées dans la modale (y compris en fin de mois)', async () => {
+  it('échéances des contrôles internes en chaîne : chacune 3 mois après la précédente (y compris en fin de mois)', async () => {
     const dates = await echeancesInternes(page);
     // Référence : arithmétique calendaire de l'UI (addMonthsIso, jour borné à la fin du mois).
-    const attendues = [3, 6, 9].map(m => isoToFr(addMonthsIso(TODAY, m)));
-    expect(annonces, 'dates annoncées dans l\'aide de la modale').toEqual(attendues);
-    expect(dates, `échéances affichées ${JSON.stringify(dates)} ≠ annoncées ${JSON.stringify(annonces)}`).toEqual(annonces);
+    const attendues = chaine(TODAY).map(isoToFr);
+    expect(dates, `échéances affichées ${JSON.stringify(dates)} ≠ attendues ${JSON.stringify(attendues)}`).toEqual(attendues);
   });
 
   it('les 3 contrôles internes persistent après rechargement', async () => {
@@ -261,7 +274,8 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
         return Number(lien?.querySelector('span.tabular-nums')?.textContent ?? 0) === n;
       },
       { timeout: 10_000 },
-      avant + 2,
+      // +2 internes de l'ancien cycle (en retard, à prévoir) ; −1 « Rapport manquant » du CQ externe supprimé.
+      avant + 1,
     );
     await goto(page, '/actions');
     await waitForText(page, 'Contrôle qualité partiel interne (3 mois)');
@@ -278,6 +292,7 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
     // Le test précédent finit sur la page Actions : retour à la fiche de l'appareil.
     await goto(page, '/appareils');
     await clickRow(page, 'Arceau E2E A');
+    await ouvrirOnglet(page, 'controles');
     await waitForText(page, 'Contrôle qualité externe — point de départ du cycle');
     await waitForText(page, 'Date à compléter');
     await waitForText(page, `Contrôle externe réalisé, date non saisie (échéance le ${isoToFr(ancien)})`);
@@ -295,5 +310,87 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
     await waitForText(page, `Dernier contrôle externe : ${isoToFr(addDaysIso(ancien, -2))}`);
     expect(await page.evaluate(() => document.body.innerText.includes('Date à compléter'))).toBe(false);
     expect(await compteurActions(page)).toBe(avant);
+  });
+
+  it('appareil mis en service sans contrôle : échéances déduites de la date de mise en service', async () => {
+    await goto(page, '/appareils');
+    await clickRow(page, 'Arceau E2E B');
+    await waitForText(page, `Mise en service`);
+    await waitForText(page, isoToFr(MISE_EN_SERVICE));
+    await ouvrirOnglet(page, 'controles');
+    // 1re VT interne à +1 an, VT externe à +3 ans, 1er CQ externe à +12 mois.
+    await waitForText(page, isoToFr(addMonthsIso(MISE_EN_SERVICE, 12)));
+    await waitForText(page, isoToFr(addMonthsIso(MISE_EN_SERVICE, 36)));
+    await waitForHeaderBadge(page, 'À jour');
+  });
+
+  it('VT interne par la grille : un élément « À réaliser » devient une action, puis « Marquer comme fait »', async () => {
+    await clickButton(page, 'Remplir la grille');
+    await waitForText(page, 'Vérification technique interne — grille');
+    const saisir = async (id: string, texte: string) => {
+      // Champs vides (première grille de l'appareil, sans lieu d'utilisation).
+      await page.type(`#vtg-${id}`, texte);
+    };
+    await saisir('intervenant', 'PCR E2E');
+    await saisir('salle', 'Salle E2E');
+    await saisir('detecteur_marque', 'Marque D');
+    await saisir('detecteur_type', 'Chambre');
+    await saisir('detecteur_numero', 'DET-1');
+    await fill(page, "Date d'étalonnage", isoToKeys(addMonthsIso(TODAY, -3)));
+    await saisir('reglage_distance', '1 m');
+    await saisir('reglage_mode', 'Scopie');
+    await saisir('reglage_kv', '70');
+    await saisir('reglage_ma', '2,5');
+    for (const champ of ['dose_1m', 'dose_paravent', 'dose_poste_commande', 'dose_salle_reveil']) await saisir(champ, '0,5');
+    // Tout « Conforme » sauf les affichages, « À réaliser ».
+    await page.evaluate(() => {
+      for (const groupe of Array.from(document.querySelectorAll('[role="radiogroup"]'))) {
+        const ar = groupe.getAttribute('aria-label')?.startsWith('Affichages');
+        const radio = Array.from(groupe.querySelectorAll('input[type="radio"]')).find(r => r.getAttribute('aria-label')?.startsWith(ar ? 'À réaliser' : 'Conforme'));
+        (radio as HTMLInputElement).click();
+      }
+    });
+    await clickButton(page, 'Enregistrer la vérification', { exact: true });
+    await waitForModalClosed(page);
+    await waitForText(page, '7 C · 0 NC · 1 AR');
+    await waitForText(page, 'Exporter en PDF');
+    // Élément ouvert : « À prévoir » sur l'appareil, et une action dans la page Actions.
+    await waitForHeaderBadge(page, 'À prévoir');
+    const avant = await compteurActions(page);
+
+    await page.evaluate(() => (document.querySelector('button[aria-label^="Marquer comme fait :"]') as HTMLButtonElement).click());
+    await waitForModalOpen(page);
+    await fill(page, 'Commentaire', 'Affichage reposé');
+    await pressEnterIn(page, 'Date de réalisation');
+    await waitForModalClosed(page);
+    await page.waitForFunction(() => !document.querySelector('button[aria-label^="Marquer comme fait :"]'));
+    await waitForHeaderBadge(page, 'À jour');
+    await page.waitForFunction(
+      (n: number) => {
+        const lien = Array.from(document.querySelectorAll('nav a')).find(a => a.textContent?.includes('Actions'));
+        return Number(lien?.querySelector('span.tabular-nums')?.textContent ?? 0) === n;
+      },
+      { timeout: 10_000 },
+      avant - 1,
+    );
+  });
+
+  it('panne : le type déjà saisi est proposé en suggestion (casse et blancs ignorés)', async () => {
+    await ouvrirOnglet(page, 'maintenances');
+    await clickButton(page, 'Déclarer une panne');
+    await waitForText(page, 'Nouvelle panne');
+    await fill(page, 'Type de panne', 'Défaut du tube');
+    await fill(page, 'Constat', 'Arrêt en cours d\'examen');
+    await pressEnterIn(page, 'Type de panne');
+    await waitForModalClosed(page);
+    await waitForText(page, 'Défaut du tube');
+    await waitForText(page, "Bon d'intervention manquant");
+
+    await clickButton(page, 'Déclarer une panne');
+    await waitForText(page, 'Nouvelle panne');
+    await page.waitForFunction(() =>
+      Array.from(document.querySelectorAll('#panne-types option')).map(o => o.getAttribute('value')).join('|') === 'Défaut du tube');
+    await pressEscape(page);
+    await waitForModalClosed(page);
   });
 });

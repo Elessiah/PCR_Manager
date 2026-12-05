@@ -7,11 +7,12 @@ export const IMPORT_CODE_LENGTH = 10;
 export const IMPORT_CODE_EXAMPLE = 'AB3KD-7XQ2M';
 
 /**
- * Le backend refuse un fichier dont l'encodage base64 dépasse 70 Mo,
- * soit un fichier d'environ 52 Mo sur le disque.
+ * Le backend (export_import::lire_fichier_import) refuse un fichier dont l'encodage base64
+ * dépasse 300 Mo (sauvegarde avec les documents joints, lot H), soit un fichier d'environ
+ * 225 Mo sur le disque.
  */
-export const IMPORT_MAX_BYTES = Math.floor((70 * 1024 * 1024 * 3) / 4);
-export const IMPORT_MAX_LABEL = '52 Mo';
+export const IMPORT_MAX_BYTES = Math.floor((300 * 1024 * 1024 * 3) / 4);
+export const IMPORT_MAX_LABEL = '225 Mo';
 const IMPORT_EXTENSIONS = ['.pcrexp', '.bin'];
 
 /** Majuscules, sans espaces ni tirets, 10 caractères max. */
@@ -89,11 +90,14 @@ export const EVALUATIONS_MODIFIEES = "Import interrompu, aucune donnée n'a ét�
 /** Miroir de FORMATIONS_MODIFIEES (Rust, formation.rs). */
 export const FORMATIONS_MODIFIEES = "Import interrompu, aucune donnée n'a été modifiée : les formations aux appareils de ce poste ont été modifiées depuis l'analyse du fichier. Relancez l'import pour voir les valeurs à jour.";
 
+/** Miroir de MAINTENANCES_MODIFIEES (Rust, import_maintenance.rs). */
+export const MAINTENANCES_MODIFIEES = "Import interrompu, aucune donnée n'a été modifiée : les pannes, maintenances ou vérifications techniques internes de ce poste ont été modifiées depuis l'analyse du fichier. Relancez l'import pour voir les valeurs à jour.";
+
 /** Refus de l'import parce que les différences affichées sont périmées : message à afficher
  *  (retour au formulaire, fichier et code conservés), ou null pour une autre erreur. */
 export function messageAnalysePerimee(err: unknown): string | null {
   const m = rawMessage(err);
-  for (const msg of [ETABLISSEMENT_MODIFIE, DELAIS_MODIFIES, EVALUATIONS_MODIFIEES, FORMATIONS_MODIFIEES]) {
+  for (const msg of [ETABLISSEMENT_MODIFIE, DELAIS_MODIFIES, EVALUATIONS_MODIFIEES, FORMATIONS_MODIFIEES, MAINTENANCES_MODIFIEES]) {
     if (m.includes(msg)) return msg;
   }
   return null;

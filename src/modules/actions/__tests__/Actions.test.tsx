@@ -172,6 +172,9 @@ vi.mocked(invoke).mockImplementation(async (cmd, args?: unknown) => {
           created_at: '2025-10-15',
         },
       ];
+    // Lot H : rapports PDF joints aux deux VT (sinon « Rapport manquant » s'ajoute aux comptes).
+    case 'document_list':
+      return [1, 2].map(id => ({ id, entity_type: 'verification', entity_id: id, type_document: 'rapport', nom_fichier: `vt${id}.pdf`, chemin_relatif: `documents/vt${id}.pdf`, uploaded_at: '2025-06-15' }));
     default:
       return [];
   }

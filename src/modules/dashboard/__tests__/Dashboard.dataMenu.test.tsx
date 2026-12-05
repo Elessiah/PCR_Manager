@@ -99,16 +99,43 @@ describe('Dashboard - Menu Données', () => {
     expect(screen.getByText('Importer (chiffré)')).toBeInTheDocument();
   });
 
-  it('exportModal_opened_warnsAttachedDocumentsNotIncluded', async () => {
+  it('exportModal_opened_saysAttachedDocumentsIncludedWithLimits', async () => {
     const user = userEvent.setup();
     renderWithProviders(<Dashboard />, { route: '/' });
 
     await user.click(await screen.findByRole('button', { name: /Données/i }));
     await user.click(screen.getByText('Exporter (chiffré)'));
 
-    expect(await screen.findByTestId('export-documents-non-inclus')).toHaveTextContent(
-      "Les documents joints (PDF du K-bis, du numéro d'enregistrement, de l'inventaire IRSN…) ne sont pas inclus",
+    expect(await screen.findByTestId('export-documents-inclus')).toHaveTextContent(
+      "sont inclus dans la sauvegarde chiffrée, jusqu'à 50 Mo par document et 150 Mo au total",
     );
+  });
+
+  it('exportGenere_documentsTropVolumineux_listeChaqueDocumentExclu', async () => {
+    const courant = mockInvoke.getMockImplementation();
+    mockInvoke.mockImplementation(async (cmd, args) => {
+      if (cmd === 'data_export_encrypted') {
+        return {
+          code: 'AB3KD7XQ2M', file_b64: 'eA==', documents_manquants: 0, documents_trop_volumineux: 2,
+          documents_exclus: ['notice.pdf — Appareil Arceau (Bloc 2) (60,0 Mo)', 'rapport.pdf — Contrôle qualité du 31/03/2026 — Arceau (Bloc 2) (12,5 Mo)'],
+        };
+      }
+      return courant?.(cmd, args);
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<Dashboard />, { route: '/' });
+    await user.click(await screen.findByRole('button', { name: /Données/i }));
+    await user.click(screen.getByText('Exporter (chiffré)'));
+
+    await user.click(await screen.findByRole('button', { name: "Générer l'export" }));
+
+    const alerte = await screen.findByTestId('export-documents-volumineux');
+    expect(alerte).toHaveTextContent('2 document(s) joint(s) trop volumineux');
+    const lignes = screen.getAllByRole('listitem');
+    expect(lignes.map(l => l.textContent)).toEqual([
+      'notice.pdf — Appareil Arceau (Bloc 2) (60,0 Mo)',
+      'rapport.pdf — Contrôle qualité du 31/03/2026 — Arceau (Bloc 2) (12,5 Mo)',
+    ]);
   });
 
   it('le menu Données se ferme quand on clique en dehors', async () => {

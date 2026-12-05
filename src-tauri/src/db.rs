@@ -132,6 +132,9 @@ pub fn open_and_migrate(app: &tauri::AppHandle, key: Option<&str>) -> Result<Con
         }
         return Err(e);
     }
+    // Écritures de documents interrompues par un arrêt brutal (import, ajout) : fichiers non
+    // enregistrés supprimés.
+    crate::commands::document::nettoyer_ecritures_interrompues(&app_data_dir(app), &conn);
     Ok(conn)
 }
 
@@ -190,6 +193,54 @@ const ETABLISSEMENT_COLONNES_V5: &[&str] = &[
     "irsn_date_echeance",
 ];
 
+/// Migration 10 (lot H) : reconstruit la table `document` si son CHECK n'accepte pas encore les
+/// rapports des contrôles et maintenances (base créée avant le lot H). Aucune clé étrangère ne
+/// pointe vers `document` : copie simple, ids et horodatages conservés. Idempotent.
+fn elargir_types_document(conn: &Connection) -> Result<()> {
+    let sql: String = conn
+        .query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'document'", [], |r| r.get(0))
+        .context("Lecture du schéma de la table document")?;
+    if sql.contains("'preventive'") {
+        return Ok(());
+    }
+    // Plus grand id déjà attribué (documents supprimés compris) : conservé, pour qu'un id du
+    // journal d'accès ne désigne jamais un autre document après la reconstruction.
+    let sequence: Option<i64> = {
+        use rusqlite::OptionalExtension;
+        conn.query_row("SELECT seq FROM sqlite_sequence WHERE name = 'document'", [], |r| r.get(0))
+            .optional()
+            .context("Lecture de la séquence de la table document")?
+    };
+    conn.execute_batch(
+        "CREATE TABLE document_v10 (
+             id             INTEGER PRIMARY KEY AUTOINCREMENT,
+             entity_type    TEXT    NOT NULL
+                                CHECK(entity_type IN ('etablissement', 'travailleur', 'appareil',
+                                                      'controle_qualite', 'verification', 'panne', 'preventive')),
+             entity_id      INTEGER NOT NULL,
+             type_document  TEXT    NOT NULL,
+             nom_fichier    TEXT    NOT NULL,
+             chemin_relatif TEXT    NOT NULL,
+             uploaded_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+         );
+         INSERT INTO document_v10 (id, entity_type, entity_id, type_document, nom_fichier, chemin_relatif, uploaded_at)
+             SELECT id, entity_type, entity_id, type_document, nom_fichier, chemin_relatif, uploaded_at FROM document;
+         DROP TABLE document;
+         ALTER TABLE document_v10 RENAME TO document;",
+    )
+    .context("Reconstruction de la table document")?;
+    if let Some(seq) = sequence {
+        let n = conn
+            .execute("UPDATE sqlite_sequence SET seq = MAX(seq, ?1) WHERE name = 'document'", [seq])
+            .context("Séquence de la table document")?;
+        if n == 0 {
+            conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('document', ?1)", [seq])
+                .context("Séquence de la table document")?;
+        }
+    }
+    Ok(())
+}
+
 /// `ALTER TABLE … ADD COLUMN` seulement si la colonne manque (une base neuve l'a déjà via
 /// schema.sql) : les autres erreurs SQL remontent au lieu d'être ignorées.
 fn ajouter_colonne_si_absente(conn: &Connection, table: &str, colonne: &str, type_sql: &str) -> Result<()> {
@@ -222,11 +273,17 @@ const COLONNES_DATES: &[(&str, &[&str])] = &[
     ("controle_qualite", &["date_realisation", "date_echeance"]),
     ("evaluation", &["date_evaluation"]),
     ("formation_appareil", &["date_formation"]),
+    ("appareil", &["date_mise_en_service"]),
+    ("panne", &["date_panne"]),
+    ("maintenance_preventive", &["date_maintenance"]),
+    // Clé `verification_id` (alias de rowid) : la conversion adresse les lignes par rowid.
+    ("vt_interne_grille", &["detecteur_date_etalonnage"]),
 ];
 
 /// Triggers `updated_at` des tables de `COLONNES_DATES` : une conversion de format n'est pas
 /// une modification de la fiche, la date de dernière modification est conservée.
-const TRIGGERS_UPDATED_AT: &[&str] = &["trg_etablissement_updated", "trg_travailleur_updated", "trg_habilitation_updated"];
+const TRIGGERS_UPDATED_AT: &[&str] =
+    &["trg_etablissement_updated", "trg_travailleur_updated", "trg_appareil_updated", "trg_habilitation_updated"];
 
 /// Bilan de `convertir_dates_heritees` : valeurs converties, et par colonne (`table.colonne`)
 /// le nombre de valeurs non vides laissées telles quelles (illisibles ou impossibles) ; ids
@@ -284,10 +341,21 @@ fn convertir_dates_heritees_sans_retour(conn: &Connection) -> Result<BilanDates>
     let mut bilan = BilanDates::default();
     for (table, colonnes) in COLONNES_DATES {
         for col in *colonnes {
+            // Colonne ajoutée par une migration postérieure (ex. appareil.date_mise_en_service,
+            // migration 10) : absente d'une ancienne base, rien à convertir.
+            // Une table absente, elle, reste une erreur (la requête ci-dessous échoue).
+            let (colonnes_table, existe): (i64, bool) = conn.query_row(
+                &format!("SELECT COUNT(*), COALESCE(MAX(name = ?1), 0) FROM pragma_table_info('{table}')"),
+                [col],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if colonnes_table > 0 && !existe {
+                continue;
+            }
             // Valeurs déjà de la forme AAAA-MM-JJ écartées d'emblée : jamais réécrites.
             let lignes: Vec<(i64, String)> = conn
                 .prepare(&format!(
-                    "SELECT id, {col} FROM {table} WHERE typeof({col}) = 'text' AND {col} NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'"
+                    "SELECT rowid, {col} FROM {table} WHERE typeof({col}) = 'text' AND {col} NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'"
                 ))?
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?;
@@ -295,7 +363,7 @@ fn convertir_dates_heritees_sans_retour(conn: &Connection) -> Result<BilanDates>
             for (id, valeur) in lignes {
                 match crate::commands::export_import::date_heritee_en_iso(&valeur) {
                     Some(iso) if iso != valeur => {
-                        conn.execute(&format!("UPDATE {table} SET {col} = ?1 WHERE id = ?2"), rusqlite::params![iso, id])?;
+                        conn.execute(&format!("UPDATE {table} SET {col} = ?1 WHERE rowid = ?2"), rusqlite::params![iso, id])?;
                         bilan.converties += 1;
                         if *table == "controle_qualite" {
                             bilan.cq_convertis.insert(id);
@@ -557,6 +625,27 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
         tx.commit().context("Migration 9 : commit")?;
     }
 
+    if user_version < 10 {
+        // Migration 10 (lot H) : date de mise en service des appareils ; rapports PDF rattachés
+        // aux contrôles qualité, vérifications techniques, pannes et maintenances préventives
+        // (`document.entity_type` : CHECK élargi, table reconstruite si besoin). Les tables
+        // `panne`, `maintenance_preventive`, `vt_interne_grille`, `vt_interne_item` et les
+        // délais de rappel des appareils sont créés par schema.sql.
+        let tx = conn.transaction().context("Migration 10 : begin")?;
+        ajouter_colonne_si_absente(&tx, "appareil", "date_mise_en_service", "TEXT")
+            .context("Migration 10 : colonne appareil.date_mise_en_service")?;
+        elargir_types_document(&tx).context("Migration 10 : types de document")?;
+        // Comme les migrations 5 à 9 : version 10 seulement si les migrations précédentes sont passées.
+        let version_courante: i64 = tx
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .context("Migration 10 : lecture de user_version")?;
+        if version_courante >= 9 {
+            tx.pragma_update(None, "user_version", 10i64)
+                .context("Migration 10 : user_version")?;
+        }
+        tx.commit().context("Migration 10 : commit")?;
+    }
+
     // Production : garantit qu'une ligne établissement id=1 existe (requise par FirstSetupModal).
     // Non exécuté en debug car le seed_demo insère lui-même la ligne avec INSERT OR IGNORE.
     #[cfg(not(debug_assertions))]
@@ -709,10 +798,14 @@ mod tests {
             "habilitation",
             "habilitation_config",
             "journal_acces",
+            "maintenance_preventive",
+            "panne",
             "registre_traitement",
             "travailleur",
             "travailleur_appareil",
             "verification_technique",
+            "vt_interne_grille",
+            "vt_interne_item",
         ];
 
         assert_eq!(tables, expected_tables, "Tables mismatch");
@@ -796,7 +889,7 @@ mod tests {
     }
 
     /// Version finale après `run_migrations` : migration 4 (lot A), 5 (lot D), 6 (lot B) puis 7 (lot E).
-    const VERSION_ATTENDUE: i64 = 9;
+    const VERSION_ATTENDUE: i64 = 10;
 
     /// Base antérieure au lot D : table `etablissement` sans les colonnes de la migration 5.
     fn base_v3_sans_colonnes_lot_d(conn: &mut Connection) {
@@ -1031,6 +1124,80 @@ mod tests {
     }
 
     #[test]
+    fn test_migration_10_depuis_une_base_v9_ajoute_la_mise_en_service_et_elargit_les_documents() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("première exécution");
+        // Base v9 : `document` à l'ancien CHECK, appareil sans date de mise en service.
+        conn.execute_batch(
+            "INSERT OR IGNORE INTO etablissement (id, denomination) VALUES (1, 'Etab v9');
+             INSERT INTO appareil (id, etablissement_id, designation, annee_mise_en_service) VALUES (900, 1, 'Arceau', 2019);
+             DROP TABLE document;
+             CREATE TABLE document (
+                 id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                 entity_type    TEXT    NOT NULL CHECK(entity_type IN ('etablissement', 'travailleur', 'appareil')),
+                 entity_id      INTEGER NOT NULL,
+                 type_document  TEXT    NOT NULL,
+                 nom_fichier    TEXT    NOT NULL,
+                 chemin_relatif TEXT    NOT NULL,
+                 uploaded_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+             );
+             INSERT INTO document (id, entity_type, entity_id, type_document, nom_fichier, chemin_relatif, uploaded_at)
+                 VALUES (7, 'etablissement', 1, 'kbis', 'k.pdf', 'documents/k.pdf', '2026-01-01 10:00:00');
+             ALTER TABLE appareil DROP COLUMN date_mise_en_service;
+             PRAGMA user_version = 9;",
+        )
+        .unwrap();
+        run_migrations(&mut conn).expect("migration 10");
+        assert_eq!(compte_sql(&conn, "PRAGMA user_version"), VERSION_ATTENDUE);
+        assert_eq!(compte_sql(&conn, "SELECT COUNT(*) FROM pragma_table_info('appareil') WHERE name = 'date_mise_en_service'"), 1);
+        assert_eq!(compte_sql(&conn, "SELECT annee_mise_en_service FROM appareil WHERE id = 900"), 2019, "année gardée");
+        assert_eq!(
+            compte_sql(&conn, "SELECT COUNT(*) FROM document WHERE id = 7 AND chemin_relatif = 'documents/k.pdf' AND uploaded_at = '2026-01-01 10:00:00'"),
+            1,
+            "document gardé avec son id et son horodatage"
+        );
+        conn.execute(
+            "INSERT INTO document (entity_type, entity_id, type_document, nom_fichier, chemin_relatif) VALUES ('preventive', 1, 'rapport', 'r.pdf', 'documents/r.pdf')",
+            [],
+        )
+        .expect("nouveau type de document accepté");
+        // Idempotente : rejouée, rien ne change.
+        conn.execute_batch("PRAGMA user_version = 9;").unwrap();
+        run_migrations(&mut conn).expect("migration 10 rejouée");
+        assert_eq!(compte_sql(&conn, "SELECT COUNT(*) FROM document"), 2);
+    }
+
+    #[test]
+    fn test_migration_10_conserve_la_sequence_des_ids_de_document() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("première exécution");
+        // Base v9 : documents 8 à 20 supprimés (séquence 20, plus grand id restant 7).
+        conn.execute_batch(
+            "DROP TABLE document;
+             CREATE TABLE document (
+                 id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                 entity_type    TEXT    NOT NULL CHECK(entity_type IN ('etablissement', 'travailleur', 'appareil')),
+                 entity_id      INTEGER NOT NULL,
+                 type_document  TEXT    NOT NULL,
+                 nom_fichier    TEXT    NOT NULL,
+                 chemin_relatif TEXT    NOT NULL,
+                 uploaded_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+             );
+             INSERT INTO document (id, entity_type, entity_id, type_document, nom_fichier, chemin_relatif) VALUES (20, 'etablissement', 1, 'kbis', 'k.pdf', 'documents/k.pdf');
+             UPDATE document SET id = 7 WHERE id = 20;
+             PRAGMA user_version = 9;",
+        )
+        .unwrap();
+        run_migrations(&mut conn).expect("migration 10");
+        conn.execute(
+            "INSERT INTO document (entity_type, entity_id, type_document, nom_fichier, chemin_relatif) VALUES ('preventive', 1, 'rapport', 'r.pdf', 'documents/r.pdf')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(conn.last_insert_rowid(), 21, "aucun id déjà attribué n'est réutilisé");
+    }
+
+    #[test]
     fn test_migrations_rejouees_depuis_v4_sans_anciennes_tables_arrivent_en_version_9() {
         let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
         run_migrations(&mut conn).expect("première exécution");
@@ -1145,6 +1312,9 @@ mod tests {
              INSERT INTO verification_technique (id, appareil_id, type, date_realisation) VALUES (900, 900, 'annuelle_interne', 'x');
              INSERT INTO controle_qualite (id, appareil_id, type, date_echeance, statut) VALUES (900, 900, 'partiel_interne', 'x', 'realise');
              INSERT INTO evaluation (id, travailleur_id, date_evaluation, grille) VALUES (900, 900, 'x', 'manipulateur_ci_v1');
+             INSERT INTO panne (id, appareil_id, type_panne, date_panne, constat) VALUES (900, 900, 'T', 'x', 'c');
+             INSERT INTO maintenance_preventive (id, appareil_id, date_maintenance) VALUES (900, 900, 'x');
+             INSERT INTO vt_interne_grille (verification_id, intervenant, salle, detecteur_marque, detecteur_type, detecteur_numero, detecteur_date_etalonnage, reglage_distance, reglage_kv, reglage_ma, reglage_mode, dose_1m, dose_paravent, dose_poste_commande, dose_salle_reveil) VALUES (900, 'i', 's', 'm', 't', 'n', 'x', 'd', 1, 1, 'mo', 0, 0, 0, 0);
              PRAGMA user_version = 5;",
         )
         .unwrap();
@@ -1163,6 +1333,7 @@ mod tests {
         match table {
             "etablissement" => (1, "id"),
             "habilitation" => (900, "travailleur_id"),
+            "vt_interne_grille" => (900, "verification_id"),
             _ => (900, "id"),
         }
     }
@@ -1650,6 +1821,21 @@ mod tests {
             vec![crate::commands::formation::AFormer { travailleur_id: 4, appareil_id: 1 }],
             "seul le travailleur 4 est à former à l'appareil 1"
         );
+    }
+
+    /// Seed de démonstration (lot H) : date de mise en service, grille avec un item « À réaliser »,
+    /// une panne et une maintenance préventive.
+    #[test]
+    fn seed_demo_lot_h_grille_panne_preventive() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        run_migrations(&mut conn).unwrap();
+        let compter = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(compter("SELECT COUNT(*) FROM appareil WHERE date_mise_en_service IS NULL"), 0);
+        assert_eq!(compter("SELECT COUNT(*) FROM vt_interne_grille"), 1);
+        assert_eq!(compter("SELECT COUNT(*) FROM vt_interne_item WHERE verification_id = 1"), 8);
+        assert_eq!(compter("SELECT COUNT(*) FROM vt_interne_item WHERE cotation = 'AR'"), 1);
+        assert_eq!(compter("SELECT COUNT(*) FROM panne"), 1);
+        assert_eq!(compter("SELECT COUNT(*) FROM maintenance_preventive"), 1);
     }
 
     // ── Lot B, revue sécurité 1 : revalidation sans validation, point de sauvegarde ──

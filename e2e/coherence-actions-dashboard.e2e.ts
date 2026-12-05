@@ -6,8 +6,9 @@
  *    dans 1 mois, visite médicale dans 2 mois (visite il y a 10 mois, validité 12 mois),
  *    inscrit à la dosimétrie passive il y a 25 mois (sans échéance : jamais en retard, lot E),
  *    non inscrit à la dosimétrie opérationnelle (signalé « Non inscrit ») ;
- *  - appareil « Scanner Cohérence » : vérification annuelle échue (−1 mois),
- *    CQ externe il y a 4 mois → internes à −1 mois (en retard), +2 mois (à prévoir), +5 mois (à jour).
+ *  - appareil « Scanner Cohérence » : vérification technique interne échue (−1 mois),
+ *    CQ externe il y a 5 mois → internes en chaîne (3 mois) à −2 mois (en retard), +1 mois
+ *    (à prévoir, délai d'alerte CQ : 2 mois), +4 mois (à jour).
  *  - travailleur Marie DELAI : formation RP travailleurs dans 2 mois, délai d'alerte par défaut (1 mois).
  * Attendu : 3 « En retard », 3 « À prévoir », mêmes statuts sur les deux pages pour une même échéance,
  * KPI « En retard » = nombre d'éléments en retard ; statuts identiques sur la fiche travailleur.
@@ -170,9 +171,11 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
     await pressEnterIn(page, 'Désignation');
     await waitForModalClosed(page);
     await clickRow(page, APPAREIL);
-    await waitForText(page, 'Vérification annuelle interne');
+    await page.waitForSelector('#onglet-controles');
+    await page.click('#onglet-controles');
+    await waitForText(page, 'Vérification technique interne');
 
-    await clickButton(page, 'Saisir', { exact: true });
+    await clickButton(page, 'Saisie simple', { exact: true });
     await waitForModalOpen(page);
     await fillDate(page, 'Date de réalisation', addMonthsIso(TODAY, -13));
     await pressEnterIn(page, 'Date de réalisation');
@@ -180,7 +183,7 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
 
     await clickButton(page, 'Saisir CQ externe');
     await waitForModalOpen(page);
-    await fillDate(page, 'Date de réalisation', addMonthsIso(TODAY, -4));
+    await fillDate(page, 'Date de réalisation', addMonthsIso(TODAY, -5));
     await pressEnterIn(page, 'Date de réalisation');
     await waitForModalClosed(page);
     await waitForText(page, 'Saisir la réalisation');
@@ -200,12 +203,12 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
     const retard = actions.filter(a => a.status === 'En retard');
     const aPrevoir = actions.filter(a => a.status === 'À prévoir');
     expect(retard.map(key).sort()).toEqual([
-      `${APPAREIL} | ${isoToFr(addMonthsIso(TODAY, -1))} | En retard`, // vérification annuelle
-      `${APPAREIL} | ${isoToFr(addMonthsIso(addMonthsIso(TODAY, -4), 3))} | En retard`, // CQ partiel 3 mois
+      `${APPAREIL} | ${isoToFr(addMonthsIso(TODAY, -1))} | En retard`, // vérification technique interne
+      `${APPAREIL} | ${isoToFr(addMonthsIso(addMonthsIso(TODAY, -5), 3))} | En retard`, // 1er CQ interne
       `${TRAVAILLEUR} | ${isoToFr(addMonthsIso(TODAY, -1))} | En retard`, // formation RP travailleurs
     ].sort());
     expect(aPrevoir.map(key).sort()).toEqual([
-      `${APPAREIL} | ${isoToFr(addMonthsIso(addMonthsIso(TODAY, -4), 6))} | À prévoir`, // CQ complet 6 mois
+      `${APPAREIL} | ${isoToFr(addMonthsIso(addMonthsIso(addMonthsIso(TODAY, -5), 3), 3))} | À prévoir`, // 2e CQ interne
       `${TRAVAILLEUR} | ${isoToFr(addMonthsIso(TODAY, 1))} | À prévoir`, // formation RP patients
       `${TRAVAILLEUR} | ${isoToFr(addMonthsIso(TODAY, 2))} | À prévoir`, // visite médicale
     ].sort());

@@ -118,7 +118,10 @@ export interface Appareil {
   modele: string | null;
   numero_serie: string | null;
   type_: string | null;
+  /** Déduite de `date_mise_en_service` par le backend (lot H). */
   annee_mise_en_service: number | null;
+  /** Date de mise en service (AAAA-MM-JJ), lot H. */
+  date_mise_en_service?: string | null;
   lieu_utilisation: string | null;
   utilisation_partagee: number;
   tension_nominale_kv: number | null;
@@ -160,6 +163,95 @@ export interface Document {
   nom_fichier: string;
   chemin_relatif: string;
   uploaded_at: string;
+}
+
+/** Panne d'un appareil (lot H) : sans échéance ni effet sur le statut. */
+export interface Panne {
+  id: number;
+  appareil_id: number;
+  type_panne: string;
+  /** AAAA-MM-JJ. */
+  date_panne: string;
+  constat: string;
+  created_at: string;
+}
+
+/** Maintenance préventive d'un appareil (lot H). */
+export interface MaintenancePreventive {
+  id: number;
+  appareil_id: number;
+  date_maintenance: string;
+  constat: string | null;
+  intervenant: string | null;
+  created_at: string;
+}
+
+/** Cotation d'un item de la grille de VT interne : conforme, non concerné, à réaliser. */
+export type CotationVt = 'C' | 'NC' | 'AR';
+
+export interface VtInterneItem {
+  id: number;
+  code: string;
+  cotation: CotationVt;
+  /** Item AR marqué fait (AAAA-MM-JJ), sinon null. */
+  ar_fait_le: string | null;
+  ar_commentaire: string | null;
+}
+
+/** Grille d'une vérification technique interne (lot H). */
+export interface VtInterneGrille {
+  verification_id: number;
+  appareil_id: number;
+  date_realisation: string;
+  intervenant: string;
+  salle: string;
+  detecteur_marque: string;
+  detecteur_type: string;
+  detecteur_numero: string;
+  detecteur_date_etalonnage: string;
+  reglage_distance: string;
+  reglage_kv: number;
+  reglage_ma: number;
+  reglage_mode: string;
+  dose_1m: number;
+  dose_paravent: number;
+  dose_poste_commande: number;
+  dose_salle_reveil: number;
+  items: VtInterneItem[];
+}
+
+/** Grille saisie (commande vt_interne_grille_create / update). */
+export interface GrilleVtSaisie {
+  date_realisation: string;
+  intervenant: string;
+  salle: string;
+  detecteur_marque: string;
+  detecteur_type: string;
+  detecteur_numero: string;
+  detecteur_date_etalonnage: string;
+  reglage_distance: string;
+  reglage_kv: number;
+  reglage_ma: number;
+  reglage_mode: string;
+  dose_1m: number;
+  dose_paravent: number;
+  dose_poste_commande: number;
+  dose_salle_reveil: number;
+  items: { code: string; cotation: CotationVt }[];
+}
+
+/** Panne, préventive ou VT interne différente entre ce poste et le fichier (même appareil, même date). */
+export interface ConflitMaintenance {
+  cle: string;
+  appareil: string;
+  libelle: string;
+  actuel: string;
+  importe: string;
+}
+
+export interface ChoixMaintenances {
+  maintenancesImportees: string[];
+  maintenancesVues: { cle: string; actuel: string; importe: string }[];
 }
 
 export interface TravailleurAppareil {
@@ -232,6 +324,12 @@ export interface CotationSaisie {
 export interface ExportEncryptedResult {
   code: string;
   file_b64: string;
+  /** Documents référencés en base dont le fichier est introuvable (non exportés). */
+  documents_manquants?: number;
+  /** Documents trop volumineux (plus de 50 Mo, ou au-delà de 150 Mo au total) : non exportés. */
+  documents_trop_volumineux?: number;
+  /** Ces documents, un par ligne : « nom du fichier — élément (taille, raison) ». */
+  documents_exclus?: string[];
 }
 
 export interface ImportResultExtended {
@@ -253,7 +351,7 @@ export interface ImportResultExtended {
   externes_planifies_en_double: string[];
   /** Contrôles de la base dont la réalisation contenue dans le fichier n'a pas pu être reportée (date absente, future ou incohérente avec le cycle) : « désignation — type — JJ/MM/AAAA ». */
   controles_a_verifier: string[];
-  /** Vérifications de la base reconnues par leur horodatage de création, dont la date ou les textes ont été modifiés sur l'autre poste : base gardée telle quelle, « désignation — type — JJ/MM/AAAA ». */
+  /** Vérifications de la base reconnues (même horodatage de création, ou VT interne du même jour) dont la date ou les textes ont été modifiés sur l'autre poste (textes contradictoires : ceux de la base gardés, ceux du fichier ajoutés aux observations), ou dont une note n'a pas pu être ajoutée en entier : « désignation — type — JJ/MM/AAAA ». */
   verifications_a_verifier: string[];
   /** Travailleurs du fichier dont le numéro est pris en base par une autre personne (nom, prénom, date de naissance ou identifiant personnel différents, nom corrigé sans identifiant commun), ou refusés : « Prénom Nom ». */
   travailleurs_non_rattaches: string[];
@@ -267,6 +365,8 @@ export interface ImportResultExtended {
   dates_non_reprises: string[];
   /** Travailleurs dont un numéro de dosimétrie du fichier (invalide, ou différent de celui déjà saisi ici) n'a pas été repris : « Prénom Nom ». */
   numeros_dosimetrie_non_repris: string[];
+  /** Appareils dont la date de mise en service du fichier n'a pas été reprise (date ou année différente ici, ou date du fichier invalide) : libellé de l'appareil, un par appareil. */
+  mises_en_service_non_reprises?: string[];
   /** Évaluations des compétences ajoutées (lot F). */
   evaluations_added?: number;
   /** Évaluations de ce poste remplacées par la version du fichier (choisie à l'étape des conflits). */
@@ -281,6 +381,19 @@ export interface ImportResultExtended {
   formations_remplacees?: number;
   /** Formations du fichier invalides (date absente, invalide ou future) ou en double. */
   formations_non_importees?: number;
+  /** Lot H : pannes, préventives et grilles de VT interne ajoutées. */
+  pannes_added?: number;
+  preventives_added?: number;
+  grilles_vt_interne_added?: number;
+  /** Pannes, préventives, VT internes de ce poste remplacées par la version du fichier. */
+  maintenances_remplacees?: number;
+  /** Pannes, préventives, grilles du fichier invalides ou liées à un appareil non importé. */
+  maintenances_non_importees?: number;
+  /** Grilles de VT interne non importées alors qu'une vérification de ce poste leur correspond (type changé ici, ou grille déjà saisie) : « appareil — VT interne du JJ/MM/AAAA ». */
+  grilles_non_rattachees?: string[];
+  /** Documents joints (rapports, K-bis…) restaurés, et ceux écartés (invalides, déjà présents ailleurs). */
+  documents_added?: number;
+  documents_non_importes?: number;
 }
 
 /** Champ dont la valeur importée diffère de la valeur actuelle (commands::import_etablissement). */
@@ -315,6 +428,8 @@ export interface AnalyseImport {
   conflits_evaluations?: ConflitEvaluation[];
   /** Formations aux appareils dont la date diffère (même travailleur, même appareil ; lot G). */
   conflits_formations?: ConflitFormation[];
+  /** Pannes, préventives et VT internes différentes (même appareil, même date ; lot H). */
+  conflits_maintenances?: ConflitMaintenance[];
   /** Jour de l'analyse (AAAA-MM-JJ) : renvoyé à la confirmation, les dates futures du fichier
    *  sont écartées par rapport au même jour (confirmation après minuit). */
   jour_analyse?: string;

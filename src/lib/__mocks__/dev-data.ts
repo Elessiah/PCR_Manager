@@ -14,7 +14,13 @@ import type {
   Document,
   Evaluation,
   LogoEtablissement,
+  Panne,
+  MaintenancePreventive,
+  VtInterneGrille,
+  VtInterneItem,
+  CotationVt,
 } from '../../types/domain';
+import { VT_ITEMS } from '../vtInterne';
 import {
   EvaluationMockError,
   creerEvaluation,
@@ -74,6 +80,10 @@ const formations = new Map<string, FormationMock>();
 // Évaluations des compétences (lot F) et logos des établissements (dans la base chiffrée côté Rust).
 const evaluations: Evaluation[] = [];
 const logos = new Map<number, LogoEtablissement>();
+// Lot H : pannes, maintenances préventives et grilles de VT interne.
+const pannes: Panne[] = [];
+const preventives: MaintenancePreventive[] = [];
+const grilles: VtInterneGrille[] = [];
 
 const habilitationConfig: HabilitationConfig[] = [
   { item_type: 'dosimetrie_passive',        delai_alerte_mois: 1 },
@@ -81,6 +91,10 @@ const habilitationConfig: HabilitationConfig[] = [
   { item_type: 'formation_rp_travailleur',  delai_alerte_mois: 1 },
   { item_type: 'formation_rp_patient',      delai_alerte_mois: 1 },
   { item_type: 'visite_medicale',           delai_alerte_mois: 3 },
+  // Lot H : délais de rappel des appareils (mêmes défauts que schema.sql).
+  { item_type: 'controle_qualite',          delai_alerte_mois: 2 },
+  { item_type: 'vt_interne',                delai_alerte_mois: 1 },
+  { item_type: 'vt_externe',                delai_alerte_mois: 3 },
 ];
 
 // ── Persistance sessionStorage ────────────────────────────────────────────────
@@ -102,6 +116,9 @@ function saveStore(): void {
       formations: Array.from(formations.entries()),
       evaluations,
       logos: Array.from(logos.entries()),
+      pannes,
+      preventives,
+      grilles,
     }));
   } catch { /* storage indisponible (SSR, test) */ }
 }
@@ -137,6 +154,9 @@ function loadStore(): void {
     if (Array.isArray(data.evaluations)) replace(evaluations, data.evaluations as Evaluation[]);
     logos.clear();
     if (Array.isArray(data.logos)) for (const [k, v] of (data.logos as [number, LogoEtablissement][])) logos.set(k, v);
+    if (Array.isArray(data.pannes)) replace(pannes, data.pannes as Panne[]);
+    if (Array.isArray(data.preventives)) replace(preventives, data.preventives as MaintenancePreventive[]);
+    if (Array.isArray(data.grilles)) replace(grilles, data.grilles as VtInterneGrille[]);
   } catch { /* JSON corrompu ou store absent */ }
 }
 
@@ -304,6 +324,135 @@ function requiredDate(label: string, v: unknown): string {
   if (s === null) fail(`${label} est obligatoire. Ex. 15/03/2025.`);
   validateDateField(label, s);
   return s;
+}
+
+/** validators::required_past_date : date obligatoire, jamais dans le futur ni avant 1950. */
+function requiredPastDate(label: string, v: unknown): string {
+  const d = requiredDate(label, v);
+  if (d > todayIso()) fail(`${label} ne peut pas être dans le futur. Saisissez une date passée ou celle du jour.`);
+  if (d < '1950-01-01') fail(`${label} doit être postérieure au 01/01/1950.`);
+  return d;
+}
+
+/** validators::texte_saisi : texte nettoyé, borné, obligatoire ou non. */
+function texteSaisi(label: string, v: unknown, max: number, obligatoire: boolean): string | null {
+  const t = typeof v === 'string' ? v.trim() : '';
+  if (!t) {
+    if (obligatoire) fail(`${label} est obligatoire.`);
+    return null;
+  }
+  if ([...t].length > max) fail(`${label} : ${max} caractères au maximum.`);
+  // validators::texte_saisi : caractère de contrôle (Unicode Cc) refusé, sauf \n, \r et \t.
+  if ([...t].some(c => { const n = c.codePointAt(0)!; return (n < 0x20 || (n >= 0x7f && n <= 0x9f)) && !'\n\r\t'.includes(c); }))
+    fail(`${label} contient un caractère non autorisé.`);
+  return t;
+}
+
+/** Texte d'une ligne obligatoire (type de panne, champs de la grille). */
+function texteLigne(label: string, v: unknown, max: number): string {
+  const t = texteSaisi(label, v, max, true)!;
+  if (/[\n\r\t]/.test(t)) fail(`${label} tient sur une ligne.`);
+  return t;
+}
+
+/** commands::appareil::check_mise_en_service : date facultative, l'année en est déduite. */
+function miseEnService(v: unknown): { date: string | null; annee: number | null } {
+  const s = nonVide(v);
+  if (s === null) return { date: null, annee: null };
+  const date = requiredPastDate('La date de mise en service', s);
+  return { date, annee: Number(date.slice(0, 4)) };
+}
+
+/** Documents (lignes) d'une entité : rapports supprimés avec leur contrôle ou maintenance. */
+function supprimerDocumentsDe(entityType: string, ids: number[]): void {
+  for (let i = documents.length - 1; i >= 0; i--) {
+    if (documents[i].entity_type === entityType && ids.includes(documents[i].entity_id)) documents.splice(i, 1);
+  }
+}
+
+/** Vérification et sa grille (cascade), et son rapport. */
+function supprimerVerificationMock(id: number): void {
+  const i = verifications.findIndex(v => v.id === id);
+  if (i >= 0) verifications.splice(i, 1);
+  const g = grilles.findIndex(x => x.verification_id === id);
+  if (g >= 0) grilles.splice(g, 1);
+  supprimerDocumentsDe('verification', [id]);
+}
+
+const VT_INTERNE_MEME_JOUR = 'Une vérification technique interne est déjà enregistrée à cette date pour cet appareil. Modifiez-la, ou choisissez une autre date.';
+
+/** commands::verification::verifier_interne_unique */
+function verifierInterneUnique(appareilId: number, type: string, date: string, exclure: number | null): void {
+  if (type !== 'annuelle_interne') return;
+  if (verifications.some(v => v.id !== exclure && v.appareil_id === appareilId && v.type_ === 'annuelle_interne' && v.date_realisation.slice(0, 10) === date)) {
+    fail(VT_INTERNE_MEME_JOUR);
+  }
+}
+
+/** commands::verification::verifier_saisie */
+function verifierSaisieVt(a: Record<string, unknown> | undefined) {
+  const type = String(a?.type ?? '');
+  if (!['annuelle_interne', 'triennale_externe'].includes(type)) {
+    fail('Type de vérification inconnu : choisissez « Vérification technique interne » ou « externe ».');
+  }
+  return {
+    type,
+    date: requiredPastDate('La date de réalisation', a?.dateRealisation),
+    realisePar: texteSaisi('Réalisé par', a?.realisePar, 200, false),
+    organisme: texteSaisi("L'organisme", a?.organisme, 200, false),
+    observations: texteSaisi('Les observations', a?.observations, 2000, false),
+  };
+}
+
+function appareilExiste(id: unknown, action: string): number {
+  const n = Number(id);
+  if (!appareils.some(ap => ap.id === n)) fail(`${action} : l'appareil n'existe plus. Rechargez la page.`);
+  return n;
+}
+
+/** commands::vt_interne::verifier_grille */
+function verifierGrilleMock(g: Record<string, unknown> | undefined) {
+  const items = Array.isArray(g?.items) ? (g!.items as { code: unknown; cotation: unknown }[]) : [];
+  const vus = new Map<string, CotationVt>();
+  for (const it of items) {
+    if (!VT_ITEMS.some(v => v.code === it.code)) fail('La grille contient un item inconnu. Rechargez la page.');
+    if (!['C', 'NC', 'AR'].includes(String(it.cotation))) fail('Chaque item se cote C, NC ou AR.');
+    if (vus.has(String(it.code))) fail('Un item de la grille est coté deux fois. Rechargez la page.');
+    vus.set(String(it.code), it.cotation as CotationVt);
+  }
+  if (vus.size !== VT_ITEMS.length) fail('Cotez tous les items de la grille (C, NC ou AR).');
+  const positif = (label: string, v: unknown) => {
+    if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) fail(`${label} doit être un nombre positif.`);
+    return v;
+  };
+  const dose = (label: string, v: unknown) => {
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) fail(`${label} doit être un nombre positif ou nul, en µSv/h.`);
+    return v;
+  };
+  return {
+    date_realisation: requiredPastDate('La date de la vérification', g?.date_realisation),
+    intervenant: texteLigne("L'intervenant", g?.intervenant, 200),
+    salle: texteLigne('La salle', g?.salle, 200),
+    detecteur_marque: texteLigne('La marque du détecteur', g?.detecteur_marque, 200),
+    detecteur_type: texteLigne('Le type du détecteur', g?.detecteur_type, 200),
+    detecteur_numero: texteLigne('Le numéro du détecteur', g?.detecteur_numero, 200),
+    detecteur_date_etalonnage: requiredPastDate("La date d'étalonnage du détecteur", g?.detecteur_date_etalonnage),
+    reglage_distance: texteLigne('La distance', g?.reglage_distance, 200),
+    reglage_kv: positif('La tension (kV)', g?.reglage_kv),
+    reglage_ma: positif("L'intensité (mA)", g?.reglage_ma),
+    reglage_mode: texteLigne('Le mode', g?.reglage_mode, 200),
+    dose_1m: dose('Le débit de dose à 1 m', g?.dose_1m),
+    dose_paravent: dose('Le débit de dose derrière le paravent', g?.dose_paravent),
+    dose_poste_commande: dose('Le débit de dose au poste de commande', g?.dose_poste_commande),
+    dose_salle_reveil: dose('Le débit de dose en salle de réveil', g?.dose_salle_reveil),
+    cotations: VT_ITEMS.map(v => ({ code: v.code, cotation: vus.get(v.code)! })),
+  };
+}
+
+/** Types de document d'un rapport (validators::type_document_rapport). */
+const ENTITES_RAPPORT = ['controle_qualite', 'verification', 'panne', 'preventive'];
+function typeDocumentRapport(entityType: string): string {
+  return entityType === 'panne' ? 'bon_intervention' : 'rapport';
 }
 
 /** validators::NUMERO_DOSIMETRIE_MAX */
@@ -1206,8 +1355,10 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       const itemType = a?.itemType as string;
       const delaiMois = a?.delaiMois as number;
       const scope = a?.scope as string;
-      if (typeof delaiMois !== 'number' || delaiMois < 1 || delaiMois > 120) {
-        fail(`Délai d'alerte invalide : il doit être compris entre 1 et 120 mois (saisi : ${delaiMois}). Ex. 3.`);
+      // Rappel d'un appareil : jamais plus long que sa périodicité (import_delais::delai_max).
+      const max = ({ controle_qualite: 3, vt_interne: 12, vt_externe: 36 } as Record<string, number>)[itemType] ?? 120;
+      if (typeof delaiMois !== 'number' || delaiMois < 1 || delaiMois > max) {
+        fail(`Délai d'alerte invalide : il doit être compris entre 1 et ${max} mois (saisi : ${delaiMois}). Ex. 3.`);
       }
       // La dosimétrie n'a plus de délai d'alerte (lot E) : type inconnu, comme côté Rust.
       const colMap: Record<string, keyof Habilitation> = {
@@ -1216,11 +1367,13 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         visite_medicale:           'delai_alerte_visite_med',
       };
       const col = colMap[itemType];
-      if (!col) fail("Type d'item d'habilitation inconnu");
+      // Lot H : délais des appareils, sans colonne par travailleur.
+      const appareilItem = ['controle_qualite', 'vt_interne', 'vt_externe'].includes(itemType);
+      if (!col && !appareilItem) fail("Type d'item d'habilitation inconnu");
       const idx = habilitationConfig.findIndex(c => c.item_type === itemType);
       if (idx >= 0) habilitationConfig[idx].delai_alerte_mois = delaiMois;
       else habilitationConfig.push({ item_type: itemType, delai_alerte_mois: delaiMois });
-      if (scope === 'all') {
+      if (scope === 'all' && col) {
         for (const [tId, hab] of habilitationsMap) {
           habilitationsMap.set(tId, { ...hab, [col]: null });
         }
@@ -1236,6 +1389,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return (appareils.find(ap => ap.id === a?.id) ?? null) as T;
     case 'appareil_create': {
       const numeroSerie = checkAppareil(a, null);
+      const mes = miseEnService(a?.dateMiseEnService);
       const ap: Appareil = {
         id: newId(),
         etablissement_id: (a?.etablissementId as number) ?? 1,
@@ -1244,7 +1398,8 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         modele: (a?.modele as string | null) ?? null,
         numero_serie: numeroSerie,
         type_: (a?.type as string | null) ?? null,
-        annee_mise_en_service: (a?.anneeMiseEnService as number | null) ?? null,
+        annee_mise_en_service: mes.annee,
+        date_mise_en_service: mes.date,
         lieu_utilisation: (a?.lieuUtilisation as string | null) ?? null,
         utilisation_partagee: (a?.utilisationPartagee as number) ?? 0,
         tension_nominale_kv: (a?.tensionNominaleKv as number | null) ?? null,
@@ -1258,6 +1413,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     }
     case 'appareil_update': {
       const numeroSerie = checkAppareil(a, a?.id as number);
+      const mes = miseEnService(a?.dateMiseEnService);
       const idx = appareils.findIndex(ap => ap.id === a?.id);
       if (idx >= 0) {
         appareils[idx] = {
@@ -1267,7 +1423,9 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
           modele: (a?.modele as string | null) ?? null,
           numero_serie: numeroSerie,
           type_: (a?.type as string | null) ?? null,
-          annee_mise_en_service: (a?.anneeMiseEnService as number | null) ?? null,
+          // Sans date (ex. appareil importé avec seulement l'année) : l'année est gardée (appareil.rs).
+          annee_mise_en_service: mes.date === null && appareils[idx].date_mise_en_service == null ? appareils[idx].annee_mise_en_service : mes.annee,
+          date_mise_en_service: mes.date,
           lieu_utilisation: (a?.lieuUtilisation as string | null) ?? null,
           utilisation_partagee: (a?.utilisationPartagee as number) ?? 0,
           tension_nominale_kv: (a?.tensionNominaleKv as number | null) ?? null,
@@ -1289,6 +1447,16 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         if (f.appareil_id === id) formations.delete(key);
       }
       for (const set of travailleurAppareils.values()) set.delete(id);
+      // Lot H (ON DELETE CASCADE) : contrôles, vérifications, maintenances et leurs rapports.
+      for (const v of verifications.filter(x => x.appareil_id === id)) supprimerVerificationMock(v.id);
+      const cqIds = controles.filter(c => c.appareil_id === id).map(c => c.id);
+      supprimerDocumentsDe('controle_qualite', cqIds);
+      for (let i = controles.length - 1; i >= 0; i--) if (controles[i].appareil_id === id) controles.splice(i, 1);
+      supprimerDocumentsDe('panne', pannes.filter(p => p.appareil_id === id).map(p => p.id));
+      supprimerDocumentsDe('preventive', preventives.filter(p => p.appareil_id === id).map(p => p.id));
+      for (let i = pannes.length - 1; i >= 0; i--) if (pannes[i].appareil_id === id) pannes.splice(i, 1);
+      for (let i = preventives.length - 1; i >= 0; i--) if (preventives[i].appareil_id === id) preventives.splice(i, 1);
+      supprimerDocumentsDe('appareil', [id]);
       saveStore();
       return undefined as T;
     }
@@ -1429,14 +1597,17 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'verification_get':
       return (verifications.find(v => v.id === a?.id) ?? null) as T;
     case 'verification_create': {
+      const saisie = verifierSaisieVt(a);
+      const appareilId = appareilExiste(a?.appareilId, "Impossible d'enregistrer la vérification");
+      verifierInterneUnique(appareilId, saisie.type, saisie.date, null);
       const v: VerificationTechnique = {
         id: newId(),
-        appareil_id: a?.appareilId as number,
-        type_: a?.type as string,
-        date_realisation: requiredDate('La date de réalisation', a?.dateRealisation),
-        realise_par: (a?.realisePar as string | null) ?? null,
-        organisme: (a?.organisme as string | null) ?? null,
-        observations: (a?.observations as string | null) ?? null,
+        appareil_id: appareilId,
+        type_: saisie.type,
+        date_realisation: saisie.date,
+        realise_par: saisie.realisePar,
+        organisme: saisie.organisme,
+        observations: saisie.observations,
         created_at: new Date().toISOString(),
       };
       verifications.push(v);
@@ -1444,17 +1615,20 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return v.id as T;
     }
     case 'verification_update': {
-      const dateRealisation = requiredDate('La date de réalisation', a?.dateRealisation);
+      const saisie = verifierSaisieVt(a);
       const idx = verifications.findIndex(v => v.id === a?.id);
-      if (idx >= 0) {
-        verifications[idx] = { ...verifications[idx], type_: a?.type as string, date_realisation: dateRealisation, realise_par: (a?.realisePar as string | null) ?? null, organisme: (a?.organisme as string | null) ?? null, observations: (a?.observations as string | null) ?? null };
-        saveStore();
+      if (idx < 0) fail("Impossible d'enregistrer la vérification : elle n'existe plus. Rechargez la page.");
+      if (grilles.some(g => g.verification_id === a?.id)) {
+        fail('Cette vérification technique interne a été saisie avec la grille : modifiez-la depuis sa grille.');
       }
+      verifierInterneUnique(verifications[idx].appareil_id, saisie.type, saisie.date, verifications[idx].id);
+      verifications[idx] = { ...verifications[idx], type_: saisie.type, date_realisation: saisie.date, realise_par: saisie.realisePar, organisme: saisie.organisme, observations: saisie.observations };
+      saveStore();
       return undefined as T;
     }
     case 'verification_delete': {
-      const idx = verifications.findIndex(v => v.id === a?.id);
-      if (idx >= 0) verifications.splice(idx, 1);
+      if (!verifications.some(v => v.id === a?.id)) fail("Impossible de supprimer la vérification : elle n'existe plus. Rechargez la page.");
+      supprimerVerificationMock(a?.id as number);
       saveStore();
       return undefined as T;
     }
@@ -1598,6 +1772,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       for (let i = controles.length - 1; i >= 0; i--) {
         const c = controles[i];
         if (c.id === id || (c.controle_externe_id === id && !estRealise(c) && !aDesDonnees(c))) {
+          supprimerDocumentsDe('controle_qualite', [c.id]);
           controles.splice(i, 1);
         } else if (c.controle_externe_id === id) {
           controles[i] = { ...c, controle_externe_id: null };
@@ -1620,9 +1795,13 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       const entityType = String(a?.entityType);
       const entityId = Number(a?.entityId);
       if (!/^[a-z0-9_]{1,50}$/.test(type)) fail('Type de document non pris en charge.');
-      const entites: Record<string, { id: number }[]> = { etablissement: etablissements, travailleur: travailleurs, appareil: appareils };
+      const entites: Record<string, { id: number }[]> = {
+        etablissement: etablissements, travailleur: travailleurs, appareil: appareils,
+        controle_qualite: controles, verification: verifications, panne: pannes, preventive: preventives,
+      };
       if (!entites[entityType]) fail('Type de document non pris en charge.');
       if (entityType === 'etablissement' && !TYPES_DOCUMENT_ETABLISSEMENT.includes(type)) fail('Type de document non pris en charge.');
+      if (ENTITES_RAPPORT.includes(entityType) && type !== typeDocumentRapport(entityType)) fail('Type de document non pris en charge.');
       if (!entites[entityType].some(e => e.id === entityId)) {
         fail("L'élément auquel rattacher le document n'existe plus. Rechargez la page.");
       }
@@ -1658,13 +1837,162 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     }
     case 'document_open':
       return undefined as T;
+    case 'document_save_as':
+      if (!documents.some(d => d.id === a?.id)) fail('Document introuvable : il a peut-être été supprimé. Rechargez la page.');
+      // Pas de fenêtre d'enregistrement dans le navigateur : copie simulée.
+      return true as T;
+
+    // ── Pannes (lot H) ──────────────────────────────────────────────────────
+    case 'panne_list':
+      return [...pannes].sort((x, y) => y.date_panne.localeCompare(x.date_panne) || y.id - x.id) as T;
+    case 'panne_create':
+    case 'panne_update': {
+      const saisie = {
+        type_panne: texteLigne('Le type de panne', a?.typePanne, 100),
+        date_panne: requiredPastDate('La date de la panne', a?.datePanne),
+        constat: texteSaisi('Le constat', a?.constat, 2000, true)!,
+      };
+      if (cmd === 'panne_create') {
+        const p: Panne = { id: newId(), appareil_id: appareilExiste(a?.appareilId, "Impossible d'enregistrer la panne"), ...saisie, created_at: new Date().toISOString() };
+        pannes.push(p);
+        saveStore();
+        return p.id as T;
+      }
+      const i = pannes.findIndex(p => p.id === a?.id);
+      if (i < 0) fail("Impossible d'enregistrer la panne : elle n'existe plus. Rechargez la page.");
+      pannes[i] = { ...pannes[i], ...saisie };
+      saveStore();
+      return undefined as T;
+    }
+    case 'panne_delete': {
+      const i = pannes.findIndex(p => p.id === a?.id);
+      if (i < 0) fail("Impossible de supprimer la panne : elle n'existe plus. Rechargez la page.");
+      supprimerDocumentsDe('panne', [pannes[i].id]);
+      pannes.splice(i, 1);
+      saveStore();
+      return undefined as T;
+    }
+
+    // ── Maintenances préventives (lot H) ────────────────────────────────────
+    case 'preventive_list':
+      return [...preventives].sort((x, y) => y.date_maintenance.localeCompare(x.date_maintenance) || y.id - x.id) as T;
+    case 'preventive_create':
+    case 'preventive_update': {
+      const saisie = {
+        date_maintenance: requiredPastDate('La date de la maintenance', a?.dateMaintenance),
+        constat: texteSaisi('Le constat', a?.constat, 2000, false),
+        intervenant: texteSaisi("L'intervenant / société", a?.intervenant, 200, false),
+      };
+      if (cmd === 'preventive_create') {
+        const p: MaintenancePreventive = { id: newId(), appareil_id: appareilExiste(a?.appareilId, "Impossible d'enregistrer la maintenance"), ...saisie, created_at: new Date().toISOString() };
+        preventives.push(p);
+        saveStore();
+        return p.id as T;
+      }
+      const i = preventives.findIndex(p => p.id === a?.id);
+      if (i < 0) fail("Impossible d'enregistrer la maintenance : elle n'existe plus. Rechargez la page.");
+      preventives[i] = { ...preventives[i], ...saisie };
+      saveStore();
+      return undefined as T;
+    }
+    case 'preventive_delete': {
+      const i = preventives.findIndex(p => p.id === a?.id);
+      if (i < 0) fail("Impossible de supprimer la maintenance : elle n'existe plus. Rechargez la page.");
+      supprimerDocumentsDe('preventive', [preventives[i].id]);
+      preventives.splice(i, 1);
+      saveStore();
+      return undefined as T;
+    }
+
+    // ── Grille de vérification technique interne (lot H) ────────────────────
+    case 'vt_interne_grille_list':
+      return grilles
+        // Copie profonde des items : « Marquer comme fait » les modifie sur place ; sans copie, le
+        // partage structurel de React Query garderait l'ancienne référence (échéances non recalculées).
+        .map(g => ({ ...g, items: g.items.map(i => ({ ...i })), date_realisation: verifications.find(v => v.id === g.verification_id)?.date_realisation ?? g.date_realisation }))
+        .sort((x, y) => y.date_realisation.localeCompare(x.date_realisation) || y.verification_id - x.verification_id) as T;
+    case 'vt_interne_grille_create': {
+      const g = verifierGrilleMock(a?.grille as Record<string, unknown>);
+      const observations = texteSaisi('Les observations', a?.observations, 2000, false);
+      const appareilId = appareilExiste(a?.appareilId, "Impossible d'enregistrer la vérification");
+      verifierInterneUnique(appareilId, 'annuelle_interne', g.date_realisation, null);
+      const v: VerificationTechnique = {
+        id: newId(), appareil_id: appareilId, type_: 'annuelle_interne', date_realisation: g.date_realisation,
+        realise_par: g.intervenant, organisme: null, observations, created_at: new Date().toISOString(),
+      };
+      verifications.push(v);
+      const { cotations, ...champs } = g;
+      grilles.push({
+        ...champs, verification_id: v.id, appareil_id: appareilId,
+        items: cotations.map((c): VtInterneItem => ({ id: newId(), code: c.code, cotation: c.cotation, ar_fait_le: null, ar_commentaire: null })),
+      });
+      saveStore();
+      return v.id as T;
+    }
+    case 'vt_interne_grille_update': {
+      const g = verifierGrilleMock(a?.grille as Record<string, unknown>);
+      const observations = texteSaisi('Les observations', a?.observations, 2000, false);
+      const gi = grilles.findIndex(x => x.verification_id === a?.verificationId);
+      const vi = verifications.findIndex(v => v.id === a?.verificationId);
+      if (gi < 0 || vi < 0) fail("Impossible d'enregistrer la vérification : elle n'existe plus. Rechargez la page.");
+      verifierInterneUnique(verifications[vi].appareil_id, 'annuelle_interne', g.date_realisation, verifications[vi].id);
+      const { cotations, ...champs } = g;
+      const anciens = grilles[gi].items;
+      // Un « fait le » conservé ne peut pas précéder la nouvelle date (modifier_grille).
+      const faitAvant = anciens
+        .filter(x => x.ar_fait_le && x.ar_fait_le < g.date_realisation && cotations.some(c => c.code === x.code && c.cotation === 'AR'))
+        .map(x => x.ar_fait_le as string)
+        .sort()[0];
+      if (faitAvant) {
+        fail(`Impossible d'enregistrer la vérification technique interne : un élément « À réaliser » est marqué fait le ${faitAvant.slice(8, 10)}/${faitAvant.slice(5, 7)}/${faitAvant.slice(0, 4)}, avant la nouvelle date. Choisissez une date antérieure ou égale.`);
+      }
+      verifications[vi] = { ...verifications[vi], date_realisation: g.date_realisation, realise_par: g.intervenant, observations };
+      grilles[gi] = {
+        ...grilles[gi], ...champs,
+        // Un item encore AR garde sa réalisation (commands::vt_interne::modifier_grille).
+        items: cotations.map((c): VtInterneItem => {
+          const ancien = anciens.find(x => x.code === c.code);
+          const garde = ancien && ancien.cotation === 'AR' && c.cotation === 'AR';
+          return { id: ancien?.id ?? newId(), code: c.code, cotation: c.cotation, ar_fait_le: garde ? ancien.ar_fait_le : null, ar_commentaire: garde ? ancien.ar_commentaire : null };
+        }),
+      };
+      saveStore();
+      return undefined as T;
+    }
+    case 'vt_interne_ar_fait': {
+      const action = "Impossible de marquer l'action comme faite";
+      const date = requiredPastDate('La date de réalisation', a?.date);
+      const commentaire = texteSaisi('Le commentaire', a?.commentaire, 2000, false);
+      const g = grilles.find(x => x.items.some(i => i.id === a?.itemId));
+      const item = g?.items.find(i => i.id === a?.itemId);
+      if (!g || !item) fail(`${action} : elle n'existe plus. Rechargez la page.`);
+      if (item.cotation !== 'AR') fail(`${action} : cet item n'est pas « à réaliser ». Rechargez la page.`);
+      if (item.ar_fait_le) fail(`${action} : elle est déjà marquée comme faite. Rechargez la page.`);
+      const dateVt = (verifications.find(v => v.id === g.verification_id)?.date_realisation ?? g.date_realisation).slice(0, 10);
+      // Une VT interne plus récente du même appareil clôt ses éléments AR (vt_interne::marquer_ar_fait).
+      if (verifications.some(v => v.appareil_id === g.appareil_id && v.type_ === 'annuelle_interne' && v.date_realisation.slice(0, 10) > dateVt)) {
+        fail(`${action} : une vérification technique interne plus récente l'a close. Rechargez la page.`);
+      }
+      if (date < dateVt) fail(`${action} : la date de réalisation ne peut pas précéder celle de la vérification.`);
+      item.ar_fait_le = date;
+      item.ar_commentaire = commentaire;
+      saveStore();
+      return undefined as T;
+    }
+    case 'vt_interne_pdf_enregistrer': {
+      if (!grilles.some(g => g.verification_id === a?.verificationId)) {
+        fail("Impossible d'exporter la vérification : elle n'existe plus. Rechargez la page.");
+      }
+      // Pas de fenêtre d'enregistrement dans le navigateur : rien n'est écrit (comme l'évaluation).
+      return true as T;
+    }
 
     // ── Export / Import ─────────────────────────────────────────────────────
     // Non simulés : le fichier est chiffré et fusionné côté Rust. Les règles d'import (formations
     // aux appareils comprises) sont couvertes par les tests Rust ; en mode navigateur, l'import
     // n'ajoute que les établissements.
     case 'data_export_encrypted':
-      return { code: 'DEV-0000', file_b64: btoa('{}') } as T;
+      return { code: 'DEV-0000', file_b64: btoa('{}'), documents_manquants: 0, documents_trop_volumineux: 0, documents_exclus: [] } as T;
     case 'data_import_analyser': {
       const fichier = lireFichierImportMock(a?.fileB64);
       return {
@@ -1674,6 +2002,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         conflits_delais: [],
         conflits_evaluations: [],
         conflits_formations: [],
+        conflits_maintenances: [],
         jour_analyse: todayIso(),
       } as T;
     }
@@ -1688,7 +2017,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         travailleurs_added: 0, appareils_added: 0, habilitations_added: 0,
         etablissements_added: bilan.ajoutes, etablissement_champs_modifies: bilan.champsModifies,
         verifications_added: 0, controles_added: 0,
-        habilitations_mises_a_jour: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [], evaluations_added: 0, evaluations_remplacees: 0, evaluations_non_importees: 0, delais_modifies: 0, formations_added: 0, formations_remplacees: 0, formations_non_importees: 0, numeros_dosimetrie_non_repris: numerosDosimetrieNonReprisMock(a?.fileB64),
+        habilitations_mises_a_jour: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [], evaluations_added: 0, evaluations_remplacees: 0, evaluations_non_importees: 0, delais_modifies: 0, formations_added: 0, formations_remplacees: 0, formations_non_importees: 0, pannes_added: 0, preventives_added: 0, grilles_vt_interne_added: 0, maintenances_remplacees: 0, maintenances_non_importees: 0, grilles_non_rattachees: [], documents_added: 0, documents_non_importes: 0, numeros_dosimetrie_non_repris: numerosDosimetrieNonReprisMock(a?.fileB64), mises_en_service_non_reprises: [],
       } as T;
     }
 

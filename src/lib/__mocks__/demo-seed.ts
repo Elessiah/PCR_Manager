@@ -9,6 +9,7 @@
 
 import { devMockInvoke } from './dev-data';
 import { ITEMS_GRILLE } from '../evaluationGrille';
+import { VT_ITEMS } from '../vtInterne';
 import { addMonthsIso, todayIso } from '../dates';
 
 const SEEDED_KEY = 'pcr-dev-demo-seeded';
@@ -37,10 +38,10 @@ interface DemoTravailleur {
 }
 
 const DEMO_APPAREILS = [
-  { designation: 'Salle 1 – Arceau fixe [DEMO]', marque: 'Marque A', modele: 'Arc-3000', numeroSerie: 'DEMO-SN-0001', type: 'Fixe', anneeMiseEnService: 2018, lieuUtilisation: 'Salle de coronarographie 1', tensionNominaleKv: 125, intensiteMaximaleMa: 1000 },
-  { designation: 'Salle 2 – Arceau fixe [DEMO]', marque: 'Marque B', modele: 'Vision 2', numeroSerie: 'DEMO-SN-0002', type: 'Fixe', anneeMiseEnService: 2021, lieuUtilisation: 'Salle de rythmologie', tensionNominaleKv: 125, intensiteMaximaleMa: 800 },
-  { designation: 'Bloc – Amplificateur mobile [DEMO]', marque: 'Marque C', modele: 'Mobile C9', numeroSerie: 'DEMO-SN-0003', type: 'Deplacable', anneeMiseEnService: 2015, lieuUtilisation: 'Bloc opératoire', tensionNominaleKv: 110, intensiteMaximaleMa: 150 },
-  { designation: 'Réserve – Arceau de secours [DEMO]', marque: 'Marque A', modele: 'Arc-2000', numeroSerie: 'DEMO-SN-0004', type: 'Deplacable', anneeMiseEnService: 2012, lieuUtilisation: 'Réserve', tensionNominaleKv: 100, intensiteMaximaleMa: 100 },
+  { designation: 'Salle 1 – Arceau fixe [DEMO]', marque: 'Marque A', modele: 'Arc-3000', numeroSerie: 'DEMO-SN-0001', type: 'Fixe', dateMiseEnService: '2018-03-12', lieuUtilisation: 'Salle de coronarographie 1', tensionNominaleKv: 125, intensiteMaximaleMa: 1000 },
+  { designation: 'Salle 2 – Arceau fixe [DEMO]', marque: 'Marque B', modele: 'Vision 2', numeroSerie: 'DEMO-SN-0002', type: 'Fixe', dateMiseEnService: '2021-06-01', lieuUtilisation: 'Salle de rythmologie', tensionNominaleKv: 125, intensiteMaximaleMa: 800 },
+  { designation: 'Bloc – Amplificateur mobile [DEMO]', marque: 'Marque C', modele: 'Mobile C9', numeroSerie: 'DEMO-SN-0003', type: 'Deplacable', dateMiseEnService: '2015-09-21', lieuUtilisation: 'Bloc opératoire', tensionNominaleKv: 110, intensiteMaximaleMa: 150 },
+  { designation: 'Réserve – Arceau de secours [DEMO]', marque: 'Marque A', modele: 'Arc-2000', numeroSerie: 'DEMO-SN-0004', type: 'Deplacable', dateMiseEnService: '2012-01-16', lieuUtilisation: 'Réserve', tensionNominaleKv: 100, intensiteMaximaleMa: 100 },
 ];
 
 function habilitationAJour(): Record<string, unknown> {
@@ -105,6 +106,27 @@ async function seed(): Promise<void> {
       observations,
     });
   }
+
+  // Vérification technique interne saisie avec la grille (lot H) : un item « À réaliser ».
+  await call('vt_interne_grille_create', {
+    appareilId: appareilIds[3],
+    grille: {
+      date_realisation: rel(-2), intervenant: "PCR de l'établissement", salle: 'Réserve',
+      detecteur_marque: 'Détecteur DEMO', detecteur_type: "Chambre d'ionisation", detecteur_numero: 'DEMO-DET-01',
+      detecteur_date_etalonnage: rel(-6), reglage_distance: '1 m', reglage_kv: 80, reglage_ma: 2, reglage_mode: 'Scopie',
+      dose_1m: 12.5, dose_paravent: 0.4, dose_poste_commande: 0.1, dose_salle_reveil: 0,
+      items: VT_ITEMS.map((it, k) => ({ code: it.code, cotation: k === 2 ? 'AR' : 'C' })),
+    },
+  });
+
+  // Maintenances (lot H) : une panne et une maintenance préventive, sans PDF (« Rapport manquant »).
+  await call('panne_create', {
+    appareilId: appareilIds[2], typePanne: 'Défaut du générateur', datePanne: rel(-1),
+    constat: "Message d'erreur au démarrage, appareil redémarré par le fournisseur.",
+  });
+  await call('preventive_create', {
+    appareilId: appareilIds[0], dateMaintenance: rel(-3), constat: 'Maintenance annuelle sans remarque.', intervenant: 'Fournisseur DEMO',
+  });
 
   // Contrôles qualité : cycle en cours avec un interne réalisé, externe planifié, externe en retard.
   const ext0 = await call<number>('controle_qualite_create', {

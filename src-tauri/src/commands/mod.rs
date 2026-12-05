@@ -12,3 +12,6 @@ pub mod etablissement_logo;
 pub mod evaluation;
 pub mod formation;
 pub mod import_delais;
+pub mod maintenance;
+pub mod vt_interne;
+pub mod import_maintenance;

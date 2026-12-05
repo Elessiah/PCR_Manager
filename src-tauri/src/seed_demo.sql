@@ -42,13 +42,13 @@ VALUES
 
 INSERT OR IGNORE INTO appareil
     (id, etablissement_id, designation, marque, modele, numero_serie, type,
-     annee_mise_en_service, lieu_utilisation, utilisation_partagee,
+     annee_mise_en_service, date_mise_en_service, lieu_utilisation, utilisation_partagee,
      tension_nominale_kv, intensite_maximale_ma)
 VALUES
     (1, 1, 'Salle de coronarographie 1', 'Siemens', 'Artis Q', 'SN-AQ-2019-001',
-     'Fixe', 2019, 'Bloc Cardio - Salle 1', 0, 125.0, 1000.0),
+     'Fixe', 2019, '2019-04-01', 'Bloc Cardio - Salle 1', 0, 125.0, 1000.0),
     (2, 1, 'C-arm mobile bloc', 'GE Healthcare', 'OEC Elite', 'SN-OEC-2021-007',
-     'Deplacable', 2021, 'Bloc opératoire', 1, 110.0, 600.0);
+     'Deplacable', 2021, '2021-02-15', 'Bloc opératoire', 1, 110.0, 600.0);
 
 INSERT OR IGNORE INTO verification_technique
     (id, appareil_id, type, date_realisation, realise_par, organisme, observations)
@@ -79,3 +79,30 @@ VALUES
     (1, 1, '2025-09-15'),
     (2, 1, '2025-10-01'),
     (2, 2, '2025-10-15');
+
+-- Lot H : la vérification technique interne 1 est saisie avec la grille, un item « À réaliser »
+-- (affichage) ; une panne et une maintenance préventive sans PDF (« Rapport manquant »).
+INSERT OR IGNORE INTO vt_interne_grille
+    (verification_id, intervenant, salle, detecteur_marque, detecteur_type, detecteur_numero,
+     detecteur_date_etalonnage, reglage_distance, reglage_kv, reglage_ma, reglage_mode,
+     dose_1m, dose_paravent, dose_poste_commande, dose_salle_reveil)
+VALUES
+    (1, 'L. Dubois (PCR)', 'Bloc Cardio - Salle 1', 'Détecteur Démo', 'Chambre d''ionisation',
+     'DET-DEMO-01', '2025-05-02', '1 m', 80.0, 2.0, 'Scopie', 12.5, 0.4, 0.1, 0.0);
+
+INSERT OR IGNORE INTO vt_interne_item (verification_id, code, cotation)
+VALUES
+    (1, 'voyants_lumineux', 'C'),
+    (1, 'etat_installation', 'C'),
+    (1, 'affichages', 'AR'),
+    (1, 'declencheurs', 'C'),
+    (1, 'generateurs', 'C'),
+    (1, 'arret_urgence', 'C'),
+    (1, 'marquage_ce', 'C'),
+    (1, 'porte_adjacente', 'C');
+
+INSERT OR IGNORE INTO panne (id, appareil_id, type_panne, date_panne, constat)
+VALUES (1, 2, 'Défaut du générateur', '2025-10-03', 'Message d''erreur au démarrage, appareil redémarré par le fournisseur.');
+
+INSERT OR IGNORE INTO maintenance_preventive (id, appareil_id, date_maintenance, constat, intervenant)
+VALUES (1, 1, '2025-09-02', 'Maintenance annuelle sans remarque.', 'Fournisseur Démo');

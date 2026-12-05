@@ -195,7 +195,9 @@ describe('Sidebar', () => {
     await waitFor(() => {
       const link = screen.getByRole('link', { name: /actions/i });
       expect(link.textContent).toMatch('Actions');
-      expect(link.textContent).toMatch('2');
+      // 12 appareils sans date de mise en service : VT et CQ externe « Non renseigné », plus les
+      // échéances datées du jeu de test.
+      expect(link.textContent).toMatch('64');
       const badge = link.querySelector('span[class*="text-danger"]');
       expect(badge).toBeInTheDocument();
     });

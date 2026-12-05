@@ -12,24 +12,33 @@ import { Card } from '../../components/ui/Card';
 import { Table, THead, TBody, TR, TH, TD } from '../../components/ui/Table';
 import { Badge } from '../../components/ui/Badge';
 import { Dot } from '../../components/ui/Dot';
-import { formatDateFr, jourIso } from '../../lib/dates';
-import { latestVerifications, verificationDeadline } from '../../lib/deadlines';
-import { ALERT_MONTHS } from '../../lib/appareilStatus';
+import { formatDateFr } from '../../lib/dates';
 import { habilitationItemStatuses, useAlertDelayConfig } from '../../lib/alertDelays';
 import { relativeDayLabel } from '../../lib/relativeDays';
-import { currentCycleLabels, filterCurrentCycles, isRealise } from '../../lib/cqCycles';
+import { urlFicheAppareil, useAppareilsEcheances } from '../../lib/appareilEcheances';
 import { competenceActions, formationActions } from '../../lib/evaluationActions';
+import { useTodayIso } from '../../hooks/useMidnightRefresh';
+import { Button } from '../../components/ui/Button';
+import { ArFaitModal } from '../appareils/ArFaitModal';
+import type { StatusColor } from '../../lib/status';
 
-type FilterValue = 'tout' | 'en_retard' | 'a_venir' | 'non_renseigne' | 'formation' | 'controle' | 'visite_med' | 'dosimetrie' | 'formation_appareil' | 'evaluation' | 'etablissement';
-type ActionCategory = 'verification' | 'controle' | 'formation' | 'visite_med' | 'dosimetrie' | 'formation_appareil' | 'evaluation' | 'etablissement';
+/** Délai d'alerte « À prévoir » des items sans délai (non renseignés : sans effet). */
+const SANS_DELAI = 3;
+
+type FilterValue = 'tout' | 'en_retard' | 'a_venir' | 'non_renseigne' | 'verification' | 'formation' | 'controle' | 'visite_med' | 'dosimetrie' | 'formation_appareil' | 'evaluation' | 'etablissement' | 'rapport';
+type ActionCategory = 'verification' | 'controle' | 'formation' | 'visite_med' | 'dosimetrie' | 'formation_appareil' | 'evaluation' | 'etablissement' | 'rapport';
 
 interface Action {
   id: string;
   categorie: ActionCategory;
   libelle: string;
   deadline: string | null;
-  /** Délai d'alerte « À prévoir » (mois) : par item pour les habilitations, 3 mois pour les appareils. */
+  /** Délai d'alerte « À prévoir » (mois) : par item pour les habilitations, réglable pour les appareils. */
   alertMonths: number;
+  /** Statut imposé : élément « À réaliser » (« À prévoir ») ou rapport manquant. */
+  statut?: StatusColor;
+  /** Élément « À réaliser » d'une VT interne : « Marquer comme fait ». */
+  ar?: { itemId: number; depuis: string };
   cible: {
     type: 'appareil' | 'travailleur' | 'etablissement';
     id: number;
@@ -40,21 +49,16 @@ interface Action {
 export default function Actions() {
   const navigate = useNavigate();
   const [filter, setFilter] = useState<FilterValue>('tout');
+  const [arEnCours, setArEnCours] = useState<{ itemId: number; depuis: string; libelle: string } | null>(null);
+  const jour = useTodayIso();
 
   const { data: appareils = [] } = useQuery({
     queryKey: ['appareils'],
     queryFn: () => api.appareil.list(),
   });
 
-  const { data: verifications = [] } = useQuery({
-    queryKey: ['verifications'],
-    queryFn: () => api.verification.list(),
-  });
-
-  const { data: controleQualites = [] } = useQuery({
-    queryKey: ['controles'],
-    queryFn: () => api.controleQualite.list(),
-  });
+  // VT interne / externe, CQ en chaîne, éléments « À réaliser » et rapports manquants (lot H).
+  const echeancesAppareils = useAppareilsEcheances(appareils, jour);
 
   const { data: travailleurs = [] } = useQuery({
     queryKey: ['travailleurs'],
@@ -107,77 +111,19 @@ export default function Actions() {
     const actions: Action[] = [];
     const appareilMap = new Map(appareils.map(a => [a.id, a]));
 
-    // Vérifications techniques: seulement la plus récente par (appareil, type)
-    const latestVerifMap = latestVerifications(verifications);
-
-    latestVerifMap.forEach((v) => {
-      const appareil = appareilMap.get(v.appareil_id);
-      if (!appareil) return;
-
-      const deadline = verificationDeadline(v);
-      if (!deadline) return;
-
-      actions.push({
-        id: `verif-${v.id}`,
-        categorie: 'verification',
-        libelle: `Vérification ${v.type_ === 'annuelle_interne' ? 'annuelle' : 'triennale'}`,
-        deadline,
-        alertMonths: ALERT_MONTHS,
-        cible: {
-          type: 'appareil',
-          id: v.appareil_id,
-          label: appareil.designation,
-        },
-      });
-    });
-
-    // Non renseigné : appareils sans vérification annuelle ou triennale enregistrée
+    // Appareils : une action par échéance (VT, CQ), élément « À réaliser » ou rapport manquant.
     appareils.forEach((appareil) => {
-      const cibleAppareil = { type: 'appareil' as const, id: appareil.id, label: appareil.designation };
-      if (!latestVerifMap.has(`${appareil.id}:annuelle_interne`)) {
+      (echeancesAppareils.get(appareil.id) ?? []).forEach((e) => {
         actions.push({
-          id: `verif_annuelle_nr-${appareil.id}`,
-          categorie: 'verification',
-          libelle: 'Vérification annuelle',
-          deadline: null,
-          alertMonths: ALERT_MONTHS,
-          cible: cibleAppareil,
+          id: e.id,
+          categorie: e.categorie,
+          libelle: e.libelle,
+          deadline: e.deadline,
+          alertMonths: e.alertMonths,
+          statut: e.kind === 'ar' || e.kind === 'rapport_manquant' ? e.status : undefined,
+          ar: e.kind === 'ar' && e.itemId !== undefined ? { itemId: e.itemId, depuis: e.depuis ?? '' } : undefined,
+          cible: { type: 'appareil', id: appareil.id, label: appareil.designation },
         });
-      }
-      if (!latestVerifMap.has(`${appareil.id}:triennale_externe`)) {
-        actions.push({
-          id: `verif_triennale_nr-${appareil.id}`,
-          categorie: 'verification',
-          libelle: 'Vérification triennale',
-          deadline: null,
-          alertMonths: ALERT_MONTHS,
-          cible: cibleAppareil,
-        });
-      }
-    });
-
-    // Contrôles qualité: utiliser date_echeance directement (ignorer les CQ déjà réalisés)
-    // Seul le cycle courant (dernier CQ externe + ses internes) génère des actions :
-    // les internes des cycles précédents sont dans l'historique de la fiche appareil.
-    const cqLabels = currentCycleLabels(controleQualites);
-    filterCurrentCycles(controleQualites).forEach((cq) => {
-      if (isRealise(cq)) return;
-      const appareil = appareilMap.get(cq.appareil_id);
-      if (!appareil) return;
-
-      const libelle = cqLabels.get(cq.id) ?? 'Contrôle qualité';
-
-      actions.push({
-        id: `cq-${cq.id}`,
-        categorie: 'controle',
-        libelle,
-        deadline: jourIso(cq.date_echeance),
-        alertMonths: ALERT_MONTHS,
-        cible: {
-          type: 'appareil',
-          id: cq.appareil_id,
-          label: appareil.designation,
-        },
       });
     });
 
@@ -198,7 +144,7 @@ export default function Actions() {
       // Dosimétrie (lot E) : sans échéance ; seule une dosimétrie non inscrite est signalée.
       const it = habilitationItemStatuses(hab, alertConfig);
       const item = (id: string, categorie: ActionCategory, libelle: string, x: { deadline: string | null; alertMonths: number | null }): Action =>
-        ({ id: `${id}-${travailleur.id}`, categorie, libelle, deadline: x.deadline, alertMonths: x.alertMonths ?? ALERT_MONTHS, cible: cibleTravailleur });
+        ({ id: `${id}-${travailleur.id}`, categorie, libelle, deadline: x.deadline, alertMonths: x.alertMonths ?? SANS_DELAI, cible: cibleTravailleur });
       if (it.dosimetrie_passive.status === 'non_applicable') {
         actions.push(item('dosimetrie_passive', 'dosimetrie', 'Dosimétrie passive', it.dosimetrie_passive));
       }
@@ -219,7 +165,7 @@ export default function Actions() {
           categorie: 'formation_appareil',
           libelle: f.libelle,
           deadline: null,
-          alertMonths: ALERT_MONTHS,
+          alertMonths: SANS_DELAI,
           cible: { type: 'travailleur', id: travailleur.id, label: `${travailleur.prenom} ${travailleur.nom}` },
         });
       });
@@ -236,7 +182,7 @@ export default function Actions() {
           categorie: 'evaluation',
           libelle: c.libelle,
           deadline: null,
-          alertMonths: ALERT_MONTHS,
+          alertMonths: SANS_DELAI,
           cible: {
             type: 'travailleur',
             id: travailleur.id,
@@ -261,7 +207,7 @@ export default function Actions() {
     return actions;
   };
 
-  const actionStatus = (a: Action) => statusFromDate(a.deadline, a.alertMonths);
+  const actionStatus = (a: Action): StatusColor => a.statut ?? statusFromDate(a.deadline, a.alertMonths);
 
   const allActions = buildActions().filter((a) => {
     const s = actionStatus(a);
@@ -290,6 +236,7 @@ export default function Actions() {
       formation_appareil: 'Formation appareil',
       evaluation: 'Évaluation',
       etablissement: 'Établissement',
+      rapport: 'Rapport',
     };
     return labels[categorie];
   };
@@ -302,6 +249,8 @@ export default function Actions() {
     if (action.categorie === 'dosimetrie') return 'Non inscrit';
     // Formation aux appareils (lot G) : sans échéance.
     if (action.categorie === 'formation_appareil') return 'À former';
+    // Rapport PDF non joint (lot H).
+    if (action.categorie === 'rapport') return 'Rapport manquant';
     const labels: Record<string, string> = {
       en_retard: 'En retard',
       a_prevoir: 'À prévoir',
@@ -318,6 +267,7 @@ export default function Actions() {
     { value: 'en_retard' as FilterValue, label: 'En retard', count: countByStatus('en_retard') },
     { value: 'a_venir' as FilterValue, label: 'À venir', count: countByStatus('a_prevoir') },
     { value: 'non_renseigne' as FilterValue, label: 'Non renseigné', count: countNonRenseigne() },
+    { value: 'verification' as FilterValue, label: 'Vérifications', count: countByCategorie('verification') },
     { value: 'formation' as FilterValue, label: 'Formation RP', count: countByCategorie('formation') },
     { value: 'controle' as FilterValue, label: 'Contrôle', count: countByCategorie('controle') },
     { value: 'visite_med' as FilterValue, label: 'Visite méd.', count: countByCategorie('visite_med') },
@@ -325,6 +275,7 @@ export default function Actions() {
     { value: 'formation_appareil' as FilterValue, label: 'Formation appareils', count: countByCategorie('formation_appareil') },
     { value: 'evaluation' as FilterValue, label: 'Évaluations', count: countByCategorie('evaluation') },
     { value: 'etablissement' as FilterValue, label: 'Établissement', count: countByCategorie('etablissement') },
+    { value: 'rapport' as FilterValue, label: 'Rapports', count: countByCategorie('rapport') },
   ];
 
   const filtered = allActions.filter((action) => {
@@ -335,6 +286,8 @@ export default function Actions() {
     if (filter === 'a_venir') return status === 'a_prevoir';
     if (filter === 'non_renseigne') return status === 'non_applicable';
     if (filter === 'controle') return action.categorie === 'controle';
+    if (filter === 'verification') return action.categorie === 'verification';
+    if (filter === 'rapport') return action.categorie === 'rapport';
     if (filter === 'formation') return action.categorie === 'formation';
     if (filter === 'visite_med') return action.categorie === 'visite_med';
     if (filter === 'dosimetrie') return action.categorie === 'dosimetrie';
@@ -376,7 +329,7 @@ export default function Actions() {
   const targetUrl = (action: Action): string => {
     if (action.cible.type === 'etablissement') return '/etablissement';
     if (action.cible.type === 'appareil') {
-      return `/appareils/${action.cible.id}`;
+      return urlFicheAppareil(action.cible.id, action.id);
     }
     return `/travailleurs/${action.cible.id}?tab=hab`;
   };
@@ -450,7 +403,22 @@ export default function Actions() {
                       <Badge variant={statusVariant}>{statusLabel(action)}</Badge>
                     </TD>
                     <TD className="text-right">
-                      <ChevronRight size={14} className="text-textSoft" />
+                      {action.ar ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          id={`ar-fait-actions-${action.ar.itemId}`}
+                          aria-label={`Marquer comme fait : ${action.libelle}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setArEnCours({ itemId: action.ar!.itemId, depuis: action.ar!.depuis, libelle: action.libelle });
+                          }}
+                        >
+                          Marquer comme fait
+                        </Button>
+                      ) : (
+                        <ChevronRight size={14} className="text-textSoft" />
+                      )}
                     </TD>
                   </TR>
                 );
@@ -459,6 +427,15 @@ export default function Actions() {
           </TBody>
         </Table>
       </Card>
+
+      {arEnCours && (
+        <ArFaitModal
+          itemId={arEnCours.itemId}
+          depuis={arEnCours.depuis}
+          libelle={arEnCours.libelle}
+          onClose={() => setArEnCours(null)}
+        />
+      )}
     </div>
   );
 }

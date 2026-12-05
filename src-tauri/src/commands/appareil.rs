@@ -2,33 +2,38 @@ use crate::db::DbState;
 use crate::models::Appareil;
 use crate::auth_totp;
 
+const COLONNES: &str = "id, etablissement_id, designation, marque, modele, numero_serie, type, annee_mise_en_service, lieu_utilisation, utilisation_partagee, tension_nominale_kv, intensite_maximale_ma, created_at, updated_at, date_mise_en_service";
+
+fn ligne_appareil(row: &rusqlite::Row) -> rusqlite::Result<Appareil> {
+    Ok(Appareil {
+        id: row.get(0)?,
+        etablissement_id: row.get(1)?,
+        designation: row.get(2)?,
+        marque: row.get(3)?,
+        modele: row.get(4)?,
+        numero_serie: row.get(5)?,
+        type_: row.get(6)?,
+        annee_mise_en_service: row.get(7)?,
+        lieu_utilisation: row.get(8)?,
+        utilisation_partagee: row.get(9)?,
+        tension_nominale_kv: row.get(10)?,
+        intensite_maximale_ma: row.get(11)?,
+        created_at: row.get(12)?,
+        updated_at: row.get(13)?,
+        date_mise_en_service: row.get(14)?,
+    })
+}
+
 #[tauri::command]
 pub async fn appareil_list(session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<Vec<Appareil>, String> {
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
     let mut stmt = conn
-        .prepare("SELECT id, etablissement_id, designation, marque, modele, numero_serie, type, annee_mise_en_service, lieu_utilisation, utilisation_partagee, tension_nominale_kv, intensite_maximale_ma, created_at, updated_at FROM appareil ORDER BY id")
+        .prepare(&format!("SELECT {COLONNES} FROM appareil ORDER BY id"))
         .map_err(|e| e.to_string())?;
 
     let appareils = stmt
-        .query_map([], |row| {
-            Ok(Appareil {
-                id: row.get(0)?,
-                etablissement_id: row.get(1)?,
-                designation: row.get(2)?,
-                marque: row.get(3)?,
-                modele: row.get(4)?,
-                numero_serie: row.get(5)?,
-                type_: row.get(6)?,
-                annee_mise_en_service: row.get(7)?,
-                lieu_utilisation: row.get(8)?,
-                utilisation_partagee: row.get(9)?,
-                tension_nominale_kv: row.get(10)?,
-                intensite_maximale_ma: row.get(11)?,
-                created_at: row.get(12)?,
-                updated_at: row.get(13)?,
-            })
-        })
+        .query_map([], ligne_appareil)
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
@@ -41,28 +46,11 @@ pub async fn appareil_get(id: i64, session: tauri::State<'_, auth_totp::SessionS
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
     let mut stmt = conn
-        .prepare("SELECT id, etablissement_id, designation, marque, modele, numero_serie, type, annee_mise_en_service, lieu_utilisation, utilisation_partagee, tension_nominale_kv, intensite_maximale_ma, created_at, updated_at FROM appareil WHERE id = ?1")
+        .prepare(&format!("SELECT {COLONNES} FROM appareil WHERE id = ?1"))
         .map_err(|e| e.to_string())?;
 
     let appareil = stmt
-        .query_row([id], |row| {
-            Ok(Appareil {
-                id: row.get(0)?,
-                etablissement_id: row.get(1)?,
-                designation: row.get(2)?,
-                marque: row.get(3)?,
-                modele: row.get(4)?,
-                numero_serie: row.get(5)?,
-                type_: row.get(6)?,
-                annee_mise_en_service: row.get(7)?,
-                lieu_utilisation: row.get(8)?,
-                utilisation_partagee: row.get(9)?,
-                tension_nominale_kv: row.get(10)?,
-                intensite_maximale_ma: row.get(11)?,
-                created_at: row.get(12)?,
-                updated_at: row.get(13)?,
-            })
-        })
+        .query_row([id], ligne_appareil)
         .map_err(|e| e.to_string())?;
 
     Ok(appareil)
@@ -76,7 +64,7 @@ pub async fn appareil_create(
     modele: Option<String>,
     numero_serie: Option<String>,
     type_: Option<String>,
-    annee_mise_en_service: Option<i64>,
+    date_mise_en_service: Option<String>,
     lieu_utilisation: Option<String>,
     utilisation_partagee: i64,
     tension_nominale_kv: Option<f64>,
@@ -85,12 +73,20 @@ pub async fn appareil_create(
     state: tauri::State<'_, DbState>,
 ) -> Result<i64, String> {
     auth_totp::ensure_authenticated(&session)?;
-    let numero_serie = check_appareil_fields(&designation, numero_serie, annee_mise_en_service, tension_nominale_kv, intensite_maximale_ma)?;
-    let conn = state.get()?;
+    let numero_serie = check_appareil_fields(&designation, numero_serie, tension_nominale_kv, intensite_maximale_ma)?;
+    let (date_mise_en_service, annee_mise_en_service) =
+        check_mise_en_service(date_mise_en_service, &crate::commands::controle_qualite::aujourd_hui())?;
+    let mut conn = state.get()?;
     check_numero_serie_unique(&conn, numero_serie.as_deref(), None)?;
-    conn.execute(
-        "INSERT INTO appareil (etablissement_id, designation, marque, modele, numero_serie, type, annee_mise_en_service, lieu_utilisation, utilisation_partagee, tension_nominale_kv, intensite_maximale_ma)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+    let err = || crate::validators::db_err(
+        "Impossible de créer l'appareil",
+        "un appareil avec ce numéro de série existe déjà.",
+        "l'établissement sélectionné n'existe plus. Rechargez la page.",
+    );
+    let tx = conn.transaction().map_err(err())?;
+    tx.execute(
+        "INSERT INTO appareil (etablissement_id, designation, marque, modele, numero_serie, type, annee_mise_en_service, lieu_utilisation, utilisation_partagee, tension_nominale_kv, intensite_maximale_ma, date_mise_en_service)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         rusqlite::params![
             etablissement_id,
             designation,
@@ -103,16 +99,22 @@ pub async fn appareil_create(
             utilisation_partagee,
             tension_nominale_kv,
             intensite_maximale_ma,
+            date_mise_en_service,
         ],
     )
-    .map_err(crate::validators::db_err(
-        "Impossible de créer l'appareil",
-        "un appareil avec ce numéro de série existe déjà.",
-        "l'établissement sélectionné n'existe plus. Rechargez la page.",
-    ))?;
-
-    Ok(conn.last_insert_rowid())
+    .map_err(err())?;
+    let id = tx.last_insert_rowid();
+    crate::db::journaliser(&tx, "CREATION", "appareil", Some(id), false).map_err(err())?;
+    tx.commit().map_err(err())?;
+    Ok(id)
 }
+
+/// Modification d'un appareil. L'année de mise en service est déduite de la date ; un appareil
+/// sans date (ex. importé d'une sauvegarde v3 avec seulement l'année) garde son année tant
+/// qu'aucune date n'est saisie.
+const SQL_UPDATE_APPAREIL: &str = "UPDATE appareil SET etablissement_id = ?1, designation = ?2, marque = ?3, modele = ?4, numero_serie = ?5, type = ?6, \
+    annee_mise_en_service = CASE WHEN ?12 IS NULL AND date_mise_en_service IS NULL THEN annee_mise_en_service ELSE ?7 END, \
+    lieu_utilisation = ?8, utilisation_partagee = ?9, tension_nominale_kv = ?10, intensite_maximale_ma = ?11, date_mise_en_service = ?12 WHERE id = ?13";
 
 #[tauri::command]
 pub async fn appareil_update(
@@ -123,7 +125,7 @@ pub async fn appareil_update(
     modele: Option<String>,
     numero_serie: Option<String>,
     type_: Option<String>,
-    annee_mise_en_service: Option<i64>,
+    date_mise_en_service: Option<String>,
     lieu_utilisation: Option<String>,
     utilisation_partagee: i64,
     tension_nominale_kv: Option<f64>,
@@ -132,11 +134,19 @@ pub async fn appareil_update(
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
-    let numero_serie = check_appareil_fields(&designation, numero_serie, annee_mise_en_service, tension_nominale_kv, intensite_maximale_ma)?;
-    let conn = state.get()?;
+    let numero_serie = check_appareil_fields(&designation, numero_serie, tension_nominale_kv, intensite_maximale_ma)?;
+    let (date_mise_en_service, annee_mise_en_service) =
+        check_mise_en_service(date_mise_en_service, &crate::commands::controle_qualite::aujourd_hui())?;
+    let mut conn = state.get()?;
     check_numero_serie_unique(&conn, numero_serie.as_deref(), Some(id))?;
-    conn.execute(
-        "UPDATE appareil SET etablissement_id = ?1, designation = ?2, marque = ?3, modele = ?4, numero_serie = ?5, type = ?6, annee_mise_en_service = ?7, lieu_utilisation = ?8, utilisation_partagee = ?9, tension_nominale_kv = ?10, intensite_maximale_ma = ?11 WHERE id = ?12",
+    let err = || crate::validators::db_err(
+        "Impossible d'enregistrer l'appareil",
+        "un appareil avec ce numéro de série existe déjà.",
+        "l'établissement sélectionné n'existe plus. Rechargez la page.",
+    );
+    let tx = conn.transaction().map_err(err())?;
+    let n = tx.execute(
+        SQL_UPDATE_APPAREIL,
         rusqlite::params![
             etablissement_id,
             designation,
@@ -149,30 +159,41 @@ pub async fn appareil_update(
             utilisation_partagee,
             tension_nominale_kv,
             intensite_maximale_ma,
+            date_mise_en_service,
             id,
         ],
     )
-    .map_err(crate::validators::db_err(
-        "Impossible d'enregistrer l'appareil",
-        "un appareil avec ce numéro de série existe déjà.",
-        "l'établissement sélectionné n'existe plus. Rechargez la page.",
-    ))?;
-
+    .map_err(err())?;
+    if n != 1 {
+        return Err("Impossible d'enregistrer l'appareil : il n'existe plus. Rechargez la page.".to_string());
+    }
+    crate::db::journaliser(&tx, "MODIFICATION", "appareil", Some(id), false).map_err(err())?;
+    tx.commit().map_err(err())?;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn appareil_delete(id: i64, session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<(), String> {
+pub async fn appareil_delete(
+    app_handle: tauri::AppHandle,
+    id: i64,
+    session: tauri::State<'_, auth_totp::SessionState>,
+    state: tauri::State<'_, DbState>,
+) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
     eprintln!("[AUDIT] appareil_delete id={}", id);
     let mut conn = state.get()?;
-    supprimer_appareil(&mut conn, id)
+    let fichiers = supprimer_appareil(&mut conn, id)?;
+    drop(conn);
+    crate::commands::document::supprimer_fichiers_documents(&app_handle, &fichiers);
+    Ok(())
 }
 
 /// Supprime un appareil en une transaction, tracée dans `journal_acces` (identifiants
-/// seulement) : l'appareil, puis chacune de ses formations (`ON DELETE CASCADE`). Un appareil
-/// déjà supprimé est refusé (rien n'est tracé).
-pub(crate) fn supprimer_appareil(conn: &mut rusqlite::Connection, id: i64) -> Result<(), String> {
+/// seulement) : l'appareil, puis chacune de ses formations (`ON DELETE CASCADE`) ; ses
+/// contrôles, vérifications, pannes et maintenances partent en cascade, et leurs documents
+/// (rapports, bons d'intervention) avec eux. Renvoie les chemins des fichiers à supprimer
+/// après validation. Un appareil déjà supprimé est refusé (rien n'est tracé).
+pub(crate) fn supprimer_appareil(conn: &mut rusqlite::Connection, id: i64) -> Result<Vec<String>, String> {
     let err = || {
         crate::validators::db_err(
             "Impossible de supprimer l'appareil",
@@ -183,10 +204,24 @@ pub(crate) fn supprimer_appareil(conn: &mut rusqlite::Connection, id: i64) -> Re
     let tx = conn.transaction().map_err(err())?;
     crate::db::journaliser(&tx, "SUPPRESSION", "appareil", Some(id), false).map_err(err())?;
     crate::commands::formation::journaliser_cascade(&tx, crate::commands::formation::Cascade::Appareil, id).map_err(err())?;
+    // Les internes d'un CQ externe le référencent sans cascade : détachés avant la suppression.
+    tx.execute("UPDATE controle_qualite SET controle_externe_id = NULL WHERE appareil_id = ?1", [id]).map_err(err())?;
     if tx.execute("DELETE FROM appareil WHERE id = ?1", [id]).map_err(err())? != 1 {
         return Err("Impossible de supprimer l'appareil : il n'existe plus. Rechargez la page.".to_string());
     }
-    tx.commit().map_err(err())
+    let fichiers = crate::commands::document::purger_documents_orphelins(&tx).map_err(err())?;
+    tx.commit().map_err(err())?;
+    Ok(fichiers)
+}
+
+/// Date de mise en service (lot H) : facultative, jamais dans le futur ni avant 1950. Renvoie
+/// la date (AAAA-MM-JJ) et l'année de mise en service qui en est dérivée.
+pub(crate) fn check_mise_en_service(date: Option<String>, aujourd_hui: &str) -> Result<(Option<String>, Option<i64>), String> {
+    let date = date.map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
+    let Some(d) = date else { return Ok((None, None)) };
+    let d = crate::validators::required_past_date("La date de mise en service", &d, aujourd_hui)?;
+    let annee = d[..4].parse::<i64>().ok();
+    Ok((Some(d), annee))
 }
 
 /// Contrôles de saisie communs à la création et à la modification d'un appareil.
@@ -194,21 +229,11 @@ pub(crate) fn supprimer_appareil(conn: &mut rusqlite::Connection, id: i64) -> Re
 fn check_appareil_fields(
     designation: &str,
     numero_serie: Option<String>,
-    annee_mise_en_service: Option<i64>,
     tension_nominale_kv: Option<f64>,
     intensite_maximale_ma: Option<f64>,
 ) -> Result<Option<String>, String> {
-    use chrono::Datelike;
     if designation.trim().is_empty() {
         return Err("La désignation de l'appareil est obligatoire. Ex. Salle 2 – Arceau Philips Allura.".to_string());
-    }
-    if let Some(a) = annee_mise_en_service {
-        let max = i64::from(chrono::Local::now().year()) + 1;
-        if !(1950..=max).contains(&a) {
-            return Err(format!(
-                "L'année de mise en service doit être comprise entre 1950 et {max} (saisi : {a}). Ex. 2018."
-            ));
-        }
     }
     if let Some(kv) = tension_nominale_kv
         && (!kv.is_finite() || kv <= 0.0) {
@@ -264,6 +289,27 @@ mod tests {
         conn.execute_batch(include_str!("../schema.sql"))
             .expect("Failed to execute schema");
         conn
+    }
+
+    fn modifier(conn: &Connection, date: Option<&str>, annee: Option<i64>) -> (Option<String>, Option<i64>) {
+        conn.execute(SQL_UPDATE_APPAREIL, rusqlite::params![1, "Arceau", None::<String>, None::<String>, None::<String>, None::<String>, annee, None::<String>, 0, None::<f64>, None::<f64>, date, 10])
+            .unwrap();
+        conn.query_row("SELECT date_mise_en_service, annee_mise_en_service FROM appareil WHERE id = 10", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+    }
+
+    #[test]
+    fn update_sans_date_garde_l_annee_d_un_appareil_sans_date() {
+        let conn = init_test_db();
+        conn.execute_batch(
+            "INSERT INTO etablissement (id, denomination) VALUES (1, 'Clinique');
+             INSERT INTO appareil (id, etablissement_id, designation, annee_mise_en_service) VALUES (10, 1, 'Arceau', 2019);",
+        )
+        .unwrap();
+        assert_eq!(modifier(&conn, None, None), (None, Some(2019)));
+        // Une date saisie remplace l'année, et l'effacer ensuite efface l'année déduite.
+        assert_eq!(modifier(&conn, Some("2021-03-04"), Some(2021)), (Some("2021-03-04".into()), Some(2021)));
+        assert_eq!(modifier(&conn, None, None), (None, None));
     }
 
     #[test]
@@ -376,35 +422,42 @@ mod tests {
 
     #[test]
     fn test_appareil_fields_designation_obligatoire() {
-        let err = check_appareil_fields("   ", None, None, None, None).unwrap_err();
+        let err = check_appareil_fields("   ", None, None, None).unwrap_err();
         assert!(err.contains("désignation"), "{err}");
     }
 
     #[test]
     fn test_appareil_fields_numero_serie_nettoye() {
-        assert_eq!(check_appareil_fields("A", Some("  SN 1 ".into()), None, None, None).unwrap().as_deref(), Some("SN 1"));
-        assert_eq!(check_appareil_fields("A", Some("   ".into()), None, None, None).unwrap(), None);
-        assert_eq!(check_appareil_fields("A", None, None, None, None).unwrap(), None);
+        assert_eq!(check_appareil_fields("A", Some("  SN 1 ".into()), None, None).unwrap().as_deref(), Some("SN 1"));
+        assert_eq!(check_appareil_fields("A", Some("   ".into()), None, None).unwrap(), None);
+        assert_eq!(check_appareil_fields("A", None, None, None).unwrap(), None);
     }
 
     #[test]
-    fn test_appareil_fields_annee_mise_en_service() {
-        use chrono::Datelike;
-        let max = i64::from(chrono::Local::now().year()) + 1;
-        assert!(check_appareil_fields("A", None, Some(1950), None, None).is_ok());
-        assert!(check_appareil_fields("A", None, Some(max), None, None).is_ok());
-        let err = check_appareil_fields("A", None, Some(1949), None, None).unwrap_err();
-        assert!(err.contains("entre 1950 et"), "{err}");
-        assert!(err.contains("saisi : 1949"), "{err}");
-        assert!(check_appareil_fields("A", None, Some(max + 1), None, None).is_err());
+    fn test_mise_en_service_date_et_annee_derivee() {
+        assert_eq!(check_mise_en_service(None, "2026-12-05").unwrap(), (None, None));
+        assert_eq!(check_mise_en_service(Some("  ".into()), "2026-12-05").unwrap(), (None, None));
+        assert_eq!(
+            check_mise_en_service(Some("2019-03-15".into()), "2026-12-05").unwrap(),
+            (Some("2019-03-15".to_string()), Some(2019))
+        );
+        assert_eq!(
+            check_mise_en_service(Some("2026-12-05".into()), "2026-12-05").unwrap().1,
+            Some(2026),
+            "date du jour acceptée"
+        );
+        assert!(check_mise_en_service(Some("2026-12-06".into()), "2026-12-05").unwrap_err().contains("futur"));
+        assert!(check_mise_en_service(Some("1949-12-31".into()), "2026-12-05").unwrap_err().contains("1950"));
+        assert!(check_mise_en_service(Some("2019-02-30".into()), "2026-12-05").is_err());
+        assert!(check_mise_en_service(Some("15/03/2019".into()), "2026-12-05").is_err());
     }
 
     #[test]
     fn test_appareil_fields_tension_intensite_positives() {
-        assert!(check_appareil_fields("A", None, None, Some(125.0), Some(1000.0)).is_ok());
+        assert!(check_appareil_fields("A", None, Some(125.0), Some(1000.0)).is_ok());
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-            assert!(check_appareil_fields("A", None, None, Some(bad), None).unwrap_err().contains("tension"), "{bad}");
-            assert!(check_appareil_fields("A", None, None, None, Some(bad)).unwrap_err().contains("intensité"), "{bad}");
+            assert!(check_appareil_fields("A", None, Some(bad), None).unwrap_err().contains("tension"), "{bad}");
+            assert!(check_appareil_fields("A", None, None, Some(bad)).unwrap_err().contains("intensité"), "{bad}");
         }
     }
 

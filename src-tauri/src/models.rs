@@ -94,6 +94,8 @@ pub struct Appareil {
     pub intensite_maximale_ma: Option<f64>,
     pub created_at: String,
     pub updated_at: String,
+    /// Lot H : date de mise en service (AAAA-MM-JJ).
+    pub date_mise_en_service: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,4 +164,60 @@ pub struct TravailleurAppareil {
     pub id: i64,
     pub travailleur_id: i64,
     pub appareil_id: i64,
+}
+
+/// Panne d'un appareil (lot H) : intervention sans échéance.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Panne {
+    pub id: i64,
+    pub appareil_id: i64,
+    pub type_panne: String,
+    pub date_panne: String,
+    pub constat: String,
+    pub created_at: String,
+}
+
+/// Maintenance préventive d'un appareil (lot H), sans échéance.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MaintenancePreventive {
+    pub id: i64,
+    pub appareil_id: i64,
+    pub date_maintenance: String,
+    pub constat: Option<String>,
+    pub intervenant: Option<String>,
+    pub created_at: String,
+}
+
+/// Élément coté d'une grille de vérification technique interne (lot H).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VtInterneItem {
+    pub id: i64,
+    pub code: String,
+    /// C (conforme), NC (non concerné), AR (à réaliser).
+    pub cotation: String,
+    pub ar_fait_le: Option<String>,
+    pub ar_commentaire: Option<String>,
+}
+
+/// Grille d'une vérification technique interne (lot H), avec sa vérification.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VtInterneGrille {
+    pub verification_id: i64,
+    pub appareil_id: i64,
+    pub date_realisation: String,
+    pub intervenant: String,
+    pub salle: String,
+    pub detecteur_marque: String,
+    pub detecteur_type: String,
+    pub detecteur_numero: String,
+    pub detecteur_date_etalonnage: String,
+    pub reglage_distance: String,
+    pub reglage_kv: f64,
+    pub reglage_ma: f64,
+    pub reglage_mode: String,
+    pub dose_1m: f64,
+    pub dose_paravent: f64,
+    pub dose_poste_commande: f64,
+    pub dose_salle_reveil: f64,
+    pub items: Vec<VtInterneItem>,
 }

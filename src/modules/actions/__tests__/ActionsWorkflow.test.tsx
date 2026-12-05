@@ -326,6 +326,9 @@ describe('Actions — ordre de tri : En retard → À prévoir, deadline croissa
           return verifications
         case 'controle_qualite_list':
           return controles
+        // Lot H : rapports joints aux VT (sinon « Rapport manquant » s'ajoute aux comptes).
+        case 'document_list':
+          return verifications.map(v => ({ id: v.id, entity_type: 'verification', entity_id: v.id, type_document: 'rapport', nom_fichier: 'vt.pdf', chemin_relatif: 'documents/vt.pdf', uploaded_at: '2025-01-01' }))
         default:
           return []
       }
@@ -336,11 +339,11 @@ describe('Actions — ordre de tri : En retard → À prévoir, deadline croissa
     vi.useRealTimers()
   })
 
-  it('affiche 27 actions au total (4 en retard + 2 à prévoir + 21 Non renseigné)', async () => {
+  it('affiche 29 actions au total (4 en retard + 2 à prévoir + 23 Non renseigné, dont 2 CQ externes jamais saisis)', async () => {
     renderWithProviders(<Actions />, { route: '/actions' })
     await waitFor(() => {
       const btn = screen.getByRole('button', { name: /Tout/ })
-      expect(btn.textContent).toContain('27')
+      expect(btn.textContent).toContain('29')
     })
   })
 
@@ -389,7 +392,7 @@ describe('Actions — ordre de tri : En retard → À prévoir, deadline croissa
   it('Alice Zebra (toutes dates null) apparaît avec des actions Non renseigné', async () => {
     renderWithProviders(<Actions />, { route: '/actions' })
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Tout/ }).textContent).toContain('27')
+      expect(screen.getByRole('button', { name: /Tout/ }).textContent).toContain('29')
     })
     // Alice Zebra apparaît sur 5 lignes (toutes non_renseigné)
     expect(screen.getAllByText('Alice Zebra')[0]).toBeInTheDocument()
@@ -400,7 +403,7 @@ describe('Actions — ordre de tri : En retard → À prévoir, deadline croissa
 
     // Attendre le chargement complet (27 = 6 actionables + 21 Non renseigné)
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Tout/ }).textContent).toContain('27')
+      expect(screen.getByRole('button', { name: /Tout/ }).textContent).toContain('29')
     })
 
     // Cliquer sur le filtre "En retard"

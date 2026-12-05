@@ -14,12 +14,10 @@ import { statusFromDate, statusToBadgeVariant, type StatusColor } from '../../li
 import { ETAB_STATUS_LABELS, etablissementEcheances, etablissementLabel } from '../../lib/etablissementEcheances';
 import { useEtablissement } from '../../hooks/useEtablissement';
 import { useMidnightRefresh } from '../../hooks/useMidnightRefresh';
-import { formatDateFr, jourIso, todayIso } from '../../lib/dates';
-import { latestVerifications, verificationDeadline } from '../../lib/deadlines';
+import { formatDateFr, todayIso } from '../../lib/dates';
 import { habilitationItemStatuses, useAlertDelayConfig, type HabDelaiItemType, type HabItemType } from '../../lib/alertDelays';
 import { relativeDayLabel } from '../../lib/relativeDays';
-import { currentCycleLabels, filterCurrentCycles, isRealise } from '../../lib/cqCycles';
-import { ALERT_MONTHS, appareilGlobalStatus } from '../../lib/appareilStatus';
+import { statutAppareil, urlFicheAppareil, useAppareilsEcheances } from '../../lib/appareilEcheances';
 import { FieldError, FieldHint, FormError } from '../../components/ui/FormField';
 import {
   IMPORT_CODE_EXAMPLE,
@@ -34,13 +32,14 @@ import {
   validateImportCode,
   validateImportFile,
 } from './dataTransfer';
-import type { ControleQualite, Habilitation, VerificationTechnique, HabilitationStatus, ImportResultExtended, ChoixEtablissement, ConflitEtablissement, ChoixDelais, ChoixEvaluations, ChoixFormations, ConflitDelai, ConflitEvaluation, ConflitFormation } from '../../types/domain';
+import type { Habilitation, HabilitationStatus, ImportResultExtended, ChoixEtablissement, ConflitEtablissement, ChoixDelais, ChoixEvaluations, ChoixFormations, ChoixMaintenances, ConflitDelai, ConflitEvaluation, ConflitFormation, ConflitMaintenance } from '../../types/domain';
 import { competenceActions, formationActions } from '../../lib/evaluationActions';
 import { ImportConflitsEtablissement } from './ImportConflitsEtablissement';
-import { RefreshCw, FileCheck, CheckCircle, ShieldCheck, Activity, Zap, Database, ChevronDown, GraduationCap, X, Building2 } from 'lucide-react';
+import { RefreshCw, FileCheck, CheckCircle, ShieldCheck, Activity, Zap, Database, ChevronDown, GraduationCap, X, Building2, FileWarning } from 'lucide-react';
 
 // Mêmes catégories / libellés / seuils que la page Actions (src/modules/actions/Actions.tsx) :
-// 3 mois pour les appareils, délai par item (travailleur > établissement > défaut) pour les habilitations.
+// délais de rappel des appareils réglables (lib/appareilEcheances), délai par item (travailleur >
+// établissement > défaut) pour les habilitations.
 type ActionCategory = 'verification' | 'controle' | 'formation' | 'visite_med' | 'dosimetrie' | 'etablissement';
 
 const TYPE_LABELS: Record<ActionCategory, string> = {
@@ -75,6 +74,8 @@ interface Action {
   deadline: string | null;
   /** Délai d'alerte « À prévoir » (mois). */
   alertMonths: number;
+  /** Statut imposé (élément « À réaliser » d'une VT interne : « À prévoir » sans échéance). */
+  statut?: StatusColor;
   cible: {
     type: 'appareil' | 'travailleur' | 'etablissement';
     id: number;
@@ -82,10 +83,13 @@ interface Action {
   };
 }
 
+const statutAction = (a: Pick<Action, 'deadline' | 'alertMonths' | 'statut'>): StatusColor =>
+  a.statut ?? statusFromDate(a.deadline, a.alertMonths);
+
 /** Fiche cible d'une échéance prioritaire. */
 function actionUrl(cible: Action['cible']): string {
   if (cible.type === 'etablissement') return '/etablissement';
-  return cible.type === 'travailleur' ? `/travailleurs/${cible.id}` : `/appareils/${cible.id}`;
+  return cible.type === 'travailleur' ? `/travailleurs/${cible.id}` : urlFicheAppareil(cible.id);
 }
 
 export default function Dashboard() {
@@ -102,6 +106,10 @@ export default function Dashboard() {
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [exportCode, setExportCode] = useState<string>('');
   const [exportFileB64, setExportFileB64] = useState<string>('');
+  // Documents joints dont le fichier est introuvable : non exportés (lot H).
+  const [exportDocumentsManquants, setExportDocumentsManquants] = useState(0);
+  const [exportDocumentsVolumineux, setExportDocumentsVolumineux] = useState(0);
+  const [exportDocumentsExclus, setExportDocumentsExclus] = useState<string[]>([]);
   const [exportLoading, setExportLoading] = useState(false);
   const [exportError, setExportError] = useState<string>('');
 
@@ -126,6 +134,7 @@ export default function Dashboard() {
     delais: ConflitDelai[];
     evaluations: ConflitEvaluation[];
     formations: ConflitFormation[];
+    maintenances: ConflitMaintenance[];
     appariement: string[];
     /** `AnalyseImport.jour_analyse` : renvoyé à la confirmation. */
     jourAnalyse?: string;
@@ -184,14 +193,14 @@ export default function Dashboard() {
     retry: 1,
   });
 
-  const { data: verifications = [], isLoading: loadingVerif } = useQuery({
+  const { isLoading: loadingVerif } = useQuery({
     queryKey: ['verifications'],
     queryFn: () => api.verification.list(),
     refetchOnMount: 'always',
     retry: 1,
   });
 
-  const { data: controles = [], isLoading: loadingControle } = useQuery({
+  const { isLoading: loadingControle } = useQuery({
     queryKey: ['controles'],
     queryFn: () => api.controleQualite.list(),
     refetchOnMount: 'always',
@@ -234,6 +243,9 @@ export default function Dashboard() {
   // `jour` : recalcule les statuts à minuit même si `etablissement` n'a pas changé.
   const etabEcheances = useMemo(() => etablissementEcheances(etablissement), [etablissement, jour]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Échéances des appareils (VT, CQ en chaîne, AR, rapports manquants) : même source que la page Actions.
+  const echeancesAppareils = useAppareilsEcheances(appareils, jour);
+
   const isLoading = loadingTrav || loadingApp || loadingVerif || loadingControle || loadingAFormer || loadingEvaluations || habilitationQueries.some(q => q.isPending) || habilitationRawQueries.some(q => q.isPending);
 
   const habitationsData = useMemo(() => {
@@ -253,52 +265,20 @@ export default function Dashboard() {
 
   const actions = useMemo(() => {
     const actionsList: Action[] = [];
-    const appareilMap = new Map(appareils.map(a => [a.id, a]));
 
-    const latestVerifMap = latestVerifications(verifications);
-
-    latestVerifMap.forEach((v) => {
-      const appareil = appareilMap.get(v.appareil_id);
-      if (!appareil) return;
-
-      const deadline = verificationDeadline(v);
-      if (!deadline) return;
-
-      actionsList.push({
-        id: `verif-${v.id}`,
-        categorie: 'verification',
-        libelle: `Vérification ${v.type_ === 'annuelle_interne' ? 'annuelle' : 'triennale'}`,
-        deadline,
-        alertMonths: ALERT_MONTHS,
-        cible: {
-          type: 'appareil',
-          id: v.appareil_id,
-          label: appareil.designation,
-        },
-      });
-    });
-
-    // Seul le cycle courant (dernier CQ externe + ses internes) génère des actions :
-    // les internes des cycles précédents sont dans l'historique de la fiche appareil.
-    const cqLabels = currentCycleLabels(controles);
-    filterCurrentCycles(controles).forEach((cq) => {
-      if (isRealise(cq)) return;
-      const appareil = appareilMap.get(cq.appareil_id);
-      if (!appareil) return;
-
-      const libelle = cqLabels.get(cq.id) ?? 'Contrôle qualité';
-
-      actionsList.push({
-        id: `cq-${cq.id}`,
-        categorie: 'controle',
-        libelle,
-        deadline: jourIso(cq.date_echeance),
-        alertMonths: ALERT_MONTHS,
-        cible: {
-          type: 'appareil',
-          id: cq.appareil_id,
-          label: appareil.designation,
-        },
+    // Appareils : VT interne / externe, cycle CQ en chaîne et éléments « À réaliser ».
+    appareils.forEach((appareil) => {
+      (echeancesAppareils.get(appareil.id) ?? []).forEach((e) => {
+        if (e.kind === 'rapport_manquant') return;
+        actionsList.push({
+          id: e.id,
+          categorie: e.categorie === 'controle' ? 'controle' : 'verification',
+          libelle: e.libelle,
+          deadline: e.deadline,
+          alertMonths: e.alertMonths,
+          statut: e.kind === 'ar' ? e.status : undefined,
+          cible: { type: 'appareil', id: appareil.id, label: appareil.designation },
+        });
       });
     });
 
@@ -343,43 +323,41 @@ export default function Dashboard() {
 
     // Échéances prioritaires = en retard ou à prévoir (mêmes seuils que la page Actions).
     const filtered = actionsList.filter((a) => {
-      const status = statusFromDate(a.deadline, a.alertMonths);
+      const status = statutAction(a);
       return status === 'en_retard' || status === 'a_prevoir';
     });
 
     // Tri identique à la page Actions : en retard puis à prévoir, échéance croissante, puis libellé.
     return filtered.sort((a, b) => {
+      const ordre = (x: Action) => (statutAction(x) === 'en_retard' ? 0 : 1);
+      if (ordre(a) !== ordre(b)) return ordre(a) - ordre(b);
       const da = a.deadline ?? '9999-99-99';
       const db = b.deadline ?? '9999-99-99';
       if (da !== db) return da.localeCompare(db);
       return a.cible.label.localeCompare(b.cible.label, 'fr');
     });
-  }, [appareils, verifications, controles, travailleurs, habilitationRawQueries, alertConfig, etabEcheances, etablissement]);
+  }, [appareils, echeancesAppareils, travailleurs, habilitationRawQueries, alertConfig, etabEcheances, etablissement]);
 
   const alertCategories = useMemo((): Record<string, AlertCount> => {
     const hasTravailleurs = travailleurs.length > 0;
     const hasAppareils = appareils.length > 0;
 
     const countByStatus = (items: Action[]) => {
-      const danger = items.filter(a => statusFromDate(a.deadline, a.alertMonths) === 'en_retard').length;
-      const warn = items.filter(a => statusFromDate(a.deadline, a.alertMonths) === 'a_prevoir').length;
+      const danger = items.filter(a => statutAction(a) === 'en_retard').length;
+      const warn = items.filter(a => statutAction(a) === 'a_prevoir').length;
       return { danger, warn };
     };
 
-    // Vérifications non renseignées : appareil sans annuelle ou sans triennale (comme la page Actions).
-    const verifTypesByAppareil = new Map<number, Set<string>>();
-    verifications.forEach((v) => {
-      if (!verifTypesByAppareil.has(v.appareil_id)) verifTypesByAppareil.set(v.appareil_id, new Set());
-      verifTypesByAppareil.get(v.appareil_id)!.add(v.type_);
-    });
+    // Vérifications jamais saisies (sans date de mise en service), appareils sans aucun contrôle
+    // qualité calculable (fiche « À compléter ») et rapports manquants, comme la page Actions.
     let verificationsMissing = 0;
     let controlesMissing = 0;
+    let rapportsMissing = 0;
     appareils.forEach((app) => {
-      const types = verifTypesByAppareil.get(app.id);
-      if (!types?.has('annuelle_interne')) verificationsMissing++;
-      if (!types?.has('triennale_externe')) verificationsMissing++;
-      // CQ externe jamais saisi : la fiche appareil affiche « À compléter ».
-      if (!controles.some(c => c.appareil_id === app.id && c.type_ === 'externe')) controlesMissing++;
+      const ech = echeancesAppareils.get(app.id) ?? [];
+      verificationsMissing += ech.filter(e => (e.kind === 'vt_interne' || e.kind === 'vt_externe') && e.status === 'non_applicable').length;
+      controlesMissing += ech.filter(e => e.categorie === 'controle' && e.status === 'non_applicable').length;
+      rapportsMissing += ech.filter(e => e.kind === 'rapport_manquant').length;
     });
 
     // Habilitations : délai d'alerte par item, comme la page Actions et la fiche travailleur ;
@@ -429,8 +407,9 @@ export default function Dashboard() {
       dosimetrie: { ...dosimetrie, hasData: hasTravailleurs },
       competences: { danger: 0, warn: 0, missing: competencesMissing, hasData: hasTravailleurs },
       etablissement: { ...etablissementBucket, hasData: etabEcheances.length > 0 },
+      rapports: { danger: 0, warn: 0, missing: rapportsMissing, hasData: hasAppareils },
     };
-  }, [etabEcheances, actions, travailleurs, appareils, verifications, controles, dernieresEvaluations, aFormer, habilitationRawQueries, habilitationQueries, alertConfig]);
+  }, [etabEcheances, actions, travailleurs, appareils, echeancesAppareils, dernieresEvaluations, aFormer, habilitationRawQueries, habilitationQueries, alertConfig]);
 
   const habilitationsStats = useMemo(() => {
     const stats = { validee: 0, partielle: 0, non_validee: 0 };
@@ -443,28 +422,16 @@ export default function Dashboard() {
     return stats;
   }, [habitationsData]);
 
-  // Statut global de chaque appareil : mêmes règles que la fiche appareil (pire statut
-  // parmi vérifications annuelle / triennale et CQ internes non réalisés ; « incomplet »
-  // si une vérification ou le CQ externe n'a jamais été saisi).
+  // Statut global de chaque appareil : mêmes règles que la fiche et la liste des appareils
+  // (VT interne, VT externe, cycle CQ et éléments « À réaliser » ; « incomplet » si une VT ou le
+  // contrôle qualité ne peut pas être calculé).
   const appareilsStats = useMemo(() => {
     const stats = { valide: 0, a_prevoir: 0, en_retard: 0, incomplet: 0 };
-    const verifsByAppareil = new Map<number, VerificationTechnique[]>();
-    verifications.forEach(v => {
-      if (!verifsByAppareil.has(v.appareil_id)) verifsByAppareil.set(v.appareil_id, []);
-      verifsByAppareil.get(v.appareil_id)!.push(v);
-    });
-    const controlesByAppareil = new Map<number, ControleQualite[]>();
-    controles.forEach(cq => {
-      if (!controlesByAppareil.has(cq.appareil_id)) controlesByAppareil.set(cq.appareil_id, []);
-      controlesByAppareil.get(cq.appareil_id)!.push(cq);
-    });
-
     appareils.forEach(app => {
-      stats[appareilGlobalStatus(verifsByAppareil.get(app.id) ?? [], controlesByAppareil.get(app.id) ?? [])]++;
+      stats[statutAppareil(echeancesAppareils.get(app.id) ?? [])]++;
     });
-
     return stats;
-  }, [appareils, verifications, controles]);
+  }, [appareils, echeancesAppareils]);
 
   const kpiInRetard = useMemo(() => {
     return Object.values(alertCategories).reduce((sum, cat) => sum + cat.danger, 0);
@@ -483,6 +450,9 @@ export default function Dashboard() {
       const result = await api.data.exportEncrypted();
       setExportCode(result.code);
       setExportFileB64(result.file_b64);
+      setExportDocumentsManquants(result.documents_manquants ?? 0);
+      setExportDocumentsVolumineux(result.documents_trop_volumineux ?? 0);
+      setExportDocumentsExclus(result.documents_exclus ?? []);
     } catch (err) {
       setExportError(exportErrorMessage(err, 'generate'));
     } finally {
@@ -551,8 +521,9 @@ export default function Dashboard() {
     choixEvaluations?: ChoixEvaluations,
     choixFormations?: ChoixFormations,
     jourAnalyse?: string,
+    choixMaintenances?: ChoixMaintenances,
   ) => {
-    const result = await api.data.importEncrypted({ fileB64, code, choixEtablissement, appariementVu, choixDelais, choixEvaluations, choixFormations, jourAnalyse });
+    const result = await api.data.importEncrypted({ fileB64, code, choixEtablissement, appariementVu, choixDelais, choixEvaluations, choixFormations, choixMaintenances, jourAnalyse });
     setImportSuccess(result);
     resetImportForm();
 
@@ -569,6 +540,10 @@ export default function Dashboard() {
     await qc.invalidateQueries({ queryKey: ['etablissementLogo'] });
     await qc.invalidateQueries({ queryKey: ['habilitationConfig'] });
     await qc.invalidateQueries({ queryKey: ['formations'] });
+    await qc.invalidateQueries({ queryKey: ['pannes'] });
+    await qc.invalidateQueries({ queryKey: ['preventives'] });
+    await qc.invalidateQueries({ queryKey: ['vtGrilles'] });
+    await qc.invalidateQueries({ queryKey: ['documents'] });
   };
 
   useEffect(() => {
@@ -578,12 +553,12 @@ export default function Dashboard() {
     }
   }, [importModalOpen, importConflits]);
 
-  const handleConfirmConflits = async (choix: ChoixEtablissement[], choixDelais: ChoixDelais, choixEvaluations: ChoixEvaluations, choixFormations: ChoixFormations) => {
+  const handleConfirmConflits = async (choix: ChoixEtablissement[], choixDelais: ChoixDelais, choixEvaluations: ChoixEvaluations, choixFormations: ChoixFormations, choixMaintenances: ChoixMaintenances) => {
     if (!importConflits || importLoading) return;
     setImportLoading(true);
     setImportError('');
     try {
-      await appliquerImport(importConflits.fileB64, importConflits.code, choix, importConflits.appariement, choixDelais, choixEvaluations, choixFormations, importConflits.jourAnalyse);
+      await appliquerImport(importConflits.fileB64, importConflits.code, choix, importConflits.appariement, choixDelais, choixEvaluations, choixFormations, importConflits.jourAnalyse, choixMaintenances);
     } catch (err) {
       // L'étape reste affichée : l'utilisateur peut corriger ses choix (rien n'a été écrit).
       // Établissement, délais ou évaluations modifiés depuis l'analyse : les différences
@@ -646,8 +621,9 @@ export default function Dashboard() {
           const delais = analyse.conflits_delais ?? [];
           const evaluations = analyse.conflits_evaluations ?? [];
           const formations = analyse.conflits_formations ?? [];
-          if (analyse.conflits_etablissement.length > 0 || delais.length > 0 || evaluations.length > 0 || formations.length > 0) {
-            setImportConflits({ fileB64, code, conflits: analyse.conflits_etablissement, delais, evaluations, formations, appariement: analyse.appariement_etablissements, jourAnalyse: analyse.jour_analyse });
+          const maintenances = analyse.conflits_maintenances ?? [];
+          if (analyse.conflits_etablissement.length > 0 || delais.length > 0 || evaluations.length > 0 || formations.length > 0 || maintenances.length > 0) {
+            setImportConflits({ fileB64, code, conflits: analyse.conflits_etablissement, delais, evaluations, formations, maintenances, appariement: analyse.appariement_etablissements, jourAnalyse: analyse.jour_analyse });
             return;
           }
           await appliquerImport(fileB64, code, [], analyse.appariement_etablissements, undefined, undefined, undefined, analyse.jour_analyse);
@@ -715,6 +691,7 @@ export default function Dashboard() {
     { key: 'controles', label: 'Contrôles qualité', icon: Activity, ...alertCategories.controles },
     { key: 'dosimetrie', label: 'Dosimétrie', icon: Zap, ...alertCategories.dosimetrie },
     { key: 'etablissement', label: 'Établissement', icon: Building2, ...alertCategories.etablissement },
+    { key: 'rapports', label: 'Rapports manquants', icon: FileWarning, ...alertCategories.rapports },
   ];
 
   return (
@@ -824,7 +801,7 @@ export default function Dashboard() {
               </THead>
               <TBody>
                 {topActions.map(action => {
-                  const status = statusFromDate(action.deadline, action.alertMonths);
+                  const status = statutAction(action);
                   return (
                     <TR
                       key={action.id}
@@ -1021,8 +998,8 @@ export default function Dashboard() {
                 <p className="text-xs text-textSoft mb-4">
                   Générez un code d'export chiffré avec les données de votre établissement. Vous pourrez utiliser ce code et le fichier généré pour restaurer vos données ailleurs.
                 </p>
-                <p className="text-xs text-textSoft mb-4" data-testid="export-documents-non-inclus">
-                  Les documents joints (PDF du K-bis, du numéro d'enregistrement, de l'inventaire IRSN…) ne sont pas inclus dans l'export : conservez-en une copie séparément.
+                <p className="text-xs text-textSoft mb-4" data-testid="export-documents-inclus">
+                  Les documents joints (K-bis, rapports de contrôle, bons d'intervention…) sont inclus dans la sauvegarde chiffrée, jusqu'à 50 Mo par document et 150 Mo au total : un document au-delà n'est pas inclus et vous est signalé.
                 </p>
                 <FormError className="mb-4">{exportError || null}</FormError>
                 <button
@@ -1053,6 +1030,23 @@ export default function Dashboard() {
                 </div>
                 <FormError>{exportError || null}</FormError>
 
+                {exportDocumentsManquants > 0 && (
+                  <p role="status" className="p-3 bg-orange-50 border border-orange-200 rounded-md text-xs text-orange-800" data-testid="export-documents-manquants">
+                    {exportDocumentsManquants} document(s) joint(s) introuvable(s) sur ce poste n'ont pas été inclus dans la sauvegarde.
+                    Les autres données et documents sont bien exportés. Joignez de nouveau ces documents depuis les fiches concernées.
+                  </p>
+                )}
+                {exportDocumentsVolumineux > 0 && (
+                  <div role="status" className="p-3 bg-orange-50 border border-orange-200 rounded-md text-xs text-orange-800" data-testid="export-documents-volumineux">
+                    {exportDocumentsVolumineux} document(s) joint(s) trop volumineux (plus de 50 Mo, ou au-delà de 150 Mo de documents au total) n'ont pas été inclus dans la sauvegarde.
+                    Les autres données et documents sont bien exportés. Compressez ces documents puis joignez-les de nouveau depuis les fiches concernées.
+                    {exportDocumentsExclus.length > 0 && (
+                      <ul className="mt-2 list-disc pl-5 space-y-0.5" data-testid="export-documents-exclus">
+                        {exportDocumentsExclus.map((d, i) => <li key={i}>{d}</li>)}
+                      </ul>
+                    )}
+                  </div>
+                )}
                 <div className="p-3 bg-orange-50 border border-orange-200 rounded-md text-xs text-orange-800">
                   <strong>⚠ Important :</strong> Notez ou copiez ce code MAINTENANT. Il ne sera plus jamais affiché.
                 </div>
@@ -1112,6 +1106,7 @@ export default function Dashboard() {
                 conflitsDelais={importConflits.delais}
                 conflitsEvaluations={importConflits.evaluations}
                 conflitsFormations={importConflits.formations}
+                conflitsMaintenances={importConflits.maintenances}
                 loading={importLoading}
                 error={importError}
                 onConfirm={handleConfirmConflits}
@@ -1227,6 +1222,27 @@ export default function Dashboard() {
                   {(importSuccess.formations_non_importees ?? 0) > 0 && (
                     <p>{importSuccess.formations_non_importees} formation(s) aux appareils non importée(s) : date absente, invalide ou future, ou formation en double dans le fichier.</p>
                   )}
+                  {(importSuccess.pannes_added ?? 0) > 0 && (
+                    <p>{importSuccess.pannes_added} panne(s) importée(s)</p>
+                  )}
+                  {(importSuccess.preventives_added ?? 0) > 0 && (
+                    <p>{importSuccess.preventives_added} maintenance(s) préventive(s) importée(s)</p>
+                  )}
+                  {(importSuccess.grilles_vt_interne_added ?? 0) > 0 && (
+                    <p>{importSuccess.grilles_vt_interne_added} grille(s) de vérification technique interne importée(s)</p>
+                  )}
+                  {(importSuccess.maintenances_remplacees ?? 0) > 0 && (
+                    <p>{importSuccess.maintenances_remplacees} panne(s), maintenance(s) ou vérification(s) technique(s) interne(s) remplacée(s) par celle du fichier</p>
+                  )}
+                  {(importSuccess.maintenances_non_importees ?? 0) > 0 && (
+                    <p>{importSuccess.maintenances_non_importees} panne(s), maintenance(s) ou vérification(s) technique(s) interne(s) non importée(s) : appareil absent, date invalide ou future, ou ligne incomplète.</p>
+                  )}
+                  {(importSuccess.documents_added ?? 0) > 0 && (
+                    <p>{importSuccess.documents_added} document(s) joint(s) importé(s)</p>
+                  )}
+                  {(importSuccess.documents_non_importes ?? 0) > 0 && (
+                    <p>{importSuccess.documents_non_importes} document(s) joint(s) non importé(s) : élément absent de ce poste, ou fichier invalide (type, taille ou extension).</p>
+                  )}
                   {(importSuccess.evaluations_added ?? 0) > 0 && (
                     <p>{importSuccess.evaluations_added} évaluation(s) des compétences importée(s)</p>
                   )}
@@ -1327,6 +1343,18 @@ export default function Dashboard() {
                   </div>
                 )}
 
+                {(importSuccess.mises_en_service_non_reprises?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1" data-testid="import-mises-en-service-non-reprises">
+                    <p className="font-semibold">
+                      Date(s) de mise en service non reprise(s) pour : {importSuccess.mises_en_service_non_reprises?.join(', ')}
+                    </p>
+                    <p>
+                      Le fichier contient pour ce(s) appareil(s) une date de mise en service qui n'a pas été reprise : différente de celle saisie ici, contradictoire avec l'année de mise en service saisie ici, ou invalide (dans le futur ou avant 1950). La valeur de cette base est gardée.
+                      {' '}Sans date de mise en service, les premières échéances des contrôles ne peuvent pas être calculées : vérifiez-la depuis la fiche de l'appareil, sur les deux postes.
+                    </p>
+                  </div>
+                )}
+
                 {(importSuccess.externes_planifies_en_double?.length ?? 0) > 0 && (
                   <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">
@@ -1351,6 +1379,18 @@ export default function Dashboard() {
                   </div>
                 )}
 
+                {(importSuccess.grilles_non_rattachees?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1" data-testid="import-grilles-non-rattachees">
+                    <p className="font-semibold">
+                      Grille(s) de vérification technique interne non importée(s) : {importSuccess.grilles_non_rattachees?.join(', ')}
+                    </p>
+                    <p>
+                      La vérification correspondante de cette base n'est plus une vérification technique interne, ou a déjà sa grille : la grille du fichier n'a été écrite sur aucune autre vérification.
+                      {' '}Vérifiez-la depuis la fiche de l'appareil, sur les deux postes.
+                    </p>
+                  </div>
+                )}
+
                 {(importSuccess.verifications_a_verifier?.length ?? 0) > 0 && (
                   <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">
@@ -1358,8 +1398,8 @@ export default function Dashboard() {
                     </p>
                     <p>
                       {importSuccess.verifications_a_verifier.length > 1
-                        ? "Ces vérifications ont été modifiées sur l'autre poste (date, type, réalisé par, organisme ou observations différents). La plus ancienne date valide a été retenue (l'échéance suivante n'est jamais repoussée) et le type de cette base est gardé (l'import ne change jamais le type) ; les textes absents ont été complétés, sauf si un texte est contradictoire : ceux de cette base sont alors gardés tels quels. Vérifiez-les et corrigez-les au besoin depuis la fiche de l'appareil, sur les deux postes."
-                        : "Cette vérification a été modifiée sur l'autre poste (date, type, réalisé par, organisme ou observations différents). La plus ancienne date valide a été retenue (l'échéance suivante n'est jamais repoussée) et le type de cette base est gardé (l'import ne change jamais le type) ; les textes absents ont été complétés, sauf si un texte est contradictoire : ceux de cette base sont alors gardés tels quels. Vérifiez-la et corrigez-la au besoin depuis la fiche de l'appareil, sur les deux postes."}
+                        ? "Ces vérifications ont été modifiées sur l'autre poste (date, type, réalisé par, organisme ou observations différents). La plus ancienne date valide a été retenue (l'échéance suivante n'est jamais repoussée) et le type de cette base est gardé (l'import ne change jamais le type) ; les textes absents ont été complétés. Si un texte est contradictoire, ceux de cette base sont gardés et ceux de l'autre poste ajoutés à la suite des observations (« Autre saisie de cette vérification », raccourcis si les observations sont trop longues). Vérifiez-les et corrigez-les au besoin depuis la fiche de l'appareil, sur les deux postes."
+                        : "Cette vérification a été modifiée sur l'autre poste (date, type, réalisé par, organisme ou observations différents). La plus ancienne date valide a été retenue (l'échéance suivante n'est jamais repoussée) et le type de cette base est gardé (l'import ne change jamais le type) ; les textes absents ont été complétés. Si un texte est contradictoire, ceux de cette base sont gardés et ceux de l'autre poste ajoutés à la suite des observations (« Autre saisie de cette vérification », raccourcis si les observations sont trop longues). Vérifiez-la et corrigez-la au besoin depuis la fiche de l'appareil, sur les deux postes."}
                     </p>
                   </div>
                 )}

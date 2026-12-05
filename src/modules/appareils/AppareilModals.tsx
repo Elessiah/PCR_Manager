@@ -1,13 +1,15 @@
 // Modales de saisie du module appareils : appareil (création / modification),
 // vérification technique, contrôle qualité externe (cycle) et réalisation d'un contrôle interne.
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { X, Users } from 'lucide-react';
+import { toast } from 'sonner';
 import { api } from '../../lib/api';
 import { addMonthsIso, formatDateFr, jourIso, todayIso, validateDate } from '../../lib/dates';
 import { dateACompleter, dateSaisie, isRealise, NOTE_ANCIEN_REALISE } from '../../lib/cqCycles';
 import { getErrorMessage } from '../../lib/errors';
-import type { Appareil, ControleQualite } from '../../types/domain';
+import type { Appareil, ControleQualite, VerificationTechnique } from '../../types/domain';
+import { CaseJoindre, joindreApresCreation } from './RapportPdf';
 import { Button } from '../../components/ui/Button';
 import { DateInput } from '../../components/ui/DateInput';
 import { FormError, FormField, Input, Select, Textarea } from '../../components/ui/FormField';
@@ -17,28 +19,45 @@ import {
   nextVerificationDue,
   parseDecimalFr,
   useEscapeKey,
-  verificationPeriodMonths,
+  verificationPeriodLabel,
+  verificationTypeLabel,
 } from './labels';
 
 type Errors<K extends string> = Partial<Record<K, string>>;
 
 /** Place le focus sur le premier champ en erreur (ordre = ordre des clés de `order`). */
-function focusFirstError<K extends string>(errors: Errors<K>, order: readonly K[], idPrefix: string) {
+export function focusFirstError<K extends string>(errors: Errors<K>, order: readonly K[], idPrefix: string) {
   const first = order.find(k => errors[k]);
   if (!first) return;
   const el = document.getElementById(`${idPrefix}-${first}`);
   el?.focus();
 }
 
-function ModalShell({ title, onClose, children, wide }: {
+export function ModalShell({ title, onClose, children, wide, dirty }: {
   title: string;
   onClose: () => void;
   children: React.ReactNode;
   wide?: boolean;
+  /** Saisie en cours : un clic à côté de la fenêtre ne la ferme plus (évite de perdre un long formulaire). */
+  dirty?: boolean;
 }) {
   useEscapeKey(onClose);
+  // Rend le focus au bouton qui a ouvert la fenêtre à sa fermeture (clavier, lecteur d'écran).
+  // (lu au rendu : avant que le champ de la fenêtre ne prenne le focus)
+  const [declencheur] = useState(() => (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null));
+  // Différé : le double montage du mode strict (développement) ne doit pas voler le focus du champ.
+  const monte = useRef(false);
+  useEffect(() => {
+    monte.current = true;
+    return () => {
+      monte.current = false;
+      setTimeout(() => {
+        if (!monte.current && declencheur?.isConnected) declencheur.focus();
+      }, 0);
+    };
+  }, [declencheur]);
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={dirty ? undefined : onClose}>
       <div
         role="dialog"
         aria-modal="true"
@@ -58,7 +77,7 @@ function ModalShell({ title, onClose, children, wide }: {
   );
 }
 
-function FormActions({ onCancel, pending, submitLabel }: { onCancel: () => void; pending: boolean; submitLabel: string }) {
+export function FormActions({ onCancel, pending, submitLabel }: { onCancel: () => void; pending: boolean; submitLabel: string }) {
   return (
     <div className="flex gap-2 justify-end pt-2">
       <Button type="button" variant="ghost" onClick={onCancel}>Annuler</Button>
@@ -73,7 +92,7 @@ function FormActions({ onCancel, pending, submitLabel }: { onCancel: () => void;
 // Appareil
 // ─────────────────────────────────────────────────────────────────────────────
 
-const APPAREIL_FIELDS = ['designation', 'numeroSerie', 'anneeMiseEnService', 'tensionNominaleKv', 'intensiteMaximaleMa'] as const;
+const APPAREIL_FIELDS = ['designation', 'numeroSerie', 'dateMiseEnService', 'tensionNominaleKv', 'intensiteMaximaleMa'] as const;
 type AppareilField = typeof APPAREIL_FIELDS[number];
 
 export interface AppareilFormValues {
@@ -82,7 +101,8 @@ export interface AppareilFormValues {
   modele: string;
   numeroSerie: string;
   type: string;
-  anneeMiseEnService: string;
+  /** AAAA-MM-JJ ; l'année de mise en service en est déduite par le backend (lot H). */
+  dateMiseEnService: string;
   lieuUtilisation: string;
   utilisationPartagee: boolean;
   tensionNominaleKv: string;
@@ -97,7 +117,7 @@ function valuesFromAppareil(a?: Appareil): AppareilFormValues {
     modele: a?.modele ?? '',
     numeroSerie: a?.numero_serie ?? '',
     type: validType,
-    anneeMiseEnService: a?.annee_mise_en_service?.toString() ?? '',
+    dateMiseEnService: a?.date_mise_en_service ?? '',
     lieuUtilisation: a?.lieu_utilisation ?? '',
     utilisationPartagee: Boolean(a?.utilisation_partagee),
     tensionNominaleKv: a?.tension_nominale_kv?.toString().replace('.', ',') ?? '',
@@ -118,13 +138,8 @@ export function validateAppareil(v: AppareilFormValues, others: Appareil[] = [])
       errors.numeroSerie = `Ce numéro de série est déjà utilisé par l'appareil « ${dup.designation} ». Vérifiez la saisie (chaque appareil a un numéro unique).`;
     }
   }
-  const year = v.anneeMiseEnService.trim();
-  if (year) {
-    const max = new Date().getFullYear();
-    if (!/^\d{4}$/.test(year) || Number(year) < 1950 || Number(year) > max) {
-      errors.anneeMiseEnService = `Indiquez l'année sur 4 chiffres, entre 1950 et ${max}. Ex. 2019.`;
-    }
-  }
+  const mes = validateDate(v.dateMiseEnService, { label: 'La date de mise en service', notFuture: true, min: '1950-01-01' });
+  if (mes) errors.dateMiseEnService = mes;
   const kv = parseDecimalFr(v.tensionNominaleKv);
   if (kv !== null && (Number.isNaN(kv) || kv <= 0 || kv > 1000)) {
     errors.tensionNominaleKv = 'Saisissez la tension en kV, un nombre entre 1 et 1000. Ex. 70 ou 125.';
@@ -163,7 +178,7 @@ export function AppareilFormModal({ appareil, onClose }: { appareil?: Appareil; 
         modele: values.modele.trim() || null,
         numeroSerie: values.numeroSerie.trim() || null,
         type: values.type || null,
-        anneeMiseEnService: values.anneeMiseEnService.trim() ? Number(values.anneeMiseEnService.trim()) : null,
+        dateMiseEnService: values.dateMiseEnService || null,
         lieuUtilisation: values.lieuUtilisation.trim() || null,
         utilisationPartagee: values.utilisationPartagee ? 1 : 0,
         tensionNominaleKv: parseDecimalFr(values.tensionNominaleKv),
@@ -234,15 +249,13 @@ export function AppareilFormModal({ appareil, onClose }: { appareil?: Appareil; 
               {APPAREIL_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
             </Select>
           </FormField>
-          <FormField label="Année de mise en service" hint="4 chiffres. Ex. 2019" error={shown('anneeMiseEnService')}>
-            <Input
-              id="app-anneeMiseEnService"
-              inputMode="numeric"
-              maxLength={4}
-              value={values.anneeMiseEnService}
-              onChange={e => set('anneeMiseEnService', e.target.value.replace(/\D/g, ''))}
-              onBlur={blur('anneeMiseEnService')}
-              placeholder="Ex. 2019"
+          <FormField label="Date de mise en service" hint="Ex. 15/03/2019. Sans contrôle saisi, elle fixe les premières échéances." error={shown('dateMiseEnService')}>
+            <DateInput
+              id="app-dateMiseEnService"
+              value={values.dateMiseEnService}
+              onChange={v => set('dateMiseEnService', v)}
+              onBlur={blur('dateMiseEnService')}
+              max={todayIso()}
             />
           </FormField>
         </div>
@@ -315,36 +328,56 @@ export function validateVerification(v: { dateRealisation: string }): { dateReal
   return err ? { dateRealisation: err } : {};
 }
 
-export function VerificationFormModal({ appareilId, onClose }: { appareilId: number; onClose: () => void }) {
+/**
+ * Saisie simple d'une vérification technique (date + rapport PDF facultatif) : création, ou
+ * modification d'une saisie simple (une VT interne saisie avec la grille se modifie par sa grille).
+ */
+export function VerificationFormModal({ appareilId, type: typeImpose, verification, onClose }: {
+  appareilId: number;
+  /** Type imposé (bouton de la section) : la liste déroulante est masquée. */
+  type?: 'annuelle_interne' | 'triennale_externe';
+  /** Vérification à modifier (saisie simple). */
+  verification?: VerificationTechnique;
+  onClose: () => void;
+}) {
   const qc = useQueryClient();
-  const [type, setType] = useState<string>('annuelle_interne');
-  const [dateRealisation, setDateRealisation] = useState(todayIso());
-  const [realisePar, setRealisePar] = useState('');
-  const [organisme, setOrganisme] = useState('');
-  const [observations, setObservations] = useState('');
+  const [type, setType] = useState<string>(verification?.type_ ?? typeImpose ?? 'annuelle_interne');
+  const [dateRealisation, setDateRealisation] = useState(verification ? jourIso(verification.date_realisation) : todayIso());
+  const [realisePar, setRealisePar] = useState(verification?.realise_par ?? '');
+  const [organisme, setOrganisme] = useState(verification?.organisme ?? '');
+  const [observations, setObservations] = useState(verification?.observations ?? '');
+  const [joindre, setJoindre] = useState(false);
   const [attempted, setAttempted] = useState(false);
   const [touched, setTouched] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const errors = validateVerification({ dateRealisation });
   const dateError = attempted || touched ? errors.dateRealisation : undefined;
-  const months = verificationPeriodMonths(type);
   const dateHint = errors.dateRealisation
     ? 'Ex. 15/03/2025. Ne peut pas être dans le futur.'
-    : `Prochaine échéance proposée : ${formatDateFr(nextVerificationDue(type, dateRealisation))} (réalisation + ${months} mois).`;
+    : `Prochaine échéance : ${formatDateFr(nextVerificationDue(type, dateRealisation))} (réalisation + ${verificationPeriodLabel(type)}).`;
 
   const mutation = useMutation({
-    mutationFn: () =>
-      api.verification.create({
+    mutationFn: async () => {
+      const saisie = {
         appareilId,
         type,
         dateRealisation,
         realisePar: realisePar.trim() || null,
         organisme: organisme.trim() || null,
         observations: observations.trim() || null,
-      }),
+      };
+      if (verification) {
+        await api.verification.update({ id: verification.id, ...saisie });
+        return;
+      }
+      const id = await api.verification.create(saisie);
+      if (joindre) await joindreApresCreation('verification', id, 'rapport');
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['verifications'] });
+      qc.invalidateQueries({ queryKey: ['documents'] });
+      toast.success(verification ? 'Vérification modifiée' : 'Vérification enregistrée');
       onClose();
     },
     onError: (err: unknown) => setSubmitError(getErrorMessage(err, 'Impossible d\'enregistrer la vérification')),
@@ -362,13 +395,18 @@ export function VerificationFormModal({ appareilId, onClose }: { appareilId: num
   };
 
   return (
-    <ModalShell title="Nouvelle vérification technique" onClose={onClose}>
+    <ModalShell
+      title={verification ? `Modifier la ${verificationTypeLabel(type).toLowerCase()}` : typeImpose ? `${verificationTypeLabel(type)} — saisie simple` : 'Nouvelle vérification technique'}
+      onClose={onClose}
+    >
       <form onSubmit={handleSubmit} className="space-y-4" noValidate>
-        <FormField label="Type de vérification" required>
-          <Select id="verif-type" value={type} onChange={e => setType(e.target.value)} autoFocus>
-            {VERIFICATION_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
-          </Select>
-        </FormField>
+        {!typeImpose && !verification && (
+          <FormField label="Type de vérification" required>
+            <Select id="verif-type" value={type} onChange={e => setType(e.target.value)} autoFocus>
+              {VERIFICATION_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
+            </Select>
+          </FormField>
+        )}
         <FormField label="Date de réalisation" required hint={dateHint} error={dateError}>
           <DateInput
             id="verif-dateRealisation"
@@ -376,6 +414,7 @@ export function VerificationFormModal({ appareilId, onClose }: { appareilId: num
             onChange={setDateRealisation}
             onBlur={() => setTouched(true)}
             max={todayIso()}
+            autoFocus={Boolean(typeImpose || verification)}
           />
         </FormField>
         <FormField label="Réalisé par" hint="Personne ayant effectué la vérification. Ex. Jean Martin (PCR)">
@@ -393,8 +432,9 @@ export function VerificationFormModal({ appareilId, onClose }: { appareilId: num
             placeholder="Ex. Conforme, aucune non-conformité relevée"
           />
         </FormField>
+        {!verification && <CaseJoindre id="verif-joindre" checked={joindre} onChange={setJoindre} libelle="Joindre le rapport (PDF) après l'enregistrement" />}
         <FormError>{submitError}</FormError>
-        <FormActions onCancel={onClose} pending={mutation.isPending} submitLabel="Ajouter" />
+        <FormActions onCancel={onClose} pending={mutation.isPending} submitLabel={verification ? 'Enregistrer' : 'Ajouter'} />
       </form>
     </ModalShell>
   );
@@ -404,22 +444,12 @@ export function VerificationFormModal({ appareilId, onClose }: { appareilId: num
 // Contrôle qualité externe (point de départ du cycle) — fiche appareil
 // ─────────────────────────────────────────────────────────────────────────────
 
-/**
- * Cycle des contrôles internes générés par le trigger SQL `trg_generer_cq_internes`
- * à l'insertion d'un CQ externe. Le front ne crée PAS ces contrôles lui-même
- * (sinon ils seraient en double) : cette constante ne sert qu'à l'affichage.
- */
-export const CYCLE_INTERNE = [
-  { mois: 3, libelle: 'partiel' },
-  { mois: 6, libelle: 'complet' },
-  { mois: 9, libelle: 'partiel' },
-] as const;
-
 export function ControleExterneModal({ appareilId, onClose }: { appareilId: number; onClose: () => void }) {
   const qc = useQueryClient();
   const [dateRealisation, setDateRealisation] = useState(todayIso());
   const [organisme, setOrganisme] = useState('');
   const [observations, setObservations] = useState('');
+  const [joindre, setJoindre] = useState(false);
   const [attempted, setAttempted] = useState(false);
   const [touched, setTouched] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -428,21 +458,26 @@ export function ControleExterneModal({ appareilId, onClose }: { appareilId: numb
   const shownErr = attempted || touched ? dateErr : undefined;
   const hint = dateErr
     ? 'Date à laquelle l\'organisme a réalisé le contrôle. Ex. 15/03/2025.'
-    : `Contrôles internes planifiés automatiquement : ${CYCLE_INTERNE.map(c => `${c.libelle} vers le ${formatDateFr(addMonthsIso(dateRealisation, c.mois))}`).join(', ')}.`;
+    : `Contrôles internes planifiés automatiquement, en chaîne (chacun 3 mois après le précédent) : premier vers le ${formatDateFr(addMonthsIso(dateRealisation, 3))}.`;
 
   const mutation = useMutation({
     // Les 3 contrôles internes sont créés par le trigger SQL trg_generer_cq_internes.
-    mutationFn: () => api.controleQualite.create({
-      appareilId,
-      type: 'externe',
-      dateRealisation,
-      dateEcheance: dateRealisation,
-      statut: 'realise',
-      organisme: organisme.trim() || null,
-      observations: observations.trim() || null,
-    }),
+    mutationFn: async () => {
+      const id = await api.controleQualite.create({
+        appareilId,
+        type: 'externe',
+        dateRealisation,
+        dateEcheance: dateRealisation,
+        statut: 'realise',
+        organisme: organisme.trim() || null,
+        observations: observations.trim() || null,
+      });
+      if (joindre) await joindreApresCreation('controle_qualite', id, 'rapport');
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['controles'] });
+      qc.invalidateQueries({ queryKey: ['documents'] });
+      toast.success('Contrôle qualité enregistré');
       onClose();
     },
     onError: (err: unknown) => {
@@ -487,6 +522,7 @@ export function ControleExterneModal({ appareilId, onClose }: { appareilId: numb
             placeholder="Ex. Contrôle conforme"
           />
         </FormField>
+        <CaseJoindre id="cqext-joindre" checked={joindre} onChange={setJoindre} libelle="Joindre le rapport (PDF) après l'enregistrement" />
         <FormError>{submitError}</FormError>
         <FormActions onCancel={onClose} pending={mutation.isPending} submitLabel="Ajouter" />
       </form>
@@ -503,13 +539,15 @@ export function ControleExterneModal({ appareilId, onClose }: { appareilId: numb
  * résultat. Le contrôle garde son type, son échéance et son rattachement au CQ externe
  * (le cycle reste à exactement 3 contrôles internes).
  */
-export function ControleInterneRealisationModal({ controle: snapshot, libelle, externeDate, onClose }: {
+export function ControleInterneRealisationModal({ controle: snapshot, libelle, externeDate, echeance, onClose }: {
   controle: ControleQualite;
   /** Ex. « Contrôle qualité partiel interne (3 mois) ». */
   libelle: string;
   /** Date (ISO) du CQ externe du cycle (réalisation, à défaut échéance, comme le backend) :
    *  un interne ne peut pas la précéder. */
   externeDate?: string | null;
+  /** Échéance affichée (AAAA-MM-JJ) : celle de la chaîne CQ ; à défaut l'échéance enregistrée. */
+  echeance?: string | null;
   onClose: () => void;
 }) {
   const qc = useQueryClient();
@@ -580,7 +618,7 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
   return (
     <ModalShell title={estExterne ? (aCompleter ? 'Compléter la date du contrôle externe' : 'Corriger la date du contrôle externe') : aCompleter ? 'Compléter la date de réalisation' : dejaRealise ? 'Modifier la réalisation' : 'Saisir la réalisation'} onClose={onClose}>
       <p className="text-[13px] text-textSoft">
-        {libelle} · échéance le <span className="font-mono">{formatDateFr(controle.date_echeance)}</span>
+        {libelle} · échéance le <span className="font-mono">{formatDateFr(echeance ?? controle.date_echeance)}</span>
       </p>
       <form onSubmit={handleSubmit} className="space-y-4" noValidate>
         <FormField label="Date de réalisation" required hint="Date à laquelle le contrôle a été fait. Ex. 15/03/2025." error={shownErr}>

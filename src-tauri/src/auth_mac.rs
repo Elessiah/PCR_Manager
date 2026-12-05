@@ -39,9 +39,14 @@ pub async fn mac_auth_start(
 
 		let db_key_str = String::from_utf8(db_key)
 			.map_err(|e| format!("Clé DB invalide: {}", e))?;
-		let conn = crate::db::open_and_migrate(&app, Some(&db_key_str))
-			.map_err(|e| e.to_string())?;
-		*db.conn.lock() = Some(conn);
+		// Base déjà ouverte (verrou attendu si une commande, un import par exemple, l'utilise) :
+		// jamais rouverte, sinon le nettoyage des écritures interrompues verrait un import en
+		// cours comme interrompu et supprimerait ses fichiers.
+		if db.conn.lock().is_none() {
+			let conn = crate::db::open_and_migrate(&app, Some(&db_key_str))
+				.map_err(|e| e.to_string())?;
+			*db.conn.lock() = Some(conn);
+		}
 		*session.authenticated.lock() = true;
 		Ok(())
 	}

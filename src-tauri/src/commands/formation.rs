@@ -846,4 +846,19 @@ mod tests {
 
         assert_eq!(date(&conn, 1, 50).as_deref(), Some("2026-03-01"));
     }
+
+    #[test]
+    fn supprimer_travailleur_purge_ses_documents() {
+        let mut conn = base();
+        conn.execute(
+            "INSERT INTO document (entity_type, entity_id, type_document, nom_fichier, chemin_relatif) VALUES ('travailleur', 1, 'aptitude', 'a.pdf', 'documents/a.pdf')",
+            [],
+        )
+        .unwrap();
+
+        let fichiers = crate::commands::travailleur::supprimer_travailleur(&mut conn, 1).unwrap();
+
+        assert_eq!(fichiers, vec!["documents/a.pdf".to_string()]);
+        assert_eq!(compte(&conn, "SELECT COUNT(*) FROM document"), 0);
+    }
 }

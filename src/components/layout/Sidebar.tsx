@@ -1,19 +1,16 @@
 import { LayoutDashboard, Building2, Users, Wrench, ListChecks, BookOpen, LogOut } from 'lucide-react';
-import { filterCurrentCycles, isRealise } from '../../lib/cqCycles';
 import { NavLink, useNavigate } from 'react-router';
 import { useQuery, useQueries } from '@tanstack/react-query';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../lib/api';
-import { statusFromDate } from '../../lib/status';
 import { competenceActions, formationActions } from '../../lib/evaluationActions';
 import { formatSiret } from '../../lib/formats';
-import { latestVerifications, verificationDeadline } from '../../lib/deadlines';
-import { ALERT_MONTHS } from '../../lib/appareilStatus';
+import { estAction, useAppareilsEcheances } from '../../lib/appareilEcheances';
 import { HAB_ITEM_TYPES, habilitationItemStatuses, useAlertDelayConfig } from '../../lib/alertDelays';
 import type { StatusColor } from '../../lib/status';
 import { etablissementEcheances } from '../../lib/etablissementEcheances';
 import { useTodayIso } from '../../hooks/useMidnightRefresh';
-import type { Etablissement, Travailleur, Appareil, VerificationTechnique, ControleQualite, Habilitation, HabilitationStatus } from '../../types/domain';
+import type { Etablissement, Travailleur, Appareil, Habilitation, HabilitationStatus } from '../../types/domain';
 
 interface NavItem {
   to: string;
@@ -60,18 +57,6 @@ export default function Sidebar() {
     staleTime: 60_000,
   });
 
-  const { data: verifications = [] } = useQuery<VerificationTechnique[]>({
-    queryKey: ['verifications'],
-    queryFn: () => api.verification.list(),
-    staleTime: 60_000,
-  });
-
-  const { data: controleQualites = [] } = useQuery<ControleQualite[]>({
-    queryKey: ['controles'],
-    queryFn: () => api.controleQualite.list(),
-    staleTime: 60_000,
-  });
-
   const habilitationQueries = useQueries({
     queries: travailleurs.map((t) => ({
       queryKey: ['habilitation', 'raw', t.id],
@@ -98,7 +83,10 @@ export default function Sidebar() {
 
   const alertConfig = useAlertDelayConfig();
   // Re-rendu à minuit : le compteur dépend de la date du jour (statusFromDate).
-  useTodayIso();
+  const jour = useTodayIso();
+  // Appareils (lot H) : mêmes échéances que la page Actions (VT, CQ en chaîne, « À réaliser »,
+  // rapports manquants), avec les délais de rappel de l'établissement.
+  const echeancesAppareils = useAppareilsEcheances(appareils, jour);
 
   const computeActionsCounter = (): { count: number; variant: 'danger' | 'warn' | 'neutral' } => {
     let retard = 0;
@@ -110,26 +98,9 @@ export default function Sidebar() {
       else if (s === 'a_prevoir') aPrevoir++;
       else if (s === 'non_applicable') nonRenseigne++;
     };
-    // Appareils : seuil fixe de 3 mois (comme la page Actions).
-    const track = (deadline: string | null) => tallyStatus(statusFromDate(deadline, ALERT_MONTHS));
-
-    // Vérifications techniques : seulement la plus récente par (appareil, type)
-    const latestVerifs = latestVerifications(verifications);
-    latestVerifs.forEach((v) => {
-      const deadline = verificationDeadline(v);
-      if (deadline) track(deadline);
-    });
-
-    // Appareils sans vérification → non renseigné
+    // Appareils : une action par échéance à traiter (comme la page Actions).
     appareils.forEach((appareil) => {
-      if (!latestVerifs.has(`${appareil.id}:annuelle_interne`)) nonRenseigne++;
-      if (!latestVerifs.has(`${appareil.id}:triennale_externe`)) nonRenseigne++;
-    });
-
-    // Contrôles qualité non réalisés
-    filterCurrentCycles(controleQualites).forEach((cq) => {
-      if (isRealise(cq)) return;
-      track(cq.date_echeance);
+      (echeancesAppareils.get(appareil.id) ?? []).filter(estAction).forEach(e => tallyStatus(e.status));
     });
 
     // Habilitations

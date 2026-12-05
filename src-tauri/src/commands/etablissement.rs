@@ -350,17 +350,37 @@ pub async fn etablissement_update_echeances(
 }
 
 #[tauri::command]
-pub async fn etablissement_delete(id: i64, session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<(), String> {
-    eprintln!("[AUDIT] etablissement_delete id={}", id);
+pub async fn etablissement_delete(
+    app_handle: tauri::AppHandle,
+    id: i64,
+    session: tauri::State<'_, auth_totp::SessionState>,
+    state: tauri::State<'_, DbState>,
+) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
-    let conn = state.get()?;
-    conn.execute("DELETE FROM etablissement WHERE id = ?1", [id])
-        .map_err(crate::validators::db_err(
+    eprintln!("[AUDIT] etablissement_delete id={}", id);
+    let mut conn = state.get()?;
+    let fichiers = supprimer_etablissement(&mut conn, id)?;
+    drop(conn);
+    crate::commands::document::supprimer_fichiers_documents(&app_handle, &fichiers);
+    Ok(())
+}
+
+/// Supprime un établissement et ses documents (K-bis…) en une transaction ; renvoie les
+/// chemins des fichiers à supprimer après validation (un établissement importé plus tard sous
+/// le même id n'en hérite jamais).
+pub(crate) fn supprimer_etablissement(conn: &mut rusqlite::Connection, id: i64) -> Result<Vec<String>, String> {
+    let err = || {
+        crate::validators::db_err(
             "Impossible de supprimer l'établissement",
             "conflit de données.",
             "des travailleurs ou appareils y sont encore rattachés. Supprimez-les ou déplacez-les d'abord.",
-        ))?;
-    Ok(())
+        )
+    };
+    let tx = conn.transaction().map_err(err())?;
+    tx.execute("DELETE FROM etablissement WHERE id = ?1", [id]).map_err(err())?;
+    let fichiers = crate::commands::document::purger_documents_orphelins(&tx).map_err(err())?;
+    tx.commit().map_err(err())?;
+    Ok(fichiers)
 }
 
 #[cfg(test)]
@@ -652,5 +672,22 @@ mod tests {
 
         assert_eq!(denom, "New Name");
         assert_eq!(status, Some("SAS".to_string()));
+    }
+
+    #[test]
+    fn supprimer_etablissement_purge_ses_documents() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("../schema.sql")).unwrap();
+        conn.execute_batch(
+            "INSERT INTO etablissement (id, denomination) VALUES (2, 'Clinique');
+             INSERT INTO document (entity_type, entity_id, type_document, nom_fichier, chemin_relatif) VALUES ('etablissement', 2, 'kbis', 'k.pdf', 'documents/k.pdf');",
+        )
+        .unwrap();
+
+        let fichiers = supprimer_etablissement(&mut conn, 2).unwrap();
+
+        assert_eq!(fichiers, vec!["documents/k.pdf".to_string()]);
+        let restants: i64 = conn.query_row("SELECT COUNT(*) FROM document", [], |r| r.get(0)).unwrap();
+        assert_eq!(restants, 0);
     }
 }
