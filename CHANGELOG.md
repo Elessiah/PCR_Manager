@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.0](https://github.com/Elessiah/PCR_Manager/compare/v1.1.1...v1.2.0) (2026-12-05)
+
+
+### Nouveautés
+
+* **demarrage:** progression réelle et version sur l'écran de chargement ([#94](https://github.com/Elessiah/PCR_Manager/issues/94)) ([7f9ba02](https://github.com/Elessiah/PCR_Manager/commit/7f9ba026acb113869aaa015b03d276ee21547083))
+* **habilitation:** dosimétrie sans échéance, numéros de travailleur passif et opérationnel ([#93](https://github.com/Elessiah/PCR_Manager/issues/93)) ([24f69a0](https://github.com/Elessiah/PCR_Manager/commit/24f69a02ca0fc829ce2ae89aba278250979ef117))
+
 ## [1.1.1](https://github.com/Elessiah/PCR_Manager/compare/v1.1.0...v1.1.1) (2026-12-05)
 
 
