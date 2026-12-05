@@ -561,6 +561,10 @@ pub async fn data_export_encrypted(
         documents: documents.documents,
     };
 
+    // Bornes de l'import (nombre de lignes, de documents…) : une sauvegarde que l'import
+    // refuserait n'est jamais présentée comme réussie.
+    verifier_exportable(&payload)?;
+
     // Sérialiser et compresser
     let json_str = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
     if json_str.len() as u64 > MAX_JSON_DEC {
@@ -621,6 +625,15 @@ pub(crate) const MAX_B64: usize = 300 * 1024 * 1024;
 pub(crate) const MAX_JSON_DEC: u64 = 260 * 1024 * 1024;
 /// Export dont l'import serait refusé (mêmes bornes) : jamais présenté comme réussi.
 pub(crate) const EXPORT_TROP_VOLUMINEUX: &str = "Export impossible : la sauvegarde dépasserait la taille maximale acceptée à l'import. Retirez des documents joints volumineux puis recommencez.";
+
+/// Export dont l'import serait refusé par ses bornes (nombre de lignes, de documents…).
+pub(crate) const EXPORT_HORS_BORNES: &str = "Export impossible : la sauvegarde dépasserait le nombre de lignes ou de documents accepté à l'import. Retirez des documents joints ou des données anciennes puis recommencez.";
+
+/// Mêmes bornes qu'à l'import (`verifier_bornes`, `import_maintenance::verifier_bornes`).
+pub(crate) fn verifier_exportable(payload: &ExportPayload) -> Result<(), String> {
+    verifier_bornes(payload).map_err(|_| EXPORT_HORS_BORNES.to_string())?;
+    crate::commands::import_maintenance::verifier_bornes(payload).map_err(|_| EXPORT_HORS_BORNES.to_string())
+}
 
 pub(crate) const IMPORT_FAIL: &str = "Import interrompu, aucune donnée n'a été modifiée";
 pub(crate) const IMPORT_FAIL_DETAIL: &str = "le fichier contient des données incohérentes avec la base actuelle (doublon ou élément lié manquant). Vérifiez que le fichier provient bien d'un export PCR Manager v2 non modifié.";
@@ -1476,7 +1489,8 @@ fn importer_payload_complet(
             .map_or(&[][..], Vec::as_slice)
     };
     let mut verification_reconnue: Vec<Option<i64>> = vec![None; payload.verifications.len()];
-    let aujourd_hui_verifications = crate::commands::controle_qualite::aujourd_hui();
+    // Jour de référence des dates futures : celui de l'analyse (comme les autres lignes importées).
+    let aujourd_hui_verifications = jour.to_string();
     // Lignes reconnues par leur horodatage dont la date ou les textes diffèrent : signalées.
     let mut verifications_divergentes = std::collections::BTreeSet::new();
     let cle_horodatage = |v: &serde_json::Value| (v["appareil_id"].as_i64(), horodatage(&v["created_at"]));
@@ -1610,7 +1624,12 @@ fn importer_payload_complet(
                 &textes_verification(base[0].as_deref(), base[1].as_deref(), base[2].as_deref()),
                 &textes_fichier(v),
             );
-            let textes = if contradictoires {
+            let textes = if !textes_fichier_saisissables(v) {
+                // Textes du fichier refusés à la saisie (trop longs, caractères de contrôle) :
+                // jamais recopiés, ceux de la base gardés, vérification signalée.
+                verifications_divergentes.insert(id);
+                base.clone()
+            } else if contradictoires {
                 let [realise_par, organisme, observations] = base.clone();
                 let (observations, entiere) = match note_autre_saisie(v) {
                     Some(n) => ajouter_note(observations.as_deref(), &n),
@@ -1661,7 +1680,10 @@ fn importer_payload_complet(
             // Textes compatibles : complétés comme pour une vérification reconnue. Textes
             // contradictoires : ceux de ce poste gardés, ceux du fichier ajoutés à la suite des
             // observations (rien n'est perdu ; une seule fois, même si le fichier est réimporté).
-            let textes = if compatibles(&textes_verification(base[0].as_deref(), base[1].as_deref(), base[2].as_deref()), &textes_fichier(v)) {
+            let textes = if !textes_fichier_saisissables(v) {
+                verifications_divergentes.insert(existante);
+                base.clone()
+            } else if compatibles(&textes_verification(base[0].as_deref(), base[1].as_deref(), base[2].as_deref()), &textes_fichier(v)) {
                 let (textes, entiere) = fusionner(&base, v);
                 if !entiere {
                     verifications_divergentes.insert(existante);
@@ -1988,6 +2010,17 @@ const NOTE_AUTRE_SAISIE: &str = "Autre saisie de cette vérification (import d'u
 pub(crate) const NOTE_ANCIEN_REALISE_PAR: &str = "Réalisé par (saisi sur ce poste avant l'import de la grille)";
 /// Longueur maximale des observations d'une vérification (comme à la saisie).
 pub(crate) const OBSERVATIONS_MAX: usize = 2000;
+
+/// Textes d'une vérification du fichier acceptés à la saisie (mêmes bornes que
+/// `verification::verifier_saisie` : 200 / 200 / 2000 caractères, sans caractère de contrôle ;
+/// observations sans les notes d'import). Sinon jamais recopiés dans une vérification de ce poste.
+fn textes_fichier_saisissables(v: &serde_json::Value) -> bool {
+    use crate::validators::texte_saisi;
+    let observations = separer_notes(v["observations"].as_str()).0;
+    texte_saisi("", v["realise_par"].as_str(), 200, false).is_ok()
+        && texte_saisi("", v["organisme"].as_str(), 200, false).is_ok()
+        && texte_saisi("", observations.as_deref(), OBSERVATIONS_MAX, false).is_ok()
+}
 
 /// Texte sur une seule ligne, blancs réduits.
 fn sur_une_ligne(t: &str) -> String {
@@ -9537,5 +9570,105 @@ au joint"));
         assert_eq!(resultat.verifications_added, 1);
         let realise_par: Option<String> = dst.query_row("SELECT realise_par FROM verification_technique", [], |r| r.get(0)).unwrap();
         assert_eq!(realise_par.as_deref(), Some("Dupont"));
+    }
+
+    // ── Sécurité cycle 2 : textes du fichier bornés comme à la saisie ───────────
+
+    fn vt_fichier(realise_par: &str, organisme: &str, observations: &str) -> serde_json::Value {
+        json!({"realise_par": realise_par, "organisme": organisme, "observations": observations})
+    }
+
+    #[test]
+    fn textes_fichier_saisissables_textes_aux_bornes_vrai() {
+        let v = vt_fichier(&"r".repeat(200), &"o".repeat(200), &"x".repeat(OBSERVATIONS_MAX));
+
+        assert!(textes_fichier_saisissables(&v));
+    }
+
+    #[test]
+    fn textes_fichier_saisissables_realise_par_201_faux() {
+        assert!(!textes_fichier_saisissables(&vt_fichier(&"r".repeat(201), "Apave", "RAS")));
+    }
+
+    #[test]
+    fn textes_fichier_saisissables_organisme_201_faux() {
+        assert!(!textes_fichier_saisissables(&vt_fichier("M. Martin", &"o".repeat(201), "RAS")));
+    }
+
+    #[test]
+    fn textes_fichier_saisissables_observations_2001_faux() {
+        assert!(!textes_fichier_saisissables(&vt_fichier("M. Martin", "Apave", &"x".repeat(OBSERVATIONS_MAX + 1))));
+    }
+
+    #[test]
+    fn textes_fichier_saisissables_caractere_de_controle_faux() {
+        assert!(!textes_fichier_saisissables(&vt_fichier("M.\u{1} Martin", "Apave", "RAS")));
+    }
+
+    #[test]
+    fn textes_fichier_saisissables_notes_import_exclues_vrai() {
+        let observations = format!("{}\n\n{NOTE_AUTRE_SAISIE} — Organisme : X", "x".repeat(OBSERVATIONS_MAX));
+
+        assert!(textes_fichier_saisissables(&vt_fichier("M. Martin", "Apave", &observations)));
+    }
+
+    #[test]
+    fn import_vt_reconnue_par_horodatage_organisme_trop_long_base_gardee_signalee() {
+        let mut dst = dst_lot_h_vt_interne();
+        let payload = payload_lot_h(vec![json!({"id": 5, "appareil_id": 10, "type_": "annuelle_interne", "date_realisation": "2026-11-02", "realise_par": "M. Martin", "organisme": "o".repeat(201), "created_at": "2026-11-02 08:00:00"})]);
+
+        let r = importer_lot_h(&mut dst, &payload);
+
+        assert_eq!(texte_verification(&dst, "organisme", 5), None);
+        assert_eq!(r.verifications_a_verifier.len(), 1);
+    }
+
+    #[test]
+    fn import_vt_interne_meme_jour_caractere_de_controle_base_gardee_signalee() {
+        let mut dst = dst_lot_h_vt_interne();
+        let payload = payload_lot_h(vec![json!({"id": 7, "appareil_id": 10, "type_": "annuelle_interne", "date_realisation": "2026-11-02", "realise_par": "M. Martin", "organisme": "Apa\u{7}ve", "created_at": "2026-11-03 09:00:00"})]);
+
+        let r = importer_lot_h(&mut dst, &payload);
+
+        assert_eq!(texte_verification(&dst, "organisme", 5), None);
+        assert_eq!(r.verifications_a_verifier.len(), 1);
+    }
+
+    #[test]
+    fn import_vt_nouvelle_date_apres_jour_reference_non_importee() {
+        let mut dst = dst_lot_h_vt_interne();
+        let payload = payload_lot_h(vec![json!({"id": 8, "appareil_id": 10, "type_": "triennale_externe", "date_realisation": "2026-11-10", "organisme": "Apave", "created_at": "2026-11-10 09:00:00"})]);
+        let tx = dst.transaction().unwrap();
+
+        let r = super::importer_payload(&tx, &payload, &[], None, &Default::default(), &Default::default(), &Default::default(), "2026-11-01").unwrap();
+
+        assert_eq!(r.lignes_non_importees, 1);
+        let n: i64 = tx.query_row("SELECT COUNT(*) FROM verification_technique", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn verifier_exportable_payload_vide_ok() {
+        assert!(verifier_exportable(&payload_vide()).is_ok());
+    }
+
+    #[test]
+    fn verifier_exportable_documents_au_dela_de_max_refuse() {
+        let payload = ExportPayload {
+            documents: vec![json!({}); crate::commands::import_maintenance::MAX_DOCUMENTS + 1],
+            ..payload_vide()
+        };
+
+        assert_eq!(verifier_exportable(&payload).unwrap_err(), EXPORT_HORS_BORNES);
+    }
+
+    #[test]
+    fn verifier_exportable_lignes_au_dela_de_max_refuse() {
+        let payload = ExportPayload {
+            pannes: vec![json!({}); crate::commands::import_maintenance::MAX_LIGNES + 1],
+            ..payload_vide()
+        };
+
+        assert_eq!(verifier_exportable(&payload).unwrap_err(), EXPORT_HORS_BORNES);
     }
 }

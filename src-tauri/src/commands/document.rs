@@ -21,12 +21,24 @@ pub(crate) fn resolve_safe_document_path(base: &Path, chemin_relatif: &str) -> R
         [std::path::Component::Normal(dossier), fichier] if dossier.to_string_lossy() == "documents" && nom_valide(fichier) => {}
         _ => return Err(INVALIDE.to_string()),
     }
+    if dossier_documents_lien(base) {
+        return Err(INVALIDE.to_string());
+    }
     let abs = base.join(path);
     if std::fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(INVALIDE.to_string());
     }
     Ok(abs)
 }
+
+/// Vrai si `documents/` est un lien symbolique : jamais suivi (aucun fichier lu, écrit, ouvert
+/// ni supprimé hors du dossier de l'application).
+fn dossier_documents_lien(base: &Path) -> bool {
+    std::fs::symlink_metadata(base.join("documents")).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// Taille maximale d'un document ajouté (50 Mo).
+const TAILLE_MAX_DOCUMENT: u64 = 50 * 1024 * 1024;
 
 fn validate_source_path(p: &str) -> Result<PathBuf, String> {
     let path = PathBuf::from(p);
@@ -43,7 +55,12 @@ fn validate_source_path(p: &str) -> Result<PathBuf, String> {
                 return Err("Chemin réseau non autorisé".to_string());
             }
     }
-    if std::fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0) > 50 * 1024 * 1024 {
+    // Fichier ordinaire seulement (jamais un tube nommé ou un périphérique : la copie
+    // bloquerait toutes les commandes).
+    if !std::fs::metadata(&canonical).is_ok_and(|m| m.is_file()) {
+        return Err("Fichier introuvable ou inaccessible. Vérifiez qu'il existe toujours à cet emplacement.".to_string());
+    }
+    if std::fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0) > TAILLE_MAX_DOCUMENT {
         return Err("Le fichier dépasse la taille maximale de 50 Mo. Réduisez-le (ex. PDF compressé ou scan en plus basse résolution) avant de l'ajouter.".to_string());
     }
     let ext_low = canonical.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
@@ -134,6 +151,9 @@ fn enregistrer_document(
     }
 
     let uploaded_at = horodatage_document(&tx, id);
+    if let Some(ancien) = &ancien_chemin {
+        noter_suppressions(&tx, std::slice::from_ref(ancien));
+    }
     tx.commit().map_err(erreur)?;
     Ok((
         Document {
@@ -212,6 +232,11 @@ fn copier_et_enregistrer(
         let _ = std::fs::remove_file(dest_path);
         return Err(e);
     }
+    // Taille vérifiée aussi sur la copie : la source a pu grossir depuis sa validation.
+    if std::fs::metadata(dest_path).map_or(true, |m| m.len() > TAILLE_MAX_DOCUMENT) {
+        let _ = std::fs::remove_file(dest_path);
+        return Err("Le fichier dépasse la taille maximale de 50 Mo. Réduisez-le (ex. PDF compressé ou scan en plus basse résolution) avant de l'ajouter.".to_string());
+    }
 
     let doc = NouveauDocument { entity_type, entity_id, type_document, nom_fichier, chemin_relatif };
     match enregistrer_document(conn, &doc, remplace) {
@@ -247,6 +272,9 @@ impl EcrituresEnCours {
     pub(crate) fn commencer(base: &Path, chemins: &[String]) -> std::io::Result<Self> {
         let dossier = base.join("documents");
         std::fs::create_dir_all(&dossier)?;
+        if dossier_documents_lien(base) {
+            return Err(std::io::Error::other("dossier des documents invalide"));
+        }
         let marqueur = dossier.join(format!("{PREFIXE_MARQUEUR}{}", Uuid::new_v4()));
         std::fs::write(&marqueur, chemins.join("\n"))?;
         Ok(Self { marqueur })
@@ -263,6 +291,9 @@ impl EcrituresEnCours {
 /// chemins de `documents/` sont supprimés, jamais en suivant un lien ; marqueur gardé si la
 /// base ne peut pas être lue (nouvel essai à l'ouverture suivante).
 pub(crate) fn nettoyer_ecritures_interrompues(base: &Path, conn: &rusqlite::Connection) {
+    if dossier_documents_lien(base) {
+        return;
+    }
     let Ok(entrees) = std::fs::read_dir(base.join("documents")) else { return };
     for entree in entrees.flatten() {
         let nom = entree.file_name();
@@ -322,7 +353,23 @@ pub(crate) fn purger_documents_orphelins(conn: &rusqlite::Connection) -> rusqlit
             chemins.push(chemin);
         }
     }
+    noter_suppressions(conn, &chemins);
     Ok(chemins)
+}
+
+/// Fichiers à supprimer après la validation de la transaction en cours (`conn`) : notés AVANT
+/// la validation dans un marqueur de `documents/` (dossier de la base). Arrêt brutal entre la
+/// validation et la suppression : `nettoyer_ecritures_interrompues` les supprime à l'ouverture
+/// suivante, s'ils ne sont plus référencés (transaction annulée : gardés). Le marqueur est retiré
+/// à cette ouverture (noms aléatoires seulement). Base en mémoire (tests) : rien n'est noté.
+pub(crate) fn noter_suppressions(conn: &rusqlite::Connection, chemins: &[String]) {
+    if chemins.is_empty() {
+        return;
+    }
+    let Some(base) = conn.path().filter(|p| !p.is_empty()).and_then(|p| Path::new(p).parent()) else { return };
+    if let Err(e) = EcrituresEnCours::commencer(base, chemins) {
+        eprintln!("[document] marqueur des suppressions : {:?}", e.kind());
+    }
 }
 
 /// Supprime les fichiers de documents (chemins relatifs vérifiés : jamais hors de `documents/`).
@@ -484,13 +531,14 @@ pub async fn document_delete(
     session: tauri::State<'_, auth_totp::SessionState>,
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
-    eprintln!("[AUDIT] document_delete id={}", id);
     crate::auth_totp::ensure_authenticated(&session)?;
+    eprintln!("[AUDIT] document_delete id={}", id);
     let mut conn = state.get()?;
 
     let tx = conn.transaction()
         .map_err(|e| { eprintln!("[ERR] {}", e); "Une erreur est survenue".to_string() })?;
     let chemin_relatif = delete_document_record(&tx, id)?;
+    noter_suppressions(&tx, std::slice::from_ref(&chemin_relatif));
     tx.commit()
         .map_err(|e| { eprintln!("[ERR] {}", e); "Une erreur est survenue".to_string() })?;
 
@@ -620,8 +668,24 @@ pub async fn document_open(
         .app_local_data_dir()
         .map_err(|e| e.to_string())?;
     let abs_path = resolve_safe_document_path(&app_local_data_dir, &chemin_relatif)?;
+    drop(conn);
+    verifier_ouvrable(&abs_path)?;
 
     open_with_system_default(&abs_path)
+}
+
+/// Seul un fichier ordinaire d'un type de document accepté (PDF, JPG, PNG, DOC, DOCX) est
+/// confié à l'application par défaut du système : jamais un exécutable, un script ni un paquet
+/// d'application (un `.command` ou un `.app` serait lancé, pas affiché).
+fn verifier_ouvrable(chemin: &Path) -> Result<(), String> {
+    let ext = chemin.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    if !crate::validators::EXTENSIONS_DOCUMENT.contains(&ext.as_str()) {
+        return Err("Ce type de fichier ne peut pas être ouvert depuis l'application.".to_string());
+    }
+    if !std::fs::symlink_metadata(chemin).is_ok_and(|m| m.is_file()) {
+        return Err("Le fichier de ce document est introuvable dans l'application. Ajoutez-le à nouveau.".to_string());
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -1056,5 +1120,154 @@ mod tests {
         assert!(err.contains("PDF"));
         assert_eq!(std::fs::read_dir(base.path().join("documents")).unwrap().count(), 0, "ni copie ni marqueur");
         assert_eq!(nb_documents(&conn), 0);
+    }
+
+    // ── Sécurité cycle 2 ─────────────────────────────────────────────────────
+
+    /// Base enregistrée dans `base/pcr.db` (comme celle de l'application).
+    fn db_fichier(base: &Path) -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open(base.join("pcr.db")).unwrap();
+        conn.execute_batch(include_str!("../schema.sql")).unwrap();
+        conn.execute("INSERT INTO etablissement (id, denomination) VALUES (1, 'Clinique')", []).unwrap();
+        conn
+    }
+
+    #[test]
+    fn noter_suppressions_validee_puis_arret_brutal_fichier_supprime_a_l_ouverture() {
+        let base = tempfile::tempdir().unwrap();
+        let mut conn = db_fichier(base.path());
+        std::fs::create_dir_all(base.path().join("documents")).unwrap();
+        std::fs::write(base.path().join("documents/kbis.pdf"), b"%PDF-").unwrap();
+        inserer(&conn, "etablissement", 1, "kbis", "documents/kbis.pdf");
+        let tx = conn.transaction().unwrap();
+        tx.execute("DELETE FROM document", []).unwrap();
+
+        noter_suppressions(&tx, &["documents/kbis.pdf".to_string()]);
+        tx.commit().unwrap();
+        assert_eq!(marqueurs(base.path()), 1);
+        nettoyer_ecritures_interrompues(base.path(), &conn);
+
+        assert!(!base.path().join("documents/kbis.pdf").exists());
+        assert_eq!(marqueurs(base.path()), 0);
+    }
+
+    #[test]
+    fn noter_suppressions_transaction_annulee_fichier_garde() {
+        let base = tempfile::tempdir().unwrap();
+        let mut conn = db_fichier(base.path());
+        std::fs::create_dir_all(base.path().join("documents")).unwrap();
+        std::fs::write(base.path().join("documents/kbis.pdf"), b"%PDF-").unwrap();
+        inserer(&conn, "etablissement", 1, "kbis", "documents/kbis.pdf");
+        let tx = conn.transaction().unwrap();
+        tx.execute("DELETE FROM document", []).unwrap();
+
+        noter_suppressions(&tx, &["documents/kbis.pdf".to_string()]);
+        drop(tx);
+        nettoyer_ecritures_interrompues(base.path(), &conn);
+
+        assert!(base.path().join("documents/kbis.pdf").exists());
+        assert_eq!(marqueurs(base.path()), 0);
+    }
+
+    #[test]
+    fn noter_suppressions_base_en_memoire_rien_ecrit() {
+        let conn = db_documents();
+
+        noter_suppressions(&conn, &["documents/a.pdf".to_string()]);
+
+        assert_eq!(conn.path(), Some(""));
+    }
+
+    #[test]
+    fn purger_documents_orphelins_base_fichier_suppressions_notees() {
+        let base = tempfile::tempdir().unwrap();
+        let conn = db_fichier(base.path());
+        inserer(&conn, "travailleur", 99, "aptitude", "documents/orphelin.pdf");
+
+        let chemins = purger_documents_orphelins(&conn).unwrap();
+
+        assert_eq!(chemins, ["documents/orphelin.pdf"]);
+        assert_eq!(marqueurs(base.path()), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_safe_document_path_dossier_documents_lien_refuse() {
+        let base = tempfile::tempdir().unwrap();
+        let ailleurs = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(ailleurs.path(), base.path().join("documents")).unwrap();
+
+        assert!(resolve_safe_document_path(base.path(), "documents/a.pdf").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nettoyer_ecritures_interrompues_dossier_lien_rien_supprime() {
+        let base = tempfile::tempdir().unwrap();
+        let ailleurs = tempfile::tempdir().unwrap();
+        std::fs::write(ailleurs.path().join(format!("{PREFIXE_MARQUEUR}x")), "documents/a.pdf").unwrap();
+        std::fs::write(ailleurs.path().join("a.pdf"), b"%PDF-").unwrap();
+        std::os::unix::fs::symlink(ailleurs.path(), base.path().join("documents")).unwrap();
+
+        nettoyer_ecritures_interrompues(base.path(), &db_documents());
+
+        assert!(ailleurs.path().join("a.pdf").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ecritures_en_cours_commencer_dossier_lien_erreur() {
+        let base = tempfile::tempdir().unwrap();
+        let ailleurs = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(ailleurs.path(), base.path().join("documents")).unwrap();
+
+        assert!(EcrituresEnCours::commencer(base.path(), &["documents/a.pdf".to_string()]).is_err());
+        assert_eq!(std::fs::read_dir(ailleurs.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn verifier_ouvrable_pdf_ordinaire_ok() {
+        let base = tempfile::tempdir().unwrap();
+        let pdf = base.path().join("a.pdf");
+        std::fs::write(&pdf, b"%PDF-").unwrap();
+
+        assert!(verifier_ouvrable(&pdf).is_ok());
+    }
+
+    #[test]
+    fn verifier_ouvrable_extension_command_refuse() {
+        let base = tempfile::tempdir().unwrap();
+        let script = base.path().join("a.command");
+        std::fs::write(&script, b"echo").unwrap();
+
+        assert!(verifier_ouvrable(&script).unwrap_err().contains("type de fichier"));
+    }
+
+    #[test]
+    fn verifier_ouvrable_dossier_avec_extension_pdf_refuse() {
+        let base = tempfile::tempdir().unwrap();
+        let dossier = base.path().join("paquet.pdf");
+        std::fs::create_dir(&dossier).unwrap();
+
+        assert!(verifier_ouvrable(&dossier).unwrap_err().contains("introuvable"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verifier_ouvrable_lien_refuse() {
+        let base = tempfile::tempdir().unwrap();
+        std::fs::write(base.path().join("cible.pdf"), b"%PDF-").unwrap();
+        std::os::unix::fs::symlink(base.path().join("cible.pdf"), base.path().join("lien.pdf")).unwrap();
+
+        assert!(verifier_ouvrable(&base.path().join("lien.pdf")).is_err());
+    }
+
+    #[test]
+    fn validate_source_path_dossier_refuse() {
+        let base = tempfile::tempdir().unwrap();
+        let dossier = base.path().join("scan.pdf");
+        std::fs::create_dir(&dossier).unwrap();
+
+        assert!(validate_source_path(dossier.to_str().unwrap()).unwrap_err().contains("introuvable"));
     }
 }

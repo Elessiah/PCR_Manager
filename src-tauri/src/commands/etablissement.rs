@@ -356,8 +356,8 @@ pub async fn etablissement_delete(
     session: tauri::State<'_, auth_totp::SessionState>,
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
-    eprintln!("[AUDIT] etablissement_delete id={}", id);
     auth_totp::ensure_authenticated(&session)?;
+    eprintln!("[AUDIT] etablissement_delete id={}", id);
     let mut conn = state.get()?;
     let fichiers = supprimer_etablissement(&mut conn, id)?;
     drop(conn);
