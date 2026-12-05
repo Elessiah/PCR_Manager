@@ -41,7 +41,7 @@ describe('TravailleursAffectes', () => {
   afterEach(() => { vi.useRealTimers(); });
 
   it('liste_affectes_formeLeOuAFormer', async () => {
-    setup([{ travailleur_id: 1, date_formation: '2025-11-02' }, { travailleur_id: 2, date_formation: null }]);
+    setup([{ travailleur_id: 1, date_formation: '2025-11-02', affecte: true }, { travailleur_id: 2, date_formation: null, affecte: true }]);
 
     await screen.findByRole('list', { name: 'Travailleurs affectés à Arceau bloc' });
     const lignes = within(liste()).getAllByRole('listitem');
@@ -60,7 +60,7 @@ describe('TravailleursAffectes', () => {
   });
 
   it('saisieGroupee_cocherAFormer_cocheSeulementLesAFormer', async () => {
-    const user = setup([{ travailleur_id: 1, date_formation: '2025-11-02' }, { travailleur_id: 2, date_formation: null }]);
+    const user = setup([{ travailleur_id: 1, date_formation: '2025-11-02', affecte: true }, { travailleur_id: 2, date_formation: null, affecte: true }]);
     await user.click(await screen.findByRole('button', { name: /Saisir une formation/ }));
 
     await user.click(screen.getByRole('button', { name: 'Cocher les travailleurs à former (1)' }));
@@ -71,7 +71,7 @@ describe('TravailleursAffectes', () => {
   });
 
   it('saisieGroupee_aucunCoche_messageSansEnvoi', async () => {
-    const user = setup([{ travailleur_id: 2, date_formation: null }]);
+    const user = setup([{ travailleur_id: 2, date_formation: null, affecte: true }]);
     await user.click(await screen.findByRole('button', { name: /Saisir une formation/ }));
 
     await user.click(screen.getByRole('button', { name: 'Enregistrer : Arceau bloc' }));
@@ -81,7 +81,7 @@ describe('TravailleursAffectes', () => {
   });
 
   it('saisieGroupee_travailleursCoches_envoieFormationSetAvecIdsEtDate', async () => {
-    const user = setup([{ travailleur_id: 2, date_formation: null }]);
+    const user = setup([{ travailleur_id: 2, date_formation: null, affecte: true }]);
     await user.click(await screen.findByRole('button', { name: /Saisir une formation/ }));
     await user.click(caseDe('Luc Bernard'));
     await user.click(caseDe('Zoé Petit'));
@@ -97,14 +97,29 @@ describe('TravailleursAffectes', () => {
   });
 
   it('saisieGroupee_nonAffecte_statutNonAffecte', async () => {
-    const user = setup([{ travailleur_id: 2, date_formation: null }]);
+    const user = setup([{ travailleur_id: 2, date_formation: null, affecte: true }]);
     await user.click(await screen.findByRole('button', { name: /Saisir une formation/ }));
 
     expect(caseDe('Zoé Petit').closest('label')).toHaveTextContent('Non affecté');
   });
 
+  it('saisieGroupee_formeNonAffecte_dateGardeeAffichee', async () => {
+    const user = setup([{ travailleur_id: 2, date_formation: null, affecte: true }, { travailleur_id: 3, date_formation: '2025-10-05', affecte: false }]);
+    await user.click(await screen.findByRole('button', { name: /Saisir une formation/ }));
+
+    expect(liste()).not.toHaveTextContent('Zoé Petit');
+    expect(caseDe('Zoé Petit').closest('label')).toHaveTextContent('Formé le 05/10/2025, non affecté');
+  });
+
+  it('chargementEnErreur_messageEtSaisieMasquee', async () => {
+    setup([], { formation_list_for_appareil: () => { throw 'Base indisponible'; } });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Impossible de charger les travailleurs affectés/);
+    expect(screen.queryByRole('button', { name: /Saisir une formation/ })).not.toBeInTheDocument();
+  });
+
   it('saisieGroupee_erreurBackend_messageAffiche', async () => {
-    const user = setup([{ travailleur_id: 2, date_formation: null }], {
+    const user = setup([{ travailleur_id: 2, date_formation: null, affecte: true }], {
       formation_set: () => { throw "Impossible d'enregistrer la formation : l'appareil n'existe plus. Rechargez la page."; },
     });
     await user.click(await screen.findByRole('button', { name: /Saisir une formation/ }));

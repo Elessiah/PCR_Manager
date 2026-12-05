@@ -29,12 +29,15 @@ pub struct FormationAppareil {
     pub date_formation: String,
 }
 
-/// Travailleur affecté à un appareil, avec sa date de formation (fiche appareil).
+/// Travailleur affecté à un appareil, ou formé à cet appareil puis désaffecté (date gardée),
+/// avec sa date de formation (fiche appareil).
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct AffectationFormation {
     pub travailleur_id: i64,
-    /// `None` : « À former ».
+    /// `None` : « À former » (travailleur affecté).
     pub date_formation: Option<String>,
+    /// `false` : appareil retiré au travailleur, date de formation gardée.
+    pub affecte: bool,
 }
 
 /// Couple travailleur ↔ appareil assigné sans date de formation (« À former »).
@@ -186,15 +189,23 @@ pub(crate) fn lister_pour_travailleur(conn: &rusqlite::Connection, travailleur_i
         .collect()
 }
 
-/// Travailleurs affectés à un appareil, avec leur date de formation.
+/// Travailleurs affectés à un appareil avec leur date de formation, puis travailleurs formés à
+/// cet appareil mais plus affectés (date gardée au retrait de l'appareil).
 pub(crate) fn affectations_appareil(conn: &rusqlite::Connection, appareil_id: i64) -> rusqlite::Result<Vec<AffectationFormation>> {
     let mut stmt = conn.prepare(
-        "SELECT ta.travailleur_id, f.date_formation FROM travailleur_appareil ta
+        "SELECT ta.travailleur_id, f.date_formation, 1 FROM travailleur_appareil ta
          LEFT JOIN formation_appareil f ON f.travailleur_id = ta.travailleur_id AND f.appareil_id = ta.appareil_id
-         WHERE ta.appareil_id = ?1 ORDER BY ta.travailleur_id",
+         WHERE ta.appareil_id = ?1
+         UNION ALL
+         SELECT f.travailleur_id, f.date_formation, 0 FROM formation_appareil f
+         WHERE f.appareil_id = ?1 AND NOT EXISTS (
+             SELECT 1 FROM travailleur_appareil ta WHERE ta.travailleur_id = f.travailleur_id AND ta.appareil_id = f.appareil_id)
+         ORDER BY 1",
     )?;
     stmt
-        .query_map([appareil_id], |r| Ok(AffectationFormation { travailleur_id: r.get(0)?, date_formation: r.get(1)? }))?
+        .query_map([appareil_id], |r| {
+            Ok(AffectationFormation { travailleur_id: r.get(0)?, date_formation: r.get(1)?, affecte: r.get::<_, i64>(2)? == 1 })
+        })?
         .collect()
 }
 
@@ -433,12 +444,11 @@ pub(crate) fn analyser(
     Ok(conflits)
 }
 
-/// Vérifie les choix avant toute écriture de l'import : chaque formation choisie a été vue telle
-/// qu'elle est encore (`conflits` : analyse refaite au début de l'import).
+/// Vérifie les choix avant toute écriture de l'import : les différences affichées sont encore
+/// celles de la base (`conflits` : analyse refaite au début de l'import), même quand aucune date
+/// du fichier n'est choisie — une date gardée puis effacée ou modifiée sur ce poste depuis
+/// l'analyse ne laisse pas passer la date du fichier (revue de correction du lot G).
 pub(crate) fn verifier_choix(conflits: &[ConflitFormation], choix: &ChoixFormations) -> Result<(), String> {
-    if choix.formations_importees.is_empty() {
-        return Ok(());
-    }
     let actuels: Vec<FormationVue> = conflits
         .iter()
         .map(|c| FormationVue { cle: c.cle.clone(), date_actuelle: c.date_actuelle.clone(), date_importee: c.date_importee.clone() })
@@ -586,9 +596,18 @@ mod tests {
         assert_eq!(
             affectations_appareil(&conn, 50).unwrap(),
             vec![
-                AffectationFormation { travailleur_id: 1, date_formation: Some("2026-03-01".into()) },
-                AffectationFormation { travailleur_id: 2, date_formation: None },
+                AffectationFormation { travailleur_id: 1, date_formation: Some("2026-03-01".into()), affecte: true },
+                AffectationFormation { travailleur_id: 2, date_formation: None, affecte: true },
             ]
+        );
+        conn.execute("DELETE FROM travailleur_appareil WHERE travailleur_id = 1 AND appareil_id = 50", []).unwrap();
+        assert_eq!(
+            affectations_appareil(&conn, 50).unwrap(),
+            vec![
+                AffectationFormation { travailleur_id: 1, date_formation: Some("2026-03-01".into()), affecte: false },
+                AffectationFormation { travailleur_id: 2, date_formation: None, affecte: true },
+            ],
+            "appareil retiré : date gardée, travailleur non affecté"
         );
         assert_eq!(lister_pour_travailleur(&conn, 1).unwrap().len(), 1);
         assert_eq!(nombre_pour_appareil(&conn, 50).unwrap(), 1);
@@ -637,7 +656,14 @@ mod tests {
             date_importee: "2026-04-01".into(),
         };
         let vue = FormationVue { cle: c.cle.clone(), date_actuelle: c.date_actuelle.clone(), date_importee: c.date_importee.clone() };
-        assert!(verifier_choix(std::slice::from_ref(&c), &ChoixFormations::default()).is_ok());
+        let gardee = ChoixFormations { formations_importees: vec![], formations_vues: vec![vue.clone()] };
+        assert!(verifier_choix(std::slice::from_ref(&c), &gardee).is_ok(), "date du poste gardée, rien de modifié");
+        assert_eq!(
+            verifier_choix(std::slice::from_ref(&c), &ChoixFormations::default()).unwrap_err(),
+            FORMATIONS_MODIFIEES,
+            "conflit apparu depuis l'analyse : refusé même sans date importée choisie"
+        );
+        assert_eq!(verifier_choix(&[], &gardee).unwrap_err(), FORMATIONS_MODIFIEES, "date gardée puis effacée depuis l'analyse");
         let choix = ChoixFormations { formations_importees: vec![c.cle.clone()], formations_vues: vec![vue] };
         assert!(verifier_choix(std::slice::from_ref(&c), &choix).is_ok());
         let autre = ConflitFormation { date_actuelle: "2026-02-01".into(), ..c.clone() };

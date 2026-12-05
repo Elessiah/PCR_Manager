@@ -39,8 +39,10 @@ export default function TravailleursAffectes({ appareilId, designation }: { appa
   const travailleurs: Travailleur[] = Array.isArray(travailleursBruts) ? travailleursBruts : [];
   const affectations = Array.isArray(affectationsBrutes) ? affectationsBrutes : [];
 
+  // Dates de tous les travailleurs formés à l'appareil, affectés ou non (date gardée au retrait).
   const dates = new Map(affectations.map((a) => [a.travailleur_id, a.date_formation]));
-  const affectes = travailleurs.filter((t) => dates.has(t.id)).sort(parNom);
+  const idsAffectes = new Set(affectations.filter((a) => a.affecte !== false).map((a) => a.travailleur_id));
+  const affectes = travailleurs.filter((t) => idsAffectes.has(t.id)).sort(parNom);
   const tous = [...travailleurs].sort(parNom);
   const aFormer = affectes.filter((t) => !dates.get(t.id));
 
@@ -64,13 +66,17 @@ export default function TravailleursAffectes({ appareilId, designation }: { appa
     fermer();
   };
 
-  const statut = (t: Travailleur) => (dates.has(t.id) ? libelleFormation(dates.get(t.id)) : 'Non affecté');
+  const statut = (t: Travailleur) => {
+    if (idsAffectes.has(t.id)) return libelleFormation(dates.get(t.id));
+    const date = dates.get(t.id);
+    return date ? `${libelleFormation(date)}, non affecté` : 'Non affecté';
+  };
 
   return (
     <Card>
       <CardHead>
         <CardTitle>Travailleurs affectés</CardTitle>
-        {!saisie && travailleurs.length > 0 && (
+        {!saisie && !isLoading && !error && travailleurs.length > 0 && (
           <Button size="sm" className="inline-flex items-center gap-1.5" onClick={() => setSaisie(true)}>
             <GraduationCap size={14} /> Saisir une formation
           </Button>

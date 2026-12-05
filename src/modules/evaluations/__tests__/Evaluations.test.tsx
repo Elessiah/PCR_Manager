@@ -33,9 +33,8 @@ function mockInvoke(handlers: Record<string, (args: unknown) => unknown> = {}) {
       case 'travailleur_list': return [travailleur];
       case 'evaluation_list_for_travailleur': return [];
       case 'evaluation_dernieres': return [];
-      case 'competence_list':
       case 'appareil_list':
-      case 'appareil_competence_links':
+      case 'formation_a_former':
         return [];
       default: return null;
     }

@@ -144,7 +144,7 @@ Retourne `HabilitationStatus { statut: "validee" \| "partielle" \| "non_validee"
 | `formation_set` | `travailleur_ids: Vec<i64>, appareil_id: i64, date_formation: String` | `Result<(), String>` (tout ou rien ; assigne l'appareil s'il ne l'est pas ; remplace la date) |
 | `formation_delete` | `travailleur_id: i64, appareil_id: i64` | `Result<(), String>` |
 | `formation_list_for_travailleur` | `travailleur_id: i64` | `Result<Vec<FormationAppareil>, String>` (appareils retirés compris) |
-| `formation_list_for_appareil` | `appareil_id: i64` | `Result<Vec<AffectationFormation>, String>` (travailleurs affectés, date ou `null`) |
+| `formation_list_for_appareil` | `appareil_id: i64` | `Result<Vec<AffectationFormation>, String>` (travailleurs affectés, date ou `null` ; puis formés non affectés, `affecte: false`) |
 | `formation_a_former` | — | `Result<Vec<AFormer>, String>` (appareils assignés sans date) |
 | `formation_count_for_appareil` | `appareil_id: i64` | `Result<i64, String>` (formations supprimées avec l'appareil) |
 

@@ -99,8 +99,8 @@ describe('dev mock — listes et compteur', () => {
     const liste = await devMockInvoke<AffectationFormation[]>('formation_list_for_appareil', { appareilId: a });
 
     expect(liste).toEqual([
-      { travailleur_id: forme, date_formation: DATE },
-      { travailleur_id: aFormer, date_formation: null },
+      { travailleur_id: forme, date_formation: DATE, affecte: true },
+      { travailleur_id: aFormer, date_formation: null, affecte: true },
     ]);
   });
 
@@ -112,7 +112,9 @@ describe('dev mock — listes et compteur', () => {
     await devMockInvoke('travailleur_appareil_remove', { travailleurId: t, appareilId: a });
 
     expect(await formationsDe(t)).toEqual([{ travailleur_id: t, appareil_id: a, date_formation: DATE }]);
-    expect(await devMockInvoke<AffectationFormation[]>('formation_list_for_appareil', { appareilId: a })).toEqual([]);
+    expect(await devMockInvoke<AffectationFormation[]>('formation_list_for_appareil', { appareilId: a })).toEqual([
+      { travailleur_id: t, date_formation: DATE, affecte: false },
+    ]);
   });
 
   it('formationAFormer_seulementAffectesSansDate', async () => {

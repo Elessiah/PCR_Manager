@@ -1026,6 +1026,7 @@ describe('AppareilFiche', () => {
       renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
       await user.click(await screen.findByRole('button', { name: 'Supprimer' }));
       const dialog = screen.getByText(/Cette action est irréversible/).parentElement!;
+      await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Supprimer' })).toBeEnabled());
       await user.click(within(dialog).getByRole('button', { name: 'Supprimer' }));
       expect(await screen.findByText(/Impossible de supprimer l'appareil : opération impossible/)).toBeInTheDocument();
     });

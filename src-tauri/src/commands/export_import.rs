@@ -595,8 +595,6 @@ pub(crate) fn lire_fichier_import(file_b64: &str, code: &str) -> Result<ExportPa
 /// toute analyse ou écriture, comme par la migration 6 (`date_heritee_en_iso`), pour toutes
 /// les colonnes de date : appariements, doublons et validations voient la même date que la
 /// base. Une valeur illisible ou impossible est laissée telle quelle (traitée comme avant).
-/// Compétence désactivée à tort par une ancienne version (péremption à venir écrite dans un
-/// ancien format) : revalidée, comme par la migration 6 (`db::convertir_dates_heritees`).
 pub(crate) fn normaliser_dates_fichier(payload: &mut ExportPayload) {
     let listes: [(&mut Vec<serde_json::Value>, &[&str]); 7] = [
         (&mut payload.etablissements, &["enregistrement_date_echeance", "irsn_date_envoi", "irsn_date_echeance"]),
@@ -727,7 +725,7 @@ fn importer_payload(
     };
 
     // Travailleurs. Travailleur du fichier dont l'id est pris en base par une autre personne
-    // (`meme_travailleur`) : ses habilitations, compétences et affectations ne sont pas
+    // (`meme_travailleur`) : ses habilitations, formations et affectations ne sont pas
     // importées (elles seraient rattachées à la mauvaise personne).
     // Travailleurs du fichier rattachés à la base (ajoutés sous leur id, ou reconnus par
     // `meme_travailleur`) : seules leurs lignes liées sont importées. Une ligne liée à un
@@ -1669,7 +1667,7 @@ pub(crate) fn travailleur_reconnu_en_base(conn: &rusqlite::Connection, t: &serde
 /// renseigné des deux côtés et différent : une date de naissance et un prénom communs ne
 /// suffisent pas (jumeaux, homonymes, date de naissance par défaut). Les ids sont attribués
 /// sur chaque poste : le même numéro peut désigner une autre personne, dont les
-/// habilitations, compétences et affectations ne doivent pas être rattachées à celle de la
+/// habilitations, formations et affectations ne doivent pas être rattachées à celle de la
 /// base (elle est signalée dans la fenêtre d'import).
 fn meme_travailleur(fichier: &serde_json::Value, base: &serde_json::Value) -> bool {
     let norme_texte = |v: &serde_json::Value| {
@@ -1853,8 +1851,8 @@ pub(crate) const TROP_D_ETABLISSEMENTS: &str = "Import refusé : le fichier cont
 pub(crate) const MAX_DELAIS: usize = 10_000;
 /// Nombre maximal de formations aux appareils dans un fichier importé (une par travailleur et
 /// appareil : quelques milliers en pratique).
-pub(crate) const MAX_FORMATIONS: usize = 1_000_000;
-pub(crate) const TROP_DE_FORMATIONS: &str = "Import refusé : le fichier contient plus de 1 000 000 de formations aux appareils. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
+pub(crate) const MAX_FORMATIONS: usize = 100_000;
+pub(crate) const TROP_DE_FORMATIONS: &str = "Import refusé : le fichier contient plus de 100 000 formations aux appareils. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
 pub(crate) const MAX_EVALUATIONS: usize = 100_000;
 pub(crate) const TROP_D_EVALUATIONS: &str = "Import refusé : le fichier contient plus de 100 000 évaluations des compétences. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
 pub(crate) const TROP_DE_DELAIS: &str = "Import refusé : le fichier contient plus de 10 000 délais d'alerte. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
@@ -7639,6 +7637,22 @@ mod tests {
     }
 
     #[test]
+    fn verifier_bornes_trop_de_formations_refuse_avec_le_message_des_formations() {
+        let mut payload = payload_vide();
+        payload.formations_appareils = (0..=MAX_FORMATIONS).map(|_| json!({})).collect();
+
+        assert_eq!(verifier_bornes(&payload).err().as_deref(), Some(TROP_DE_FORMATIONS));
+    }
+
+    #[test]
+    fn verifier_bornes_formations_a_la_limite_acceptees() {
+        let mut payload = payload_vide();
+        payload.formations_appareils = (0..MAX_FORMATIONS).map(|_| json!({})).collect();
+
+        assert!(verifier_bornes(&payload).is_ok());
+    }
+
+    #[test]
     fn import_deux_evaluations_meme_travailleur_meme_date_seule_la_premiere_importee() {
         // Revue de correction : la seconde ne doit pas écraser la version vue aux conflits.
         let mut dst = db_lot_f();
@@ -7806,11 +7820,21 @@ mod tests {
     }
 
     #[test]
-    fn importer_payload_formation_en_conflit_sans_choix_garde_la_date_du_poste() {
+    fn importer_payload_formation_en_conflit_date_du_poste_gardee() {
         let mut dst = base_formation_5_1();
         let fichier = fichier_formations(&dst, vec![json!({"travailleur_id": 5, "appareil_id": 1, "date_formation": "2026-03-01"})]);
+        let choix = crate::commands::formation::ChoixFormations {
+            formations_importees: vec![],
+            formations_vues: vec![crate::commands::formation::FormationVue {
+                cle: "formation:5:1".into(),
+                date_actuelle: "2026-01-01".into(),
+                date_importee: "2026-03-01".into(),
+            }],
+        };
 
-        let resultat = importer_tout(&mut dst, &fichier);
+        let tx = dst.transaction().unwrap();
+        let resultat = super::importer_payload(&tx, &fichier, &[], None, &Default::default(), &Default::default(), &choix).unwrap();
+        tx.commit().unwrap();
 
         assert_eq!(date_formation_5_1(&dst).as_deref(), Some("2026-01-01"));
         assert_eq!(resultat.formations_added, 0);
@@ -7853,6 +7877,19 @@ mod tests {
 
         let tx = dst.transaction().unwrap();
         let erreur = super::importer_payload(&tx, &fichier, &[], None, &Default::default(), &Default::default(), &choix).unwrap_err();
+        drop(tx);
+
+        assert_eq!(erreur, crate::commands::formation::FORMATIONS_MODIFIEES);
+        assert_eq!(date_formation_5_1(&dst).as_deref(), Some("2026-01-01"));
+    }
+
+    #[test]
+    fn importer_payload_formation_conflit_non_vu_a_l_analyse_refuse_sans_modification() {
+        let mut dst = base_formation_5_1();
+        let fichier = fichier_formations(&dst, vec![json!({"travailleur_id": 5, "appareil_id": 1, "date_formation": "2026-03-01"})]);
+
+        let tx = dst.transaction().unwrap();
+        let erreur = super::importer_payload(&tx, &fichier, &[], None, &Default::default(), &Default::default(), &Default::default()).unwrap_err();
         drop(tx);
 
         assert_eq!(erreur, crate::commands::formation::FORMATIONS_MODIFIEES);

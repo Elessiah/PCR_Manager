@@ -86,11 +86,9 @@ function setupMocks(habOverrides: Partial<Habilitation>, habStatus: Habilitation
         return habStatus
       case 'habilitation_get_for_travailleur':
         return { ...baseHab, ...habOverrides }
-      case 'competence_list':
+      case 'formation_list_for_travailleur':
         return []
-      case 'competence_general_get_for_travailleur':
-        return []
-      case 'competence_get_for_travailleur':
+      case 'evaluation_list_for_travailleur':
         return []
       case 'appareil_list':
         return []

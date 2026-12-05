@@ -457,6 +457,13 @@ describe('HabilitationTab — formation aux appareils (lot G)', () => {
     expect(screen.getByLabelText(/Date de formation/)).toHaveValue('01/06/2025')
   })
 
+  it("dates de formation illisibles : message d'erreur, aucun appareil affiché « À former »", async () => {
+    setup({ overrides: { formation_list_for_travailleur: async () => { throw 'Base indisponible' } } })
+    expect(await screen.findByText(/Impossible de charger les dates de formation aux appareils/)).toBeInTheDocument()
+    expect(screen.queryByText('À former')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Saisir la formation : Panoramique Salle 2' })).not.toBeInTheDocument()
+  })
+
   it('« Effacer » demande confirmation sur place puis appelle formation_delete', async () => {
     const user = setup({ formations: [{ travailleur_id: 1, appareil_id: 5, date_formation: '2025-06-01' }] })
     await user.click(await screen.findByRole('button', { name: 'Effacer la date de formation : Panoramique Salle 2' }))

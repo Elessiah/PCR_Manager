@@ -1326,10 +1326,14 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     }
     case 'formation_list_for_appareil': {
       const aId = a?.appareilId as number;
-      return Array.from(travailleurAppareils.entries())
+      const affectes = Array.from(travailleurAppareils.entries())
         .filter(([, set]) => set.has(aId))
-        .map(([tId]) => ({ travailleur_id: tId, date_formation: formations.get(`${tId}_${aId}`)?.date_formation ?? null }))
-        .sort((x, y) => x.travailleur_id - y.travailleur_id) as T;
+        .map(([tId]) => ({ travailleur_id: tId, date_formation: formations.get(`${tId}_${aId}`)?.date_formation ?? null, affecte: true }));
+      // Formés puis désaffectés : date gardée.
+      const gardees = Array.from(formations.values())
+        .filter((f) => f.appareil_id === aId && !travailleurAppareils.get(f.travailleur_id)?.has(aId))
+        .map((f) => ({ travailleur_id: f.travailleur_id, date_formation: f.date_formation, affecte: false }));
+      return [...affectes, ...gardees].sort((x, y) => x.travailleur_id - y.travailleur_id) as T;
     }
     case 'formation_a_former': {
       const out: { travailleur_id: number; appareil_id: number }[] = [];

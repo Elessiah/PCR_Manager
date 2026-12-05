@@ -400,7 +400,8 @@ export default function AppareilFiche() {
                 variant="primary"
                 className="bg-danger hover:bg-danger/90"
                 onClick={() => deleteAppareilMutation.mutate()}
-                disabled={deleteAppareilMutation.isPending}
+                // Attend le nombre de formations supprimées (ou son échec) : la confirmation l'annonce.
+                disabled={deleteAppareilMutation.isPending || (nombreFormations === undefined && !nombreFormationsInconnu)}
               >
                 {deleteAppareilMutation.isPending ? 'Suppression...' : 'Supprimer'}
               </Button>

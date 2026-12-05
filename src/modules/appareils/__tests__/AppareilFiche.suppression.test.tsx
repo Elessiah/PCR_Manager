@@ -39,6 +39,7 @@ describe('AppareilFiche — suppression', () => {
 
     await user.click(await screen.findByRole('button', { name: /Supprimer/ }));
     const dialog = screen.getByText(/Cette action est irréversible/).parentElement!;
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Supprimer' })).toBeEnabled());
     await user.click(within(dialog).getByRole('button', { name: 'Supprimer' }));
 
     await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith('appareil_delete', { id: 1 }));
@@ -90,6 +91,28 @@ describe('AppareilFiche — suppression', () => {
       mockCompte(() => Promise.resolve(0));
       const message = await ouvrirConfirmation();
       await waitFor(() => expect(message).toHaveTextContent("Aucune formation de travailleur à cet appareil n'est enregistrée."));
+    });
+
+    const boutonConfirmer = () =>
+      within(screen.getByText(/Cette action est irréversible/).parentElement!).getByRole('button', { name: 'Supprimer' });
+
+    it('suppression_comptageEnCours_confirmationDesactivee', async () => {
+      mockCompte(() => new Promise(() => {}));
+      const message = await ouvrirConfirmation();
+      expect(message).toHaveTextContent('Calcul des formations concernées…');
+      expect(boutonConfirmer()).toBeDisabled();
+    });
+
+    it('suppression_comptageConnu_confirmationActivee', async () => {
+      mockCompte(() => Promise.resolve(2));
+      await ouvrirConfirmation();
+      await waitFor(() => expect(boutonConfirmer()).toBeEnabled());
+    });
+
+    it('suppression_comptageEnErreur_confirmationActivee', async () => {
+      mockCompte(() => Promise.reject('erreur'));
+      await ouvrirConfirmation();
+      await waitFor(() => expect(boutonConfirmer()).toBeEnabled());
     });
 
     it('suppression_comptageEnErreur_messageGenerique', async () => {

@@ -100,6 +100,8 @@ export interface FormationAppareil {
 export interface AffectationFormation {
   travailleur_id: number;
   date_formation: string | null;
+  /** false : appareil retiré au travailleur, date de formation gardée. */
+  affecte: boolean;
 }
 
 /** Appareil assigné à un travailleur sans date de formation (« À former »). */

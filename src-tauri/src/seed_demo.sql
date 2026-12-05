@@ -69,7 +69,8 @@ VALUES
     (5, 2, 'externe', '2026-01-10', '2026-01-10', 'Bureau Veritas', 'realise');
 
 -- Formation aux appareils (lot G) : travailleur 4 affecté à l'appareil 1 sans formation
--- (« À former »).
+-- (« À former »). Aucune évaluation des compétences n'est semée : les travailleurs affectés
+-- restent « Non évalué » (habilitation « Partielle ») même formés.
 INSERT OR IGNORE INTO travailleur_appareil (travailleur_id, appareil_id)
 VALUES (1, 1), (2, 1), (4, 1), (2, 2);
 

@@ -70,7 +70,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
   });
 
   // Dates de formation aux appareils (lot G), y compris celles d'un appareil retiré.
-  const { data: formationsBrutes } = useQuery({
+  const { data: formationsBrutes, error: erreurFormations, isLoading: chargementFormations } = useQuery({
     queryKey: formationsTravailleurKey(travailleurId),
     queryFn: () => api.formation.listForTravailleur(travailleurId),
   });
@@ -384,7 +384,13 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
           <CardTitle>Appareils et formation</CardTitle>
         </CardHead>
         <CardBody className="space-y-4">
-          {appareilsAssignes.length > 0 ? (
+          {appareilsAssignes.length > 0 && chargementFormations ? (
+            <div className="text-[13px] text-textSoft">Chargement des formations…</div>
+          ) : appareilsAssignes.length > 0 && erreurFormations ? (
+            <div role="alert" className="text-[13px] text-danger">
+              {getErrorMessage(erreurFormations, 'Impossible de charger les dates de formation aux appareils')}
+            </div>
+          ) : appareilsAssignes.length > 0 ? (
             <ul className="divide-y divide-border -my-3" aria-label="Appareils assignés et formation">
               {appareilsAssignes.map(appareil => (
                 <FormationAppareilLigne

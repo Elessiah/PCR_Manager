@@ -122,6 +122,8 @@ Décisions détaillées (05/12/2026, réponses aux questions de pré-implémenta
 
 <!-- Problèmes trouvés en dehors du périmètre d'un lot. -->
 
+- [ ] **H13 · Vérification des choix d'import sautée quand rien n'est importé** : `verifier_choix` de `src-tauri/src/commands/evaluation.rs` et de `import_delais.rs` rend `Ok` dès qu'aucune valeur du fichier n'est choisie, sans comparer les différences affichées à celles de la base. Scénario : à l'étape « conflits », l'utilisateur garde la valeur du poste ; entre l'analyse et la confirmation, cette valeur est effacée sur le poste (ou un nouveau conflit apparaît) ; l'import écrit alors la valeur du fichier sans question. Même correction que pour les formations aux appareils (lot G) : toujours comparer les vues, refuser si elles ont changé. Trouvé pendant le lot G (revue de correction).
+
 - [ ] **H12 · URL distante dormante dans jsPDF** : le bundle contient `https://cdnjs.cloudflare.com/.../pdfobject.min.js`, chargé par jsPDF uniquement pour `doc.output('pdfobjectnewwindow')`. L'application n'utilise que `output('arraybuffer')` (`src/lib/pdf/gridPdf.ts`) et la CSP (`script-src 'self'`) bloquerait ce script : aucun appel réseau aujourd'hui. À garder en tête (ne jamais utiliser ce mode de sortie). Trouvé pendant le correctif des polices embarquées (aucune autre URL distante chargée à l'exécution ; `timestamp.digicert.com` de `tauri.conf.json` ne sert qu'à la signature au moment du build).
 
 - [x] **H11 · Délais d'alerte dans les sauvegardes** : les réglages de délais d'alerte (`habilitation_config` et délais personnalisés éventuellement non repris) ne sont ni exportés ni importés : ils restent propres au poste. Trouvé pendant le lot E (revue données 1).
