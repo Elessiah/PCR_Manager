@@ -1,6 +1,6 @@
 {
   "name": "pcr-manager",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Application de Suivi Radioprotection - Client lourd Tauri + React",
   "private": true,
   "type": "module",
