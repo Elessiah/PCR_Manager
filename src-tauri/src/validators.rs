@@ -424,42 +424,6 @@ pub fn texte_importe_valide(v: &str) -> bool {
     v.chars().count() <= TEXTE_IMPORT_MAX && !v.chars().any(char::is_control)
 }
 
-/// Nombre maximal d'appareils ajoutés ou retirés en un seul enregistrement des appareils
-/// concernés d'une compétence.
-pub const LIENS_COMPETENCE_MAX: usize = 10_000;
-
-const LIENS_MSG: &str = "Impossible d'enregistrer les appareils concernés";
-
-/// Appareils concernés d'une compétence (page Compétences) : identifiants positifs, au plus
-/// `LIENS_COMPETENCE_MAX` ajouts et autant de retraits, aucun appareil à la fois ajouté et
-/// retiré. Messages sans donnée saisie.
-pub fn valider_liens_competence(competence_ref_id: i64, ajouts: &[i64], retraits: &[i64]) -> Result<(), String> {
-    if ajouts.len() > LIENS_COMPETENCE_MAX || retraits.len() > LIENS_COMPETENCE_MAX {
-        return Err(format!(
-            "{LIENS_MSG} : trop d'appareils en une seule fois ({LIENS_COMPETENCE_MAX} au plus)."
-        ));
-    }
-    if competence_ref_id < 1 || ajouts.iter().chain(retraits).any(|id| *id < 1) {
-        return Err(format!("{LIENS_MSG} : identifiant invalide. Rechargez la page."));
-    }
-    let ajoutes: std::collections::HashSet<i64> = ajouts.iter().copied().collect();
-    if retraits.iter().any(|id| ajoutes.contains(id)) {
-        return Err(format!(
-            "{LIENS_MSG} : un même appareil est à la fois ajouté et retiré. Rechargez la page."
-        ));
-    }
-    Ok(())
-}
-
-/// Statut d'une validation de compétence : 0 (non validée) ou 1 (validée).
-pub fn valider_statut_competence(validated: i64) -> Result<(), String> {
-    if matches!(validated, 0 | 1) {
-        Ok(())
-    } else {
-        Err("Statut de compétence invalide : validée ou non validée attendu. Rechargez la page.".to_string())
-    }
-}
-
 pub const STATUT_MSG: &str = "Statut juridique non pris en charge : choisissez une valeur de la liste.";
 pub const CODE_POSTAL_MSG: &str = "Le code postal doit comporter 5 chiffres. Ex. 75015.";
 pub const TELEPHONE_MSG_CARACTERES: &str = "Le téléphone ne doit contenir que des chiffres. Ex. 06 12 34 56 78 ou +33 6 12 34 56 78.";
@@ -1180,44 +1144,6 @@ mod tests {
         assert!(!texte_importe_valide(&"é".repeat(TEXTE_IMPORT_MAX + 1)));
         assert!(!texte_importe_valide("Radio\u{0}protection"));
         assert!(!texte_importe_valide("Radio\tprotection"));
-    }
-
-    #[test]
-    fn liens_competence_valides_acceptes() {
-        assert_eq!(valider_liens_competence(3, &[1, 2], &[4]), Ok(()));
-        assert_eq!(valider_liens_competence(3, &[], &[]), Ok(()));
-    }
-
-    #[test]
-    fn liens_competence_identifiant_non_positif_refuse() {
-        for (c, a, r) in [(0, vec![1], vec![]), (-1, vec![], vec![]), (3, vec![0], vec![]), (3, vec![], vec![-5])] {
-            let e = valider_liens_competence(c, &a, &r).unwrap_err();
-            assert!(e.contains("identifiant invalide"), "{e}");
-        }
-    }
-
-    #[test]
-    fn liens_competence_meme_appareil_ajoute_et_retire_refuse() {
-        let e = valider_liens_competence(3, &[5, 6], &[7, 5]).unwrap_err();
-        assert!(e.contains("à la fois ajouté et retiré"), "{e}");
-    }
-
-    #[test]
-    fn liens_competence_trop_nombreux_refuse() {
-        let trop: Vec<i64> = (1..=(LIENS_COMPETENCE_MAX as i64 + 1)).collect();
-        assert!(valider_liens_competence(3, &trop, &[]).unwrap_err().contains("trop d'appareils"));
-        assert!(valider_liens_competence(3, &[], &trop).unwrap_err().contains("trop d'appareils"));
-        let max: Vec<i64> = (1..=LIENS_COMPETENCE_MAX as i64).collect();
-        assert_eq!(valider_liens_competence(3, &max, &[]), Ok(()));
-    }
-
-    #[test]
-    fn statut_competence_zero_ou_un_seulement() {
-        assert_eq!(valider_statut_competence(0), Ok(()));
-        assert_eq!(valider_statut_competence(1), Ok(()));
-        for v in [-1, 2, i64::MAX] {
-            assert!(valider_statut_competence(v).unwrap_err().contains("Statut de compétence invalide"));
-        }
     }
 
     // ── Numéro de dosimétrie (lot E) ──

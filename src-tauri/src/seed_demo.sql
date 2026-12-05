@@ -68,18 +68,13 @@ VALUES
     (1, 1, 'externe', '2025-11-20', '2025-11-20', 'APAVE',          'realise'),
     (5, 2, 'externe', '2026-01-10', '2026-01-10', 'Bureau Veritas', 'realise');
 
-INSERT OR IGNORE INTO competence_travailleur
-    (travailleur_id, appareil_id, competence_ref_id, date_validation, validated)
+-- Formation aux appareils (lot G) : travailleur 4 affecté à l'appareil 1 sans formation
+-- (« À former »).
+INSERT OR IGNORE INTO travailleur_appareil (travailleur_id, appareil_id)
+VALUES (1, 1), (2, 1), (4, 1), (2, 2);
+
+INSERT OR IGNORE INTO formation_appareil (travailleur_id, appareil_id, date_formation)
 VALUES
-    (1, 1, 1, '2025-09-15', 1),
-    (1, 1, 2, '2025-09-15', 1),
-    (1, 1, 3, '2025-09-15', 1),
-    (1, 1, 4, '2025-09-15', 1),
-    (2, 1, 1, '2025-10-01', 1),
-    (2, 1, 2, '2025-10-01', 1),
-    (2, 1, 3, '2025-10-01', 1),
-    (4, 1, 1, '2026-03-20', 1),
-    (4, 1, 2, '2026-03-20', 1),
-    (2, 2, 1, '2025-10-15', 1),
-    (2, 2, 2, '2025-10-15', 1),
-    (2, 2, 3, '2025-10-15', 1);
+    (1, 1, '2025-09-15'),
+    (2, 1, '2025-10-01'),
+    (2, 2, '2025-10-15');

@@ -79,37 +79,6 @@ pub struct HabilitationConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CompetenceRef {
-    pub id: i64,
-    pub libelle: String,
-    pub ordre: i64,
-    pub description: Option<String>,
-    pub propre_appareil: i64,
-    pub duree_validite_mois: Option<i64>,
-    pub duree_alerte_mois: i64,
-}
-
-/// Lien « compétence propre à l'appareil requise pour cet appareil » (table appareil_competence_ref).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AppareilCompetenceLink {
-    pub appareil_id: i64,
-    pub competence_ref_id: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CompetenceTravailleur {
-    pub id: i64,
-    pub travailleur_id: i64,
-    pub appareil_id: i64,
-    pub competence_ref_id: i64,
-    pub date_validation: Option<String>,
-    pub validated: i64,
-    pub date_peremption: Option<String>,
-    /// Appareil encore affecté au travailleur et exigeant encore la compétence (calculé, non stocké).
-    pub requis: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Appareil {
     pub id: i64,
     pub etablissement_id: i64,
@@ -181,9 +150,10 @@ pub struct HabilitationDetails {
     /// Évaluation des compétences (lot F) : sans appareil, toujours vrai ; avec un appareil,
     /// dernière évaluation existante et entièrement « A ».
     pub evaluation_ok: bool,
-    /// Compétences propres aux appareils seules (sans l'évaluation) : distingue, dans les
-    /// actions, « Compétences non validées » de « Évaluation à réaliser / compléter ».
-    pub competences_appareils_ok: bool,
+    /// Formation aux appareils (lot G) : sans appareil, toujours vrai ; sinon, chaque appareil
+    /// assigné a une date de formation. Distingue, dans les actions, « À former » de
+    /// « Évaluation à réaliser / compléter ».
+    pub formations_ok: bool,
 }
 
 #[allow(dead_code)]

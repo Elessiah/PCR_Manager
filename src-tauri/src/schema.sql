@@ -107,35 +107,6 @@ INSERT OR IGNORE INTO habilitation_config (item_type, delai_alerte_mois) VALUES
     ('visite_medicale',           3);
 
 -- ------------------------------------------------------------
--- COMPÉTENCES DE RÉFÉRENCE
--- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS competence_ref (
-    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
-    libelle             TEXT    NOT NULL,
-    ordre               INTEGER NOT NULL UNIQUE,
-    description         TEXT,
-    propre_appareil     INTEGER NOT NULL DEFAULT 1 CHECK(propre_appareil IN (0, 1)),
-    duree_validite_mois INTEGER,
-    duree_alerte_mois   INTEGER NOT NULL DEFAULT 3
-);
-
--- Compétences créées à l'installation seulement (base neuve, user_version = 0) : une
--- compétence supprimée ne revient pas au démarrage suivant (schema.sql est rejoué à chaque
--- ouverture).
-INSERT OR IGNORE INTO competence_ref (libelle, ordre)
-SELECT libelle, ordre FROM (
-              SELECT 'Mise sous tension de l''appareil' AS libelle, 1 AS ordre
-    UNION ALL SELECT 'Mise en marche de l''appareil',                  2
-    UNION ALL SELECT 'Enregistrement patient (vérification identité)', 3
-    UNION ALL SELECT 'Détection patients à risque',                    4
-    UNION ALL SELECT 'Compétence 5',                                   5
-    UNION ALL SELECT 'Compétence 6',                                   6
-    UNION ALL SELECT 'Compétence 7',                                   7
-    UNION ALL SELECT 'Compétence 8',                                   8
-    UNION ALL SELECT 'Compétence 9',                                   9
-) WHERE (SELECT user_version FROM pragma_user_version) = 0;
-
--- ------------------------------------------------------------
 -- APPAREILS
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS appareil (
@@ -157,34 +128,6 @@ CREATE TABLE IF NOT EXISTS appareil (
     created_at              TEXT    NOT NULL DEFAULT (datetime('now')),
     updated_at              TEXT    NOT NULL DEFAULT (datetime('now'))
 );
-
--- ------------------------------------------------------------
--- COMPÉTENCES REQUISES PAR APPAREIL
--- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS appareil_competence_ref (
-    id                INTEGER PRIMARY KEY AUTOINCREMENT,
-    appareil_id       INTEGER NOT NULL REFERENCES appareil(id)       ON DELETE CASCADE,
-    competence_ref_id INTEGER NOT NULL REFERENCES competence_ref(id) ON DELETE CASCADE,
-    UNIQUE(appareil_id, competence_ref_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_acr_appareil ON appareil_competence_ref(appareil_id);
-
--- ------------------------------------------------------------
--- COMPÉTENCES TRAVAILLEUR ↔ APPAREIL
--- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS competence_travailleur (
-    id                INTEGER PRIMARY KEY AUTOINCREMENT,
-    travailleur_id    INTEGER NOT NULL REFERENCES travailleur(id)    ON DELETE CASCADE,
-    appareil_id       INTEGER NOT NULL REFERENCES appareil(id)       ON DELETE CASCADE,
-    competence_ref_id INTEGER NOT NULL REFERENCES competence_ref(id) ON DELETE CASCADE,
-    date_validation   TEXT,
-    validated         INTEGER NOT NULL DEFAULT 0 CHECK(validated IN (0, 1)),
-    date_peremption   TEXT,
-    UNIQUE(travailleur_id, appareil_id, competence_ref_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_ct_travailleur ON competence_travailleur(travailleur_id);
 
 -- ------------------------------------------------------------
 -- ÉVALUATION DES COMPÉTENCES PAR GRILLE (lot F, remplace les compétences générales)
@@ -224,6 +167,22 @@ CREATE TABLE IF NOT EXISTS travailleur_appareil (
 );
 
 CREATE INDEX IF NOT EXISTS idx_ta_travailleur ON travailleur_appareil(travailleur_id);
+
+-- ------------------------------------------------------------
+-- FORMATION AUX APPAREILS (lot G, remplace les compétences par appareil)
+-- Une date de formation permanente par couple travailleur ↔ appareil (aucune péremption).
+-- Gardée quand l'appareil est retiré au travailleur ; supprimée avec l'un ou l'autre.
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS formation_appareil (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    travailleur_id  INTEGER NOT NULL REFERENCES travailleur(id) ON DELETE CASCADE,
+    appareil_id     INTEGER NOT NULL REFERENCES appareil(id)    ON DELETE CASCADE,
+    date_formation  TEXT    NOT NULL,
+    created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(travailleur_id, appareil_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_fa_appareil ON formation_appareil(appareil_id);
 
 -- ------------------------------------------------------------
 -- VÉRIFICATIONS TECHNIQUES

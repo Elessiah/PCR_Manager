@@ -252,7 +252,7 @@ pub async fn travailleur_delete(id: i64, session: tauri::State<'_, auth_totp::Se
         .map_err(crate::validators::db_err(
             "Impossible de supprimer le travailleur",
             "conflit de données.",
-            "il est encore lié à d'autres données (habilitation, compétences, affectations).",
+            "il est encore lié à d'autres données (habilitation, formations, affectations).",
         ))?;
     Ok(())
 }

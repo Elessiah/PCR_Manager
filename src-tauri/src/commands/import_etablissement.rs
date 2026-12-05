@@ -129,6 +129,9 @@ pub struct AnalyseImport {
     pub conflits_delais: Vec<crate::commands::import_delais::ConflitDelai>,
     /// Évaluations des compétences dont les cotations diffèrent (même travailleur, même date).
     pub conflits_evaluations: Vec<crate::commands::evaluation::ConflitEvaluation>,
+    /// Formations aux appareils dont la date diffère (même travailleur, même appareil, lot G) :
+    /// date de ce poste gardée par défaut.
+    pub conflits_formations: Vec<crate::commands::formation::ConflitFormation>,
 }
 
 /// Choix de l'utilisateur : champs (noms de colonne) pour lesquels la valeur importée remplace
@@ -681,6 +684,7 @@ pub async fn data_import_analyser(
         appariement_etablissements: appariement_vu(&conn, &payload.etablissements)?,
         conflits_delais: crate::commands::import_delais::analyser(&conn, &payload)?,
         conflits_evaluations: crate::commands::evaluation::analyser(&conn, &payload, &crate::commands::controle_qualite::aujourd_hui())?,
+        conflits_formations: crate::commands::formation::analyser(&conn, &payload, &crate::commands::controle_qualite::aujourd_hui())?,
     })
 }
 

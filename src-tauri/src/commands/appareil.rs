@@ -170,7 +170,7 @@ pub async fn appareil_delete(id: i64, session: tauri::State<'_, auth_totp::Sessi
         .map_err(crate::validators::db_err(
             "Impossible de supprimer l'appareil",
             "conflit de données.",
-            "il est encore lié à des contrôles qualité, vérifications ou compétences.",
+            "il est encore lié à des contrôles qualité ou à des vérifications.",
         ))?;
     Ok(())
 }
