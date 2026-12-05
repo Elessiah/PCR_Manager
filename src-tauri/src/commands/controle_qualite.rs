@@ -441,10 +441,24 @@ fn ecrire_et_journaliser(
         "ce contrôle existe déjà.",
         "l'appareil ou le contrôle externe de rattachement n'existe plus. Rechargez la page.",
     );
+    let id_cree = id.is_none();
     let tx = conn.transaction().map_err(&err)?;
-    tx.execute(sql, params).map_err(&err)?;
+    if tx.execute(sql, params).map_err(&err)? == 0 {
+        // Contrôle supprimé depuis une autre fenêtre : rien d'écrit, aucune trace.
+        return Err("Impossible d'enregistrer le contrôle qualité : ce contrôle n'existe plus. Rechargez la page.".to_string());
+    }
     let id = id.unwrap_or_else(|| tx.last_insert_rowid());
     crate::db::journaliser(&tx, operation, "controle_qualite", Some(id), false).map_err(&err)?;
+    if id_cree {
+        // Internes générés par `trg_generer_cq_internes` à la création d'un externe : tracés aussi.
+        let internes: Vec<i64> = tx
+            .prepare("SELECT id FROM controle_qualite WHERE controle_externe_id = ?1 AND id <> ?1 ORDER BY id")
+            .and_then(|mut st| st.query_map([id], |r| r.get(0))?.collect())
+            .map_err(&err)?;
+        for interne in internes {
+            crate::db::journaliser(&tx, "CREATION", "controle_qualite", Some(interne), false).map_err(&err)?;
+        }
+    }
     tx.commit().map_err(&err)?;
     Ok(id)
 }
@@ -879,7 +893,45 @@ mod tests {
         ecrire_et_journaliser(&mut conn, "UPDATE controle_qualite SET statut = 'realise', date_realisation = '2026-01-10' WHERE id = ?1", &[&id], "MODIFICATION", Some(id))
             .unwrap();
 
-        assert_eq!(journal_cq(&conn), vec![("CREATION".to_string(), id), ("MODIFICATION".to_string(), id)]);
+        let journal = journal_cq(&conn);
+        assert_eq!(journal.first(), Some(&("CREATION".to_string(), id)));
+        assert_eq!(journal.last(), Some(&("MODIFICATION".to_string(), id)));
+    }
+
+    #[test]
+    fn ecrire_et_journaliser_creation_externe_trace_aussi_les_trois_internes_generes() {
+        let mut conn = db_appareil();
+
+        let id = ecrire_et_journaliser(
+            &mut conn,
+            "INSERT INTO controle_qualite (appareil_id, type, date_echeance, statut) VALUES (1, 'externe', '2026-01-10', 'planifie')",
+            &[],
+            "CREATION",
+            None,
+        )
+        .unwrap();
+
+        let internes: Vec<i64> = conn
+            .prepare("SELECT id FROM controle_qualite WHERE controle_externe_id = ?1 ORDER BY id")
+            .unwrap()
+            .query_map([id], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(internes.len(), 3);
+        let mut attendu = vec![("CREATION".to_string(), id)];
+        attendu.extend(internes.iter().map(|i| ("CREATION".to_string(), *i)));
+        assert_eq!(journal_cq(&conn), attendu);
+    }
+
+    #[test]
+    fn ecrire_et_journaliser_controle_supprime_erreur_sans_trace() {
+        let mut conn = db_appareil();
+
+        let err = ecrire_et_journaliser(&mut conn, "UPDATE controle_qualite SET statut = 'realise' WHERE id = ?1", &[&999i64], "MODIFICATION", Some(999));
+
+        assert!(err.unwrap_err().contains("n'existe plus"));
+        assert!(journal_cq(&conn).is_empty());
     }
 
     #[test]

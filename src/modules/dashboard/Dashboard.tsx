@@ -109,6 +109,7 @@ export default function Dashboard() {
   // Documents joints dont le fichier est introuvable : non exportés (lot H).
   const [exportDocumentsManquants, setExportDocumentsManquants] = useState(0);
   const [exportDocumentsVolumineux, setExportDocumentsVolumineux] = useState(0);
+  const [exportDocumentsExclus, setExportDocumentsExclus] = useState<string[]>([]);
   const [exportLoading, setExportLoading] = useState(false);
   const [exportError, setExportError] = useState<string>('');
 
@@ -451,6 +452,7 @@ export default function Dashboard() {
       setExportFileB64(result.file_b64);
       setExportDocumentsManquants(result.documents_manquants ?? 0);
       setExportDocumentsVolumineux(result.documents_trop_volumineux ?? 0);
+      setExportDocumentsExclus(result.documents_exclus ?? []);
     } catch (err) {
       setExportError(exportErrorMessage(err, 'generate'));
     } finally {
@@ -996,8 +998,8 @@ export default function Dashboard() {
                 <p className="text-xs text-textSoft mb-4">
                   Générez un code d'export chiffré avec les données de votre établissement. Vous pourrez utiliser ce code et le fichier généré pour restaurer vos données ailleurs.
                 </p>
-                <p className="text-xs text-textSoft mb-4" data-testid="export-documents-non-inclus">
-                  Les documents joints (PDF du K-bis, du numéro d'enregistrement, de l'inventaire IRSN…) ne sont pas inclus dans l'export : conservez-en une copie séparément.
+                <p className="text-xs text-textSoft mb-4" data-testid="export-documents-inclus">
+                  Les documents joints (K-bis, rapports de contrôle, bons d'intervention…) sont inclus dans la sauvegarde chiffrée, jusqu'à 50 Mo par document et 150 Mo au total : un document au-delà n'est pas inclus et vous est signalé.
                 </p>
                 <FormError className="mb-4">{exportError || null}</FormError>
                 <button
@@ -1035,10 +1037,15 @@ export default function Dashboard() {
                   </p>
                 )}
                 {exportDocumentsVolumineux > 0 && (
-                  <p role="status" className="p-3 bg-orange-50 border border-orange-200 rounded-md text-xs text-orange-800" data-testid="export-documents-volumineux">
+                  <div role="status" className="p-3 bg-orange-50 border border-orange-200 rounded-md text-xs text-orange-800" data-testid="export-documents-volumineux">
                     {exportDocumentsVolumineux} document(s) joint(s) trop volumineux (plus de 50 Mo, ou au-delà de 150 Mo de documents au total) n'ont pas été inclus dans la sauvegarde.
                     Les autres données et documents sont bien exportés. Compressez ces documents puis joignez-les de nouveau depuis les fiches concernées.
-                  </p>
+                    {exportDocumentsExclus.length > 0 && (
+                      <ul className="mt-2 list-disc pl-5 space-y-0.5" data-testid="export-documents-exclus">
+                        {exportDocumentsExclus.map((d, i) => <li key={i}>{d}</li>)}
+                      </ul>
+                    )}
+                  </div>
                 )}
                 <div className="p-3 bg-orange-50 border border-orange-200 rounded-md text-xs text-orange-800">
                   <strong>⚠ Important :</strong> Notez ou copiez ce code MAINTENANT. Il ne sera plus jamais affiché.
@@ -1332,6 +1339,18 @@ export default function Dashboard() {
                     <p>
                       Le fichier contient pour ce(s) travailleur(s) un numéro de dosimétrie invalide (plus de 50 caractères ou caractère spécial), ou différent de celui déjà saisi ici : il n'a pas été repris (le numéro de cette base est gardé, une valeur invalide est laissée vide).
                       {' '}Vérifiez-le depuis la fiche du travailleur, sur les deux postes.
+                    </p>
+                  </div>
+                )}
+
+                {(importSuccess.mises_en_service_non_reprises?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1" data-testid="import-mises-en-service-non-reprises">
+                    <p className="font-semibold">
+                      Date(s) de mise en service non reprise(s) pour : {importSuccess.mises_en_service_non_reprises?.join(', ')}
+                    </p>
+                    <p>
+                      Le fichier contient pour ce(s) appareil(s) une date de mise en service différente de celle saisie ici, ou qui contredit l'année de mise en service saisie ici : elle n'a pas été reprise (la valeur de cette base est gardée).
+                      {' '}Sans date de mise en service, les premières échéances des contrôles ne peuvent pas être calculées : vérifiez-la depuis la fiche de l'appareil, sur les deux postes.
                     </p>
                   </div>
                 )}

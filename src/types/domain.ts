@@ -328,6 +328,8 @@ export interface ExportEncryptedResult {
   documents_manquants?: number;
   /** Documents trop volumineux (plus de 50 Mo, ou au-delà de 150 Mo au total) : non exportés. */
   documents_trop_volumineux?: number;
+  /** Ces documents, un par ligne : « nom du fichier — élément (taille) ». */
+  documents_exclus?: string[];
 }
 
 export interface ImportResultExtended {
@@ -363,6 +365,8 @@ export interface ImportResultExtended {
   dates_non_reprises: string[];
   /** Travailleurs dont un numéro de dosimétrie du fichier (invalide, ou différent de celui déjà saisi ici) n'a pas été repris : « Prénom Nom ». */
   numeros_dosimetrie_non_repris: string[];
+  /** Appareils reconnus dont la date de mise en service du fichier n'a pas été reprise (date ou année différente ici) : désignation. */
+  mises_en_service_non_reprises?: string[];
   /** Évaluations des compétences ajoutées (lot F). */
   evaluations_added?: number;
   /** Évaluations de ce poste remplacées par la version du fichier (choisie à l'étape des conflits). */

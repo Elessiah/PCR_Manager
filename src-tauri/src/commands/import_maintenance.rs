@@ -82,8 +82,43 @@ pub(crate) fn exporter_grilles(conn: &rusqlite::Connection) -> rusqlite::Result<
 pub(crate) struct DocumentsExportes {
     pub documents: Vec<serde_json::Value>,
     pub manquants: usize,
-    /// Documents de plus de 50 Mo, ou au-delà de 150 Mo au total : non exportés, signalés.
-    pub trop_volumineux: usize,
+    /// Documents de plus de 50 Mo, ou au-delà de 150 Mo au total : non exportés, signalés un
+    /// par un (« nom du fichier — élément (taille) »), dans l'ordre des documents.
+    pub trop_volumineux: Vec<String>,
+}
+
+/// Taille lisible (« 12,3 Mo »).
+fn taille_lisible(octets: usize) -> String {
+    format!("{:.1} Mo", octets as f64 / (1024.0 * 1024.0)).replace('.', ",")
+}
+
+/// Élément auquel un document est joint, tel que l'utilisateur le reconnaît (jamais écrit
+/// ailleurs que dans le résultat de l'export, affiché à l'écran).
+fn element_du_document(conn: &rusqlite::Connection, entity_type: &str, entity_id: i64) -> String {
+    use rusqlite::OptionalExtension;
+    let appareil = crate::commands::export_import::LIBELLE_APPAREIL_SQL;
+    let (libelle, sql) = match entity_type {
+        "etablissement" => ("Établissement", "SELECT denomination, NULL FROM etablissement WHERE id = ?1".to_string()),
+        "travailleur" => ("Travailleur", "SELECT nom || ' ' || prenom, NULL FROM travailleur WHERE id = ?1".to_string()),
+        "appareil" => ("Appareil", format!("SELECT {appareil}, NULL FROM appareil a WHERE a.id = ?1")),
+        "controle_qualite" | "verification" | "panne" | "preventive" => {
+            let (libelle, table, date) = match entity_type {
+                "controle_qualite" => ("Contrôle qualité", "controle_qualite", "date_realisation"),
+                "verification" => ("Vérification technique", "verification_technique", "date_realisation"),
+                "panne" => ("Panne", "panne", "date_panne"),
+                _ => ("Maintenance préventive", "maintenance_preventive", "date_maintenance"),
+            };
+            (libelle, format!("SELECT {appareil}, substr(trim(x.{date}), 1, 10) FROM {table} x LEFT JOIN appareil a ON a.id = x.appareil_id WHERE x.id = ?1"))
+        }
+        _ => return "élément inconnu".to_string(),
+    };
+    let ligne: Option<(Option<String>, Option<String>)> =
+        conn.query_row(&sql, [entity_id], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten();
+    match ligne {
+        Some((nom, Some(date))) => format!("{libelle} du {} — {}", jj_mm_aaaa(&date), nom.unwrap_or_default()),
+        Some((nom, None)) => format!("{libelle} {}", nom.unwrap_or_default()),
+        None => format!("{libelle} — élément supprimé"),
+    }
 }
 
 /// Tous les documents avec leur contenu (base64), lus dans `base` (dossier de l'application).
@@ -117,16 +152,30 @@ fn exporter_documents_bornes(conn: &rusqlite::Connection, base: &Path, max_docum
             bilan.manquants += 1;
             continue;
         };
-        if taille > max_document || total + taille > max_total {
+        let trop_gros = |taille: usize| taille > max_document || total + taille > max_total;
+        let exclure = |bilan: &mut DocumentsExportes, taille: usize| {
             eprintln!("[export] document {id} : trop volumineux, non exporté");
-            bilan.trop_volumineux += 1;
+            bilan.trop_volumineux.push(format!(
+                "{} — {} ({})",
+                nom_fichier,
+                element_du_document(conn, &entity_type, entity_id),
+                taille_lisible(taille)
+            ));
+        };
+        if trop_gros(taille) {
+            exclure(&mut bilan, taille);
             continue;
         }
-        let Some(octets) = std::fs::read(&abs).ok().filter(|o| o.len() <= max_document && total + o.len() <= max_total) else {
+        let Ok(octets) = std::fs::read(&abs) else {
             eprintln!("[export] document {id} : fichier illisible, non exporté");
             bilan.manquants += 1;
             continue;
         };
+        // Fichier grossi depuis la lecture de sa taille : trop volumineux, pas introuvable.
+        if trop_gros(octets.len()) {
+            exclure(&mut bilan, octets.len());
+            continue;
+        }
         total += octets.len();
         bilan.documents.push(json!({
             "id": id,
@@ -267,19 +316,63 @@ fn preventives_base(conn: &rusqlite::Connection, appareil_id: i64, date: &str, i
     .collect()
 }
 
-/// Grille de ce poste pour la vérification interne de cet appareil à ce jour (une par jour).
-/// Recherche ciblée puis lecture de cette seule grille (jamais toute la base par ligne du fichier).
-fn grille_base(conn: &rusqlite::Connection, appareil_id: i64, jour: &str, id_max: i64) -> rusqlite::Result<Option<(i64, GrilleFichier)>> {
+/// Vérification de ce poste qui est celle de la grille du fichier : même appareil et même
+/// horodatage de création (fiche copiée d'un poste à l'autre, comme à l'import des
+/// vérifications), une seule de chaque côté. Sa date a pu être corrigée sur un poste : la
+/// grille lui appartient quand même, jamais à une autre vérification du même jour.
+fn verification_meme_horodatage(conn: &rusqlite::Connection, payload: &ExportPayload, f: &GrilleFichier) -> rusqlite::Result<Option<i64>> {
+    let horodatage_de = |v: &serde_json::Value| crate::commands::export_import::horodatage(&v["created_at"]);
+    let Some(creee) = f
+        .verification_id
+        .and_then(|id| payload.verifications.iter().find(|v| v["id"].as_i64() == Some(id)))
+        .and_then(horodatage_de)
+    else {
+        return Ok(None);
+    };
+    let dans_le_fichier = payload
+        .verifications
+        .iter()
+        .filter(|v| v["appareil_id"].as_i64() == Some(f.appareil_id) && horodatage_de(v).as_deref() == Some(creee.as_str()))
+        .count();
+    if dans_le_fichier != 1 {
+        return Ok(None);
+    }
+    let ids: Vec<i64> = conn
+        .prepare("SELECT id FROM verification_technique WHERE appareil_id = ?1 AND created_at = ?2 ORDER BY id LIMIT 2")?
+        .query_map(rusqlite::params![f.appareil_id, creee], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(match ids.as_slice() {
+        [id] => Some(*id),
+        _ => None,
+    })
+}
+
+/// Grille de ce poste comparée à celle du fichier : celle de la même vérification (même
+/// horodatage) si elle est reconnue, sinon celle de la vérification interne de cet appareil à
+/// ce jour (une par jour). Recherche ciblée puis lecture de cette seule grille (jamais toute la
+/// base par ligne du fichier).
+fn grille_base(conn: &rusqlite::Connection, payload: &ExportPayload, f: &GrilleFichier, id_max: i64) -> rusqlite::Result<Option<(i64, GrilleFichier)>> {
     use rusqlite::OptionalExtension;
-    let id: Option<i64> = conn
-        .query_row(
-            "SELECT g.verification_id FROM vt_interne_grille g JOIN verification_technique v ON v.id = g.verification_id \
-             WHERE v.appareil_id = ?1 AND g.verification_id <= ?3 AND substr(v.date_realisation, 1, 10) = ?2 \
-             ORDER BY v.date_realisation DESC, g.verification_id DESC LIMIT 1",
-            rusqlite::params![appareil_id, jour, id_max],
-            |r| r.get(0),
-        )
-        .optional()?;
+    let (appareil_id, jour) = (f.appareil_id, f.grille.date_realisation.as_str());
+    let id: Option<i64> = match verification_meme_horodatage(conn, payload, f)? {
+        Some(v) => conn
+            .query_row(
+                "SELECT g.verification_id FROM vt_interne_grille g JOIN verification_technique v ON v.id = g.verification_id \
+                 WHERE g.verification_id = ?1 AND v.type = 'annuelle_interne' AND g.verification_id <= ?2",
+                rusqlite::params![v, id_max],
+                |r| r.get(0),
+            )
+            .optional()?,
+        None => conn
+            .query_row(
+                "SELECT g.verification_id FROM vt_interne_grille g JOIN verification_technique v ON v.id = g.verification_id \
+                 WHERE v.appareil_id = ?1 AND g.verification_id <= ?3 AND substr(v.date_realisation, 1, 10) = ?2 \
+                 ORDER BY v.date_realisation DESC, g.verification_id DESC LIMIT 1",
+                rusqlite::params![appareil_id, jour, id_max],
+                |r| r.get(0),
+            )
+            .optional()?,
+    };
     let Some(id) = id else { return Ok(None) };
     Ok(crate::commands::vt_interne::lire_grille(conn, id)?
         .map(|g| {
@@ -494,7 +587,7 @@ fn conflits(
         if !reconnus.contains(&f.appareil_id) || !vues.insert((f.appareil_id, f.grille.date_realisation.clone())) {
             continue;
         }
-        let Some((_, b)) = grille_base(conn, f.appareil_id, &f.grille.date_realisation, id_max.2).map_err(fail())? else { continue };
+        let Some((_, b)) = grille_base(conn, payload, &f, id_max.2).map_err(fail())? else { continue };
         if !memes_grilles(&b, &f) {
             out.push(ConflitMaintenance {
                 cle: format!("vt_interne:{}:{}", f.appareil_id, f.grille.date_realisation),
@@ -656,6 +749,7 @@ pub(crate) fn importer(
     // Grilles de vérification technique interne
     let max = id_max("grille")?;
     let mut vues = HashSet::new();
+    let mut ecrites = HashSet::new();
     for v in &payload.grilles_vt_interne {
         let Some(f) = grille_fichier(v, jour).filter(|g| appareil_ok(g.appareil_id)) else {
             bilan.non_importees += 1;
@@ -664,24 +758,34 @@ pub(crate) fn importer(
         if !vues.insert((f.appareil_id, f.grille.date_realisation.clone())) {
             continue;
         }
-        if let Some((id_base, b)) = grille_base(tx, f.appareil_id, &f.grille.date_realisation, max).map_err(fail())? {
+        if let Some((id_base, b)) = grille_base(tx, payload, &f, max).map_err(fail())? {
+            // Grille déjà écrite par cet import (deux grilles du fichier pour la même
+            // vérification de ce poste) : la première est gardée.
+            if ecrites.contains(&id_base) {
+                bilan.non_importees += 1;
+                continue;
+            }
             if !memes_grilles(&b, &f) && choisi(&format!("vt_interne:{}:{}", f.appareil_id, f.grille.date_realisation)) {
                 ecrire_grille_importee(tx, id_base, &f, true)?;
                 crate::db::journaliser(tx, "MODIFICATION", "verification_technique", Some(id_base), false).map_err(fail())?;
+                ecrites.insert(id_base);
                 bilan.remplacees += 1;
             }
             continue;
         }
         // Vérification de ce poste correspondant à celle du fichier (importée juste avant) :
-        // interne, du même appareil et du même jour, encore sans grille.
+        // interne, du même appareil, encore sans grille, du même jour ; ou la même
+        // vérification (même horodatage) dont la date a été gardée sur ce poste (signalée à
+        // vérifier par l'import des vérifications).
         let cible = f.verification_id.and_then(|id| verifications.get(&id).copied());
+        let meme = verification_meme_horodatage(tx, payload, &f).map_err(fail())?;
         let valide = match cible {
             Some(id) => tx
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM verification_technique v WHERE v.id = ?1 AND v.appareil_id = ?2 \
-                     AND v.type = 'annuelle_interne' AND substr(trim(v.date_realisation), 1, 10) = ?3 \
+                     AND v.type = 'annuelle_interne' AND (substr(trim(v.date_realisation), 1, 10) = ?3 OR ?4) \
                      AND NOT EXISTS(SELECT 1 FROM vt_interne_grille g WHERE g.verification_id = v.id))",
-                    rusqlite::params![id, f.appareil_id, f.grille.date_realisation],
+                    rusqlite::params![id, f.appareil_id, f.grille.date_realisation, meme == Some(id)],
                     |r| r.get::<_, bool>(0),
                 )
                 .map_err(fail())?,
@@ -690,7 +794,9 @@ pub(crate) fn importer(
         match (cible, valide) {
             (Some(id), true) => {
                 ecrire_grille_importee(tx, id, &f, false)?;
-                crate::db::journaliser(tx, "CREATION", "vt_interne_grille", Some(id), false).map_err(fail())?;
+                // Grille ajoutée à une vérification existante (comme modifier_grille).
+                crate::db::journaliser(tx, "MODIFICATION", "verification_technique", Some(id), false).map_err(fail())?;
+                ecrites.insert(id);
                 bilan.grilles_ajoutees += 1;
             }
             _ => bilan.non_importees += 1,
@@ -736,7 +842,27 @@ fn ecrire_grille_importee(tx: &rusqlite::Connection, id: i64, f: &GrilleFichier,
         )
         .map_err(fail())?;
     }
-    // « Réalisé par » de la vérification = intervenant de la grille (comme creer_grille / modifier_grille).
+    // « Réalisé par » de la vérification = intervenant de la grille (comme creer_grille /
+    // modifier_grille). Grille ajoutée à une vérification de ce poste dont le « Réalisé par »
+    // était autre : l'ancien nom est gardé à la suite des observations (rien n'est perdu).
+    if !remplacer {
+        let (realise_par, observations): (Option<String>, Option<String>) = tx
+            .query_row("SELECT realise_par, observations FROM verification_technique WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(fail())?;
+        let blancs = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        if let Some(ancien) = realise_par.as_deref().map(str::trim).filter(|r| !r.is_empty() && blancs(r) != blancs(&g.intervenant)) {
+            let note = format!("Réalisé par (saisi sur ce poste avant l'import de la grille) : {ancien}");
+            let observations = match observations.as_deref().map(str::trim_end).filter(|o| !o.trim().is_empty()) {
+                Some(o) if blancs(o).contains(&blancs(&note)) => o.to_string(),
+                Some(o) => format!("{o}
+
+{note}"),
+                None => note,
+            };
+            tx.execute("UPDATE verification_technique SET observations = ?2 WHERE id = ?1", rusqlite::params![id, observations])
+                .map_err(fail())?;
+        }
+    }
     tx.execute("UPDATE verification_technique SET realise_par = ?2 WHERE id = ?1", rusqlite::params![id, g.intervenant])
         .map_err(fail())?;
     Ok(())
@@ -1104,8 +1230,23 @@ mod tests {
         let bilan = exporter_documents_bornes(&conn, dir.path(), 10, 12).unwrap();
         let noms: Vec<&str> = bilan.documents.iter().map(|d| d["nom_fichier"].as_str().unwrap()).collect();
         assert_eq!(noms, vec!["a.pdf", "b.pdf", "c.pdf"]);
-        assert_eq!(bilan.trop_volumineux, 2);
+        assert_eq!(bilan.trop_volumineux, vec!["gros.pdf — Appareil Arceau (Bloc 2) (0,0 Mo)", "d.pdf — Appareil Arceau (Bloc 2) (0,0 Mo)"]);
         assert_eq!(bilan.manquants, 0);
+    }
+
+    #[test]
+    fn element_du_document_libelles_lisibles_par_type() {
+        let conn = db();
+        conn.execute_batch(
+            "INSERT INTO travailleur (id, etablissement_id, nom, prenom) VALUES (3, 1, 'DUPONT', 'Léa');
+             INSERT INTO controle_qualite (id, appareil_id, type, date_realisation, date_echeance, statut) VALUES (40, 10, 'externe', '2026-03-31', '2026-03-31', 'realise');",
+        )
+        .unwrap();
+
+        assert_eq!(element_du_document(&conn, "controle_qualite", 40), "Contrôle qualité du 31/03/2026 — Arceau (Bloc 2)");
+        assert_eq!(element_du_document(&conn, "travailleur", 3), "Travailleur DUPONT Léa");
+        assert_eq!(element_du_document(&conn, "etablissement", 1), "Établissement Clinique");
+        assert_eq!(element_du_document(&conn, "preventive", 99), "Maintenance préventive — élément supprimé");
     }
 
     #[test]

@@ -480,6 +480,13 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     expect(alerte).toHaveTextContent('Vérifiez-le depuis la fiche du travailleur, sur les deux postes.');
   });
 
+  it("import_miseEnServiceNonReprise_afficheAlerteAvecLesAppareils", async () => {
+    const alerte = await importerAvec({ mises_en_service_non_reprises: ['Arceau'] });
+
+    expect(alerte).toHaveTextContent('Date(s) de mise en service non reprise(s) pour : Arceau');
+    expect(alerte).toHaveTextContent("vérifiez-la depuis la fiche de l'appareil, sur les deux postes.");
+  });
+
   it("n'affiche aucune alerte sans ligne orpheline ni date non reprise", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {

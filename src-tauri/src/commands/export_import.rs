@@ -24,6 +24,9 @@ macro_rules! libelle_appareil {
     };
 }
 
+/// Libellé SQL d'un appareil (alias `a`), pour les autres modules.
+pub(crate) const LIBELLE_APPAREIL_SQL: &str = libelle_appareil!();
+
 const MAGIC: &[u8] = b"PCREXP01";
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
@@ -119,6 +122,10 @@ pub struct ImportResultExtended {
     /// caractère de contrôle ; ou différent de celui déjà saisi ici, jamais remplacé) n'a pas
     /// été repris : « Prénom Nom ».
     pub numeros_dosimetrie_non_repris: Vec<String>,
+    /// Appareils reconnus dont la date de mise en service du fichier n'a pas été reprise
+    /// (date différente déjà saisie ici, ou année de mise en service d'ici qui la contredit) :
+    /// désignation, à vérifier depuis la fiche de l'appareil.
+    pub mises_en_service_non_reprises: Vec<String>,
     /// Évaluations des compétences ajoutées (clé : travailleur et date ; une évaluation
     /// identique déjà présente est ignorée).
     pub evaluations_added: usize,
@@ -163,6 +170,8 @@ pub struct ExportEncryptedResult {
     pub documents_manquants: usize,
     /// Documents trop volumineux (plus de 50 Mo, ou au-delà de 150 Mo au total) : non exportés.
     pub documents_trop_volumineux: usize,
+    /// Ces documents, un par ligne : « nom du fichier — élément (taille) » (affichés, jamais écrits).
+    pub documents_exclus: Vec<String>,
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -583,7 +592,8 @@ pub async fn data_export_encrypted(
         code: format_short_code(&code),
         file_b64: general_purpose::STANDARD.encode(&file_bytes),
         documents_manquants: documents.manquants,
-        documents_trop_volumineux: documents.trop_volumineux,
+        documents_trop_volumineux: documents.trop_volumineux.len(),
+        documents_exclus: documents.trop_volumineux,
     })
 }
 
@@ -996,6 +1006,7 @@ fn importer_payload_complet(
     // qualité ne sont pas importés (ils seraient rattachés au mauvais appareil).
     let mut appareils_differents = std::collections::HashSet::new();
     let mut appareils_non_rattaches = Vec::new();
+    let mut mises_en_service_non_reprises = std::collections::BTreeSet::new();
     for a in &payload.appareils {
         let rows = tx.execute(
             "INSERT OR IGNORE INTO appareil \
@@ -1043,6 +1054,17 @@ fn importer_payload_complet(
                     .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
                 if n > 0 {
                     crate::db::log_acces(tx, "MODIFICATION", "appareil", Some(id), false);
+                } else {
+                    // Date de ce poste différente, ou année d'ici qui contredit la date du
+                    // fichier : celle de ce poste est gardée, signalée.
+                    let ici: Option<String> = tx
+                        .query_row("SELECT date_mise_en_service FROM appareil WHERE id = ?1", [id], |r| r.get(0))
+                        .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
+                    if crate::commands::controle_qualite::jour_saisi(ici.as_deref()).as_deref() != Some(date.as_str()) {
+                        mises_en_service_non_reprises.insert(
+                            a["designation"].as_str().map(str::trim).filter(|d| !d.is_empty()).unwrap_or("(sans désignation)").to_string(),
+                        );
+                    }
                 }
             }
             let en_base = appareil_en_base(tx, id)
@@ -1439,6 +1461,24 @@ fn importer_payload_complet(
             verification_reconnue[lignes[k]] = Some(base[j].0);
         }
     }
+    // Textes de la base complétés par ceux du fichier (textes compatibles) : champ vide en base :
+    // texte du fichier ; texte du fichier qui prolonge celui de la base (note complétée sur
+    // l'autre poste) : texte du fichier ; sinon celui de la base.
+    let fusionner = |base: &[Option<String>; 3], v: &serde_json::Value| -> [Option<String>; 3] {
+        [(&base[0], "realise_par"), (&base[1], "organisme"), (&base[2], "observations")].map(|(b, c)| {
+            let fichier = v[c].as_str().map(str::trim).filter(|t| !t.is_empty());
+            // Blancs réduits comme pour l'appariement : un retour à la ligne en base ne
+            // fait pas perdre la suite saisie sur l'autre poste.
+            let blancs = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+            match (b.as_deref().map(str::trim).filter(|t| !t.is_empty()), fichier) {
+                (Some(b), Some(f)) if blancs(f).chars().count() > blancs(b).chars().count() && suite_de(&blancs(f), &blancs(b)) => {
+                    Some(f.to_string())
+                }
+                (None, Some(f)) => Some(f.to_string()),
+                _ => b.clone(),
+            }
+        })
+    };
     // Vérification du fichier → vérification de ce poste (grilles et documents du lot H).
     let mut correspondances_verifications: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
     for (i, v) in payload.verifications.iter().enumerate() {
@@ -1477,39 +1517,28 @@ fn importer_payload_complet(
             if let Some(jour) = date.as_deref().filter(|_| type_base == "annuelle_interne")
                 && vt_interne_du_jour(tx, appareil_base, jour, Some(id)).map_err(fail())?.is_some()
             {
-                date = date_base;
+                date = date_base.clone();
             }
             let contradictoires = !compatibles(
                 &textes_verification(base[0].as_deref(), base[1].as_deref(), base[2].as_deref()),
                 &textes_fichier(v),
             );
-            let [realise_par, organisme, observations] = if contradictoires {
-                base
-            } else {
-                [(&base[0], "realise_par"), (&base[1], "organisme"), (&base[2], "observations")].map(|(b, c)| {
-                    let fichier = v[c].as_str().map(str::trim).filter(|t| !t.is_empty());
-                    // Blancs réduits comme pour l'appariement : un retour à la ligne en base ne
-                    // fait pas perdre la suite saisie sur l'autre poste.
-                    let blancs = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
-                    match (b.as_deref().map(str::trim).filter(|t| !t.is_empty()), fichier) {
-                        (Some(b), Some(f)) if blancs(f).chars().count() > blancs(b).chars().count() && suite_de(&blancs(f), &blancs(b)) => {
-                            Some(f.to_string())
-                        }
-                        (None, Some(f)) => Some(f.to_string()),
-                        _ => b.clone(),
-                    }
-                })
-            };
-            tx.execute(
-                "UPDATE verification_technique SET realise_par = ?2, organisme = ?3, observations = ?4, date_realisation = ?5 WHERE id = ?1",
-                rusqlite::params![id, realise_par, organisme, observations, date],
-            )
-            .map_err(fail())?;
+            let textes = if contradictoires { base.clone() } else { fusionner(&base, v) };
+            if textes != base || date != date_base {
+                let [realise_par, organisme, observations] = textes;
+                tx.execute(
+                    "UPDATE verification_technique SET realise_par = ?2, organisme = ?3, observations = ?4, date_realisation = ?5 WHERE id = ?1",
+                    rusqlite::params![id, realise_par, organisme, observations, date],
+                )
+                .map_err(fail())?;
+                crate::db::journaliser(tx, "MODIFICATION", "verification_technique", Some(id), false).map_err(fail())?;
+            }
             continue;
         }
         // Une seule VT interne par appareil et par jour (comme à la saisie) : une VT interne du
-        // fichier tombant sur un jour déjà pris est rattachée à celle de ce poste (textes de ce
-        // poste gardés, signalée ; sa grille passe par l'étape des conflits).
+        // fichier tombant sur un jour déjà pris est rattachée à celle de ce poste (textes
+        // compatibles : complétés ; contradictoires : ceux de ce poste gardés, ceux du fichier
+        // ajoutés aux observations, signalée ; sa grille passe par l'étape des conflits).
         if v["type_"].as_str() == Some("annuelle_interne")
             && let (Some(appareil), Some(jour)) = (v["appareil_id"].as_i64(), date_fichier(&v["date_realisation"]))
             && let Some(existante) = vt_interne_du_jour(tx, appareil, &jour, None).map_err(fail())?
@@ -1524,8 +1553,35 @@ fn importer_payload_complet(
                     |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?]),
                 )
                 .map_err(fail())?;
-            if !compatibles(&textes_verification(base[0].as_deref(), base[1].as_deref(), base[2].as_deref()), &textes_fichier(v)) {
+            // Textes compatibles : complétés comme pour une vérification reconnue. Textes
+            // contradictoires : ceux de ce poste gardés, ceux du fichier ajoutés à la suite des
+            // observations (rien n'est perdu ; une seule fois, même si le fichier est réimporté).
+            let textes = if compatibles(&textes_verification(base[0].as_deref(), base[1].as_deref(), base[2].as_deref()), &textes_fichier(v)) {
+                fusionner(&base, v)
+            } else {
                 verifications_divergentes.insert(existante);
+                let [realise_par, organisme, observations] = base.clone();
+                let note = note_autre_saisie(v);
+                let deja = |obs: &str, note: &str| {
+                    let blancs = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+                    blancs(obs).contains(&blancs(note))
+                };
+                let observations = match (observations, note) {
+                    (Some(o), Some(n)) if !deja(&o, &n) => Some(format!("{}
+
+{}", o.trim_end(), n)),
+                    (None, Some(n)) => Some(n),
+                    (o, _) => o,
+                };
+                [realise_par, organisme, observations]
+            };
+            if textes != base {
+                tx.execute(
+                    "UPDATE verification_technique SET realise_par = ?2, organisme = ?3, observations = ?4 WHERE id = ?1",
+                    rusqlite::params![existante, textes[0], textes[1], textes[2]],
+                )
+                .map_err(fail())?;
+                crate::db::journaliser(tx, "MODIFICATION", "verification_technique", Some(existante), false).map_err(fail())?;
             }
             continue;
         }
@@ -1756,6 +1812,7 @@ fn importer_payload_complet(
         appareils_hors_limites,
         dates_non_reprises: dates_non_reprises.into_iter().collect(),
         numeros_dosimetrie_non_repris: numeros_dosimetrie_non_repris.into_iter().collect(),
+        mises_en_service_non_reprises: mises_en_service_non_reprises.into_iter().collect(),
         evaluations_added,
         evaluations_remplacees,
         evaluations_non_importees,
@@ -1785,6 +1842,16 @@ fn vt_interne_du_jour(conn: &rusqlite::Connection, appareil_id: i64, jour: &str,
         |r| r.get(0),
     )
     .optional()
+}
+
+/// Textes d'une VT interne du fichier rattachée à celle de ce poste (même jour) quand ils la
+/// contredisent : ajoutés aux observations de ce poste, pour que rien ne soit perdu.
+fn note_autre_saisie(v: &serde_json::Value) -> Option<String> {
+    let champs: Vec<String> = [("Réalisé par", "realise_par"), ("Organisme", "organisme"), ("Observations", "observations")]
+        .iter()
+        .filter_map(|(libelle, c)| v[*c].as_str().map(str::trim).filter(|t| !t.is_empty()).map(|t| format!("{libelle} : {t}")))
+        .collect();
+    (!champs.is_empty()).then(|| format!("Autre saisie de cette vérification (import d'une sauvegarde) — {}", champs.join(" — ")))
 }
 
 fn mise_en_service_fichier(a: &serde_json::Value, jour: &str) -> Option<String> {
@@ -2410,7 +2477,7 @@ fn meme_identifiant(champ: &str, fichier: &serde_json::Value, base: &serde_json:
 
 /// Horodatage de création d'une fiche du fichier (AAAA-MM-JJ HH:MM:SS), repris à l'import ;
 /// `None` (ancien fichier, valeur invalide) : horodatage de l'import.
-fn horodatage(v: &serde_json::Value) -> Option<String> {
+pub(crate) fn horodatage(v: &serde_json::Value) -> Option<String> {
     v.as_str()
         .map(str::trim)
         .filter(|h| chrono::NaiveDateTime::parse_from_str(h, "%Y-%m-%d %H:%M:%S").is_ok())
@@ -7955,14 +8022,116 @@ mod tests {
         assert_eq!(r.verifications_added, 0);
         assert_eq!(r.verifications_a_verifier.len(), 1);
         assert_eq!(r.grilles_vt_interne_added, 1, "grille du fichier posée sur la VT de ce poste");
-        let (grille_de, realise_par): (i64, String) = dst
-            .query_row("SELECT g.verification_id, v.realise_par FROM vt_interne_grille g JOIN verification_technique v ON v.id = g.verification_id", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        let (grille_de, realise_par, observations): (i64, String, String) = dst
+            .query_row(
+                "SELECT g.verification_id, v.realise_par, v.observations FROM vt_interne_grille g JOIN verification_technique v ON v.id = g.verification_id",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
             .unwrap();
         assert_eq!((grille_de, realise_par.as_str()), (5, "Mme Durand"), "réalisé par = intervenant de la grille");
+        assert!(observations.contains("M. Martin"), "ancien « Réalisé par » de ce poste gardé : {observations}");
         let trace: i64 = dst
-            .query_row("SELECT COUNT(*) FROM journal_acces WHERE operation = 'CREATION' AND entite = 'vt_interne_grille' AND entite_id = 5", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM journal_acces WHERE operation = 'MODIFICATION' AND entite = 'verification_technique' AND entite_id = 5", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(trace, 1);
+        assert!(trace >= 1, "grille ajoutée tracée sur la vérification");
+        let autre_entite: i64 =
+            dst.query_row("SELECT COUNT(*) FROM journal_acces WHERE entite = 'vt_interne_grille'", [], |r| r.get(0)).unwrap();
+        assert_eq!(autre_entite, 0);
+    }
+
+    fn grille_fichier_lot_h(verification_id: i64, date: &str, intervenant: &str) -> serde_json::Value {
+        let mut grille = serde_json::to_value(crate::commands::vt_interne::tests_support::grille(date, "C")).unwrap();
+        grille["verification_id"] = json!(verification_id);
+        grille["appareil_id"] = json!(10);
+        grille["intervenant"] = json!(intervenant);
+        grille["items"] = json!(crate::commands::vt_interne::CODES_ITEMS.iter().map(|c| json!({"code": c, "cotation": "C"})).collect::<Vec<_>>());
+        grille
+    }
+
+    fn observations_vt(dst: &rusqlite::Connection, id: i64) -> Option<String> {
+        dst.query_row("SELECT observations FROM verification_technique WHERE id = ?1", [id], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn import_grille_de_la_vt_reconnue_date_gardee_rattachee_a_elle_jamais_a_l_autre_vt_du_jour() {
+        let mut dst = dst_lot_h_vt_interne();
+        dst.execute(
+            "INSERT INTO verification_technique (id, appareil_id, type, date_realisation, realise_par, created_at) VALUES (6, 10, 'annuelle_interne', '2026-11-01', 'M. Petit', '2026-11-01 08:00:00')",
+            [],
+        )
+        .unwrap();
+        dst.execute(
+            "INSERT INTO vt_interne_grille (verification_id, intervenant, salle, detecteur_marque, detecteur_type, detecteur_numero,              detecteur_date_etalonnage, reglage_distance, reglage_kv, reglage_ma, reglage_mode, dose_1m, dose_paravent, dose_poste_commande,              dose_salle_reveil) VALUES (6, 'M. Petit', 'Bloc A', 'RaySafe', 'X2', '9', '2026-01-15', '1 m', 70, 2.5, 'Scopie', 1, 0, 0, 0)",
+            [],
+        )
+        .unwrap();
+        // VT 5 (même horodatage) corrigée au 01/11 sur l'autre poste, avec sa grille : jour déjà
+        // pris ici par la VT 6, la VT 5 garde son 02/11.
+        let mut payload = payload_lot_h(vec![json!({"id": 5, "appareil_id": 10, "type_": "annuelle_interne", "date_realisation": "2026-11-01", "realise_par": "M. Martin", "created_at": "2026-11-02 08:00:00"})]);
+        payload.grilles_vt_interne = vec![grille_fichier_lot_h(5, "2026-11-01", "M. Martin")];
+
+        let conflits = crate::commands::import_maintenance::analyser(&dst, &payload, "2026-12-05").unwrap();
+        assert!(conflits.is_empty(), "jamais comparée à la grille de la VT 6 : {conflits:?}");
+        let r = importer_lot_h(&mut dst, &payload);
+
+        let intervenant_6: String = dst.query_row("SELECT intervenant FROM vt_interne_grille WHERE verification_id = 6", [], |r| r.get(0)).unwrap();
+        assert_eq!(intervenant_6, "M. Petit", "grille de la VT 6 intacte");
+        let intervenant_5: String = dst.query_row("SELECT intervenant FROM vt_interne_grille WHERE verification_id = 5", [], |r| r.get(0)).unwrap();
+        assert_eq!(intervenant_5, "M. Martin", "grille du fichier posée sur sa vérification");
+        assert_eq!(r.grilles_vt_interne_added, 1);
+        assert_eq!(r.maintenances_non_importees, 0);
+        assert_eq!(r.verifications_a_verifier.len(), 1, "date différente signalée");
+    }
+
+    #[test]
+    fn import_vt_interne_meme_jour_textes_contradictoires_ajoutes_aux_observations_une_seule_fois() {
+        let mut dst = dst_lot_h_vt_interne();
+        let payload = payload_lot_h(vec![json!({"id": 7, "appareil_id": 10, "type_": "annuelle_interne", "date_realisation": "2026-11-02", "realise_par": "Mme Durand", "observations": "Fuite au joint", "created_at": "2026-11-03 09:00:00"})]);
+
+        importer_lot_h(&mut dst, &payload);
+        importer_lot_h(&mut dst, &payload);
+
+        let realise_par: String = dst.query_row("SELECT realise_par FROM verification_technique WHERE id = 5", [], |r| r.get(0)).unwrap();
+        assert_eq!(realise_par, "M. Martin", "textes de ce poste gardés");
+        let observations = observations_vt(&dst, 5).unwrap();
+        assert_eq!(observations.matches("Fuite au joint").count(), 1, "{observations}");
+        assert!(observations.contains("Réalisé par : Mme Durand"), "{observations}");
+        let trace: i64 = dst
+            .query_row("SELECT COUNT(*) FROM journal_acces WHERE operation = 'MODIFICATION' AND entite = 'verification_technique' AND entite_id = 5", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(trace, 1, "une seule modification (réimport sans effet)");
+    }
+
+    #[test]
+    fn import_deux_vt_internes_meme_jour_dans_le_fichier_textes_du_second_gardes() {
+        let mut dst = db_vide();
+        let mut payload = payload_lot_h(vec![
+            json!({"id": 1, "appareil_id": 10, "type_": "annuelle_interne", "date_realisation": "2026-03-01", "realise_par": "Martin", "observations": "contrôle", "created_at": "2026-03-01 08:00:00"}),
+            json!({"id": 2, "appareil_id": 10, "type_": "annuelle_interne", "date_realisation": "2026-03-01", "realise_par": "Durand", "observations": "contre-contrôle après réparation", "created_at": "2026-03-01 15:00:00"}),
+        ]);
+        payload.appareils[0]["created_at"] = json!("2026-01-01 08:00:00");
+
+        let r = importer_lot_h(&mut dst, &payload);
+
+        assert_eq!(compter(&dst, "verification_technique"), 1);
+        assert_eq!(r.verifications_added, 1);
+        let observations = observations_vt(&dst, 1).unwrap();
+        assert!(observations.starts_with("contrôle"), "{observations}");
+        assert!(observations.contains("contre-contrôle après réparation") && observations.contains("Durand"), "{observations}");
+    }
+
+    #[test]
+    fn import_vt_interne_meme_jour_textes_compatibles_completes_sans_signalement() {
+        let mut dst = dst_lot_h_vt_interne();
+        let payload = payload_lot_h(vec![json!({"id": 7, "appareil_id": 10, "type_": "annuelle_interne", "date_realisation": "2026-11-02", "realise_par": "M. Martin", "organisme": "Apave", "created_at": "2026-11-03 09:00:00"})]);
+
+        let r = importer_lot_h(&mut dst, &payload);
+
+        let organisme: Option<String> = dst.query_row("SELECT organisme FROM verification_technique WHERE id = 5", [], |r| r.get(0)).unwrap();
+        assert_eq!(organisme.as_deref(), Some("Apave"));
+        assert_eq!(observations_vt(&dst, 5), None);
+        assert!(r.verifications_a_verifier.is_empty());
     }
 
     #[test]
@@ -8021,6 +8190,45 @@ mod tests {
         let (date, annee): (Option<String>, Option<i64>) =
             dst.query_row("SELECT date_mise_en_service, annee_mise_en_service FROM appareil WHERE id = 10", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((date, annee), (None, Some(2018)), "année de ce poste gardée, date incohérente non reprise");
+    }
+
+    #[test]
+    fn import_appareil_existant_date_non_reprise_signalee() {
+        let mut dst = dst_lot_h_vt_interne();
+        dst.execute("UPDATE appareil SET annee_mise_en_service = 2018 WHERE id = 10", []).unwrap();
+        let mut payload = payload_lot_h(vec![]);
+        payload.appareils[0]["date_mise_en_service"] = json!("2019-03-15");
+
+        let r = importer_lot_h(&mut dst, &payload);
+
+        assert_eq!(r.mises_en_service_non_reprises, vec!["Arceau".to_string()]);
+    }
+
+    #[test]
+    fn import_appareil_existant_date_reprise_rien_de_signale() {
+        let mut dst = dst_lot_h_vt_interne();
+        let mut payload = payload_lot_h(vec![]);
+        payload.appareils[0]["date_mise_en_service"] = json!("2019-03-15");
+
+        let r = importer_lot_h(&mut dst, &payload);
+        let r2 = importer_lot_h(&mut dst, &payload);
+
+        assert!(r.mises_en_service_non_reprises.is_empty());
+        assert!(r2.mises_en_service_non_reprises.is_empty(), "même date déjà saisie : rien à signaler");
+    }
+
+    #[test]
+    fn import_appareil_nouveau_annee_du_fichier_contredite_reste_reconnu_au_reimport() {
+        let mut dst = db_vide();
+        dst.execute("INSERT INTO etablissement (id, denomination) VALUES (1, 'Etab')", []).unwrap();
+        let mut payload = payload_lot_h(vec![json!({"id": 3, "appareil_id": 10, "type_": "triennale_externe", "date_realisation": "2026-03-01", "created_at": "2026-03-01 08:00:00"})]);
+        payload.appareils = vec![json!({"id": 10, "etablissement_id": 1, "designation": "Arceau", "date_mise_en_service": "2019-03-15", "annee_mise_en_service": 2018, "utilisation_partagee": 0, "created_at": "2019-03-15 08:00:00"})];
+
+        importer_lot_h(&mut dst, &payload);
+        let r = importer_lot_h(&mut dst, &payload);
+
+        assert!(r.appareils_non_rattaches.is_empty(), "même fiche (horodatage) : toujours rattaché");
+        assert_eq!(compter(&dst, "verification_technique"), 1);
     }
 
     #[test]

@@ -1987,7 +1987,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     // aux appareils comprises) sont couvertes par les tests Rust ; en mode navigateur, l'import
     // n'ajoute que les établissements.
     case 'data_export_encrypted':
-      return { code: 'DEV-0000', file_b64: btoa('{}'), documents_manquants: 0, documents_trop_volumineux: 0 } as T;
+      return { code: 'DEV-0000', file_b64: btoa('{}'), documents_manquants: 0, documents_trop_volumineux: 0, documents_exclus: [] } as T;
     case 'data_import_analyser': {
       const fichier = lireFichierImportMock(a?.fileB64);
       return {
@@ -2012,7 +2012,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         travailleurs_added: 0, appareils_added: 0, habilitations_added: 0,
         etablissements_added: bilan.ajoutes, etablissement_champs_modifies: bilan.champsModifies,
         verifications_added: 0, controles_added: 0,
-        habilitations_mises_a_jour: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [], evaluations_added: 0, evaluations_remplacees: 0, evaluations_non_importees: 0, delais_modifies: 0, formations_added: 0, formations_remplacees: 0, formations_non_importees: 0, pannes_added: 0, preventives_added: 0, grilles_vt_interne_added: 0, maintenances_remplacees: 0, maintenances_non_importees: 0, documents_added: 0, documents_non_importes: 0, numeros_dosimetrie_non_repris: numerosDosimetrieNonReprisMock(a?.fileB64),
+        habilitations_mises_a_jour: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [], evaluations_added: 0, evaluations_remplacees: 0, evaluations_non_importees: 0, delais_modifies: 0, formations_added: 0, formations_remplacees: 0, formations_non_importees: 0, pannes_added: 0, preventives_added: 0, grilles_vt_interne_added: 0, maintenances_remplacees: 0, maintenances_non_importees: 0, documents_added: 0, documents_non_importes: 0, numeros_dosimetrie_non_repris: numerosDosimetrieNonReprisMock(a?.fileB64), mises_en_service_non_reprises: [],
       } as T;
     }
 
