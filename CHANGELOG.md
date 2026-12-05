@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.4.0](https://github.com/Elessiah/PCR_Manager/compare/v1.3.0...v1.4.0) (2026-12-05)
+
+
+### Nouveautés
+
+* **formation:** date de formation par appareil à la place des compétences ([#103](https://github.com/Elessiah/PCR_Manager/issues/103)) ([0098aac](https://github.com/Elessiah/PCR_Manager/commit/0098aaccf34afed0813092ca411fab912f085092))
+
+
+### Corrections
+
+* **securite:** polices embarquées, plus aucun appel à Google Fonts ([#101](https://github.com/Elessiah/PCR_Manager/issues/101)) ([67bab0b](https://github.com/Elessiah/PCR_Manager/commit/67bab0b1c1fec83b6ae1f289880c90f183921e95))
+
 ## [1.3.0](https://github.com/Elessiah/PCR_Manager/compare/v1.2.0...v1.3.0) (2026-12-05)
 
 
