@@ -53,24 +53,33 @@ jobs:
           workspaces: src-tauri
           shared-key: macos-release
 
+      - run: npm ci
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: 'true'
+
+      - name: Vérifier que les versions sont alignées
+        # package.json, Cargo.toml, Cargo.lock et tauri.conf.json doivent porter la même version
+        # (release-please les met à jour ensemble) ; sur une release, elle doit égaler le tag.
+        env:
+          RELEASE_TAG: ${{ inputs.release-tag }}
+        run: node scripts/check-versions.mjs
+
       - name: Importer le certificat de signature
-        # Ignoré sans certificat. Exporte dans GITHUB_ENV l'identité de signature, et les variables
-        # de notarisation SEULEMENT si les trois sont renseignées : Tauri tente la notarisation dès
-        # que ces variables existent, même vides, et le build échouerait.
+        # Ignoré sans certificat. Placé APRÈS `npm ci` : les scripts d'installation des
+        # dépendances ne voient ni les secrets ni un trousseau de signature déverrouillé.
+        # Rien n'est écrit dans GITHUB_ENV : les variables APPLE_* ne sont données qu'à l'étape
+        # de build.
         if: ${{ env.HAS_APPLE_CERTIFICATE == 'true' }}
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
           CERTIFICATE_PATH="$RUNNER_TEMP/build_certificate.p12"
           KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
           KEYCHAIN_PASSWORD="${KEYCHAIN_PASSWORD:-$(openssl rand -hex 24)}"
+          echo "::add-mask::$KEYCHAIN_PASSWORD"
           echo -n "$APPLE_CERTIFICATE" | base64 --decode -o "$CERTIFICATE_PATH"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
@@ -83,32 +92,31 @@ jobs:
           rm -f "$CERTIFICATE_PATH"
           # Sans -v : un certificat auto-signé n'est pas « valide » (non approuvé) mais signe très bien.
           security find-identity -p codesigning "$KEYCHAIN_PATH"
-          echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
-          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
-            echo "::add-mask::$APPLE_ID"
-            {
-              echo "APPLE_ID=$APPLE_ID"
-              echo "APPLE_PASSWORD=$APPLE_PASSWORD"
-              echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
-            } >> "$GITHUB_ENV"
-            echo "Notarisation activée."
-          else
-            echo "Notarisation désactivée (APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID absents) : signature seule."
-          fi
-
-      - run: npm ci
-        env:
-          PUPPETEER_SKIP_DOWNLOAD: 'true'
-
-      - name: Vérifier que les versions sont alignées
-        # package.json, Cargo.toml, Cargo.lock et tauri.conf.json doivent porter la même version
-        # (release-please les met à jour ensemble) ; sur une release, elle doit égaler le tag.
-        env:
-          RELEASE_TAG: ${{ inputs.release-tag }}
-        run: node scripts/check-versions.mjs
 
       - name: Build universel (signé si configuré)
-        run: npm run tauri:build -- --target universal-apple-darwin --bundles dmg
+        # APPLE_SIGNING_IDENTITY seulement avec un certificat importé ; variables de notarisation
+        # seulement si les trois sont renseignées : Tauri tente la notarisation dès que ces
+        # variables existent, même vides, et le build échouerait. Sans secret : build non signé.
+        env:
+          SIGNING_IDENTITY: ${{ env.HAS_APPLE_CERTIFICATE == 'true' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          NOTARY_APPLE_ID: ${{ secrets.APPLE_ID }}
+          NOTARY_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          NOTARY_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [ -n "$SIGNING_IDENTITY" ]; then
+            export APPLE_SIGNING_IDENTITY="$SIGNING_IDENTITY"
+            if [ -n "$NOTARY_APPLE_ID" ] && [ -n "$NOTARY_APPLE_PASSWORD" ] && [ -n "$NOTARY_APPLE_TEAM_ID" ]; then
+              export APPLE_ID="$NOTARY_APPLE_ID" APPLE_PASSWORD="$NOTARY_APPLE_PASSWORD" APPLE_TEAM_ID="$NOTARY_APPLE_TEAM_ID"
+              echo "Signature et notarisation activées."
+            else
+              echo "Notarisation désactivée (APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID absents) : signature seule."
+            fi
+          else
+            echo "Aucun certificat : build non signé."
+          fi
+          unset SIGNING_IDENTITY NOTARY_APPLE_ID NOTARY_APPLE_PASSWORD NOTARY_APPLE_TEAM_ID
+          npm run tauri:build -- --target universal-apple-darwin --bundles dmg
 
       - name: Vérifier la signature
         # Affiche l'exigence désignée (designated requirement) : avec un certificat auto-signé,

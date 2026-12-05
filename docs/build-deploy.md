@@ -250,7 +250,9 @@ dans le trousseau (ou le .p12 dans un coffre chiffré) : le perdre oblige à en 
 
 **Ce que fait la CI** (`.github/workflows/build-macos.yml`) : avec ces trois secrets, le
 certificat est importé dans un trousseau temporaire (mot de passe aléatoire si
-`KEYCHAIN_PASSWORD` n'existe pas), l'app est signée (runtime renforcé) et l'exigence désignée est
+`KEYCHAIN_PASSWORD` n'existe pas) **après** `npm ci` (les scripts d'installation des dépendances ne
+voient ni secret ni trousseau déverrouillé), les variables `APPLE_*` ne sont données qu'à l'étape
+de build (jamais dans `GITHUB_ENV`), l'app est signée (runtime renforcé) et l'exigence désignée est
 affichée dans le journal (« Vérifier la signature »). La notarisation n'est activée que si
 `APPLE_ID`, `APPLE_PASSWORD` et `APPLE_TEAM_ID` sont **tous** renseignés (compte Apple Developer
 payant) ; sinon elle est sautée sans faire échouer le build. Sans aucun secret, build non signé

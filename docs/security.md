@@ -85,8 +85,18 @@ d'accessibilité et même liste de contrôle d'accès que les anciens éléments
   anciens éléments et l'application continue avec eux ; un élément combiné dont la clé n'ouvre pas
   la base (SQLITE_NOTADB), ou illisible, est rétabli depuis l'ancien élément ; une base
   momentanément inaccessible (verrou, E/S) ne décide rien et la vérification est refaite plus tard ; une clé qui n'ouvre pas la base n'est jamais
-  supprimée ; l'élément combiné n'est jamais supprimé par l'application. Cette migration peut
-  afficher quelques demandes une seule fois (lecture et suppression des anciens éléments).
+  supprimée ; l'élément combiné n'est jamais supprimé par l'application. Un ancien élément n'est
+  supprimé que si sa valeur est conservée à l'identique dans l'élément combiné (ancienne clé de base
+  d'abord, ancien TOTP ensuite) et seulement après ouverture réussie d'une base `pcr.db` existante
+  (base absente : rien n'est supprimé). Si la clé combinée n'ouvre pas la base et que l'ancienne
+  clé ne peut pas être vérifiée (refus du trousseau, base occupée), la base reste fermée avec un
+  message et rien n'est modifié. Suppression refusée : au plus 3 essais, puis les anciens éléments
+  restent en place (aucune demande à chaque connexion). Un élément combiné illisible n'est jamais
+  reconstruit sans TOTP quand le marqueur `totp_actif` est présent. Cette migration peut afficher
+  quelques demandes une seule fois (lecture et suppression des anciens éléments).
+- **Retour à la 1.5.0 non pris en charge** : la 1.5.0 ne connaît pas `secrets_v2`. Après la
+  migration, réinstaller la 1.5.0 ouvrirait une base vide sans code TOTP (la base réelle serait mise
+  de côté, jamais supprimée, et resterait lisible en réinstallant une version récente).
 - **Signature** : une app non signée change d'identité à chaque version, ce qui efface
   « Toujours autoriser ». Signée avec un certificat auto-signé stable (voir
   [build-deploy.md](./build-deploy.md#signature-de-lapplication)), l'autorisation est conservée

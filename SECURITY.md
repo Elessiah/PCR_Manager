@@ -38,7 +38,8 @@ PCR Manager est une application Tauri (desktop Mac/Windows) pour la gestion de d
 - Stockée dans le trousseau macOS via crate `keyring` v2
 - Entrée trousseau : service="PCRManager", account="secrets_v2" (JSON avec la clé de la base et,
   en mode TOTP, le secret TOTP), lue au plus une fois par connexion (voir docs/security.md, lot I).
-  Les anciens éléments `db_encryption_key` et `totp_secret` sont migrés puis supprimés.
+  Les anciens éléments `db_encryption_key` et `totp_secret` sont migrés puis supprimés (seulement
+  si leur valeur est conservée dans `secrets_v2` et que la base s'ouvre avec la clé migrée).
 - Clé jamais transmise en clair dans le code applicatif
 - PRAGMA key appliquée à la connexion via `conn.execute_batch("PRAGMA key = '…'")`
 

@@ -70,8 +70,10 @@ pub async fn logout(
     Ok(())
 }
 
-/// Vrai si le mode TOTP est activé. Sans lecture du trousseau quand le marqueur est présent, et
-/// jamais en mode Mac Keychain (la page de connexion y utilise le déverrouillage Mac).
+/// Vrai si le mode TOTP est activé. Sans lecture du trousseau quand le marqueur est présent.
+/// En mode Mac Keychain, aucune lecture du trousseau : seul le marqueur répond (comme en 1.5.0,
+/// un TOTP configuré avant le mode Mac reste signalé ; la page de connexion utilise alors le
+/// déverrouillage Mac, testé en premier).
 #[tauri::command]
 pub async fn totp_available(app: tauri::AppHandle) -> Result<bool, String> {
     if crate::db::has_mac_wrapped_key(&app) {
