@@ -1352,8 +1352,10 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       const itemType = a?.itemType as string;
       const delaiMois = a?.delaiMois as number;
       const scope = a?.scope as string;
-      if (typeof delaiMois !== 'number' || delaiMois < 1 || delaiMois > 120) {
-        fail(`Délai d'alerte invalide : il doit être compris entre 1 et 120 mois (saisi : ${delaiMois}). Ex. 3.`);
+      // Rappel d'un appareil : jamais plus long que sa périodicité (import_delais::delai_max).
+      const max = ({ controle_qualite: 3, vt_interne: 12, vt_externe: 36 } as Record<string, number>)[itemType] ?? 120;
+      if (typeof delaiMois !== 'number' || delaiMois < 1 || delaiMois > max) {
+        fail(`Délai d'alerte invalide : il doit être compris entre 1 et ${max} mois (saisi : ${delaiMois}). Ex. 3.`);
       }
       // La dosimétrie n'a plus de délai d'alerte (lot E) : type inconnu, comme côté Rust.
       const colMap: Record<string, keyof Habilitation> = {
@@ -1418,7 +1420,8 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
           modele: (a?.modele as string | null) ?? null,
           numero_serie: numeroSerie,
           type_: (a?.type as string | null) ?? null,
-          annee_mise_en_service: mes.annee,
+          // Sans date (ex. appareil importé avec seulement l'année) : l'année est gardée (appareil.rs).
+          annee_mise_en_service: mes.date === null && appareils[idx].date_mise_en_service == null ? appareils[idx].annee_mise_en_service : mes.annee,
           date_mise_en_service: mes.date,
           lieu_utilisation: (a?.lieuUtilisation as string | null) ?? null,
           utilisation_partagee: (a?.utilisationPartagee as number) ?? 0,
@@ -1928,9 +1931,17 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       const vi = verifications.findIndex(v => v.id === a?.verificationId);
       if (gi < 0 || vi < 0) fail("Impossible d'enregistrer la vérification : elle n'existe plus. Rechargez la page.");
       verifierInterneUnique(verifications[vi].appareil_id, 'annuelle_interne', g.date_realisation, verifications[vi].id);
-      verifications[vi] = { ...verifications[vi], date_realisation: g.date_realisation, realise_par: g.intervenant };
       const { cotations, ...champs } = g;
       const anciens = grilles[gi].items;
+      // Un « fait le » conservé ne peut pas précéder la nouvelle date (modifier_grille).
+      const faitAvant = anciens
+        .filter(x => x.ar_fait_le && x.ar_fait_le < g.date_realisation && cotations.some(c => c.code === x.code && c.cotation === 'AR'))
+        .map(x => x.ar_fait_le as string)
+        .sort()[0];
+      if (faitAvant) {
+        fail(`Impossible d'enregistrer la vérification technique interne : un élément « À réaliser » est marqué fait le ${faitAvant.slice(8, 10)}/${faitAvant.slice(5, 7)}/${faitAvant.slice(0, 4)}, avant la nouvelle date. Choisissez une date antérieure ou égale.`);
+      }
+      verifications[vi] = { ...verifications[vi], date_realisation: g.date_realisation, realise_par: g.intervenant };
       grilles[gi] = {
         ...grilles[gi], ...champs,
         // Un item encore AR garde sa réalisation (commands::vt_interne::modifier_grille).
@@ -1953,6 +1964,10 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       if (item.cotation !== 'AR') fail(`${action} : cet item n'est pas « à réaliser ». Rechargez la page.`);
       if (item.ar_fait_le) fail(`${action} : elle est déjà marquée comme faite. Rechargez la page.`);
       const dateVt = (verifications.find(v => v.id === g.verification_id)?.date_realisation ?? g.date_realisation).slice(0, 10);
+      // Une VT interne plus récente du même appareil clôt ses éléments AR (vt_interne::marquer_ar_fait).
+      if (verifications.some(v => v.appareil_id === g.appareil_id && v.type_ === 'annuelle_interne' && v.date_realisation.slice(0, 10) > dateVt)) {
+        fail(`${action} : une vérification technique interne plus récente l'a close. Rechargez la page.`);
+      }
       if (date < dateVt) fail(`${action} : la date de réalisation ne peut pas précéder celle de la vérification.`);
       item.ar_fait_le = date;
       item.ar_commentaire = commentaire;

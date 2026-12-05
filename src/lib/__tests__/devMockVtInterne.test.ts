@@ -6,20 +6,21 @@ import type { VtInterneGrille } from '../../types/domain';
 // Grille de VT interne du mock (lot H) : la liste renvoie des copies, comme le backend
 // (JSON neuf à chaque appel), pour que React Query voie les changements faits sur place.
 
-async function creerGrilleAvecAr(): Promise<{ verificationId: number; itemId: number }> {
+function saisie(date: string) {
+  return {
+    date_realisation: date, intervenant: 'PCR', salle: 'Bloc 1',
+    detecteur_marque: 'Marque', detecteur_type: 'Type', detecteur_numero: 'N1',
+    detecteur_date_etalonnage: '2025-01-10', reglage_distance: '1 m', reglage_kv: 80, reglage_ma: 2, reglage_mode: 'Scopie',
+    dose_1m: 1, dose_paravent: 0, dose_poste_commande: 0, dose_salle_reveil: 0,
+    items: VT_ITEMS.map((it, k) => ({ code: it.code, cotation: k === 0 ? 'AR' : 'C' })),
+  };
+}
+
+async function creerGrilleAvecAr(): Promise<{ appareilId: number; verificationId: number; itemId: number }> {
   const appareilId = await devMockInvoke<number>('appareil_create', { etablissementId: 1, designation: 'Arceau grille mock', utilisationPartagee: 0 });
-  const verificationId = await devMockInvoke<number>('vt_interne_grille_create', {
-    appareilId,
-    grille: {
-      date_realisation: '2025-03-10', intervenant: 'PCR', salle: 'Bloc 1',
-      detecteur_marque: 'Marque', detecteur_type: 'Type', detecteur_numero: 'N1',
-      detecteur_date_etalonnage: '2025-01-10', reglage_distance: '1 m', reglage_kv: 80, reglage_ma: 2, reglage_mode: 'Scopie',
-      dose_1m: 1, dose_paravent: 0, dose_poste_commande: 0, dose_salle_reveil: 0,
-      items: VT_ITEMS.map((it, k) => ({ code: it.code, cotation: k === 0 ? 'AR' : 'C' })),
-    },
-  });
+  const verificationId = await devMockInvoke<number>('vt_interne_grille_create', { appareilId, grille: saisie('2025-03-10') });
   const grille = (await devMockInvoke<VtInterneGrille[]>('vt_interne_grille_list')).find(g => g.verification_id === verificationId)!;
-  return { verificationId, itemId: grille.items.find(i => i.cotation === 'AR')!.id };
+  return { appareilId, verificationId, itemId: grille.items.find(i => i.cotation === 'AR')!.id };
 }
 
 describe('dev mock — vt_interne_grille_list', () => {
@@ -33,5 +34,21 @@ describe('dev mock — vt_interne_grille_list', () => {
     expect(avant.items.find(i => i.id === itemId)!.ar_fait_le).toBeNull();
     expect(apres.items.find(i => i.id === itemId)).toMatchObject({ ar_fait_le: '2025-03-12', ar_commentaire: 'Fait' });
     expect(apres.items).not.toBe(avant.items);
+  });
+});
+
+describe('dev mock — règles des éléments « À réaliser »', () => {
+  it('grilleUpdate_dateApresUnFaitLeConserve_refuse', async () => {
+    const { verificationId, itemId } = await creerGrilleAvecAr();
+    await devMockInvoke('vt_interne_ar_fait', { itemId, date: '2025-03-12', commentaire: null });
+
+    await expect(devMockInvoke('vt_interne_grille_update', { verificationId, grille: saisie('2025-03-20') })).rejects.toMatch(/fait le 12\/03\/2025/);
+  });
+
+  it('arFait_itemCloseParUneVtPlusRecente_refuse', async () => {
+    const { appareilId, itemId } = await creerGrilleAvecAr();
+    await devMockInvoke('vt_interne_grille_create', { appareilId, grille: saisie('2025-04-10') });
+
+    await expect(devMockInvoke('vt_interne_ar_fait', { itemId, date: '2025-04-12', commentaire: null })).rejects.toMatch(/plus récente/);
   });
 });

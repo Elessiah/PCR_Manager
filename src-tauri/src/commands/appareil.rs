@@ -109,6 +109,13 @@ pub async fn appareil_create(
     Ok(id)
 }
 
+/// Modification d'un appareil. L'année de mise en service est déduite de la date ; un appareil
+/// sans date (ex. importé d'une sauvegarde v3 avec seulement l'année) garde son année tant
+/// qu'aucune date n'est saisie.
+const SQL_UPDATE_APPAREIL: &str = "UPDATE appareil SET etablissement_id = ?1, designation = ?2, marque = ?3, modele = ?4, numero_serie = ?5, type = ?6, \
+    annee_mise_en_service = CASE WHEN ?12 IS NULL AND date_mise_en_service IS NULL THEN annee_mise_en_service ELSE ?7 END, \
+    lieu_utilisation = ?8, utilisation_partagee = ?9, tension_nominale_kv = ?10, intensite_maximale_ma = ?11, date_mise_en_service = ?12 WHERE id = ?13";
+
 #[tauri::command]
 pub async fn appareil_update(
     id: i64,
@@ -139,7 +146,7 @@ pub async fn appareil_update(
     );
     let tx = conn.transaction().map_err(err())?;
     let n = tx.execute(
-        "UPDATE appareil SET etablissement_id = ?1, designation = ?2, marque = ?3, modele = ?4, numero_serie = ?5, type = ?6, annee_mise_en_service = ?7, lieu_utilisation = ?8, utilisation_partagee = ?9, tension_nominale_kv = ?10, intensite_maximale_ma = ?11, date_mise_en_service = ?12 WHERE id = ?13",
+        SQL_UPDATE_APPAREIL,
         rusqlite::params![
             etablissement_id,
             designation,
@@ -282,6 +289,27 @@ mod tests {
         conn.execute_batch(include_str!("../schema.sql"))
             .expect("Failed to execute schema");
         conn
+    }
+
+    fn modifier(conn: &Connection, date: Option<&str>, annee: Option<i64>) -> (Option<String>, Option<i64>) {
+        conn.execute(SQL_UPDATE_APPAREIL, rusqlite::params![1, "Arceau", None::<String>, None::<String>, None::<String>, None::<String>, annee, None::<String>, 0, None::<f64>, None::<f64>, date, 10])
+            .unwrap();
+        conn.query_row("SELECT date_mise_en_service, annee_mise_en_service FROM appareil WHERE id = 10", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+    }
+
+    #[test]
+    fn update_sans_date_garde_l_annee_d_un_appareil_sans_date() {
+        let conn = init_test_db();
+        conn.execute_batch(
+            "INSERT INTO etablissement (id, denomination) VALUES (1, 'Clinique');
+             INSERT INTO appareil (id, etablissement_id, designation, annee_mise_en_service) VALUES (10, 1, 'Arceau', 2019);",
+        )
+        .unwrap();
+        assert_eq!(modifier(&conn, None, None), (None, Some(2019)));
+        // Une date saisie remplace l'année, et l'effacer ensuite efface l'année déduite.
+        assert_eq!(modifier(&conn, Some("2021-03-04"), Some(2021)), (Some("2021-03-04".into()), Some(2021)));
+        assert_eq!(modifier(&conn, None, None), (None, None));
     }
 
     #[test]

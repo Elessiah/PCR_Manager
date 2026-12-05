@@ -179,8 +179,10 @@ export function appareilEcheances(
     if (chaine.prochainExterne) {
       push({ id: `cq_externe_suivant-${id}`, kind: 'cq_externe', categorie: 'controle', libelle: 'Contrôle qualité externe', deadline: chaine.prochainExterne, alertMonths: delaiCq });
     }
-  } else if (mes) {
-    push({ id: `cq_externe_suivant-${id}`, kind: 'cq_externe', categorie: 'controle', libelle: 'Contrôle qualité externe', deadline: plus(mes, CQ_CYCLE_MOIS), alertMonths: delaiCq });
+  } else {
+    // Aucun CQ saisi : premier externe à la mise en service + 12 mois, sinon « Non renseigné »
+    // (comme les VT sans date de mise en service).
+    push({ id: `cq_externe_suivant-${id}`, kind: 'cq_externe', categorie: 'controle', libelle: 'Contrôle qualité externe', deadline: mes ? plus(mes, CQ_CYCLE_MOIS) : null, alertMonths: delaiCq });
   }
 
   // Éléments « À réaliser » de la dernière VT interne (une VT interne suivante les clôt).
@@ -231,8 +233,9 @@ export function statutAppareil(echeances: AppareilEcheance[]): AppareilGlobalSta
   if (statuts.includes('en_retard')) return 'en_retard';
   if (statuts.includes('a_prevoir')) return 'a_prevoir';
   const sansCq = !utiles.some(e => e.kind === 'cq_externe' || e.kind === 'cq_interne');
-  const vtInconnue = utiles.some(e => (e.kind === 'vt_interne' || e.kind === 'vt_externe') && e.status === 'non_applicable');
-  return sansCq || vtInconnue ? 'incomplet' : 'valide';
+  // Échéance « Non renseigné » (VT ou CQ externe jamais saisis, sans date de mise en service).
+  const inconnue = utiles.some(e => (e.kind === 'vt_interne' || e.kind === 'vt_externe' || e.kind === 'cq_externe') && e.status === 'non_applicable');
+  return sansCq || inconnue ? 'incomplet' : 'valide';
 }
 
 /** Actions à faire : en retard, à prévoir, jamais saisi, AR ouverts, rapports manquants. */
@@ -256,7 +259,9 @@ export function useDonneesAppareils(): DonneesAppareils & { isLoading: boolean }
     documents: arr(documents.data),
     pannes: arr(pannes.data),
     preventives: arr(preventives.data),
-    isLoading: verifications.isLoading || controles.isLoading,
+    // Toutes les sources : sans les grilles ou les documents, des actions AR ou « Rapport
+    // manquant » apparaîtraient puis disparaîtraient au premier chargement.
+    isLoading: [verifications, controles, grilles, documents, pannes, preventives].some(q => q.isLoading),
   };
 }
 

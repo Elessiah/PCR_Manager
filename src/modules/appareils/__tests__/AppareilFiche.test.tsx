@@ -395,8 +395,9 @@ describe('AppareilFiche', () => {
       expect(badge).toHaveClass('bg-neutralBg');
       expect(badge).toHaveAttribute('title', 'Jamais saisi : vérification technique interne, vérification technique externe, contrôle qualité externe');
       expect(screen.queryByText('À jour')).not.toBeInTheDocument();
-      // Libellés des lignes non saisies (sans date de mise en service) : « Non renseignée ».
-      expect(screen.getAllByText('Non renseignée')).toHaveLength(2);
+      // Libellés des lignes non saisies (sans date de mise en service) : « Non renseignée »
+      // (VT interne, VT externe et prochain CQ externe).
+      expect(screen.getAllByText('Non renseignée')).toHaveLength(3);
       expect(screen.queryByText('N/A')).not.toBeInTheDocument();
       // Bloc CQ vide : texte d'aide.
       expect(screen.getByText(/Aucun contrôle qualité enregistré\. Cliquez sur « Saisir CQ externe »/)).toBeInTheDocument();

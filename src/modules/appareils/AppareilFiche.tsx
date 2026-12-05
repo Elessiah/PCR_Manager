@@ -43,7 +43,7 @@ export function donneesManquantes(echeances: AppareilEcheance[]): string[] {
   return [
     nonRenseignee('vt_interne') && 'vérification technique interne',
     nonRenseignee('vt_externe') && 'vérification technique externe',
-    !echeances.some(e => e.kind === 'cq_externe' || e.kind === 'cq_interne') && 'contrôle qualité externe',
+    (nonRenseignee('cq_externe') || !echeances.some(e => e.kind === 'cq_externe' || e.kind === 'cq_interne')) && 'contrôle qualité externe',
   ].filter(Boolean) as string[];
 }
 

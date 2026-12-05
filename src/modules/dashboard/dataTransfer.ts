@@ -7,11 +7,12 @@ export const IMPORT_CODE_LENGTH = 10;
 export const IMPORT_CODE_EXAMPLE = 'AB3KD-7XQ2M';
 
 /**
- * Le backend refuse un fichier dont l'encodage base64 dépasse 70 Mo,
- * soit un fichier d'environ 52 Mo sur le disque.
+ * Le backend (export_import::lire_fichier_import) refuse un fichier dont l'encodage base64
+ * dépasse 300 Mo (sauvegarde avec les documents joints, lot H), soit un fichier d'environ
+ * 225 Mo sur le disque.
  */
-export const IMPORT_MAX_BYTES = Math.floor((70 * 1024 * 1024 * 3) / 4);
-export const IMPORT_MAX_LABEL = '52 Mo';
+export const IMPORT_MAX_BYTES = Math.floor((300 * 1024 * 1024 * 3) / 4);
+export const IMPORT_MAX_LABEL = '225 Mo';
 const IMPORT_EXTENSIONS = ['.pcrexp', '.bin'];
 
 /** Majuscules, sans espaces ni tirets, 10 caractères max. */

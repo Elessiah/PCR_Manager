@@ -100,9 +100,12 @@ describe('appareilEcheances', () => {
     expect(parId(list, 'cq_externe_suivant-1')?.deadline).toBe('2026-02-01');
   });
 
-  it('appareilEcheances_noControleNoMiseEnService_noCqEcheance', () => {
+  it('appareilEcheances_noControleNoMiseEnService_cqExterneNonRenseigne', () => {
     const list = appareilEcheances(APPAREIL, donnees(), {});
-    expect(list.some(e => e.kind === 'cq_externe' || e.kind === 'cq_interne')).toBe(false);
+    expect(list.filter(e => e.kind === 'cq_externe' || e.kind === 'cq_interne')).toEqual([
+      expect.objectContaining({ id: 'cq_externe_suivant-1', kind: 'cq_externe', deadline: null, status: 'non_applicable' }),
+    ]);
+    expect(estAction(parId(list, 'cq_externe_suivant-1')!)).toBe(true);
   });
 
   it('appareilEcheances_configuredDelay_appliesToStatus', () => {

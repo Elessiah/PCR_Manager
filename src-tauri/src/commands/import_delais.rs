@@ -36,6 +36,17 @@ pub(crate) const COLONNES_TRAVAILLEUR: [(&str, &str); 3] = [
 pub(crate) const DELAI_MIN: i64 = 1;
 pub(crate) const DELAI_MAX: i64 = 120;
 
+/// Délai maximal d'un item : un rappel des appareils ne dépasse pas sa périodicité (lot H :
+/// CQ 3 mois, VT interne 12, VT externe 36), comme dans l'écran de l'établissement.
+pub(crate) fn delai_max(item_type: &str) -> i64 {
+    match item_type {
+        "controle_qualite" => 3,
+        "vt_interne" => 12,
+        "vt_externe" => 36,
+        _ => DELAI_MAX,
+    }
+}
+
 /// Délai d'un fichier d'import : `Some(None)` « délai par défaut » (null), `Some(Some(n))`
 /// valide, `None` invalide ou absent (ignoré).
 pub(crate) fn delai_fichier(ligne: &serde_json::Value, champ: &str) -> Option<Option<i64>> {
@@ -106,6 +117,7 @@ fn config_fichier(payload: &ExportPayload, item: &str) -> Option<i64> {
         .iter()
         .find(|l| l["item_type"].as_str() == Some(item))
         .and_then(|l| delai_fichier(l, "delai_alerte_mois").flatten())
+        .filter(|d| *d <= delai_max(item))
 }
 
 fn config_base(conn: &rusqlite::Connection, item: &str) -> rusqlite::Result<Option<i64>> {
@@ -227,6 +239,27 @@ mod tests {
 
     fn vu(valeur_actuelle: i64) -> DelaiVu {
         DelaiVu { cle: "config:formation_rp_travailleur".into(), valeur_actuelle: Some(valeur_actuelle), valeur_importee: Some(7) }
+    }
+
+    #[test]
+    fn delai_max_bornes_par_periodicite() {
+        assert_eq!(delai_max("controle_qualite"), 3);
+        assert_eq!(delai_max("vt_interne"), 12);
+        assert_eq!(delai_max("vt_externe"), 36);
+        assert_eq!(delai_max("visite_medicale"), DELAI_MAX);
+    }
+
+    #[test]
+    fn config_fichier_ignore_un_delai_appareil_superieur_a_la_periodicite() {
+        let payload = ExportPayload {
+            delais_alerte: vec![
+                serde_json::json!({"item_type": "controle_qualite", "delai_alerte_mois": 6}),
+                serde_json::json!({"item_type": "vt_interne", "delai_alerte_mois": 12}),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(config_fichier(&payload, "controle_qualite"), None);
+        assert_eq!(config_fichier(&payload, "vt_interne"), Some(12));
     }
 
     #[test]

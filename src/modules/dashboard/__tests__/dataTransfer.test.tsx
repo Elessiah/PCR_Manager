@@ -36,7 +36,7 @@ describe('dataTransfer helpers', () => {
     expect(validateImportFile(new File([], 'a.pcrexp'))).toMatch(/est vide/);
     const big = new File(['x'], 'big.pcrexp');
     Object.defineProperty(big, 'size', { value: IMPORT_MAX_BYTES + 1 });
-    expect(validateImportFile(big)).toMatch(/trop volumineux.*52 Mo/);
+    expect(validateImportFile(big)).toMatch(/trop volumineux.*225 Mo/);
     expect(validateImportFile(new File(['x'], 'export.pcrexp'))).toBeNull();
   });
 
@@ -49,7 +49,7 @@ describe('dataTransfer helpers', () => {
   it('reformule les erreurs backend de l\'import', () => {
     expect(importErrorMessage('Code incorrect ou fichier corrompu')).toMatch(/Code incorrect pour ce fichier.*refaites l'export/);
     expect(importErrorMessage('Fichier invalide ou corrompu')).toMatch(/pas un export PCR Manager valide/);
-    expect(importErrorMessage("Fichier d'import trop volumineux (max 70 Mo)")).toMatch(/52 Mo/);
+    expect(importErrorMessage("Le fichier d'import est trop volumineux (300 Mo maximum).")).toMatch(/225 Mo/);
     expect(importErrorMessage('Version non supportée: 9')).toMatch(/version plus récente/);
     expect(importErrorMessage('Erreur décompression: x')).toMatch(/illisible/);
   });

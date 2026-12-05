@@ -259,11 +259,20 @@ fn preventives_base(conn: &rusqlite::Connection, appareil_id: i64, date: &str, i
 }
 
 /// Grille de ce poste pour la vérification interne de cet appareil à ce jour (une par jour).
+/// Recherche ciblée puis lecture de cette seule grille (jamais toute la base par ligne du fichier).
 fn grille_base(conn: &rusqlite::Connection, appareil_id: i64, jour: &str, id_max: i64) -> rusqlite::Result<Option<(i64, GrilleFichier)>> {
-    let grilles = crate::commands::vt_interne::lister_grilles(conn)?;
-    Ok(grilles
-        .into_iter()
-        .find(|g| g.appareil_id == appareil_id && g.verification_id <= id_max && g.date_realisation.get(..10) == Some(jour))
+    use rusqlite::OptionalExtension;
+    let id: Option<i64> = conn
+        .query_row(
+            "SELECT g.verification_id FROM vt_interne_grille g JOIN verification_technique v ON v.id = g.verification_id \
+             WHERE v.appareil_id = ?1 AND g.verification_id <= ?3 AND substr(v.date_realisation, 1, 10) = ?2 \
+             ORDER BY v.date_realisation DESC, g.verification_id DESC LIMIT 1",
+            rusqlite::params![appareil_id, jour, id_max],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(id) = id else { return Ok(None) };
+    Ok(crate::commands::vt_interne::lire_grille(conn, id)?
         .map(|g| {
             let items = g
                 .items

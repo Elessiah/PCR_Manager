@@ -255,8 +255,9 @@ pub async fn habilitation_alerte_propagate(
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
-    if !(1..=120).contains(&delai_mois) {
-        return Err(format!("Délai d'alerte invalide : il doit être compris entre 1 et 120 mois (saisi : {delai_mois}). Ex. 3."));
+    let max = crate::commands::import_delais::delai_max(&item_type);
+    if !(1..=max).contains(&delai_mois) {
+        return Err(format!("Délai d'alerte invalide : il doit être compris entre 1 et {max} mois (saisi : {delai_mois}). Ex. 3."));
     }
     let col = colonne_delai_travailleur(&item_type)?;
     let conn = state.get()?;

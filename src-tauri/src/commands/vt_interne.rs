@@ -154,16 +154,29 @@ fn ligne_grille(r: &rusqlite::Row) -> rusqlite::Result<VtInterneGrille> {
 
 /// Toutes les grilles avec leurs items (ordre de la grille), la plus récente d'abord.
 pub(crate) fn lister_grilles(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<VtInterneGrille>> {
+    grilles_ou(conn, None)
+}
+
+/// Une seule grille (celle de la vérification `verification_id`), ou `None`.
+pub(crate) fn lire_grille(conn: &rusqlite::Connection, verification_id: i64) -> rusqlite::Result<Option<VtInterneGrille>> {
+    Ok(grilles_ou(conn, Some(verification_id))?.pop())
+}
+
+/// Toutes les grilles, ou seulement celle d'une vérification (sans relire toute la base).
+fn grilles_ou(conn: &rusqlite::Connection, verification_id: Option<i64>) -> rusqlite::Result<Vec<VtInterneGrille>> {
+    let filtre = verification_id.unwrap_or(-1);
     let mut grilles = conn
         .prepare(&format!(
             "SELECT {COLONNES} FROM vt_interne_grille g JOIN verification_technique v ON v.id = g.verification_id \
-             ORDER BY v.date_realisation DESC, g.verification_id DESC"
+             WHERE ?1 = -1 OR g.verification_id = ?1 ORDER BY v.date_realisation DESC, g.verification_id DESC"
         ))?
-        .query_map([], ligne_grille)?
+        .query_map([filtre], ligne_grille)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut items: HashMap<i64, Vec<VtInterneItem>> = HashMap::new();
-    let mut stmt = conn.prepare("SELECT verification_id, id, code, cotation, ar_fait_le, ar_commentaire FROM vt_interne_item")?;
-    let lignes = stmt.query_map([], |r| {
+    let mut stmt = conn.prepare(
+        "SELECT verification_id, id, code, cotation, ar_fait_le, ar_commentaire FROM vt_interne_item WHERE ?1 = -1 OR verification_id = ?1",
+    )?;
+    let lignes = stmt.query_map([filtre], |r| {
         Ok((
             r.get::<_, i64>(0)?,
             VtInterneItem { id: r.get(1)?, code: r.get(2)?, cotation: r.get(3)?, ar_fait_le: r.get(4)?, ar_commentaire: r.get(5)? },
@@ -251,7 +264,7 @@ pub(crate) fn creer_grille(conn: &mut rusqlite::Connection, appareil_id: i64, g:
 }
 
 /// Modifie une grille existante. Un item toujours AR garde son « fait le » ; un item qui
-/// n'est plus AR le perd.
+/// n'est plus AR le perd. Refusée si la nouvelle date suit un « fait le » conservé.
 pub(crate) fn modifier_grille(conn: &mut rusqlite::Connection, verification_id: i64, g: &GrilleSaisie) -> Result<(), String> {
     let err = err_grille;
     let tx = conn.transaction().map_err(err())?;
@@ -292,6 +305,20 @@ pub(crate) fn modifier_grille(conn: &mut rusqlite::Connection, verification_id: 
             .map_err(err())?;
         }
     }
+    let fait_avant: Option<String> = tx
+        .query_row(
+            "SELECT MIN(ar_fait_le) FROM vt_interne_item WHERE verification_id = ?1 AND ar_fait_le IS NOT NULL AND ar_fait_le < ?2",
+            rusqlite::params![verification_id, g.date_realisation],
+            |r| r.get(0),
+        )
+        .map_err(err())?;
+    if let Some(fait) = fait_avant {
+        // La transaction est annulée (drop) : rien n'est modifié.
+        return Err(format!(
+            "Impossible d'enregistrer la vérification technique interne : un élément « À réaliser » est marqué fait le {}, avant la nouvelle date. Choisissez une date antérieure ou égale.",
+            date_fr(&fait)
+        ));
+    }
     crate::db::journaliser(&tx, "MODIFICATION", "verification_technique", Some(verification_id), false).map_err(err())?;
     tx.commit().map_err(err())?;
     Ok(())
@@ -323,6 +350,14 @@ pub async fn vt_interne_grille_update(
     modifier_grille(&mut conn, verification_id, &g)
 }
 
+/// AAAA-MM-JJ → JJ/MM/AAAA (messages d'erreur).
+fn date_fr(iso: &str) -> String {
+    match (iso.get(0..4), iso.get(5..7), iso.get(8..10)) {
+        (Some(a), Some(m), Some(j)) => format!("{j}/{m}/{a}"),
+        _ => iso.to_string(),
+    }
+}
+
 /// « Marquer comme fait » un item AR encore ouvert : date jamais dans le futur ni avant la
 /// vérification, commentaire facultatif.
 pub(crate) fn marquer_ar_fait(
@@ -337,19 +372,25 @@ pub(crate) fn marquer_ar_fait(
     let commentaire = crate::validators::texte_saisi("Le commentaire", commentaire, COMMENTAIRE_MAX, false)?;
     let err = || crate::validators::db_err(ACTION, "", "");
     let tx = conn.transaction().map_err(err())?;
-    let ligne: Option<(String, Option<String>, String)> = tx
+    // `close` : une VT interne plus récente du même appareil a clos les éléments AR de celle-ci.
+    let ligne: Option<(String, Option<String>, String, bool)> = tx
         .query_row(
-            "SELECT i.cotation, i.ar_fait_le, substr(trim(v.date_realisation), 1, 10) FROM vt_interne_item i \
-             JOIN verification_technique v ON v.id = i.verification_id WHERE i.id = ?1",
+            "SELECT i.cotation, i.ar_fait_le, substr(trim(v.date_realisation), 1, 10), \
+               EXISTS(SELECT 1 FROM verification_technique w WHERE w.appareil_id = v.appareil_id AND w.type = 'annuelle_interne' \
+                      AND substr(trim(w.date_realisation), 1, 10) > substr(trim(v.date_realisation), 1, 10)) \
+             FROM vt_interne_item i JOIN verification_technique v ON v.id = i.verification_id WHERE i.id = ?1",
             [item_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .map(Some)
         .or_else(|e| if matches!(e, rusqlite::Error::QueryReturnedNoRows) { Ok(None) } else { Err(e) })
         .map_err(err())?;
-    let Some((cotation, fait_le, date_vt)) = ligne else {
+    let Some((cotation, fait_le, date_vt, close)) = ligne else {
         return Err(format!("{ACTION} : elle n'existe plus. Rechargez la page."));
     };
+    if close {
+        return Err(format!("{ACTION} : une vérification technique interne plus récente l'a close. Rechargez la page."));
+    }
     if cotation != "AR" {
         return Err(format!("{ACTION} : cet item n'est pas « à réaliser ». Rechargez la page."));
     }
@@ -609,6 +650,33 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM journal_acces WHERE entite = 'vt_interne_item' AND operation = 'MODIFICATION'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn modification_refuse_une_date_apres_un_fait_le_conserve() {
+        let mut conn = db();
+        let g = verifier_grille(&grille("2026-11-02", "AR"), JOUR).unwrap();
+        let id = creer_grille(&mut conn, 10, &g).unwrap();
+        let item = lister_grilles(&conn).unwrap()[0].items[0].clone();
+        marquer_ar_fait(&mut conn, item.id, "2026-11-10", None, JOUR).unwrap();
+        let mut g2 = g.clone();
+        g2.date_realisation = "2026-11-20".into();
+        let e = modifier_grille(&mut conn, id, &g2).unwrap_err();
+        assert!(e.contains("10/11/2026"), "{e}");
+        assert_eq!(lister_grilles(&conn).unwrap()[0].date_realisation, "2026-11-02");
+        // Le même jour que le « fait le » reste accepté.
+        g2.date_realisation = "2026-11-10".into();
+        modifier_grille(&mut conn, id, &g2).unwrap();
+    }
+
+    #[test]
+    fn marquer_ar_fait_refuse_un_item_clos_par_une_vt_plus_recente() {
+        let mut conn = db();
+        creer_grille(&mut conn, 10, &verifier_grille(&grille("2026-10-01", "AR"), JOUR).unwrap()).unwrap();
+        let ancien = lister_grilles(&conn).unwrap()[0].items[0].clone();
+        creer_grille(&mut conn, 10, &verifier_grille(&grille("2026-11-02", "C"), JOUR).unwrap()).unwrap();
+        let e = marquer_ar_fait(&mut conn, ancien.id, "2026-11-10", None, JOUR).unwrap_err();
+        assert!(e.contains("plus récente"), "{e}");
     }
 
     #[test]

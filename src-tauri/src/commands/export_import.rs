@@ -7869,7 +7869,7 @@ mod tests {
     #[test]
     fn delais_de_rappel_des_appareils_exportes_et_importes_comme_les_autres() {
         let src = db_lot_f();
-        src.execute("UPDATE habilitation_config SET delai_alerte_mois = 4 WHERE item_type = 'controle_qualite'", []).unwrap();
+        src.execute("UPDATE habilitation_config SET delai_alerte_mois = 3 WHERE item_type = 'controle_qualite'", []).unwrap();
         let config = crate::commands::import_delais::exporter_config(&src).unwrap();
         for item in ["controle_qualite", "vt_interne", "vt_externe"] {
             assert!(config.iter().any(|c| c["item_type"] == item), "{item} exporté");
