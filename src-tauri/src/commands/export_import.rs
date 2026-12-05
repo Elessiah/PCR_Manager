@@ -1775,6 +1775,9 @@ fn importer_payload(
     let mut evaluations_added = 0;
     let mut evaluations_remplacees = 0;
     let mut evaluations_non_importees = 0;
+    // Une seule évaluation du fichier par (travailleur, date), la première, comme l'analyse
+    // des conflits : une suivante ne remplace pas la version choisie à l'étape des conflits.
+    let mut cles_traitees: std::collections::HashSet<String> = std::collections::HashSet::new();
     for e in &payload.evaluations {
         if travailleur_ignore(e) {
             if travailleur_absent(e) {
@@ -1791,6 +1794,10 @@ fn importer_payload(
             continue;
         };
         let cle = crate::commands::evaluation::cle_fichier(travailleur_id, &f);
+        if !cles_traitees.insert(cle.clone()) {
+            evaluations_non_importees += 1;
+            continue;
+        }
         let remplacer = choix_evaluations.evaluations_importees.contains(&cle) && conflits_evaluations.iter().any(|c| c.cle == cle);
         match crate::commands::evaluation::importer_evaluation(tx, travailleur_id, &f, horodatage(&e["created_at"]).as_deref(), remplacer)
             .map_err(fail())?
@@ -2056,6 +2063,7 @@ pub(crate) const MAX_COMPETENCES: usize = 10_000;
 pub(crate) const TROP_DE_COMPETENCES: &str = "Import refusé : le fichier contient plus de 10 000 compétences. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
 pub(crate) const MAX_EVALUATIONS: usize = 100_000;
 pub(crate) const TROP_D_EVALUATIONS: &str = "Import refusé : le fichier contient plus de 100 000 évaluations des compétences. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
+pub(crate) const TROP_DE_DELAIS: &str = "Import refusé : le fichier contient plus de 10 000 délais d'alerte. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
 /// Message d'un fichier hors bornes : ne cite aucune donnée du fichier.
 const HORS_BORNES: &str = "Import refusé : le fichier contient des identifiants hors limites (trop grands, ou répétés de nombreuses fois). Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
 
@@ -2110,8 +2118,12 @@ pub(crate) fn verifier_bornes(payload: &ExportPayload) -> Result<Bornes, String>
         return Err(TROP_DE_COMPETENCES.to_string());
     }
     // Évaluations : quelques-unes par travailleur ; au-delà, fichier modifié (temps borné).
-    if payload.evaluations.len() > MAX_EVALUATIONS || payload.delais_alerte.len() > MAX_COMPETENCES {
+    if payload.evaluations.len() > MAX_EVALUATIONS {
         return Err(TROP_D_EVALUATIONS.to_string());
+    }
+    // Délais d'alerte : quelques-uns par travailleur ; au-delà, fichier modifié.
+    if payload.delais_alerte.len() > MAX_COMPETENCES {
+        return Err(TROP_DE_DELAIS.to_string());
     }
     for liste in listes {
         let mut par_id: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
@@ -10353,6 +10365,31 @@ mod tests {
             importer_avec_choix(&mut dst, &payload, &Default::default(), &choix).unwrap_err(),
             crate::commands::evaluation::EVALUATIONS_MODIFIEES
         );
+    }
+
+    #[test]
+    fn verifier_bornes_trop_de_delais_refuse_avec_le_message_des_delais() {
+        let mut payload = payload_vide();
+        payload.delais_alerte = (0..=MAX_COMPETENCES).map(|i| json!({"cle": format!("d{i}")})).collect();
+
+        assert_eq!(verifier_bornes(&payload).err().as_deref(), Some(TROP_DE_DELAIS));
+    }
+
+    #[test]
+    fn import_deux_evaluations_meme_travailleur_meme_date_seule_la_premiere_importee() {
+        // Revue de correction : la seconde ne doit pas écraser la version vue aux conflits.
+        let mut dst = db_lot_f();
+        let mut payload = payload_lot_f();
+        payload.evaluations = vec![
+            json!({"id": 1, "travailleur_id": 1, "date_evaluation": "2026-03-01", "grille": "g", "items": grille("A")}),
+            json!({"id": 2, "travailleur_id": 1, "date_evaluation": "2026-03-01", "grille": "g", "items": grille("N")}),
+        ];
+
+        let r = importer_avec_choix(&mut dst, &payload, &Default::default(), &Default::default()).unwrap();
+
+        assert_eq!((r.evaluations_added, r.evaluations_remplacees, r.evaluations_non_importees), (1, 0, 1));
+        let n: i64 = dst.query_row("SELECT COUNT(*) FROM evaluation_item WHERE cotation = 'N'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0, "la première évaluation du fichier est gardée");
     }
 
     #[test]

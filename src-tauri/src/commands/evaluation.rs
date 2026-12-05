@@ -584,7 +584,9 @@ pub(crate) fn resume(brouillon: bool, items: &[EvaluationItem]) -> String {
 /// Évaluation lue d'un fichier d'import, validée : date (AAAA-MM-JJ, jour existant, pas dans
 /// le futur), grille, état (brouillon : booléen ou 0 / 1, absent : terminée), items aux codes
 /// uniques et cotés A / E / N / NV (1 à `MAX_ITEMS_IMPORT` ; un brouillon peut n'en avoir
-/// aucun). `None` : évaluation invalide (non importée, comptée).
+/// aucun). Une évaluation terminée doit coter tous les items de la grille : sinon un item
+/// jamais évalué passerait pour acquis (« Habilité au poste »). `None` : évaluation invalide
+/// (non importée, comptée).
 pub(crate) fn evaluation_fichier(e: &serde_json::Value, aujourd_hui: &str) -> Option<EvaluationFichier> {
     let date = crate::commands::controle_qualite::jour_saisi(e["date_evaluation"].as_str())
         .filter(|d| crate::validators::validate_date(d).is_ok() && d.as_str() <= aujourd_hui)?;
@@ -615,6 +617,9 @@ pub(crate) fn evaluation_fichier(e: &serde_json::Value, aujourd_hui: &str) -> Op
             ordre: i["ordre"].as_i64().filter(|o| (0..=10_000).contains(o))?,
             cotation,
         });
+    }
+    if !brouillon && ITEMS.iter().any(|i| !codes.contains(i.code)) {
+        return None;
     }
     Some(EvaluationFichier { date, grille, brouillon, items })
 }
@@ -1137,6 +1142,24 @@ mod tests {
         let mut doublon = fichier("2026-03-01", serde_json::json!(false), "A");
         doublon["items"][1]["code"] = doublon["items"][0]["code"].clone();
         assert!(evaluation_fichier(&doublon, AUJ).is_none());
+    }
+
+    #[test]
+    fn evaluation_fichier_terminee_sans_tous_les_items_de_la_grille_refusee() {
+        // Revue de correction : un seul item « A » ne doit pas donner « Habilité au poste ».
+        let mut partielle = fichier("2026-03-01", serde_json::json!(false), "A");
+        partielle["items"].as_array_mut().unwrap().truncate(1);
+        assert!(evaluation_fichier(&partielle, AUJ).is_none());
+        let mut inconnu = fichier("2026-03-01", serde_json::json!(false), "A");
+        inconnu["items"][13]["code"] = serde_json::json!("autre_grille");
+        assert!(evaluation_fichier(&inconnu, AUJ).is_none(), "un item de la grille manque");
+    }
+
+    #[test]
+    fn evaluation_fichier_brouillon_sans_tous_les_items_accepte() {
+        let mut partielle = fichier("2026-03-01", serde_json::json!(true), "A");
+        partielle["items"].as_array_mut().unwrap().truncate(1);
+        assert_eq!(evaluation_fichier(&partielle, AUJ).unwrap().items.len(), 1);
     }
 
     #[test]
