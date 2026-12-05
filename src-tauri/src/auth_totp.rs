@@ -33,8 +33,9 @@ pub fn session_check(session: tauri::State<'_, SessionState>) -> serde_json::Val
 }
 
 /// Déconnexion : ferme la DB si un mode d'auth protégé est actif.
+/// Asynchrone pour la même raison que `totp_available` (lecture du Trousseau).
 #[tauri::command]
-pub fn logout(
+pub async fn logout(
     app: tauri::AppHandle,
     session: tauri::State<'_, SessionState>,
     db: tauri::State<'_, crate::db::DbState>,
@@ -47,8 +48,10 @@ pub fn logout(
 }
 
 /// Vrai si le mode TOTP est activé (secret présent dans le Keychain).
+/// Asynchrone : lit le Trousseau, ce qui peut afficher une demande d'accès macOS ; une commande
+/// synchrone s'exécuterait sur le fil principal et figerait la fenêtre pendant cette demande.
 #[tauri::command]
-pub fn totp_available() -> bool {
+pub async fn totp_available() -> bool {
     has_totp()
 }
 

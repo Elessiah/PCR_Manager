@@ -5,22 +5,59 @@ import { useAutoLogout } from '../hooks/useAutoLogout';
 interface AuthContextValue {
   isAuthenticated: boolean;
   isAuthLoading: boolean;
+  /** Échec de l'ouverture de la base au démarrage (ex. accès au trousseau refusé). */
+  startupError: string | null;
+  retryStartup: () => void;
   confirmAuth: () => Promise<boolean>;
   logout: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function errorText(e: unknown): string {
+  if (typeof e === 'string' && e.trim()) return e;
+  if (e instanceof Error && e.message) return e.message;
+  return "Impossible d'ouvrir la base de données.";
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
+  const [startupError, setStartupError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    api.totpAuth.sessionCheck()
-      .then(result => setIsAuthenticated(result?.authenticated ?? false))
-      .catch(() => setIsAuthenticated(false))
-      .finally(() => setIsAuthLoading(false));
-  }, []);
+    let cancelled = false;
+    setIsAuthLoading(true);
+    setStartupError(null);
+    (async () => {
+      // Ouverture de la base hors du démarrage natif : une demande d'accès au trousseau
+      // n'empêche plus la fenêtre de s'afficher, et un refus est montré à l'utilisateur.
+      try {
+        await api.startup.openDb();
+      } catch (e) {
+        if (!cancelled) {
+          setStartupError(errorText(e));
+          setIsAuthLoading(false);
+        }
+        return;
+      }
+      let authenticated = false;
+      try {
+        const result = await api.totpAuth.sessionCheck();
+        authenticated = result?.authenticated ?? false;
+      } catch {
+        authenticated = false;
+      }
+      if (!cancelled) {
+        setIsAuthenticated(authenticated);
+        setIsAuthLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [attempt]);
+
+  const retryStartup = useCallback(() => setAttempt(n => n + 1), []);
 
   const confirmAuth = useCallback(async (): Promise<boolean> => {
     const result = await api.totpAuth.sessionCheck();
@@ -37,7 +74,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useAutoLogout(logout, isAuthenticated);
 
   return (
-    <AuthContext.Provider value={{ isAuthenticated, isAuthLoading, confirmAuth, logout }}>
+    <AuthContext.Provider
+      value={{ isAuthenticated, isAuthLoading, startupError, retryStartup, confirmAuth, logout }}
+    >
       {children}
     </AuthContext.Provider>
   );
