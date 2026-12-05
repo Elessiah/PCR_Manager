@@ -336,3 +336,53 @@ describe('lot F — revue UI/UX cycle 1', () => {
     expect(container.querySelectorAll('tr[data-item].bg-warnBg')).toHaveLength(0);
   });
 });
+
+describe('lot F — revue données cycle 1 : résultat de la dernière évaluation (onglet Habilitation)', () => {
+  const resultatAffiche = async () => {
+    const date = await screen.findByText(/^Dernière évaluation le/);
+    return { badge: date.previousElementSibling?.textContent, date: date.textContent };
+  };
+
+  it('badge_derniereToutA_habiliteAuPoste', async () => {
+    mockInvoke({ evaluation_list_for_travailleur: () => [evaluation({ id: 3 })] });
+    renderWithProviders(<EvaluationHistorique travailleur={travailleur} />);
+
+    expect(await resultatAffiche()).toEqual({ badge: 'Habilité au poste', date: 'Dernière évaluation le 10/02/2026' });
+  });
+
+  it('badge_derniereAvecItemsNonAcquis_nonHabiliteAvecLeNombre', async () => {
+    const cotations = ITEMS_GRILLE.map((): Cotation => 'A');
+    cotations[0] = 'E';
+    cotations[5] = 'NV';
+    mockInvoke({ evaluation_list_for_travailleur: () => [evaluation({ id: 3, items: items(cotations) })] });
+    renderWithProviders(<EvaluationHistorique travailleur={travailleur} />);
+
+    expect((await resultatAffiche()).badge).toBe('Non habilité au poste : 2 items à acquérir');
+  });
+
+  it('badge_aucuneEvaluationTerminee_nonEvalue', async () => {
+    mockInvoke({ evaluation_list_for_travailleur: () => [evaluation({ id: 3, brouillon: true, items: items(['A']) })] });
+    renderWithProviders(<EvaluationHistorique travailleur={travailleur} />);
+
+    await screen.findByRole('button', { name: "Modifier l'évaluation du 10/02/2026" });
+    expect(screen.getByText('Non évalué')).toBeInTheDocument();
+    expect(screen.queryByText(/^Dernière évaluation le/)).not.toBeInTheDocument();
+  });
+
+  it('badge_brouillonPlusRecent_ignoreAuProfitDeLaDerniereTerminee', async () => {
+    const cotations = ITEMS_GRILLE.map((): Cotation => 'A');
+    cotations[0] = 'N';
+    mockInvoke({
+      evaluation_list_for_travailleur: () => [
+        evaluation({ id: 4, date_evaluation: '2026-03-01', brouillon: true, items: items(['A']) }),
+        evaluation({ id: 3, items: items(cotations) }),
+      ],
+    });
+    renderWithProviders(<EvaluationHistorique travailleur={travailleur} />);
+
+    expect(await resultatAffiche()).toEqual({
+      badge: 'Non habilité au poste : 1 item à acquérir',
+      date: 'Dernière évaluation le 10/02/2026',
+    });
+  });
+});

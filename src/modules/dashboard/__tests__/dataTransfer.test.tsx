@@ -219,6 +219,32 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     expect((importCalls()[0][1] as { appariementVu: unknown }).appariementVu).toEqual(['existant:1:[]']);
   });
 
+  it('import_seulementConflitsEvaluations_etapeAfficheePuisChoixEnvoye (revue données cycle 1)', async () => {
+    const conflitEvaluation = {
+      cle: 'evaluation:1:2026-03-01', travailleur: 'Jean Dupont', date_evaluation: '2026-03-01',
+      resume_actuel: 'Habilité au poste', resume_importe: 'Non habilité au poste : 1 item à acquérir',
+      empreinte_actuelle: 'T|a=A', empreinte_importee: 'T|a=E',
+    };
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_analyser') {
+        return { conflits_etablissement: [], conflits_delais: [], conflits_evaluations: [conflitEvaluation], appariement_etablissements: ['existant:1:[]'] };
+      }
+      if (cmd === 'data_import_encrypted') return resultat;
+      return [];
+    });
+    const user = await lancerImport();
+
+    await user.click(await screen.findByLabelText(/^Jean Dupont — 01\/03\/2026 : prendre la valeur importée/));
+    expect(importCalls()).toHaveLength(0);
+    await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
+
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    expect((importCalls()[0][1] as { choixEvaluations: unknown }).choixEvaluations).toEqual({
+      evaluationsImportees: ['evaluation:1:2026-03-01'],
+      evaluationsVues: [{ cle: 'evaluation:1:2026-03-01', empreinteActuelle: 'T|a=A', empreinteImportee: 'T|a=E' }],
+    });
+  });
+
   it('import_sansConflitsEtablissementModifie_messageSansDifferences', async () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_analyser') return { conflits_etablissement: [], appariement_etablissements: ['nouveau'] };

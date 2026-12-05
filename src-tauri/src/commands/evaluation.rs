@@ -583,14 +583,17 @@ pub(crate) fn resume(brouillon: bool, items: &[EvaluationItem]) -> String {
 
 /// Évaluation lue d'un fichier d'import, validée : date (AAAA-MM-JJ, jour existant, pas dans
 /// le futur), grille, état (brouillon : booléen ou 0 / 1, absent : terminée), items aux codes
-/// uniques et cotés A / E / N / NV (1 à `MAX_ITEMS_IMPORT` ; un brouillon peut n'en avoir
+/// uniques, tous de la grille, et cotés A / E / N / NV (1 à `MAX_ITEMS_IMPORT` ; un brouillon peut n'en avoir
 /// aucun). Une évaluation terminée doit coter tous les items de la grille : sinon un item
 /// jamais évalué passerait pour acquis (« Habilité au poste »). `None` : évaluation invalide
 /// (non importée, comptée).
 pub(crate) fn evaluation_fichier(e: &serde_json::Value, aujourd_hui: &str) -> Option<EvaluationFichier> {
     let date = crate::commands::controle_qualite::jour_saisi(e["date_evaluation"].as_str())
         .filter(|d| crate::validators::validate_date(d).is_ok() && d.as_str() <= aujourd_hui)?;
-    let grille = texte_fichier(&e["grille"], 100, false)?;
+    // Une seule grille (décision 6) : une évaluation d'une autre grille ou avec un item hors
+    // grille, même en brouillon, perdrait ces cotations à la première modification
+    // (`modifier_evaluation` réécrit la grille courante) : refusée.
+    let grille = texte_fichier(&e["grille"], 100, false).filter(|g| g == GRILLE_CODE)?;
     let brouillon = match &e["brouillon"] {
         serde_json::Value::Null => false,
         serde_json::Value::Bool(b) => *b,
@@ -605,7 +608,7 @@ pub(crate) fn evaluation_fichier(e: &serde_json::Value, aujourd_hui: &str) -> Op
     let mut items = Vec::with_capacity(lignes.len());
     let mut codes = std::collections::HashSet::new();
     for i in lignes {
-        let code = texte_fichier(&i["code"], 100, false)?;
+        let code = texte_fichier(&i["code"], 100, false).filter(|c| ITEMS.iter().any(|g| g.code == c))?;
         if !codes.insert(code.clone()) {
             return None;
         }
@@ -694,9 +697,15 @@ pub(crate) fn analyser(
     );
     let mut conflits: Vec<ConflitEvaluation> = Vec::new();
     let mut reconnus: std::collections::HashMap<i64, Option<String>> = std::collections::HashMap::new();
+    // Une évaluation par travailleur et par date : la première valide du fichier, comme
+    // l'import (`cles_traitees`), qu'elle soit en conflit ou non.
+    let mut cles_vues: std::collections::HashSet<String> = std::collections::HashSet::new();
     for e in &payload.evaluations {
         let Some(tid) = e["travailleur_id"].as_i64() else { continue };
         let Some(f) = evaluation_fichier(e, aujourd_hui) else { continue };
+        if !cles_vues.insert(cle(tid, &f.date)) {
+            continue;
+        }
         let nom = match reconnus.entry(tid) {
             std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
             std::collections::hash_map::Entry::Vacant(v) => {
@@ -711,9 +720,6 @@ pub(crate) fn analyser(
         };
         let Some(nom) = nom.clone() else { continue };
         let k = cle(tid, &f.date);
-        if conflits.iter().any(|c| c.cle == k) {
-            continue; // Une évaluation par travailleur et par date : la première du fichier.
-        }
         let Some((_, empreinte_actuelle, resume_actuel)) = evaluation_en_base(conn, tid, &f.date).map_err(&err)? else { continue };
         let empreinte_importee = f.empreinte();
         if empreinte_actuelle != empreinte_importee {
@@ -787,7 +793,9 @@ pub(crate) fn importer_evaluation(
                 "INSERT INTO evaluation (travailleur_id, date_evaluation, grille, brouillon, created_at) VALUES (?1, ?2, ?3, ?4, COALESCE(?5, datetime('now')))",
                 rusqlite::params![travailleur_id, f.date, f.grille, f.brouillon, created_at],
             )?;
-            ecrire(tx.last_insert_rowid())?;
+            let id = tx.last_insert_rowid();
+            ecrire(id)?;
+            crate::db::log_acces(tx, "CREATION", "evaluation", Some(id), false);
             Ok(ImportEvaluation::Ajoutee)
         }
         Some((_, empreinte_base, _)) if empreinte_base == f.empreinte() => Ok(ImportEvaluation::Identique),
@@ -1153,6 +1161,50 @@ mod tests {
         let mut inconnu = fichier("2026-03-01", serde_json::json!(false), "A");
         inconnu["items"][13]["code"] = serde_json::json!("autre_grille");
         assert!(evaluation_fichier(&inconnu, AUJ).is_none(), "un item de la grille manque");
+    }
+
+    #[test]
+    fn evaluation_fichier_terminee_avec_un_item_hors_grille_refusee() {
+        // Revue données cycle 1 : un item hors grille serait perdu à la première modification.
+        let mut f = fichier("2026-03-01", serde_json::json!(false), "A");
+        f["items"].as_array_mut().unwrap().push(serde_json::json!({"code": "x", "section": "s", "libelle": "X", "ordre": 15, "cotation": "N"}));
+        assert!(evaluation_fichier(&f, AUJ).is_none());
+    }
+
+    #[test]
+    fn evaluation_fichier_brouillon_avec_un_item_hors_grille_refuse() {
+        let mut f = fichier("2026-03-01", serde_json::json!(true), "A");
+        f["items"] = serde_json::json!([{"code": "x", "section": "s", "libelle": "X", "ordre": 1, "cotation": "N"}]);
+        assert!(evaluation_fichier(&f, AUJ).is_none());
+    }
+
+    #[test]
+    fn evaluation_fichier_d_une_autre_grille_refusee() {
+        let mut f = fichier("2026-03-01", serde_json::json!(false), "A");
+        f["grille"] = serde_json::json!("autre_grille_v2");
+        assert!(evaluation_fichier(&f, AUJ).is_none());
+    }
+
+    #[test]
+    fn importer_evaluation_ajoutee_journalise_une_creation() {
+        let (conn, t) = base();
+        let f = evaluation_fichier(&fichier("2026-03-01", serde_json::json!(false), "A"), AUJ).unwrap();
+
+        importer_evaluation(&conn, t, &f, None, false).unwrap();
+        importer_evaluation(&conn, t, &f, None, false).unwrap();
+
+        assert_eq!(compte(&conn, "SELECT COUNT(*) FROM journal_acces WHERE operation = 'CREATION' AND entite = 'evaluation'"), 1);
+    }
+
+    #[test]
+    fn analyser_doublon_dont_le_premier_est_identique_a_la_base_aucun_conflit() {
+        let (mut conn, t) = base();
+        creer(&mut conn, t, "2026-03-01", &saisie("A"));
+        let p = payload(t, vec![
+            fichier("2026-03-01", serde_json::json!(false), "A"),
+            fichier("2026-03-01", serde_json::json!(false), "E"),
+        ]);
+        assert!(analyser(&conn, &p, AUJ).unwrap().is_empty());
     }
 
     #[test]

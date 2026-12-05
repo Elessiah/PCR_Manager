@@ -99,6 +99,10 @@ pub(crate) fn importer_logo(tx: &rusqlite::Connection, etablissement_base: i64, 
         "UPDATE etablissement SET logo = ?2, logo_mime = ?3 WHERE id = ?1 AND logo IS NULL",
         rusqlite::params![etablissement_base, octets, mime],
     )?;
+    if n > 0 {
+        // Écriture tracée comme une saisie (`enregistrer_logo`).
+        crate::db::log_acces(tx, "MODIFICATION", "etablissement_logo", Some(etablissement_base), false);
+    }
     Ok(n > 0)
 }
 
@@ -214,6 +218,10 @@ mod tests {
         assert!(!importer_logo(&conn, 1, &serde_json::json!({})).unwrap());
         assert!(importer_logo(&conn, 1, &serde_json::json!({"logo": b64(PNG)})).unwrap());
         assert!(!importer_logo(&conn, 1, &serde_json::json!({"logo": b64(JPEG)})).unwrap(), "logo de ce poste gardé");
+        let journal: i64 = conn
+            .query_row("SELECT COUNT(*) FROM journal_acces WHERE operation = 'MODIFICATION' AND entite = 'etablissement_logo' AND entite_id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(journal, 1, "seul le logo repris est journalisé");
         assert_eq!(lire_logo(&conn, 1).unwrap().unwrap().mime, "image/png");
     }
 }

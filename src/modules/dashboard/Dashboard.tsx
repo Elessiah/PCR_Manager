@@ -213,7 +213,7 @@ export default function Dashboard() {
   });
 
   // Dernière évaluation terminée de chaque travailleur (lot F).
-  const { data: dernieresEvaluations = [] } = useQuery({
+  const { data: dernieresEvaluations = [], isLoading: loadingEvaluations } = useQuery({
     queryKey: ['evaluations', 'dernieres'],
     queryFn: () => api.evaluation.dernieres(),
     retry: 1,
@@ -239,7 +239,7 @@ export default function Dashboard() {
   // `jour` : recalcule les statuts à minuit même si `etablissement` n'a pas changé.
   const etabEcheances = useMemo(() => etablissementEcheances(etablissement), [etablissement, jour]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const isLoading = loadingTrav || loadingApp || loadingVerif || loadingControle || loadingCompRefs || habilitationQueries.some(q => q.isPending) || habilitationRawQueries.some(q => q.isPending) || competencesAppareilQueries.some(q => q.isPending);
+  const isLoading = loadingTrav || loadingApp || loadingVerif || loadingControle || loadingCompRefs || loadingEvaluations || habilitationQueries.some(q => q.isPending) || habilitationRawQueries.some(q => q.isPending) || competencesAppareilQueries.some(q => q.isPending);
 
   const habitationsData = useMemo(() => {
     return habilitationQueries.map((q, idx) => ({

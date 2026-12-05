@@ -53,6 +53,11 @@ pub struct ExportPayload {
     /// antérieure : les délais de ce poste sont gardés.
     #[serde(default)]
     pub delais_alerte: Vec<serde_json::Value>,
+    /// Validations des anciennes compétences générales (supprimées au lot F) : lues seulement
+    /// pour reconnaître une compétence générale d'un très ancien export (sans
+    /// `propre_appareil`), qui n'est alors pas importée. Jamais exportées.
+    #[serde(default, skip_serializing)]
+    pub competences_travailleur_general: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -552,6 +557,7 @@ pub async fn data_export_encrypted(
         appareils_competences_ref,
         evaluations,
         delais_alerte,
+        competences_travailleur_general: vec![],
     };
 
     // Sérialiser et compresser
@@ -1072,8 +1078,21 @@ fn importer_payload(
     };
     // Compétences générales (lot F) : supprimées, remplacées par l'évaluation des compétences ;
     // une compétence générale du fichier n'est pas importée (ses lignes liées non plus).
-    let competences_appareil: Vec<serde_json::Value> =
-        payload.competences.iter().filter(|c| type_fichier(c) != Some(0)).cloned().collect();
+    // Un très ancien export (sans `propre_appareil`) ne dit pas le type : une compétence dont
+    // la validation générale est la plus récente y était générale (règle d'avant le lot F).
+    let generales_anciennes = generales_ancien_export(
+        &lignes_retenues(&payload.competences_travailleur, true, true),
+        &lignes_retenues(&payload.competences_travailleur_general, true, false),
+    );
+    let competences_appareil: Vec<serde_json::Value> = payload
+        .competences
+        .iter()
+        .filter(|c| match type_fichier(c) {
+            Some(t) => t != 0,
+            None => !c["id"].as_i64().is_some_and(|id| generales_anciennes.contains(&id)),
+        })
+        .cloned()
+        .collect();
     let competences = importer_competences(
         tx,
         &competences_appareil,
@@ -3590,6 +3609,33 @@ fn deduire_type(id: Option<i64>, indices: &IndicesTypes, avec_liens: bool) -> Op
     if i.appareil.is_some() || (avec_liens && i.lien) { Some(1) } else { None }
 }
 
+/// Ids des compétences d'un très ancien export (sans `propre_appareil`) qui étaient générales :
+/// validées comme générales, sans validation par appareil plus récente (règle d'avant le lot F).
+fn generales_ancien_export(
+    validations_appareil: &[serde_json::Value],
+    validations_generales: &[serde_json::Value],
+) -> std::collections::HashSet<i64> {
+    let plus_recentes = |lignes: &[serde_json::Value]| {
+        let mut m: std::collections::HashMap<i64, Option<String>> = std::collections::HashMap::new();
+        for v in lignes {
+            if let Some(id) = v["competence_ref_id"].as_i64() {
+                let date = v["date_validation"].as_str().map(str::to_string);
+                let d = m.entry(id).or_insert(None);
+                if date > *d {
+                    *d = date;
+                }
+            }
+        }
+        m
+    };
+    let appareil = plus_recentes(validations_appareil);
+    plus_recentes(validations_generales)
+        .into_iter()
+        .filter(|(id, g)| appareil.get(id).is_none_or(|a| g > a))
+        .map(|(id, _)| id)
+        .collect()
+}
+
 /// Par id de compétence du fichier : date de la plus récente validation par appareil
 /// (`Some(None)` : validation sans date), et présence d'un lien d'appareil. Calculé une fois pour
 /// tout le fichier (temps linéaire, quel que soit le nombre de compétences).
@@ -4235,6 +4281,7 @@ mod tests {
             appareils_competences_ref: vec![],
             evaluations: vec![],
             delais_alerte: vec![],
+            competences_travailleur_general: vec![],
         };
 
         let code = "TESTCODE12";
@@ -4632,6 +4679,7 @@ mod tests {
             appareils_competences_ref: liens.to_vec(),
             evaluations: vec![],
             delais_alerte: vec![],
+            competences_travailleur_general: vec![],
         };
         let tx = cible.transaction().unwrap();
         let res = importer_payload(&tx, &payload).unwrap();
@@ -5501,6 +5549,7 @@ mod tests {
             appareils_competences_ref: vec![],
             evaluations: vec![],
             delais_alerte: vec![],
+            competences_travailleur_general: vec![],
         };
 
         let (file_b64, _) = encrypt_payload(&payload, "CORRECT12").unwrap();
@@ -6103,6 +6152,7 @@ mod tests {
             appareils_competences_ref: vec![],
             evaluations: vec![],
             delais_alerte: vec![],
+            competences_travailleur_general: vec![],
         }
     }
 
@@ -10226,7 +10276,7 @@ mod tests {
     #[test]
     fn export_puis_import_round_trip_des_evaluations_delais_et_logo() {
         let src = db_lot_f();
-        src.execute("INSERT INTO evaluation (id, travailleur_id, date_evaluation, grille, brouillon) VALUES (5, 1, '2026-03-01', 'g', 1)", []).unwrap();
+        src.execute("INSERT INTO evaluation (id, travailleur_id, date_evaluation, grille, brouillon) VALUES (5, 1, '2026-03-01', 'manipulateur_ci_v1', 1)", []).unwrap();
         src.execute("INSERT INTO evaluation_item (evaluation_id, code, section, libelle, ordre, cotation) VALUES (5, 'epi', 's', 'EPI', 3, 'E')", []).unwrap();
         crate::commands::etablissement_logo::enregistrer_logo(&src, 1, "iVBORw0KGgoAAAAN").unwrap();
         let evaluations = crate::commands::evaluation::exporter(&src).unwrap();
@@ -10332,7 +10382,7 @@ mod tests {
             .unwrap();
         }
         let mut payload = payload_lot_f();
-        payload.evaluations = vec![json!({"id": 9, "travailleur_id": 1, "date_evaluation": "2026-03-01", "grille": "g", "brouillon": false, "items": grille("E")})];
+        payload.evaluations = vec![json!({"id": 9, "travailleur_id": 1, "date_evaluation": "2026-03-01", "grille": crate::commands::evaluation::GRILLE_CODE, "brouillon": false, "items": grille("E")})];
 
         let r = importer_avec_choix(&mut dst, &payload, &Default::default(), &Default::default()).unwrap();
         assert_eq!((r.evaluations_added, r.evaluations_remplacees), (0, 0));
@@ -10381,8 +10431,8 @@ mod tests {
         let mut dst = db_lot_f();
         let mut payload = payload_lot_f();
         payload.evaluations = vec![
-            json!({"id": 1, "travailleur_id": 1, "date_evaluation": "2026-03-01", "grille": "g", "items": grille("A")}),
-            json!({"id": 2, "travailleur_id": 1, "date_evaluation": "2026-03-01", "grille": "g", "items": grille("N")}),
+            json!({"id": 1, "travailleur_id": 1, "date_evaluation": "2026-03-01", "grille": crate::commands::evaluation::GRILLE_CODE, "items": grille("A")}),
+            json!({"id": 2, "travailleur_id": 1, "date_evaluation": "2026-03-01", "grille": crate::commands::evaluation::GRILLE_CODE, "items": grille("N")}),
         ];
 
         let r = importer_avec_choix(&mut dst, &payload, &Default::default(), &Default::default()).unwrap();
@@ -10397,12 +10447,110 @@ mod tests {
         let mut dst = db_lot_f();
         let mut payload = payload_lot_f();
         payload.evaluations = vec![
-            json!({"id": 1, "travailleur_id": 1, "date_evaluation": "2099-01-01", "grille": "g", "items": grille("A")}),
-            json!({"id": 2, "travailleur_id": 42, "date_evaluation": "2026-01-01", "grille": "g", "items": grille("A")}),
+            json!({"id": 1, "travailleur_id": 1, "date_evaluation": "2099-01-01", "grille": crate::commands::evaluation::GRILLE_CODE, "items": grille("A")}),
+            json!({"id": 2, "travailleur_id": 42, "date_evaluation": "2026-01-01", "grille": crate::commands::evaluation::GRILLE_CODE, "items": grille("A")}),
         ];
         let r = importer_avec_choix(&mut dst, &payload, &Default::default(), &Default::default()).unwrap();
         assert_eq!(r.evaluations_added, 0);
         assert_eq!(r.evaluations_non_importees, 1);
         assert_eq!(r.lignes_orphelines, 1);
+    }
+
+    #[test]
+    fn import_doublon_dont_le_premier_est_identique_aucun_conflit_ni_remplacement() {
+        // Revue données cycle 1 : la seconde évaluation de même clé ne doit jamais être proposée
+        // aux conflits (son choix serait ignoré à l'import).
+        let mut dst = db_lot_f();
+        let mut src = payload_lot_f();
+        src.evaluations = vec![json!({"id": 1, "travailleur_id": 1, "date_evaluation": "2026-03-01", "grille": crate::commands::evaluation::GRILLE_CODE, "items": grille("A")})];
+        importer_avec_choix(&mut dst, &src, &Default::default(), &Default::default()).unwrap();
+        let mut payload = payload_lot_f();
+        payload.evaluations = vec![
+            json!({"id": 1, "travailleur_id": 1, "date_evaluation": "2026-03-01", "grille": crate::commands::evaluation::GRILLE_CODE, "items": grille("A")}),
+            json!({"id": 2, "travailleur_id": 1, "date_evaluation": "2026-03-01", "grille": crate::commands::evaluation::GRILLE_CODE, "items": grille("E")}),
+        ];
+
+        let conflits = crate::commands::evaluation::analyser(&dst, &payload, "2026-12-05").unwrap();
+        let r = importer_avec_choix(&mut dst, &payload, &Default::default(), &Default::default()).unwrap();
+
+        assert!(conflits.is_empty());
+        assert_eq!((r.evaluations_added, r.evaluations_remplacees, r.evaluations_non_importees), (0, 0, 1));
+        let e: i64 = dst.query_row("SELECT COUNT(*) FROM evaluation_item WHERE cotation = 'E'", [], |r| r.get(0)).unwrap();
+        assert_eq!(e, 0);
+    }
+
+    #[test]
+    fn import_evaluation_ajoutee_journalisee_en_creation() {
+        let mut dst = db_lot_f();
+        let mut payload = payload_lot_f();
+        payload.evaluations = vec![json!({"id": 1, "travailleur_id": 1, "date_evaluation": "2026-03-01", "grille": crate::commands::evaluation::GRILLE_CODE, "items": grille("A")})];
+
+        importer_avec_choix(&mut dst, &payload, &Default::default(), &Default::default()).unwrap();
+        importer_avec_choix(&mut dst, &payload, &Default::default(), &Default::default()).unwrap();
+
+        let n: i64 = dst
+            .query_row("SELECT COUNT(*) FROM journal_acces WHERE operation = 'CREATION' AND entite = 'evaluation'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1, "ajout journalisé, réimport identique non journalisé");
+    }
+
+    #[test]
+    fn import_ancien_export_competence_generale_sans_type_non_importee() {
+        // Revue données cycle 1 : un très ancien export (sans `propre_appareil`) ne doit pas
+        // ramener une compétence générale comme compétence d'appareil.
+        let mut dst = db_lot_f();
+        let avant = nb_competences(&dst);
+        let mut payload = payload_lot_f();
+        payload.competences = vec![json!({"id": 50, "libelle": "Radioprotection ancienne", "ordre": 50})];
+        payload.competences_travailleur_general =
+            vec![json!({"id": 1, "travailleur_id": 1, "competence_ref_id": 50, "date_validation": "2024-01-01", "validated": 1})];
+
+        importer_avec_choix(&mut dst, &payload, &Default::default(), &Default::default()).unwrap();
+
+        assert_eq!(nb_competences(&dst), avant);
+    }
+
+    #[test]
+    fn import_ancien_export_validation_appareil_plus_recente_reste_competence_d_appareil() {
+        let mut dst = db_avec_appareil();
+        let avant = nb_competences(&dst);
+        let mut payload = payload_vide();
+        payload.etablissements = vec![json!({"id": 1, "denomination": "E"})];
+        payload.travailleurs = vec![json!({"id": 1, "etablissement_id": 1, "nom": "A", "prenom": "B"})];
+        payload.competences = vec![json!({"id": 50, "libelle": "Compétence mixte", "ordre": 50})];
+        payload.competences_travailleur = vec![json!({"id": 9, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 50, "date_validation": "2025-01-15", "validated": 1})];
+        payload.competences_travailleur_general =
+            vec![json!({"id": 1, "travailleur_id": 1, "competence_ref_id": 50, "date_validation": "2024-01-01", "validated": 1})];
+
+        importer_tout(&mut dst, &payload);
+
+        assert_eq!(nb_competences(&dst), avant + 1);
+    }
+
+    #[test]
+    fn generales_ancien_export_generale_plus_recente_ou_seule_retenue() {
+        let appareil = vec![
+            json!({"competence_ref_id": 1, "date_validation": "2025-01-01"}),
+            json!({"competence_ref_id": 2, "date_validation": "2023-01-01"}),
+        ];
+        let generales = vec![
+            json!({"competence_ref_id": 1, "date_validation": "2024-01-01"}),
+            json!({"competence_ref_id": 2, "date_validation": "2024-01-01"}),
+            json!({"competence_ref_id": 3, "date_validation": null}),
+        ];
+
+        let ids = generales_ancien_export(&appareil, &generales);
+
+        assert_eq!(ids, [2, 3].into_iter().collect());
+    }
+
+    #[test]
+    fn export_payload_ne_serialise_pas_les_validations_generales() {
+        let mut payload = payload_vide();
+        payload.competences_travailleur_general = vec![json!({"id": 1})];
+
+        let texte = serde_json::to_string(&payload).unwrap();
+
+        assert!(!texte.contains("competences_travailleur_general"));
     }
 }

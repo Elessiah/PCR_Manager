@@ -100,7 +100,7 @@ export default function Actions() {
     queryFn: () => api.competence.list(),
   });
   // Dernière évaluation terminée de chaque travailleur (lot F).
-  const { data: dernieresEvaluations = [] } = useQuery({
+  const { data: dernieresEvaluations = [], isSuccess: dernieresConnues } = useQuery({
     queryKey: ['evaluations', 'dernieres'],
     queryFn: () => api.evaluation.dernieres(),
   });
@@ -241,7 +241,7 @@ export default function Actions() {
     travailleurs.forEach((travailleur) => {
       const status = habStatuses.get(travailleur.id);
       const derniere = dernieresEvaluations.find((e) => e.travailleur_id === travailleur.id);
-      competenceActions(status?.details, derniere).forEach((c) => {
+      competenceActions(status?.details, derniere, dernieresConnues).forEach((c) => {
         actions.push({
           id: `${c.id}-${travailleur.id}`,
           categorie: 'competence',

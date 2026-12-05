@@ -103,6 +103,17 @@ describe('competenceActions', () => {
     expect(competenceActions(ancien, undefined)).toEqual([{ id: 'competences', libelle: 'Compétences non validées' }]);
   });
 
+  it('competenceActions_dernieresNonLues_evaluationRequise', () => {
+    // Revue données cycle 1 : sans les dernières évaluations, jamais « Non évalué ».
+    expect(competenceActions(details({ evaluation_ok: false }), undefined, false))
+      .toEqual([{ id: 'evaluation', libelle: 'Évaluation requise' }]);
+  });
+
+  it('competenceActions_dernieresNonLuesAvecDerniere_evaluationACompleter', () => {
+    expect(competenceActions(details({ evaluation_ok: false }), resume(['a']), false))
+      .toEqual([{ id: 'evaluation', libelle: 'Évaluation à compléter' }]);
+  });
+
   it('competenceActions_toutOk_aucuneAction', () => {
     expect(competenceActions(details(), resume([]))).toEqual([]);
   });

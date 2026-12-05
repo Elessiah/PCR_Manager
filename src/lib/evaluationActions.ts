@@ -14,10 +14,16 @@ export interface CompetenceAction {
 
 export const EVALUATION_A_REALISER = 'Non évalué';
 export const EVALUATION_A_COMPLETER = 'Évaluation à compléter';
+/** Dernières évaluations pas encore lues (ou illisibles) : libellé neutre, jamais « Non évalué »
+ *  pour un travailleur peut-être évalué. */
+export const EVALUATION_REQUISE = 'Évaluation requise';
 
 export function competenceActions(
   details: HabilitationDetails | undefined,
   derniereEvaluation: EvaluationResume | undefined,
+  /** Faux tant que les dernières évaluations ne sont pas lues : `derniereEvaluation` absente
+   *  ne veut alors pas dire « jamais évalué ». */
+  dernieresConnues = true,
 ): CompetenceAction[] {
   if (!details) return [];
   const out: CompetenceAction[] = [];
@@ -25,7 +31,12 @@ export function competenceActions(
   const appareilsOk = details.competences_appareils_ok ?? (details.evaluation_ok === undefined ? details.competences_ok : true);
   if (appareilsOk === false) out.push({ id: 'competences', libelle: 'Compétences non validées' });
   if (details.evaluation_ok === false) {
-    out.push({ id: 'evaluation', libelle: derniereEvaluation ? EVALUATION_A_COMPLETER : EVALUATION_A_REALISER });
+    const libelle = derniereEvaluation
+      ? EVALUATION_A_COMPLETER
+      : dernieresConnues
+        ? EVALUATION_A_REALISER
+        : EVALUATION_REQUISE;
+    out.push({ id: 'evaluation', libelle });
   }
   return out;
 }
