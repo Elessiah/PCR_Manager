@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react'
+import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { BrowserRouter } from 'react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -17,19 +17,6 @@ const queryClient = new QueryClient({
 })
 
 function Root() {
-  useEffect(() => {
-    const splash = document.getElementById('splash')
-    if (!splash) return
-
-    const fadeTimer = setTimeout(() => splash.classList.add('fading'), 1200)
-    const removeTimer = setTimeout(() => splash.remove(), 1500)
-
-    return () => {
-      clearTimeout(fadeTimer)
-      clearTimeout(removeTimer)
-    }
-  }, [])
-
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>

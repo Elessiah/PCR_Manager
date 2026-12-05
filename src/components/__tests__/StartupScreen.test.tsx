@@ -83,4 +83,61 @@ describe('Écran de démarrage', () => {
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
     expect(mockInvoke.mock.calls.filter(c => c[0] === 'startup_open_db')).toHaveLength(2);
   });
+
+  it("affiche un compteur de temps écoulé qui avance pendant l'ouverture", async () => {
+    vi.useFakeTimers();
+    mockInvoke.mockImplementation((command: string) =>
+      command === 'startup_open_db' ? new Promise(() => {}) : baseCommands(command),
+    );
+    renderWithProviders(<App />, { route: '/login' });
+
+    expect(screen.getByText('Temps écoulé : 0 s')).toBeInTheDocument();
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
+    });
+    expect(screen.getByText('Temps écoulé : 3 s')).toBeInTheDocument();
+  });
+});
+
+describe("Étapes signalées à l'écran de démarrage (index.html)", () => {
+  const splash = { step: vi.fn(), finish: vi.fn(), fail: vi.fn() };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.PCRSplash = splash;
+  });
+
+  afterEach(() => {
+    delete window.PCRSplash;
+  });
+
+  it('signale la base, puis la session, puis retire l’écran une fois connecté', async () => {
+    let ouvrirBase: () => void = () => {};
+    mockInvoke.mockImplementation((command: string) =>
+      command === 'startup_open_db'
+        ? new Promise<void>(resolve => { ouvrirBase = resolve; })
+        : baseCommands(command),
+    );
+    renderWithProviders(<App />, { route: '/login' });
+
+    await waitFor(() => expect(splash.step).toHaveBeenCalledWith('db'));
+    expect(splash.step).not.toHaveBeenCalledWith('session');
+    expect(splash.finish).not.toHaveBeenCalled();
+
+    await act(async () => ouvrirBase());
+    await waitFor(() => expect(splash.finish).toHaveBeenCalledTimes(1));
+    expect(splash.step.mock.calls.map(c => c[0])).toEqual(['db', 'session']);
+    expect(splash.fail).not.toHaveBeenCalled();
+  });
+
+  it("retire l'écran si l'ouverture échoue, pour laisser voir l'erreur et « Réessayer »", async () => {
+    mockInvoke.mockImplementation((command: string) =>
+      command === 'startup_open_db' ? Promise.reject(KEYCHAIN_DENIED) : baseCommands(command),
+    );
+    renderWithProviders(<App />, { route: '/login' });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(KEYCHAIN_DENIED);
+    expect(splash.finish).toHaveBeenCalledTimes(1);
+    expect(splash.step).not.toHaveBeenCalledWith('session');
+  });
 });

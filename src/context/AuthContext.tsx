@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useCallback, useEffect, type ReactNode } from 'react';
 import { api } from '../lib/api';
 import { useAutoLogout } from '../hooks/useAutoLogout';
+import { splashFinish, splashStep } from '../lib/splash';
 
 interface AuthContextValue {
   isAuthenticated: boolean;
@@ -33,15 +34,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     (async () => {
       // Ouverture de la base hors du démarrage natif : une demande d'accès au trousseau
       // n'empêche plus la fenêtre de s'afficher, et un refus est montré à l'utilisateur.
+      // L'écran de démarrage (index.html) suit ces étapes ; il est retiré une fois l'issue
+      // connue, l'erreur éventuelle étant alors affichée par StartupScreen (avec « Réessayer »).
+      splashStep('db');
       try {
         await api.startup.openDb();
       } catch (e) {
         if (!cancelled) {
           setStartupError(errorText(e));
           setIsAuthLoading(false);
+          splashFinish();
         }
         return;
       }
+      splashStep('session');
       let authenticated: boolean;
       try {
         const result = await api.totpAuth.sessionCheck();
@@ -52,6 +58,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!cancelled) {
         setIsAuthenticated(authenticated);
         setIsAuthLoading(false);
+        splashFinish();
       }
     })();
     return () => { cancelled = true; };
