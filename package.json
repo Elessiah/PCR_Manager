@@ -6,7 +6,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:demo": "vite --mode demo",
     "dev:remote": "node scripts/dev-remote.mjs",
+    "dev:remote:demo": "node scripts/dev-remote.mjs --demo",
     "build": "vite build",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
