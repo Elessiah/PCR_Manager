@@ -155,7 +155,7 @@ Retourne `HabilitationStatus { statut: "validee" \| "partielle" \| "non_validee"
 | `evaluation_list_for_travailleur` | `travailleur_id` | `Result<Vec<Evaluation>, String>` (plus récente d'abord) |
 | `evaluation_dernieres` | — | `Result<Vec<EvaluationResume>, String>` (dernière évaluation terminée de chaque travailleur) |
 | `evaluation_pdf_enregistrer` | `evaluation_id, nom_fichier, file_b64` | `Result<bool, String>` (boîte d'enregistrement ; `false` si annulée ; refusé pour un brouillon ou un contenu non PDF) |
-| `etablissement_logo_get` / `_set` / `_delete` | `etablissement_id` (+ `file_b64`) | logo PNG/JPEG, 512 Ko au plus |
+| `etablissement_logo_get` / `_set` / `_delete` | `etablissement_id` (+ `file_b64`) | logo PNG/JPEG, 512 Ko et 4000 × 4000 px au plus |
 
 Toutes commencent par `ensure_authenticated` ; création, modification et suppression d'une évaluation sont écrites dans `journal_acces`.
 

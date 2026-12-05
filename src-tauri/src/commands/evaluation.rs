@@ -507,15 +507,25 @@ pub async fn evaluation_pdf_enregistrer(
         .save_file()
         .await;
     let Some(handle) = handle else { return Ok(false) };
+    // La fenêtre d'enregistrement a pu rester ouverte longtemps : la session est vérifiée à
+    // nouveau avant d'écrire des données personnelles sur le disque.
+    auth_totp::ensure_authenticated(&session)?;
     std::fs::write(handle.path(), &octets).map_err(|e| {
         // Ni le chemin ni le contenu dans la trace (le nom de fichier contient un nom).
         eprintln!("[evaluation] écriture du PDF : {:?}", e.kind());
         "Impossible d'enregistrer le PDF à cet emplacement. Vérifiez que vous avez les droits d'écriture sur ce dossier et qu'il reste de l'espace disque.".to_string()
     })?;
     if let Ok(conn) = state.get() {
-        crate::db::log_acces(&conn, "EXPORT_PDF", "evaluation", Some(evaluation_id), false);
+        journaliser_export_pdf(&conn, evaluation_id);
     }
     Ok(true)
+}
+
+/// Trace l'export PDF d'une évaluation (sans donnée) : `journal_acces.operation` n'accepte que
+/// LECTURE / CREATION / MODIFICATION / SUPPRESSION, l'export est donc une lecture de l'entité
+/// `evaluation_pdf`.
+pub(crate) fn journaliser_export_pdf(conn: &rusqlite::Connection, evaluation_id: i64) {
+    crate::db::log_acces(conn, "LECTURE", "evaluation_pdf", Some(evaluation_id), false);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -608,16 +618,19 @@ pub(crate) fn evaluation_fichier(e: &serde_json::Value, aujourd_hui: &str) -> Op
     let mut items = Vec::with_capacity(lignes.len());
     let mut codes = std::collections::HashSet::new();
     for i in lignes {
-        let code = texte_fichier(&i["code"], 100, false).filter(|c| ITEMS.iter().any(|g| g.code == c))?;
+        let code = texte_fichier(&i["code"], 100, false)?;
+        // Section, libellé et ordre repris de la grille par le code, jamais du fichier : un
+        // fichier modifié ne peut pas associer une cotation au libellé d'un autre item.
+        let (ordre, item) = ITEMS.iter().enumerate().find(|(_, g)| g.code == code)?;
         if !codes.insert(code.clone()) {
             return None;
         }
         let cotation = i["cotation"].as_str().map(str::trim).filter(|c| COTATIONS.contains(c))?.to_string();
         items.push(EvaluationItem {
             code,
-            section: texte_fichier(&i["section"], 200, true)?,
-            libelle: texte_fichier(&i["libelle"], 1000, false)?,
-            ordre: i["ordre"].as_i64().filter(|o| (0..=10_000).contains(o))?,
+            section: item.section.to_string(),
+            libelle: item.libelle.to_string(),
+            ordre: ordre as i64 + 1,
             cotation,
         });
     }
@@ -1176,6 +1189,42 @@ mod tests {
         let mut f = fichier("2026-03-01", serde_json::json!(true), "A");
         f["items"] = serde_json::json!([{"code": "x", "section": "s", "libelle": "X", "ordre": 1, "cotation": "N"}]);
         assert!(evaluation_fichier(&f, AUJ).is_none());
+    }
+
+    #[test]
+    fn evaluation_fichier_reprend_section_libelle_et_ordre_de_la_grille() {
+        // Revue sécurité cycle 1 : un fichier modifié ne peut pas associer une cotation au
+        // libellé d'un autre item.
+        let mut f = fichier("2026-03-01", serde_json::json!(false), "A");
+        f["items"][2]["libelle"] = serde_json::json!("Porter son dosimètre passif");
+        f["items"][2]["section"] = serde_json::json!("Autre");
+        f["items"][2]["ordre"] = serde_json::json!(1);
+        f["items"][2]["cotation"] = serde_json::json!("N");
+        let e = evaluation_fichier(&f, AUJ).unwrap();
+        let epi = e.items.iter().find(|i| i.code == "epi").unwrap();
+        assert_eq!((epi.libelle.as_str(), epi.section.as_str(), epi.ordre), (ITEMS[2].libelle, ITEMS[2].section, 3));
+        assert_eq!(epi.cotation, "N");
+    }
+
+    #[test]
+    fn evaluation_fichier_sans_libelle_ni_ordre_accepte_avec_ceux_de_la_grille() {
+        let mut f = fichier("2026-03-01", serde_json::json!(true), "A");
+        f["items"] = serde_json::json!([{"code": "mise_en_marche", "cotation": "E"}]);
+        let e = evaluation_fichier(&f, AUJ).unwrap();
+        assert_eq!(e.items[0].libelle, ITEMS[4].libelle);
+        assert_eq!(e.items[0].ordre, 5);
+    }
+
+    #[test]
+    fn journaliser_export_pdf_ecrit_une_ligne_sans_donnee() {
+        // Revue sécurité cycle 1 : l'opération « EXPORT_PDF » était refusée par la contrainte
+        // CHECK de journal_acces, et l'erreur ignorée.
+        let (conn, _) = base();
+        journaliser_export_pdf(&conn, 42);
+        assert_eq!(
+            compte(&conn, "SELECT COUNT(*) FROM journal_acces WHERE operation = 'LECTURE' AND entite = 'evaluation_pdf' AND entite_id = 42 AND champ_nir = 0"),
+            1
+        );
     }
 
     #[test]

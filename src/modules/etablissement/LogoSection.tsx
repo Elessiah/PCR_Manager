@@ -100,7 +100,7 @@ export default function LogoSection({ etablissementId }: { etablissementId: numb
           </div>
           <div className="space-y-2">
             <p className="text-xs text-textSoft">
-              Imprimé en tête des PDF (évaluations des compétences). Image PNG ou JPEG, 512 Ko au plus.
+              Imprimé en tête des PDF (évaluations des compétences). Image PNG ou JPEG, 512 Ko et 4000 × 4000 pixels au plus.
             </p>
             <div className="flex gap-2">
               <input

@@ -13,6 +13,11 @@ pub const LOGO_MAX: usize = 512 * 1024;
 
 pub const LOGO_TROP_GROS: &str = "Le logo est trop volumineux (512 Ko au plus). Choisissez une image plus légère.";
 pub const LOGO_INVALIDE: &str = "Le logo doit être une image PNG ou JPEG. Choisissez un autre fichier.";
+pub const LOGO_TROP_GRAND: &str = "Le logo est trop grand (4000 × 4000 pixels au plus). Réduisez l'image puis choisissez-la à nouveau.";
+
+/// Côté maximal d'un logo (pixels) : une petite image compressée de très grandes dimensions
+/// (« bombe de décompression ») bloquerait la génération du PDF, qui la décode en entier.
+pub const LOGO_COTE_MAX: u32 = 4000;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct LogoEtablissement {
@@ -33,6 +38,55 @@ pub(crate) fn type_image(octets: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Dimensions (largeur, hauteur) d'une image PNG (en-tête IHDR) ou JPEG (premier segment SOF),
+/// lues sans décoder l'image ; `None` si l'en-tête est absent ou illisible.
+pub(crate) fn dimensions_image(octets: &[u8], mime: &str) -> Option<(u32, u32)> {
+    let be16 = |o: &[u8], i: usize| o.get(i..i + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
+    let be32 = |o: &[u8], i: usize| o.get(i..i + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    match mime {
+        "image/png" => {
+            // Signature (8) + longueur (4) + « IHDR » (4) + largeur (4) + hauteur (4).
+            if octets.get(12..16)? != b"IHDR" {
+                return None;
+            }
+            Some((be32(octets, 16)?, be32(octets, 20)?))
+        }
+        "image/jpeg" => {
+            let mut i = 2;
+            loop {
+                // Octets de remplissage 0xFF avant le marqueur.
+                while *octets.get(i)? == 0xFF && *octets.get(i + 1)? == 0xFF {
+                    i += 1;
+                }
+                if *octets.get(i)? != 0xFF {
+                    return None;
+                }
+                let marqueur = *octets.get(i + 1)?;
+                match marqueur {
+                    // Marqueurs sans longueur (RSTn, TEM).
+                    0xD0..=0xD7 | 0x01 => i += 2,
+                    // Fin d'image ou début des données sans SOF : illisible.
+                    0xD9 | 0xDA => return None,
+                    // SOF0..SOF15 sauf DHT (C4), JPG (C8), DAC (CC).
+                    0xC0..=0xCF if !matches!(marqueur, 0xC4 | 0xC8 | 0xCC) => {
+                        let hauteur = be16(octets, i + 5)?;
+                        let largeur = be16(octets, i + 7)?;
+                        return Some((u32::from(largeur), u32::from(hauteur)));
+                    }
+                    _ => {
+                        let longueur = usize::from(be16(octets, i + 2)?);
+                        if longueur < 2 {
+                            return None;
+                        }
+                        i += 2 + longueur;
+                    }
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Décode et vérifie un logo reçu en base64 : (octets, type).
 pub(crate) fn logo_recu(file_b64: &str) -> Result<(Vec<u8>, &'static str), String> {
     use base64::{engine::general_purpose, Engine};
@@ -44,6 +98,13 @@ pub(crate) fn logo_recu(file_b64: &str) -> Result<(Vec<u8>, &'static str), Strin
         return Err(LOGO_TROP_GROS.to_string());
     }
     let mime = type_image(&octets).ok_or_else(|| LOGO_INVALIDE.to_string())?;
+    let (largeur, hauteur) = dimensions_image(&octets, mime).ok_or_else(|| LOGO_INVALIDE.to_string())?;
+    if largeur == 0 || hauteur == 0 {
+        return Err(LOGO_INVALIDE.to_string());
+    }
+    if largeur > LOGO_COTE_MAX || hauteur > LOGO_COTE_MAX {
+        return Err(LOGO_TROP_GRAND.to_string());
+    }
     Ok((octets, mime))
 }
 
@@ -145,8 +206,64 @@ mod tests {
     use super::*;
     use base64::{engine::general_purpose, Engine};
 
-    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
-    const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10];
+    /// PNG 16 × 16 (signature + en-tête IHDR).
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x10\0\0\0\x10";
+    /// JPEG 32 × 16 : SOI, segment APP0 (16 octets), SOF0.
+    const JPEG: &[u8] = &[
+        0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xC0, 0, 0x11, 8, 0, 0x10, 0, 0x20, 3,
+    ];
+
+    fn png(largeur: u32, hauteur: u32) -> Vec<u8> {
+        let mut o = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        o.extend_from_slice(&largeur.to_be_bytes());
+        o.extend_from_slice(&hauteur.to_be_bytes());
+        o
+    }
+
+    fn jpeg(largeur: u16, hauteur: u16) -> Vec<u8> {
+        let mut o = vec![0xFF, 0xD8, 0xFF, 0xE1, 0, 4, 0, 0, 0xFF, 0xFF, 0xC2, 0, 0x11, 8];
+        o.extend_from_slice(&hauteur.to_be_bytes());
+        o.extend_from_slice(&largeur.to_be_bytes());
+        o.push(3);
+        o
+    }
+
+    #[test]
+    fn dimensions_image_lues_dans_l_en_tete() {
+        assert_eq!(dimensions_image(PNG, "image/png"), Some((16, 16)));
+        assert_eq!(dimensions_image(JPEG, "image/jpeg"), Some((32, 16)));
+        assert_eq!(dimensions_image(&jpeg(640, 480), "image/jpeg"), Some((640, 480)), "APP1 puis remplissage 0xFF puis SOF2");
+        assert_eq!(dimensions_image(&PNG[..20], "image/png"), None, "IHDR tronqué");
+        assert_eq!(dimensions_image(b"\x89PNG\r\n\x1a\n\0\0\0\rIDAT\0\0\0\x10\0\0\0\x10", "image/png"), None, "pas d'IHDR");
+        assert_eq!(dimensions_image(&[0xFF, 0xD8, 0xFF, 0xD9], "image/jpeg"), None, "fin d'image sans SOF");
+        assert_eq!(dimensions_image(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 1], "image/jpeg"), None, "longueur de segment invalide");
+        assert_eq!(dimensions_image(&[0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xFF], "image/jpeg"), None, "segment hors du fichier");
+        assert_eq!(dimensions_image(&[0xFF, 0xD8, 0x00], "image/jpeg"), None, "pas de marqueur");
+        assert_eq!(
+            dimensions_image(&[0xFF, 0xD8, 0xFF, 0xC4, 0, 4, 0, 0, 0xFF, 0xC0, 0, 0x11, 8, 0, 2, 0, 3], "image/jpeg"),
+            Some((3, 2)),
+            "DHT ignoré"
+        );
+    }
+
+    #[test]
+    fn logo_recu_refuse_une_image_trop_grande_ou_sans_dimension() {
+        // Revue sécurité cycle 1 : petite image compressée de très grandes dimensions.
+        assert!(logo_recu(&b64(&png(LOGO_COTE_MAX, LOGO_COTE_MAX))).is_ok(), "côté maximal accepté");
+        assert_eq!(logo_recu(&b64(&png(30_000, 30_000))).unwrap_err(), LOGO_TROP_GRAND);
+        assert_eq!(logo_recu(&b64(&png(16, LOGO_COTE_MAX + 1))).unwrap_err(), LOGO_TROP_GRAND);
+        assert_eq!(logo_recu(&b64(&jpeg(LOGO_COTE_MAX as u16 + 1, 10))).unwrap_err(), LOGO_TROP_GRAND);
+        assert_eq!(logo_recu(&b64(&png(0, 16))).unwrap_err(), LOGO_INVALIDE);
+        assert_eq!(logo_recu(&b64(b"\x89PNG\r\n\x1a\n")).unwrap_err(), LOGO_INVALIDE, "signature seule");
+        assert_eq!(logo_recu(&b64(&[0xFF, 0xD8, 0xFF])).unwrap_err(), LOGO_INVALIDE);
+    }
+
+    #[test]
+    fn importer_logo_trop_grand_ignore() {
+        let conn = base();
+        assert!(!importer_logo(&conn, 1, &serde_json::json!({"logo": b64(&png(30_000, 30_000))})).unwrap());
+        assert_eq!(lire_logo(&conn, 1).unwrap(), None);
+    }
 
     fn b64(o: &[u8]) -> String {
         general_purpose::STANDARD.encode(o)

@@ -13,6 +13,9 @@ export const PDF_BROUILLON = "Impossible d'exporter l'évaluation : c'est un bro
 export const LOGO_MAX = 512 * 1024;
 export const LOGO_TROP_GROS = 'Le logo est trop volumineux (512 Ko au plus). Choisissez une image plus légère.';
 export const LOGO_INVALIDE = 'Le logo doit être une image PNG ou JPEG. Choisissez un autre fichier.';
+export const LOGO_COTE_MAX = 4000;
+export const LOGO_TROP_GRAND =
+  "Le logo est trop grand (4000 × 4000 pixels au plus). Réduisez l'image puis choisissez-la à nouveau.";
 
 export class EvaluationMockError extends Error {}
 const fail = (m: string): never => {
@@ -131,7 +134,37 @@ export function verifierExportable(store: readonly Evaluation[], id: number): vo
   if (ev!.brouillon) fail(PDF_BROUILLON);
 }
 
-/** logo_recu : base64 décodable, 512 Ko au plus, PNG ou JPEG reconnu au contenu. */
+/** dimensions_image : (largeur, hauteur) lues dans l'en-tête PNG (IHDR) ou JPEG (SOF), sans décoder. */
+export function dimensionsImage(bin: string, mime: 'image/png' | 'image/jpeg'): [number, number] | null {
+  const o = (i: number) => (i < bin.length ? bin.charCodeAt(i) : NaN);
+  const be16 = (i: number) => o(i) * 256 + o(i + 1);
+  const be32 = (i: number) => be16(i) * 65536 + be16(i + 2);
+  if (mime === 'image/png') {
+    if (bin.slice(12, 16) !== 'IHDR' || bin.length < 24) return null;
+    return [be32(16), be32(20)];
+  }
+  let i = 2;
+  for (;;) {
+    while (o(i) === 0xff && o(i + 1) === 0xff) i += 1;
+    if (o(i) !== 0xff || Number.isNaN(o(i + 1))) return null;
+    const m = o(i + 1);
+    if ((m >= 0xd0 && m <= 0xd7) || m === 0x01) {
+      i += 2;
+    } else if (m === 0xd9 || m === 0xda) {
+      return null;
+    } else if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+      const h = be16(i + 5);
+      const w = be16(i + 7);
+      return Number.isNaN(h) || Number.isNaN(w) ? null : [w, h];
+    } else {
+      const len = be16(i + 2);
+      if (Number.isNaN(len) || len < 2) return null;
+      i += 2 + len;
+    }
+  }
+}
+
+/** logo_recu : base64 décodable, 512 Ko au plus, PNG ou JPEG reconnu au contenu, 4000 px de côté au plus. */
 export function logoRecu(fileB64: unknown): LogoEtablissement {
   const b64 = typeof fileB64 === 'string' ? fileB64.trim() : '';
   if (b64.length > Math.ceil(LOGO_MAX / 3) * 4) fail(LOGO_TROP_GROS);
@@ -142,7 +175,10 @@ export function logoRecu(fileB64: unknown): LogoEtablissement {
     fail(LOGO_INVALIDE);
   }
   if (bin.length > LOGO_MAX) fail(LOGO_TROP_GROS);
-  if (bin.startsWith('\x89PNG\r\n\x1a\n')) return { mime: 'image/png', base64: b64 };
-  if (bin.startsWith('\xFF\xD8\xFF')) return { mime: 'image/jpeg', base64: b64 };
-  return fail(LOGO_INVALIDE);
+  const mime = bin.startsWith('\x89PNG\r\n\x1a\n') ? 'image/png' : bin.startsWith('\xFF\xD8\xFF') ? 'image/jpeg' : null;
+  if (!mime) return fail(LOGO_INVALIDE);
+  const dims = dimensionsImage(bin, mime);
+  if (!dims || dims[0] === 0 || dims[1] === 0) return fail(LOGO_INVALIDE);
+  if (dims[0] > LOGO_COTE_MAX || dims[1] > LOGO_COTE_MAX) return fail(LOGO_TROP_GRAND);
+  return { mime, base64: b64 };
 }

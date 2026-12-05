@@ -2114,6 +2114,8 @@ pub(crate) fn verifier_bornes(payload: &ExportPayload) -> Result<Bornes, String>
         &payload.travailleurs_appareils,
         &payload.appareils_competences_ref,
         &payload.evaluations,
+        // Très anciens exports seulement (jamais réexportée) : mêmes bornes que les autres listes.
+        &payload.competences_travailleur_general,
     ];
     // Id (ou id d'une ligne liée) numérique au-delà de ID_MAX (ou hors des entiers signés) : refusé.
     let id_hors_bornes = |ligne: &serde_json::Value| {
@@ -10278,7 +10280,7 @@ mod tests {
         let src = db_lot_f();
         src.execute("INSERT INTO evaluation (id, travailleur_id, date_evaluation, grille, brouillon) VALUES (5, 1, '2026-03-01', 'manipulateur_ci_v1', 1)", []).unwrap();
         src.execute("INSERT INTO evaluation_item (evaluation_id, code, section, libelle, ordre, cotation) VALUES (5, 'epi', 's', 'EPI', 3, 'E')", []).unwrap();
-        crate::commands::etablissement_logo::enregistrer_logo(&src, 1, "iVBORw0KGgoAAAAN").unwrap();
+        crate::commands::etablissement_logo::enregistrer_logo(&src, 1, "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQ").unwrap();
         let evaluations = crate::commands::evaluation::exporter(&src).unwrap();
         let config = crate::commands::import_delais::exporter_config(&src).unwrap();
         let logo = crate::commands::etablissement_logo::lire_logo(&src, 1).unwrap().unwrap();
@@ -10423,6 +10425,20 @@ mod tests {
         payload.delais_alerte = (0..=MAX_COMPETENCES).map(|i| json!({"cle": format!("d{i}")})).collect();
 
         assert_eq!(verifier_bornes(&payload).err().as_deref(), Some(TROP_DE_DELAIS));
+    }
+
+    #[test]
+    fn verifier_bornes_validations_generales_d_un_ancien_export_bornees_comme_les_autres_listes() {
+        // Revue sécurité cycle 1 : cette liste était lue sans les contrôles d'id des autres.
+        let mut payload = payload_vide();
+        payload.competences_travailleur_general = vec![json!({"id": ID_MAX + 1, "travailleur_id": 1})];
+        assert_eq!(verifier_bornes(&payload).err().as_deref(), Some(HORS_BORNES));
+
+        payload.competences_travailleur_general = (0..=MAX_LIGNES_MEME_ID).map(|_| json!({"id": 1})).collect();
+        assert_eq!(verifier_bornes(&payload).err().as_deref(), Some(HORS_BORNES));
+
+        payload.competences_travailleur_general = vec![json!({"id": 1, "travailleur_id": 1})];
+        assert!(verifier_bornes(&payload).is_ok());
     }
 
     #[test]
