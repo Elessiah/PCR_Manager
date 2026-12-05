@@ -15,22 +15,14 @@ fn ping() -> &'static str {
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            // Mode Mac Keychain (mac_wrapped_db_key.bin) : DB ouverte après mot de passe macOS.
-            // Mode TOTP (secret dans le Keychain) : DB ouverte après code Google Authenticator.
-            // Mode legacy (première installation) : DB ouverte immédiatement pour permettre l'activation.
-            let conn_opt = if db::has_mac_wrapped_key(app.handle()) || auth_totp::has_totp() {
-                None
-            } else {
-                let conn = db::open_and_migrate(app.handle(), None)
-                    .map_err(|e| tauri::Error::Io(std::io::Error::other(
-                        e.to_string(),
-                    )))?;
-                Some(conn)
-            };
-
+            // Aucun accès au Trousseau ni à la DB ici : `setup` bloque le fil principal, et une
+            // demande d'accès au trousseau macOS (souvent cachée derrière la fenêtre) figeait
+            // l'application sur l'écran de chargement. L'ouverture se fait dans
+            // `startup_open_db`, appelée par le frontend une fois la fenêtre affichée.
             app.manage(db::DbState {
-                conn: parking_lot::Mutex::new(conn_opt),
+                conn: parking_lot::Mutex::new(None),
             });
+            app.manage(db::StartupLock::default());
             app.manage(auth_totp::SessionState::new());
 
             Ok(())
@@ -38,6 +30,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             ping,
             db::init_db,
+            db::startup_open_db,
             auth_totp::session_check,
             auth_totp::logout,
             auth_totp::totp_available,
