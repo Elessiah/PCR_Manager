@@ -124,6 +124,24 @@ Décisions détaillées (05/12/2026, réponses aux questions de pré-implémenta
 - [x] **H10 · Alertes et données** : délais de rappel par type (CQ 2 mois, VT interne 1 mois, VT externe 3 mois) dans le tableau de bord, la page Actions, la barre latérale, la cloche et le statut de l'appareil ; migration, commandes Rust, `api.ts`, mock `dev-data.ts`, import/export (anciennes sauvegardes acceptées).
   - Fait : délais par établissement (« Rappels des appareils », exportés comme H11), source unique `lib/appareilEcheances.ts` pour le tableau de bord, Actions, barre latérale, cloche, liste (pastille AR) et statut ; migration 10, date de mise en service (année déduite par le backend), sauvegarde v4 (v2 à v4 lues, tous les documents inclus), mock et démo à jour.
 
+## Lot K — Compatibilité macOS Catalina (fix)
+
+Signalé par l'utilisateur le 06/12/2026 : Mac sous macOS Catalina 10.15.x. L'interface s'affiche dans le WebKit du système, au pire Safari 13.1 ; la cible de build reste `['es2019', 'safari13']`.
+
+- [x] **K1 · Audit complet Safari 13.1** : `src/`, `public/splash.js`, `index.html`, CSS (Tailwind compris) et code des dépendances dans le bundle produit (React, jsPDF, @tauri-apps, sonner, polices…).
+  - Fait : aucune API JavaScript absente de Safari 13.1 dans le code de l'application ; dans les dépendances, seuls des chemins inutilisés ou protégés (`.at()` de fast-png réservé aux PNG animés, `Intl.Segmenter` testé par html2canvas, `matchMedia` de sonner avec repli `addListener`, BigInt d'iobuffer jamais appelé) ; aucune regex lookbehind dans le bundle. Problèmes trouvés en CSS (K2 à K4).
+- [x] **K2 · `gap` ignoré sur les conteneurs flex (Safari 14.1+)** : ~130 classes `gap-*` sur des `flex`, l'écran de démarrage et les notifications : éléments collés sur Catalina.
+  - Fait : repli `src/lib/flexGapPolyfill.ts`, installé au démarrage seulement si le navigateur n'applique pas `gap` en flex (détection réelle) : l'écart est reporté en marges sur les enfants (rangée, colonne, passage à la ligne), recalculé à chaque changement du DOM et de taille de fenêtre ; rien ne change sur un WebKit récent. Écran de démarrage : marges au lieu de `gap`.
+- [x] **K3 · Règles CSS perdues à cause de `:where()` (Safari 14)** : le préambule Tailwind groupe `button, input:where([type=button]), …` ; Safari 13 ignorait toute la règle, les boutons gardaient le fond gris natif.
+  - Fait : plugin `postcss-safari13.js` qui sépare ces listes de sélecteurs (même ordre, même cascade) ; `browserslist` (`defaults`, `safari >= 13`) pour autoprefixer.
+- [x] **K4 · `inset` (Safari 14.1)** : écran de démarrage (`index.html`, style en ligne non transformé par Vite) et deux règles de sonner.
+  - Fait : propriétés `top/right/bottom/left` ; les classes Tailwind `inset-*` étaient déjà transformées par la cible CSS de Vite.
+- [x] **K5 · Garde en CI** : `src/test/safari13-compat.test.ts` (API interdites et regex lookbehind dans `src/` et `splash.js`, CSS écrit à la main sans `inset` / `gap` / sélecteurs récents, build de production vérifié : pas de lookbehind, pas d'`inset`, pas de liste de sélecteurs mêlant `:where()`), règles ajoutées dans CLAUDE.md.
+- [ ] **K6 · Côté natif sur Catalina (audit seul, rien modifié)** — décision requise :
+  - Version minimale : `tauri.conf.json` ne fixe pas `bundle.macOS.minimumSystemVersion` → défaut Tauri 2 = 10.13, donc Catalina admis en principe. Le build universel se fait sur `macos-latest` : à confirmer sur le `.dmg` produit (`otool -l` → `minos` ≤ 10.15 pour la tranche x86_64 ; les Mac sous Catalina sont tous Intel), ou fixer explicitement la version minimale.
+  - Clé de la base en mode Mac (`auth_mac.rs`) : clé P-256 du trousseau classique (pas de `kSecAttrTokenIDSecureEnclave`), protégée par `kSecAccessControlUserPresence` → pas besoin de puce T2 ni de Touch ID (mot de passe de session à défaut). Point à vérifier sur un vrai Mac Catalina : `SecKeyCreateRandomKey` avec `kSecAttrAccessControl` hors trousseau « data protection » et application non signée (`signingIdentity: null`) — risque d'échec à l'activation ; le mode historique (trousseau via `keyring`) et le mode iPhone ne dépendent pas de ce point.
+  - Application non signée ni notarisée : sur Catalina, Gatekeeper bloque l'ouverture d'un `.dmg` téléchargé (clic droit → Ouvrir) — comme sur les macOS plus récents.
+
 ## Hors lot
 
 <!-- Problèmes trouvés en dehors du périmètre d'un lot. -->

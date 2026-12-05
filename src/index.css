@@ -94,3 +94,13 @@ body {
   font-variant-numeric: tabular-nums;
   font-feature-settings: 'zero';
 }
+
+/* Notifications sonner : sa feuille de style utilise `inset`, inconnu de Safari 13 (macOS
+   Catalina, Safari 14.1+). Mêmes valeurs en propriétés longues, sans effet ailleurs. */
+[data-sonner-toast][data-swiping='false'][data-removed='true']::before,
+.sonner-loading-wrapper {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+}

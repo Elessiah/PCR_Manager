@@ -7,6 +7,10 @@ import { AuthProvider } from './context/AuthContext'
 import { Toaster } from 'sonner'
 import './fonts.css'
 import './index.css'
+import { installerPolyfillGapFlex, navigateurGereGapFlex } from './lib/flexGapPolyfill'
+
+// WebKit des Mac anciens (macOS Catalina, Safari 13.1) : `gap` ignoré sur les conteneurs flex.
+if (!navigateurGereGapFlex()) installerPolyfillGapFlex()
 
 const queryClient = new QueryClient({
   defaultOptions: {
