@@ -891,7 +891,7 @@ export function EditModalDosimetrie({
               : 'Ex. 15/03/2025. L\'inscription est définitive : pas d\'échéance ni de retour à « Non inscrit ».'}
             error={attempted || dateTouched ? dateError : null}
           >
-            <DateInput value={date} onChange={setDate} onBlur={() => setDateTouched(true)} max={todayIso()} />
+            <DateInput value={date} onChange={setDate} onBlur={() => setDateTouched(true)} max={todayIso()} autoFocus />
           </FormField>
           {!date && <TodayButton onClick={() => setDate(todayIso())} />}
           <FormField label={config.numeroLabel} hint={config.numeroHint}>

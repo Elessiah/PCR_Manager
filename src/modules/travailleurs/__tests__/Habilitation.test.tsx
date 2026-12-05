@@ -563,6 +563,11 @@ describe('HabilitationTab — inscription aux dosimétries (sans échéance)', (
     expect(screen.getByLabelText(/fournisseur des dosimètres/)).toHaveValue('SAISIE')
   })
 
+  it("la modale de dosimétrie place le focus dans le champ date à l'ouverture", async () => {
+    await openDosimetrie('Dosimétrie passive')
+    expect(screen.getByLabelText(/Date d'inscription/)).toHaveFocus()
+  })
+
   it('un numéro vidé est envoyé vide (effacé)', async () => {
     const user = await openDosimetrie('Dosimétrie passive')
     await user.clear(screen.getByLabelText(/fournisseur des dosimètres/))

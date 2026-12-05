@@ -233,6 +233,12 @@ describe('TravailleurFiche', () => {
       return user
     }
 
+    it('limite à 50 caractères les numéros de dosimétrie (comme la modale d’inscription)', async () => {
+      await openEdit()
+      expect(screen.getByLabelText(/N° porteur dosimétrie passive/)).toHaveAttribute('maxLength', '50')
+      expect(screen.getByLabelText(/N° dosimétrie opérationnelle/)).toHaveAttribute('maxLength', '50')
+    })
+
     it('affiche la date de naissance au format JJ/MM/AAAA', async () => {
       await openEdit()
       expect(screen.getByLabelText(/Date de naissance/)).toHaveValue('15/01/1980')

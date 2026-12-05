@@ -162,7 +162,7 @@ export default function TravailleurFormFields({
         hint="Identifiant porté sur le dosimètre ou communiqué par le laboratoire de dosimétrie"
         error={errors.numeroPorteurDosimetriePassive}
       >
-        <Input {...text('numeroPorteurDosimetriePassive')} placeholder="Ex. 123456" autoComplete="off" />
+        <Input {...text('numeroPorteurDosimetriePassive')} placeholder="Ex. 123456" autoComplete="off" maxLength={50} className="font-mono" />
       </FormField>
     ),
     numeroDosimetrieOperationnelle: (
@@ -172,7 +172,7 @@ export default function TravailleurFormFields({
         hint="N° attribué au travailleur par l'application de dosimétrie opérationnelle"
         error={errors.numeroDosimetrieOperationnelle}
       >
-        <Input {...text('numeroDosimetrieOperationnelle')} placeholder="Ex. 123456" autoComplete="off" />
+        <Input {...text('numeroDosimetrieOperationnelle')} placeholder="Ex. 123456" autoComplete="off" maxLength={50} className="font-mono" />
       </FormField>
     ),
     numeroSuiviMedical: (
