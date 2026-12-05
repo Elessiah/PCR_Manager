@@ -29,7 +29,10 @@ CREATE TABLE IF NOT EXISTS etablissement (
     numero_enregistrement        TEXT,
     enregistrement_date_echeance TEXT,
     irsn_date_envoi              TEXT,
-    irsn_date_echeance           TEXT
+    irsn_date_echeance           TEXT,
+    -- Migration 8 (lot F) : logo de l'en-tête des PDF (PNG ou JPEG), dans la base chiffrée.
+    logo                         BLOB,
+    logo_mime                    TEXT CHECK(logo_mime IS NULL OR logo_mime IN ('image/png', 'image/jpeg'))
 );
 
 -- ------------------------------------------------------------
@@ -185,17 +188,19 @@ CREATE INDEX IF NOT EXISTS idx_ct_travailleur ON competence_travailleur(travaill
 
 -- ------------------------------------------------------------
 -- ÉVALUATION DES COMPÉTENCES PAR GRILLE (lot F, remplace les compétences générales)
--- Une évaluation par saisie (historique conservé, jamais modifiée) ; chaque item garde son
--- code stable et une copie de son libellé et de sa section.
+-- Historique conservé, une évaluation par travailleur et par date (modifiable, supprimable) ;
+-- brouillon : grille incomplète, ne compte nulle part. Chaque item coté garde son code stable
+-- et une copie de son libellé et de sa section.
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS evaluation (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     travailleur_id  INTEGER NOT NULL REFERENCES travailleur(id) ON DELETE CASCADE,
     date_evaluation TEXT    NOT NULL,
     grille          TEXT    NOT NULL,
-    created_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+    brouillon       INTEGER NOT NULL DEFAULT 0 CHECK(brouillon IN (0, 1)),
+    created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(travailleur_id, date_evaluation)
 );
-CREATE INDEX IF NOT EXISTS idx_evaluation_travailleur ON evaluation(travailleur_id, date_evaluation);
 CREATE TABLE IF NOT EXISTS evaluation_item (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     evaluation_id INTEGER NOT NULL REFERENCES evaluation(id) ON DELETE CASCADE,

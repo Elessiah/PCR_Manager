@@ -8,7 +8,6 @@ import type {
   AppareilCompetenceLink,
   CompetenceRef,
   CompetenceTravailleur,
-  CompetenceTravailleurGeneral,
   Appareil,
   VerificationTechnique,
   ControleQualite,
@@ -17,6 +16,10 @@ import type {
   ImportResultExtended,
   AnalyseImport,
   ChoixEtablissement,
+  ChoixDelais,
+  CotationSaisie,
+  Evaluation,
+  EvaluationResume,
 } from '../types/domain';
 
 export const api = {
@@ -226,22 +229,20 @@ export const api = {
       invoke<CompetenceTravailleur[]>('competence_get_for_travailleur', {
         travailleurId,
       }),
-    generalSet: (input: {
-      travailleurId: number;
-      competenceRefId: number;
-      dateValidation?: string | null;
-      validated: number;
-    }) =>
-      invoke<void>('competence_general_set', {
-        travailleurId: input.travailleurId,
-        competenceRefId: input.competenceRefId,
-        dateValidation: input.dateValidation,
-        validated: input.validated,
-      }),
-    generalGetForTravailleur: (travailleurId: number) =>
-      invoke<CompetenceTravailleurGeneral[]>('competence_general_get_for_travailleur', {
-        travailleurId,
-      }),
+  },
+
+  /** Évaluation des compétences par grille (lot F) : historique, jamais modifiée. */
+  evaluation: {
+    create: (input: { travailleurId: number; dateEvaluation: string; items: CotationSaisie[] }) =>
+      invoke<Evaluation>('evaluation_create', input),
+    listForTravailleur: (travailleurId: number) =>
+      invoke<Evaluation[]>('evaluation_list_for_travailleur', { travailleurId }),
+    /** Dernière évaluation de chaque travailleur évalué. */
+    dernieres: () => invoke<EvaluationResume[]>('evaluation_dernieres'),
+    /** Enregistre le PDF (généré localement) à l'emplacement choisi dans la fenêtre
+     *  d'enregistrement ; `null` si l'utilisateur a annulé. */
+    pdfEnregistrer: (input: { evaluationId: number; nomFichier: string; fileB64: string }) =>
+      invoke<string | null>('evaluation_pdf_enregistrer', input),
   },
 
   appareil: {
@@ -380,12 +381,15 @@ export const api = {
       choixEtablissement?: ChoixEtablissement[];
       /** `AnalyseImport.appariement_etablissements` (obligatoire) : refus si l'appariement a changé depuis. */
       appariementVu: string[];
+      /** Délais d'alerte du fichier choisis à l'étape des conflits (H11). */
+      choixDelais?: ChoixDelais;
     }) =>
       invoke<ImportResultExtended>('data_import_encrypted', {
         fileB64: input.fileB64,
         code: input.code,
         choixEtablissement: input.choixEtablissement ?? [],
         appariementVu: input.appariementVu,
+        choixDelais: input.choixDelais ?? { delaisImportes: [], delaisVus: [] },
       }),
   },
 

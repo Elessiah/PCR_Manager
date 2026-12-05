@@ -56,6 +56,7 @@ pub async fn habilitation_compute(travailleur_id: i64, session: tauri::State<'_,
                     competences_ok: false,
                     visite_med_ok: false,
                     evaluation_ok: crate::commands::evaluation::evaluation_ok(&conn, travailleur_id).map_err(|e| e.to_string())?,
+                    competences_appareils_ok: verify_competences_ok(&conn, travailleur_id).map_err(|e| e.to_string())?,
                 },
             });
         }
@@ -102,7 +103,8 @@ pub async fn habilitation_compute(travailleur_id: i64, session: tauri::State<'_,
     // (dernière évaluation entièrement « A ») ; comptée dans competences_ok.
     let evaluation_ok = crate::commands::evaluation::evaluation_ok(&conn, travailleur_id).map_err(|e| e.to_string())?;
     // competences_ok : compétences des appareils ET évaluation des compétences.
-    let competences_ok = evaluation_ok && verify_competences_ok(&conn, travailleur_id).map_err(|e| e.to_string())?;
+    let competences_appareils_ok = verify_competences_ok(&conn, travailleur_id).map_err(|e| e.to_string())?;
+    let competences_ok = evaluation_ok && competences_appareils_ok;
 
     let details = HabilitationDetails {
         formation_rp_ok,
@@ -111,6 +113,7 @@ pub async fn habilitation_compute(travailleur_id: i64, session: tauri::State<'_,
         competences_ok,
         visite_med_ok,
         evaluation_ok,
+        competences_appareils_ok,
     };
 
     let statut = statut_habilitation(&details).to_string();
@@ -545,6 +548,7 @@ mod tests {
             competences_ok: true,
             visite_med_ok: true,
             evaluation_ok: true,
+            competences_appareils_ok: true,
         };
         assert_eq!(statut_habilitation(&tout), "validee");
         assert_eq!(statut_habilitation(&HabilitationDetails { competences_ok: false, evaluation_ok: false, ..tout.clone() }), "partielle");
@@ -555,6 +559,7 @@ mod tests {
             competences_ok: false,
             visite_med_ok: false,
             evaluation_ok: false,
+            competences_appareils_ok: false,
         };
         assert_eq!(statut_habilitation(&rien), "non_validee");
     }

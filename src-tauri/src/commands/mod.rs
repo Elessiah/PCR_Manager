@@ -9,5 +9,6 @@ pub mod document;
 pub mod export_import;
 pub mod travailleur_appareil;
 pub mod import_etablissement;
+pub mod etablissement_logo;
 pub mod evaluation;
 pub mod import_delais;

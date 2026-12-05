@@ -1,12 +1,13 @@
 //! Délais d'alerte dans la sauvegarde chiffrée (H11).
 //!
-//! La sauvegarde contient les délais d'alerte par défaut (`habilitation_config`) et les délais
-//! personnalisés de chaque travailleur (`habilitation.delai_alerte_*`). À l'import :
-//! - sauvegarde antérieure (délais absents) : les valeurs de ce poste sont gardées ;
-//! - délai absent de ce poste : repris du fichier ;
-//! - valeurs différentes : listées à l'étape des « conflits », comme l'établissement (valeur de
-//!   ce poste gardée par défaut) ; seules les valeurs choisies par l'utilisateur, telles qu'il
-//!   les a vues, sont reprises.
+//! Décision de l'utilisateur (05/12/2026) : la sauvegarde contient les délais d'alerte par
+//! défaut (`habilitation_config`) et les délais personnalisés de chaque travailleur
+//! (`habilitation.delai_alerte_*`). À l'import :
+//! - délai par défaut absent de ce poste : repris du fichier ; valeur différente : listée à
+//!   l'étape des « conflits », comme l'établissement (valeur de ce poste gardée par défaut) ;
+//!   seules les valeurs choisies par l'utilisateur, telles qu'il les a vues, sont reprises ;
+//! - délai personnalisé d'un travailleur : repris du fichier seulement si ce poste n'en a pas
+//!   pour ce travailleur, sans question ; sinon la valeur de ce poste est gardée.
 //!
 //! Les délais de dosimétrie (sans échéance depuis le lot E) ne sont ni exportés ni importés.
 
@@ -109,7 +110,7 @@ fn config_base(conn: &rusqlite::Connection, item: &str) -> rusqlite::Result<Opti
         .optional()
 }
 
-fn nom(t: &serde_json::Value) -> String {
+pub(crate) fn nom(t: &serde_json::Value) -> String {
     let n = [t["prenom"].as_str(), t["nom"].as_str()]
         .iter()
         .filter_map(|v| v.map(str::trim).filter(|v| !v.is_empty()))
@@ -118,9 +119,8 @@ fn nom(t: &serde_json::Value) -> String {
     if n.is_empty() { "(sans nom)".to_string() } else { n }
 }
 
-/// Différences entre les délais du fichier et ceux de ce poste (n'écrit rien). Délais
-/// personnalisés : seulement pour un travailleur du fichier reconnu en base (même id, même
-/// personne) qui a déjà une habilitation ici ; un nouveau travailleur reçoit ceux du fichier.
+/// Délais par défaut différents entre le fichier et ce poste (n'écrit rien). Les délais
+/// personnalisés des travailleurs ne sont jamais en conflit (repris seulement s'ils manquent ici).
 pub(crate) fn analyser(conn: &rusqlite::Connection, payload: &ExportPayload) -> Result<Vec<ConflitDelai>, String> {
     let mut conflits = Vec::new();
     for (item, libelle) in ITEMS_CONFIG {
@@ -134,39 +134,6 @@ pub(crate) fn analyser(conn: &rusqlite::Connection, payload: &ExportPayload) -> 
                 valeur_actuelle: Some(actuelle),
                 valeur_importee: Some(importee),
             });
-        }
-    }
-    let mut vus = std::collections::HashSet::new();
-    for h in &payload.habilitations {
-        let Some(tid) = h["travailleur_id"].as_i64() else { continue };
-        if !vus.insert(tid) {
-            continue; // Une habilitation par travailleur : la première du fichier.
-        }
-        let Some(t) = payload.travailleurs.iter().find(|t| t["id"].as_i64() == Some(tid)) else { continue };
-        if !crate::commands::export_import::travailleur_reconnu_en_base(conn, t)? {
-            continue;
-        }
-        let actuels: Option<[Option<i64>; 3]> = {
-            use rusqlite::OptionalExtension;
-            conn.query_row(
-                "SELECT delai_alerte_formation_rp_trav, delai_alerte_formation_rp_pat, delai_alerte_visite_med FROM habilitation WHERE travailleur_id = ?1",
-                [tid],
-                |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?]),
-            )
-            .optional()
-            .map_err(err_db)?
-        };
-        let Some(actuels) = actuels else { continue };
-        for ((col, libelle), actuelle) in COLONNES_TRAVAILLEUR.into_iter().zip(actuels) {
-            let Some(importee) = delai_fichier(h, col) else { continue };
-            if importee != actuelle {
-                conflits.push(ConflitDelai {
-                    cle: format!("travailleur:{tid}:{col}"),
-                    libelle: format!("{} — délai d'alerte {libelle}", nom(t)),
-                    valeur_actuelle: actuelle,
-                    valeur_importee: importee,
-                });
-            }
         }
     }
     Ok(conflits)
@@ -189,8 +156,9 @@ pub(crate) fn verifier_choix(conflits: &[ConflitDelai], choix: &ChoixDelais) -> 
 }
 
 /// Applique les délais du fichier (dans la transaction d'import, après les habilitations) :
-/// délais par défaut absents de ce poste, puis valeurs choisies parmi `conflits`. Renvoie le
-/// nombre de délais modifiés.
+/// délais par défaut absents de ce poste ou choisis parmi `conflits`, puis délais personnalisés
+/// d'un travailleur reconnu (même id, même personne) absents de ce poste. Renvoie le nombre de
+/// délais modifiés.
 pub(crate) fn appliquer(
     tx: &rusqlite::Connection,
     payload: &ExportPayload,
@@ -200,7 +168,8 @@ pub(crate) fn appliquer(
     let mut modifies = 0;
     for (item, _) in ITEMS_CONFIG {
         let Some(importee) = config_fichier(payload, item) else { continue };
-        let choisi = choix.delais_importes.iter().any(|k| *k == format!("config:{item}"));
+        let cle = format!("config:{item}");
+        let choisi = choix.delais_importes.contains(&cle) && conflits.iter().any(|c| c.cle == cle);
         let n = if choisi {
             tx.execute("UPDATE habilitation_config SET delai_alerte_mois = ?2 WHERE item_type = ?1", rusqlite::params![item, importee])
         } else {
@@ -212,21 +181,28 @@ pub(crate) fn appliquer(
         .map_err(err_db)?;
         modifies += n;
     }
-    for c in conflits {
-        if !choix.delais_importes.contains(&c.cle) {
+    let mut vus = std::collections::HashSet::new();
+    for h in &payload.habilitations {
+        let Some(tid) = h["travailleur_id"].as_i64() else { continue };
+        if !vus.insert(tid) {
+            continue; // Une habilitation par travailleur : la première du fichier.
+        }
+        let Some(t) = payload.travailleurs.iter().find(|t| t["id"].as_i64() == Some(tid)) else { continue };
+        if !crate::commands::export_import::travailleur_reconnu_en_base(tx, t)? {
             continue;
         }
-        let mut parts = c.cle.splitn(3, ':');
-        let (Some("travailleur"), Some(tid), Some(col)) = (parts.next(), parts.next(), parts.next()) else { continue };
-        let Ok(tid) = tid.parse::<i64>() else { continue };
-        // Requête constante par colonne (jamais construite à partir du fichier).
-        let sql = match col {
-            "delai_alerte_formation_rp_trav" => "UPDATE habilitation SET delai_alerte_formation_rp_trav = ?2 WHERE travailleur_id = ?1",
-            "delai_alerte_formation_rp_pat" => "UPDATE habilitation SET delai_alerte_formation_rp_pat = ?2 WHERE travailleur_id = ?1",
-            "delai_alerte_visite_med" => "UPDATE habilitation SET delai_alerte_visite_med = ?2 WHERE travailleur_id = ?1",
-            _ => continue,
-        };
-        modifies += tx.execute(sql, rusqlite::params![tid, c.valeur_importee]).map_err(err_db)?;
+        for (col, _) in COLONNES_TRAVAILLEUR {
+            let Some(Some(importee)) = delai_fichier(h, col) else { continue };
+            // Requête constante par colonne (jamais construite à partir du fichier) ; seulement
+            // si ce poste n'a pas de délai personnalisé pour ce travailleur.
+            let sql = match col {
+                "delai_alerte_formation_rp_trav" => "UPDATE habilitation SET delai_alerte_formation_rp_trav = ?2 WHERE travailleur_id = ?1 AND delai_alerte_formation_rp_trav IS NULL",
+                "delai_alerte_formation_rp_pat" => "UPDATE habilitation SET delai_alerte_formation_rp_pat = ?2 WHERE travailleur_id = ?1 AND delai_alerte_formation_rp_pat IS NULL",
+                "delai_alerte_visite_med" => "UPDATE habilitation SET delai_alerte_visite_med = ?2 WHERE travailleur_id = ?1 AND delai_alerte_visite_med IS NULL",
+                _ => continue,
+            };
+            modifies += tx.execute(sql, rusqlite::params![tid, importee]).map_err(err_db)?;
+        }
     }
     Ok(modifies)
 }

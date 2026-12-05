@@ -591,6 +591,16 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
              DELETE FROM competence_ref WHERE propre_appareil = 0;",
         )
         .context("Migration 8 : suppression des compétences générales")?;
+        // Logo de l'en-tête des PDF (décision de l'utilisateur) : dans la base chiffrée.
+        ajouter_colonne_si_absente(&tx, "etablissement", "logo", "BLOB")
+            .context("Migration 8 : colonne etablissement.logo")?;
+        ajouter_colonne_si_absente(
+            &tx,
+            "etablissement",
+            "logo_mime",
+            "TEXT CHECK(logo_mime IS NULL OR logo_mime IN ('image/png', 'image/jpeg'))",
+        )
+        .context("Migration 8 : colonne etablissement.logo_mime")?;
         // Comme les migrations 5 à 7 : version 8 seulement si les migrations précédentes sont passées.
         let version_courante: i64 = tx
             .query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -1031,6 +1041,7 @@ mod tests {
         assert_eq!(compte_sql(&conn, "SELECT competence_ref_id FROM competence_travailleur WHERE travailleur_id = 900"), 2);
         assert_eq!(compte_sql(&conn, "SELECT COUNT(*) FROM competence_travailleur WHERE travailleur_id = 900"), 1);
         assert_eq!(compte_sql(&conn, "PRAGMA user_version"), VERSION_ATTENDUE);
+        assert_eq!(compte_sql(&conn, "SELECT COUNT(*) FROM pragma_table_info('etablissement') WHERE name IN ('logo', 'logo_mime')"), 2);
         // schema.sql rejoué à chaque ouverture : la compétence supprimée ne revient pas.
         let refs = compte_sql(&conn, "SELECT COUNT(*) FROM competence_ref");
         run_migrations(&mut conn).expect("ré-exécution idempotente");

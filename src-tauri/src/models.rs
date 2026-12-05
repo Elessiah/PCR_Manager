@@ -178,8 +178,12 @@ pub struct HabilitationDetails {
     pub dosimetries_ok: bool,
     pub competences_ok: bool,
     pub visite_med_ok: bool,
-    /// Dernière évaluation des compétences entièrement « A », ou aucune évaluation (lot F).
+    /// Évaluation des compétences (lot F) : sans appareil, toujours vrai ; avec un appareil,
+    /// dernière évaluation existante et entièrement « A ».
     pub evaluation_ok: bool,
+    /// Compétences propres aux appareils seules (sans l'évaluation) : distingue, dans les
+    /// actions, « Compétences non validées » de « Évaluation à réaliser / compléter ».
+    pub competences_appareils_ok: bool,
 }
 
 #[allow(dead_code)]

@@ -31,7 +31,7 @@ const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 // Types partagés export / import
 // ────────────────────────────────────────────────────────────────────────────
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ExportPayload {
     pub version: u32,
     pub exported_at: String,
@@ -110,8 +110,11 @@ pub struct ImportResultExtended {
     /// caractère de contrôle ; ou différent de celui déjà saisi ici, jamais remplacé) n'a pas
     /// été repris : « Prénom Nom ».
     pub numeros_dosimetrie_non_repris: Vec<String>,
-    /// Évaluations des compétences ajoutées (celles déjà présentes sont ignorées).
+    /// Évaluations des compétences ajoutées (clé : travailleur et date ; une évaluation
+    /// identique déjà présente est ignorée).
     pub evaluations_added: usize,
+    /// Évaluations de ce poste remplacées par la version du fichier (choisie à l'étape des conflits).
+    pub evaluations_remplacees: usize,
     /// Évaluations du fichier invalides (date, grille ou cotations) : non importées.
     pub evaluations_non_importees: usize,
     /// Délais d'alerte repris du fichier (absents de ce poste, ou choisis à l'étape des conflits).
@@ -302,7 +305,7 @@ pub async fn data_export_encrypted(
     // Établissements
     let mut stmt = conn
         .prepare("SELECT id, denomination, statut_juridique, siret, adresse, code_postal, ville, telephone, email, site_internet, kbis_chemin, \
-                  numero_enregistrement, enregistrement_date_echeance, irsn_date_envoi, irsn_date_echeance FROM etablissement")
+                  numero_enregistrement, enregistrement_date_echeance, irsn_date_envoi, irsn_date_echeance, logo, logo_mime FROM etablissement")
         .map_err(|e| e.to_string())?;
 
     let etablissements: Vec<serde_json::Value> = stmt
@@ -323,6 +326,12 @@ pub async fn data_export_encrypted(
                 "enregistrement_date_echeance": row.get::<_, Option<String>>(12)?,
                 "irsn_date_envoi": row.get::<_, Option<String>>(13)?,
                 "irsn_date_echeance": row.get::<_, Option<String>>(14)?,
+                // Logo de l'en-tête des PDF (lot F) : dans la sauvegarde chiffrée seulement.
+                "logo": row.get::<_, Option<Vec<u8>>>(15)?.map(|o| {
+                    use base64::{engine::general_purpose, Engine};
+                    general_purpose::STANDARD.encode(o)
+                }),
+                "logo_mime": row.get::<_, Option<String>>(16)?,
             }))
         })
         .map_err(|e| e.to_string())?
@@ -720,6 +729,8 @@ pub async fn data_import_encrypted(
     appariement_vu: Vec<String>,
     // Délais d'alerte retenus à l'étape des conflits (H11) ; absent : délais de ce poste gardés.
     choix_delais: Option<crate::commands::import_delais::ChoixDelais>,
+    // Évaluations du fichier retenues à l'étape des conflits ; absent : celles de ce poste gardées.
+    choix_evaluations: Option<crate::commands::evaluation::ChoixEvaluations>,
 ) -> Result<ImportResultExtended, String> {
     auth_totp::ensure_authenticated(&session)?;
     // Base ouverte avant de lire le fichier (déchiffrement, décompression).
@@ -734,6 +745,7 @@ pub async fn data_import_encrypted(
         choix_etablissement.as_deref().unwrap_or(&[]),
         Some(&appariement_vu),
         &choix_delais.unwrap_or_default(),
+        &choix_evaluations.unwrap_or_default(),
     )?;
     tx.commit().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     Ok(resultat)
@@ -747,13 +759,17 @@ fn importer_payload(
     choix: &[crate::commands::import_etablissement::ChoixEtablissement],
     appariement_vu: Option<&[String]>,
     choix_delais: &crate::commands::import_delais::ChoixDelais,
+    choix_evaluations: &crate::commands::evaluation::ChoixEvaluations,
 ) -> Result<ImportResultExtended, String> {
     // Bornes vérifiées avant toute écriture (établissements compris).
     let bornes = verifier_bornes(payload)?;
-    // Délais d'alerte différents (H11), analysés avant toute écriture comme à l'étape des
-    // conflits : un délai choisi doit avoir été vu tel qu'il est encore.
+    // Délais d'alerte (H11) et évaluations différents, analysés avant toute écriture comme à
+    // l'étape des conflits : une valeur choisie doit avoir été vue telle qu'elle est encore.
     let conflits_delais = crate::commands::import_delais::analyser(tx, payload)?;
     crate::commands::import_delais::verifier_choix(&conflits_delais, choix_delais)?;
+    let conflits_evaluations =
+        crate::commands::evaluation::analyser(tx, payload, &crate::commands::controle_qualite::aujourd_hui())?;
+    crate::commands::evaluation::verifier_choix(&conflits_evaluations, choix_evaluations)?;
     let mut travailleurs_added = 0;
     let mut appareils_added = 0;
     let mut competences_added = 0;
@@ -770,6 +786,14 @@ fn importer_payload(
     let bilan_etablissements =
         crate::commands::import_etablissement::importer_etablissements(tx, &payload.etablissements, choix, appariement_vu)?;
     let etablissements_base = &bilan_etablissements.correspondances;
+    // Logo (lot F) : repris du fichier seulement si l'établissement de la base n'en a pas ;
+    // un logo invalide (type, taille) est ignoré.
+    for e in &payload.etablissements {
+        if let Some(base) = e["id"].as_i64().and_then(|id| etablissements_base.get(&id)) {
+            crate::commands::etablissement_logo::importer_logo(tx, *base, e)
+                .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
+        }
+    }
     // Établissement de la base d'une ligne du fichier. Un établissement absent de la liste du
     // fichier (ancien export) garde son id ; un établissement refusé (donnée invalide) n'en a
     // aucun (la ligne est refusée, comme avant).
@@ -1741,13 +1765,15 @@ fn importer_payload(
         ).map_err(fail())?;
     }
 
-    // Délais d'alerte (H11) : délais par défaut absents de ce poste, puis valeurs choisies à
-    // l'étape des conflits (après les habilitations : un travailleur ajouté a déjà les siens).
+    // Délais d'alerte (H11) : délais par défaut absents de ce poste ou choisis à l'étape des
+    // conflits, délais personnalisés absents de ce poste (après les habilitations).
     let delais_modifies = crate::commands::import_delais::appliquer(tx, payload, &conflits_delais, choix_delais)?;
 
-    // Évaluations des compétences (lot F) : historique, jamais modifié ; une évaluation déjà
-    // présente (même saisie) n'est pas dupliquée ; une évaluation invalide n'est pas importée.
+    // Évaluations des compétences (lot F) : clé (travailleur, date) ; absente : ajoutée ;
+    // identique : ignorée ; différente : version du fichier seulement si choisie à l'étape des
+    // conflits. Une évaluation invalide n'est pas importée.
     let mut evaluations_added = 0;
+    let mut evaluations_remplacees = 0;
     let mut evaluations_non_importees = 0;
     for e in &payload.evaluations {
         if travailleur_ignore(e) {
@@ -1758,16 +1784,20 @@ fn importer_payload(
             }
             continue;
         }
-        let (Some(travailleur_id), Some((date, grille, items))) =
+        let (Some(travailleur_id), Some(f)) =
             (e["travailleur_id"].as_i64(), crate::commands::evaluation::evaluation_fichier(e, &aujourd_hui_import))
         else {
             evaluations_non_importees += 1;
             continue;
         };
-        if crate::commands::evaluation::importer_evaluation(tx, travailleur_id, &date, &grille, horodatage(&e["created_at"]).as_deref(), &items)
+        let cle = crate::commands::evaluation::cle_fichier(travailleur_id, &f);
+        let remplacer = choix_evaluations.evaluations_importees.contains(&cle) && conflits_evaluations.iter().any(|c| c.cle == cle);
+        match crate::commands::evaluation::importer_evaluation(tx, travailleur_id, &f, horodatage(&e["created_at"]).as_deref(), remplacer)
             .map_err(fail())?
         {
-            evaluations_added += 1;
+            crate::commands::evaluation::ImportEvaluation::Ajoutee => evaluations_added += 1,
+            crate::commands::evaluation::ImportEvaluation::Remplacee => evaluations_remplacees += 1,
+            _ => {}
         }
     }
 
@@ -1795,6 +1825,7 @@ fn importer_payload(
         dates_non_reprises: dates_non_reprises.into_iter().collect(),
         numeros_dosimetrie_non_repris: numeros_dosimetrie_non_repris.into_iter().collect(),
         evaluations_added,
+        evaluations_remplacees,
         evaluations_non_importees,
         delais_modifies,
     })
@@ -4172,7 +4203,7 @@ mod tests {
 
     /// Import d'un fichier complet (`fichier_complet`).
     fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Result<ImportResultExtended, String> {
-        super::importer_payload(tx, &fichier_complet(tx, payload), &[], None, &Default::default())
+        super::importer_payload(tx, &fichier_complet(tx, payload), &[], None, &Default::default(), &Default::default())
     }
 
     #[test]
@@ -9251,7 +9282,7 @@ mod tests {
 
     fn importer_brut(conn: &mut rusqlite::Connection, payload: &ExportPayload) -> ImportResultExtended {
         let tx = conn.transaction().unwrap();
-        let resultat = super::importer_payload(&tx, payload, &[], None, &Default::default()).unwrap();
+        let resultat = super::importer_payload(&tx, payload, &[], None, &Default::default(), &Default::default()).unwrap();
         tx.commit().unwrap();
         resultat
     }
@@ -10123,5 +10154,218 @@ mod tests {
         let resultat = importer_tout(&mut dst, &payload);
 
         assert_eq!(resultat.numeros_dosimetrie_non_repris, vec!["Jean Dupont".to_string()]);
+    }
+
+    // ── Lot F : évaluations, délais d'alerte (H11) et logo dans la sauvegarde ──
+
+    /// Base : établissement 1, travailleur 1 « Jean Dupont » avec une habilitation dont le délai
+    /// personnalisé de visite médicale est 6 mois, délai par défaut de formation RP travailleurs 4.
+    fn db_lot_f() -> rusqlite::Connection {
+        let conn = db_vide();
+        conn.execute_batch(
+            "INSERT INTO etablissement (id, denomination) VALUES (1, 'Etab');
+             INSERT INTO travailleur (id, etablissement_id, nom, prenom) VALUES (1, 1, 'Dupont', 'Jean');
+             INSERT INTO habilitation (travailleur_id, delai_alerte_visite_med) VALUES (1, 6);
+             INSERT OR REPLACE INTO habilitation_config (item_type, delai_alerte_mois) VALUES ('formation_rp_travailleur', 4);",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn grille(cotation: &str) -> Vec<serde_json::Value> {
+        crate::commands::evaluation::ITEMS
+            .iter()
+            .enumerate()
+            .map(|(k, i)| json!({"code": i.code, "section": i.section, "libelle": i.libelle, "ordre": k + 1, "cotation": cotation}))
+            .collect()
+    }
+
+    fn payload_lot_f() -> ExportPayload {
+        ExportPayload {
+            etablissements: vec![json!({"id": 1, "denomination": "Etab"})],
+            travailleurs: vec![json!({"id": 1, "etablissement_id": 1, "nom": "Dupont", "prenom": "Jean"})],
+            ..payload_vide()
+        }
+    }
+
+    fn importer_avec_choix(
+        conn: &mut rusqlite::Connection,
+        payload: &ExportPayload,
+        delais: &crate::commands::import_delais::ChoixDelais,
+        evaluations: &crate::commands::evaluation::ChoixEvaluations,
+    ) -> Result<ImportResultExtended, String> {
+        let tx = conn.transaction().unwrap();
+        let r = super::importer_payload(&tx, payload, &[], None, delais, evaluations)?;
+        tx.commit().unwrap();
+        Ok(r)
+    }
+
+    fn delai_visite(conn: &rusqlite::Connection) -> Option<i64> {
+        conn.query_row("SELECT delai_alerte_visite_med FROM habilitation WHERE travailleur_id = 1", [], |r| r.get(0)).unwrap()
+    }
+
+    fn delai_config(conn: &rusqlite::Connection, item: &str) -> Option<i64> {
+        use rusqlite::OptionalExtension;
+        conn.query_row("SELECT delai_alerte_mois FROM habilitation_config WHERE item_type = ?1", [item], |r| r.get(0))
+            .optional()
+            .unwrap()
+    }
+
+    #[test]
+    fn export_puis_import_round_trip_des_evaluations_delais_et_logo() {
+        let src = db_lot_f();
+        src.execute("INSERT INTO evaluation (id, travailleur_id, date_evaluation, grille, brouillon) VALUES (5, 1, '2026-03-01', 'g', 1)", []).unwrap();
+        src.execute("INSERT INTO evaluation_item (evaluation_id, code, section, libelle, ordre, cotation) VALUES (5, 'epi', 's', 'EPI', 3, 'E')", []).unwrap();
+        crate::commands::etablissement_logo::enregistrer_logo(&src, 1, "iVBORw0KGgoAAAAN").unwrap();
+        let evaluations = crate::commands::evaluation::exporter(&src).unwrap();
+        let config = crate::commands::import_delais::exporter_config(&src).unwrap();
+        let logo = crate::commands::etablissement_logo::lire_logo(&src, 1).unwrap().unwrap();
+
+        let mut dst = db_vide();
+        let payload = ExportPayload {
+            etablissements: vec![json!({"id": 1, "denomination": "Etab", "logo": logo.base64, "logo_mime": logo.mime})],
+            travailleurs: vec![json!({"id": 1, "etablissement_id": 1, "nom": "Dupont", "prenom": "Jean"})],
+            habilitations: vec![json!({"id": 1, "travailleur_id": 1, "delai_alerte_visite_med": 6})],
+            evaluations,
+            delais_alerte: config,
+            ..payload_vide()
+        };
+        let r = importer_avec_choix(&mut dst, &payload, &Default::default(), &Default::default()).unwrap();
+
+        assert_eq!(r.evaluations_added, 1);
+        let ev = crate::commands::evaluation::lister_evaluations(&dst, 1).unwrap();
+        assert!(ev[0].brouillon);
+        assert_eq!(ev[0].items.len(), 1);
+        assert_eq!(delai_visite(&dst), Some(6));
+        assert_eq!(delai_config(&dst, "formation_rp_travailleur"), Some(1), "délai par défaut différent : conflit, valeur de ce poste gardée");
+        assert_eq!(crate::commands::import_delais::analyser(&dst, &payload).unwrap().len(), 1);
+        assert_eq!(crate::commands::etablissement_logo::lire_logo(&dst, 1).unwrap().unwrap().mime, "image/png");
+        // Réimport : rien de plus (identique).
+        let r = importer_avec_choix(&mut dst, &payload, &Default::default(), &Default::default()).unwrap();
+        assert_eq!(r.evaluations_added, 0);
+        assert_eq!(compter(&dst, "evaluation"), 1);
+    }
+
+    #[test]
+    fn import_delai_personnalise_repris_seulement_s_il_manque_ici_sans_question() {
+        let mut dst = db_lot_f();
+        let mut payload = payload_lot_f();
+        payload.habilitations = vec![json!({"id": 1, "travailleur_id": 1, "delai_alerte_visite_med": 9, "delai_alerte_formation_rp_trav": 5})];
+
+        let r = importer_avec_choix(&mut dst, &payload, &Default::default(), &Default::default()).unwrap();
+
+        assert_eq!(delai_visite(&dst), Some(6), "délai de ce poste gardé");
+        let trav: Option<i64> = dst.query_row("SELECT delai_alerte_formation_rp_trav FROM habilitation WHERE travailleur_id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(trav, Some(5), "absent ici : repris");
+        assert_eq!(r.delais_modifies, 1);
+        let analyse = crate::commands::import_delais::analyser(&dst, &payload).unwrap();
+        assert!(analyse.is_empty(), "aucun conflit pour un délai personnalisé");
+    }
+
+    #[test]
+    fn import_delai_personnalise_d_une_autre_personne_au_meme_id_ignore() {
+        let mut dst = db_lot_f();
+        let mut payload = payload_lot_f();
+        payload.travailleurs[0]["nom"] = json!("Martin");
+        payload.travailleurs[0]["prenom"] = json!("Anne");
+        payload.habilitations = vec![json!({"id": 1, "travailleur_id": 1, "delai_alerte_formation_rp_trav": 5})];
+
+        importer_avec_choix(&mut dst, &payload, &Default::default(), &Default::default()).unwrap();
+
+        let trav: Option<i64> = dst.query_row("SELECT delai_alerte_formation_rp_trav FROM habilitation WHERE travailleur_id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(trav, None);
+    }
+
+    #[test]
+    fn import_delai_par_defaut_different_garde_sauf_choix_et_absent_repris() {
+        let mut payload = payload_lot_f();
+        payload.delais_alerte = vec![
+            json!({"item_type": "formation_rp_travailleur", "delai_alerte_mois": 7}),
+            json!({"item_type": "dosimetrie_passive", "delai_alerte_mois": 2}),
+        ];
+        let mut dst = db_lot_f();
+        dst.execute("DELETE FROM habilitation_config WHERE item_type = 'visite_medicale'", []).unwrap();
+        payload.delais_alerte.push(json!({"item_type": "visite_medicale", "delai_alerte_mois": 3}));
+
+        let conflits = crate::commands::import_delais::analyser(&dst, &payload).unwrap();
+        assert_eq!(conflits.len(), 1);
+        assert_eq!(conflits[0].cle, "config:formation_rp_travailleur");
+
+        importer_avec_choix(&mut dst, &payload, &Default::default(), &Default::default()).unwrap();
+        assert_eq!(delai_config(&dst, "formation_rp_travailleur"), Some(4), "valeur de ce poste gardée par défaut");
+        assert_eq!(delai_config(&dst, "visite_medicale"), Some(3), "absent ici : repris");
+        assert_ne!(delai_config(&dst, "dosimetrie_passive"), Some(2), "délai de dosimétrie obsolète ignoré");
+
+        let choix = crate::commands::import_delais::ChoixDelais {
+            delais_importes: vec!["config:formation_rp_travailleur".into()],
+            delais_vus: vec![crate::commands::import_delais::DelaiVu {
+                cle: "config:formation_rp_travailleur".into(),
+                valeur_actuelle: Some(4),
+                valeur_importee: Some(7),
+            }],
+        };
+        importer_avec_choix(&mut dst, &payload, &choix, &Default::default()).unwrap();
+        assert_eq!(delai_config(&dst, "formation_rp_travailleur"), Some(7));
+    }
+
+    #[test]
+    fn import_evaluation_differente_gardee_par_defaut_remplacee_si_choisie() {
+        let mut dst = db_lot_f();
+        dst.execute("INSERT INTO evaluation (id, travailleur_id, date_evaluation, grille) VALUES (3, 1, '2026-03-01', 'g')", []).unwrap();
+        for (k, i) in crate::commands::evaluation::ITEMS.iter().enumerate() {
+            dst.execute(
+                "INSERT INTO evaluation_item (evaluation_id, code, section, libelle, ordre, cotation) VALUES (3, ?1, ?2, ?3, ?4, 'A')",
+                rusqlite::params![i.code, i.section, i.libelle, k as i64 + 1],
+            )
+            .unwrap();
+        }
+        let mut payload = payload_lot_f();
+        payload.evaluations = vec![json!({"id": 9, "travailleur_id": 1, "date_evaluation": "2026-03-01", "grille": "g", "brouillon": false, "items": grille("E")})];
+
+        let r = importer_avec_choix(&mut dst, &payload, &Default::default(), &Default::default()).unwrap();
+        assert_eq!((r.evaluations_added, r.evaluations_remplacees), (0, 0));
+        let cotations = |conn: &rusqlite::Connection| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM evaluation_item WHERE evaluation_id = 3 AND cotation = 'E'", [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(cotations(&dst), 0, "valeur de ce poste gardée");
+
+        let conflits = crate::commands::evaluation::analyser(&dst, &payload, "2026-12-05").unwrap();
+        assert_eq!(conflits.len(), 1);
+        let choix = crate::commands::evaluation::ChoixEvaluations {
+            evaluations_importees: vec![conflits[0].cle.clone()],
+            evaluations_vues: conflits
+                .iter()
+                .map(|c| crate::commands::evaluation::EvaluationVue {
+                    cle: c.cle.clone(),
+                    empreinte_actuelle: c.empreinte_actuelle.clone(),
+                    empreinte_importee: c.empreinte_importee.clone(),
+                })
+                .collect(),
+        };
+        let r = importer_avec_choix(&mut dst, &payload, &Default::default(), &choix).unwrap();
+        assert_eq!(r.evaluations_remplacees, 1);
+        assert_eq!(cotations(&dst), 14);
+        assert_eq!(compter(&dst, "evaluation"), 1);
+
+        // Choix périmé (la base a changé depuis) : import refusé, rien d'écrit.
+        dst.execute("UPDATE evaluation_item SET cotation = 'N' WHERE evaluation_id = 3", []).unwrap();
+        assert_eq!(
+            importer_avec_choix(&mut dst, &payload, &Default::default(), &choix).unwrap_err(),
+            crate::commands::evaluation::EVALUATIONS_MODIFIEES
+        );
+    }
+
+    #[test]
+    fn import_evaluation_invalide_ou_d_un_travailleur_absent_non_importee() {
+        let mut dst = db_lot_f();
+        let mut payload = payload_lot_f();
+        payload.evaluations = vec![
+            json!({"id": 1, "travailleur_id": 1, "date_evaluation": "2099-01-01", "grille": "g", "items": grille("A")}),
+            json!({"id": 2, "travailleur_id": 42, "date_evaluation": "2026-01-01", "grille": "g", "items": grille("A")}),
+        ];
+        let r = importer_avec_choix(&mut dst, &payload, &Default::default(), &Default::default()).unwrap();
+        assert_eq!(r.evaluations_added, 0);
+        assert_eq!(r.evaluations_non_importees, 1);
+        assert_eq!(r.lignes_orphelines, 1);
     }
 }
