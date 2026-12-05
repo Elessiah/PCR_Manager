@@ -1,7 +1,7 @@
 import React from 'react';
 import { cn } from '../../lib/cn';
 
-interface CardProps extends React.HTMLAttributes<HTMLDivElement> {}
+type CardProps = React.HTMLAttributes<HTMLDivElement>;
 
 export const Card = React.forwardRef<HTMLDivElement, CardProps>(
   ({ className, ...props }, ref) => (
@@ -15,7 +15,7 @@ export const Card = React.forwardRef<HTMLDivElement, CardProps>(
 
 Card.displayName = 'Card';
 
-interface CardHeadProps extends React.HTMLAttributes<HTMLDivElement> {}
+type CardHeadProps = React.HTMLAttributes<HTMLDivElement>;
 
 export const CardHead = React.forwardRef<HTMLDivElement, CardHeadProps>(
   ({ className, ...props }, ref) => (
@@ -29,7 +29,7 @@ export const CardHead = React.forwardRef<HTMLDivElement, CardHeadProps>(
 
 CardHead.displayName = 'CardHead';
 
-interface CardBodyProps extends React.HTMLAttributes<HTMLDivElement> {}
+type CardBodyProps = React.HTMLAttributes<HTMLDivElement>;
 
 export const CardBody = React.forwardRef<HTMLDivElement, CardBodyProps>(
   ({ className, ...props }, ref) => (
@@ -39,7 +39,7 @@ export const CardBody = React.forwardRef<HTMLDivElement, CardBodyProps>(
 
 CardBody.displayName = 'CardBody';
 
-interface CardTitleProps extends React.HTMLAttributes<HTMLDivElement> {}
+type CardTitleProps = React.HTMLAttributes<HTMLDivElement>;
 
 export const CardTitle = React.forwardRef<HTMLDivElement, CardTitleProps>(
   ({ className, ...props }, ref) => (

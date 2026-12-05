@@ -65,7 +65,7 @@ npx vite build
 | | uuid | 1 |
 | **Tests** | Vitest | 1.1.0 |
 | | @testing-library/react | 14.2.0 |
-| | jsdom | 24.0.0 |
+| | jsdom | 28.1.0 |
 
 ## Table des matières
 

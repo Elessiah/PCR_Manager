@@ -7,7 +7,7 @@ const controlBase =
 const controlOk = 'border-border focus:border-accent focus:ring-accentSoft';
 const controlInvalid = 'border-danger focus:border-danger focus:ring-dangerBg';
 
-interface FieldProps extends React.HTMLAttributes<HTMLDivElement> {}
+type FieldProps = React.HTMLAttributes<HTMLDivElement>;
 
 export const Field = React.forwardRef<HTMLDivElement, FieldProps>(
   ({ className, ...props }, ref) => (

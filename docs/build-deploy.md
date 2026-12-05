@@ -2,7 +2,7 @@
 
 ## Pré-requis
 
-- **Node.js** 22.12+, 24 ou ≥ 26 (requis par Vitest 5 ; la CI utilise Node 24)
+- **Node.js** 22.13+, 24 ou ≥ 26 (requis par Vitest 5 et ESLint 10 ; la CI utilise Node 24)
 - **npm** ≥ 9.0.0
 - **Rust** stable (installer via [rustup](https://rustup.rs/))
 - Cibles de build :
@@ -17,7 +17,7 @@
 | `build` | `tauri build` | Compile la webview et la binaire Rust en production |
 | `preview` | `vite preview` | Prévisualise la build Vite localement |
 | `typecheck` | `tsc --noEmit` | Vérification TypeScript sans émission |
-| `lint` | `eslint src --ext ts,tsx --report-unused-disable-directives --max-warnings 0` | Linting du code source |
+| `lint` | `eslint src --report-unused-disable-directives --max-warnings 0` | Linting du code source |
 | `test` | `vitest` | Lance Vitest en mode watch |
 | `test:run` | `vitest run` | Exécute les tests une seule fois |
 | `test:ui` | `vitest --ui` | Interface utilisateur Vitest |
