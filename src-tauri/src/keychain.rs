@@ -142,11 +142,13 @@ pub enum LoadError {
     NotFound,
     Denied(String),
     Invalid,
-    /// La clé de la base n'a pas pu être vérifiée (base occupée, erreur d'E/S) : base fermée.
-    Unverified,
     /// Migration inachevée : l'ancien élément `db_encryption_key`, seul à pouvoir confirmer la clé
     /// de la base, est refusé. Base fermée, rien n'est modifié.
     LegacyKeyDenied(String),
+    /// Migration inachevée : l'élément combiné et l'ancien élément `db_encryption_key` portent
+    /// deux clés différentes, et la base n'a pas pu être ouverte pour savoir laquelle est la
+    /// bonne. Base fermée, rien n'est modifié.
+    KeyConflictUnverified,
 }
 
 impl LoadError {
@@ -155,8 +157,8 @@ impl LoadError {
             LoadError::NotFound => "Secret non trouvé dans le trousseau".into(),
             LoadError::Denied(detail) => format!("{KEYCHAIN_DENIED} (détail : {detail})"),
             LoadError::Invalid => "Le contenu du trousseau de PCR Manager est illisible : rien n'a été modifié. Restaurez une sauvegarde.".into(),
-            LoadError::Unverified => "La clé de la base de données n'a pas pu être vérifiée (base occupée ou inaccessible) : rien n'a été modifié. Fermez les autres programmes qui utilisent la base puis réessayez.".into(),
             LoadError::LegacyKeyDenied(detail) => format!("La clé de la base de données se trouve encore dans l'ancien élément du trousseau « PCRManager » (compte « db_encryption_key »), dont l'accès est refusé : la base reste fermée et rien n'a été modifié (aucune donnée perdue). Relancez PCR Manager et cliquez « Toujours autoriser » quand macOS demande l'accès. Si la demande n'apparaît plus : ouvrez l'app Trousseau d'accès, double-cliquez sur cet élément, onglet « Contrôle d'accès », ajoutez PCR Manager, enregistrez puis relancez PCR Manager. (détail : {detail})"),
+            LoadError::KeyConflictUnverified => "Migration du trousseau inachevée : la clé de la base enregistrée dans l'élément « secrets_v2 » diffère de celle de l'ancien élément « db_encryption_key », et la base n'a pas pu être ouverte pour savoir laquelle est la bonne (base occupée ou dossier inaccessible). La base reste fermée, rien n'a été modifié et aucune donnée n'est perdue. Fermez les autres programmes qui utilisent la base, vérifiez que le dossier de données de PCR Manager est accessible en écriture, puis relancez PCR Manager.".into(),
         }
     }
 }
@@ -221,6 +223,9 @@ impl Keychain {
             }
             return Err(e);
         }
+        if next.totp_secret != current.totp_secret {
+            self.drop_stale_legacy_totp(next.totp_secret.as_deref());
+        }
         *cache = Some(next);
         Ok(())
     }
@@ -236,7 +241,7 @@ impl Keychain {
     }
 
     pub fn totp_marker(&self) -> bool {
-        self.dir.join(TOTP_MARKER_FILE).exists()
+        self.dir.join(TOTP_MARKER_FILE).is_file()
     }
 
     pub fn set_totp_marker(&self, on: bool) -> std::io::Result<()> {
@@ -285,7 +290,7 @@ impl Keychain {
                     return Err(LoadError::Invalid);
                 };
                 if self.pending_path().exists() {
-                    return self.finish_migration(s);
+                    return self.finish_migration(s, None);
                 }
                 Ok(s)
             }
@@ -312,7 +317,7 @@ impl Keychain {
         if self.write_verified(&secrets).is_err() {
             return Ok(secrets);
         }
-        self.finish_migration(secrets)
+        self.finish_migration(secrets, Some(Some(old_key)))
     }
 
     /// Élément combiné absent : reprise des anciens éléments, ou première installation.
@@ -349,14 +354,24 @@ impl Keychain {
         if self.write_verified(&secrets).is_err() {
             return Ok(secrets);
         }
-        self.finish_migration(secrets)
+        self.finish_migration(secrets, Some(old_key))
     }
 
     /// Élément combiné écrit, anciens éléments peut-être encore présents : on vérifie que la clé
     /// combinée ouvre la base existante avant de supprimer quoi que ce soit.
     /// Une clé combinée qui n'ouvre pas la base n'est jamais rendue tant qu'une autre clé connue
     /// n'a pas été écartée : sinon la base serait mise de côté avec une clé fausse.
-    fn finish_migration(&self, combined: Secrets) -> Result<Secrets, LoadError> {
+    /// `known_legacy_key` : ancienne clé déjà lue dans cette même lecture (`Some`), pour ne pas
+    /// relire l'ancien élément (une demande macOS de plus) ; `None` : à lire si nécessaire.
+    fn finish_migration(
+        &self,
+        combined: Secrets,
+        known_legacy_key: Option<Option<Zeroizing<String>>>,
+    ) -> Result<Secrets, LoadError> {
+        let legacy_key = || match &known_legacy_key {
+            Some(k) => Ok(k.clone()),
+            None => self.legacy_key_for_check(),
+        };
         if !self.dir.join("pcr.db").exists() {
             // Base absente (déplacée, en cours de restauration…) : aucune vérification possible,
             // rien n'est supprimé ; on réessaiera quand la base existera.
@@ -371,8 +386,8 @@ impl Keychain {
             // suivante. La clé combinée n'est rendue que si aucune ancienne clé différente ne la
             // contredit : sinon, si elle est fausse, la base serait mise de côté avec elle.
             Probe::Unknown => {
-                return match self.legacy_key_for_check()? {
-                    Some(k) if k.as_str() != combined.db_key => Err(LoadError::Unverified),
+                return match legacy_key()? {
+                    Some(k) if k.as_str() != combined.db_key => Err(LoadError::KeyConflictUnverified),
                     _ => Ok(combined),
                 };
             }
@@ -380,7 +395,7 @@ impl Keychain {
         }
         // L'élément combiné ne porte pas la clé de la base : l'ancienne clé est vérifiée. Tant
         // qu'elle ne peut pas l'être (refus, base occupée), la base reste fermée.
-        match self.legacy_key_for_check()? {
+        match legacy_key()? {
             Some(k) => match (self.probe)(&self.dir, &k) {
                 Probe::Opens => {
                     // La clé de l'ancien élément est rétablie dans l'élément combiné.
@@ -390,7 +405,7 @@ impl Keychain {
                     }
                     Ok(fixed)
                 }
-                Probe::Unknown => Err(LoadError::Unverified),
+                Probe::Unknown => Err(LoadError::KeyConflictUnverified),
                 Probe::WrongKey => self.give_up_migration(combined),
             },
             None => self.give_up_migration(combined),
@@ -400,16 +415,57 @@ impl Keychain {
     /// Aucune clé connue n'ouvre la base (comportement de la 1.5.0 : elle sera mise de côté,
     /// jamais supprimée). On arrête de réessayer. L'ancienne clé de base est toujours conservée
     /// (elle peut encore ouvrir la base mise de côté) ; seul un ancien élément TOTP identique à
-    /// celui de l'élément combiné est supprimé (aucune perte, pas d'élément orphelin).
+    /// celui de l'élément combiné est supprimé (aucune perte, pas d'élément orphelin). Si cet
+    /// ancien TOTP ne peut pas être supprimé (lecture ou suppression refusée, marqueur impossible
+    /// à poser), la migration reste marquée en cours et compte un essai (`MAX_CLEANUP_ATTEMPTS`).
     fn give_up_migration(&self, combined: Secrets) -> Result<Secrets, LoadError> {
-        if let Ok(Some(t)) = self.store.get(LEGACY_ACCOUNT_TOTP)
-            && Some(t.as_str()) == combined.totp_secret.as_deref()
-            && self.mark_totp_before_legacy_delete()
-        {
-            let _ = self.store.delete(LEGACY_ACCOUNT_TOTP);
+        let totp_left = match self.store.get(LEGACY_ACCOUNT_TOTP) {
+            Ok(Some(t)) if Some(t.as_str()) == combined.totp_secret.as_deref() => {
+                !(self.mark_totp_before_legacy_delete()
+                    && self.store.delete(LEGACY_ACCOUNT_TOTP).is_ok())
+            }
+            Ok(_) => false,
+            Err(_) => true,
+        };
+        if totp_left {
+            self.count_failed_cleanup();
+        } else {
+            let _ = std::fs::remove_file(self.pending_path());
         }
-        let _ = std::fs::remove_file(self.pending_path());
         Ok(combined)
+    }
+
+    /// Un nettoyage des anciens éléments a échoué : un essai de plus est compté dans le fichier
+    /// de migration ; après `MAX_CLEANUP_ATTEMPTS` essais au total, on arrête de réessayer.
+    fn count_failed_cleanup(&self) {
+        let path = self.pending_path();
+        let attempts = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(0)
+            + 1;
+        if attempts >= MAX_CLEANUP_ATTEMPTS {
+            let _ = std::fs::remove_file(&path);
+        } else {
+            let _ = std::fs::write(&path, attempts.to_string());
+        }
+    }
+
+    /// Le secret TOTP vient de changer (nouvelle configuration, révocation) : un ancien élément
+    /// TOTP de la 1.5.0 encore présent et différent est périmé. Il est supprimé pour qu'une
+    /// reconstruction depuis les anciens éléments ne fasse jamais revenir un secret remplacé ou
+    /// révoqué ; s'il ne peut pas l'être, la migration n'est plus marquée en cours (plus aucune
+    /// reconstruction depuis les anciens éléments). Un ancien TOTP identique au nouveau est gardé.
+    fn drop_stale_legacy_totp(&self, totp: Option<&str>) {
+        let removed = match self.store.get(LEGACY_ACCOUNT_TOTP) {
+            Ok(None) => true,
+            Ok(Some(t)) if Some(t.as_str()) == totp => true,
+            Ok(Some(_)) => self.store.delete(LEGACY_ACCOUNT_TOTP).is_ok(),
+            Err(_) => false,
+        };
+        if !removed {
+            let _ = std::fs::remove_file(self.pending_path());
+        }
     }
 
     /// Supprime les anciens éléments dont la valeur est conservée à l'identique dans l'élément
@@ -435,20 +491,10 @@ impl Keychain {
             }
             Ok(())
         })();
-        let path = self.pending_path();
         if done.is_ok() {
-            let _ = std::fs::remove_file(&path);
-            return;
-        }
-        let attempts = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .unwrap_or(0)
-            + 1;
-        if attempts >= MAX_CLEANUP_ATTEMPTS {
-            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(self.pending_path());
         } else {
-            let _ = std::fs::write(&path, attempts.to_string());
+            self.count_failed_cleanup();
         }
     }
 
@@ -484,6 +530,8 @@ pub(crate) mod tests {
         /// Contenu relu à la place de ce qui a été écrit (simule une écriture corrompue).
         pub corrupt_readback: Mutex<Option<String>>,
         pub reads: AtomicUsize,
+        /// Lectures par compte.
+        pub reads_by: Mutex<HashMap<String, usize>>,
     }
 
     impl FakeStore {
@@ -497,6 +545,9 @@ pub(crate) mod tests {
         pub fn reads(&self) -> usize {
             self.reads.load(Ordering::SeqCst)
         }
+        pub fn reads_of(&self, account: &str) -> usize {
+            self.reads_by.lock().get(account).copied().unwrap_or(0)
+        }
         pub fn has(&self, account: &str) -> bool {
             self.items.lock().contains_key(account)
         }
@@ -508,6 +559,7 @@ pub(crate) mod tests {
     impl SecretStore for Arc<FakeStore> {
         fn get(&self, account: &str) -> Result<Option<Zeroizing<String>>, StoreError> {
             self.reads.fetch_add(1, Ordering::SeqCst);
+            *self.reads_by.lock().entry(account.to_string()).or_default() += 1;
             if self.deny_get.lock().contains(account) {
                 return Err(StoreError("refus".into()));
             }
@@ -1077,7 +1129,7 @@ pub(crate) mod tests {
         std::fs::write(dir.path().join("pcr.db"), b"x").unwrap();
         let probe = |_: &Path, k: &str| if k == "bad" { Probe::WrongKey } else { Probe::Unknown };
         let kc = Keychain::new(Box::new(store.clone()), dir.path().to_path_buf(), Box::new(probe));
-        assert_eq!(db_key(&kc, Creation::MustExist), Err(LoadError::Unverified), "base fermée");
+        assert_eq!(db_key(&kc, Creation::MustExist), Err(LoadError::KeyConflictUnverified), "base fermée");
         assert!(store.has(LEGACY_ACCOUNT_DB_KEY));
         assert!(dir.path().join(MIGRATION_PENDING_FILE).exists());
     }
@@ -1092,7 +1144,7 @@ pub(crate) mod tests {
         std::fs::write(dir.path().join("pcr.db"), b"x").unwrap();
         let probe = |_: &Path, k: &str| if k == "bad" { Probe::Unknown } else { Probe::Opens };
         let kc = Keychain::new(Box::new(store.clone()), dir.path().to_path_buf(), Box::new(probe));
-        assert_eq!(db_key(&kc, Creation::MustExist), Err(LoadError::Unverified));
+        assert_eq!(db_key(&kc, Creation::MustExist), Err(LoadError::KeyConflictUnverified));
         assert!(!kc.is_loaded());
         assert!(store.has(LEGACY_ACCOUNT_DB_KEY));
         assert_eq!(store.combined().unwrap().db_key, "bad", "rien n'est réécrit");
@@ -1109,6 +1161,8 @@ pub(crate) mod tests {
         let kc = Keychain::new(Box::new(store.clone()), dir.path().to_path_buf(), Box::new(|_, _| Probe::Unknown));
         let err = db_key(&kc, Creation::MustExist).unwrap_err();
         assert!(matches!(err, LoadError::LegacyKeyDenied(_)));
+        assert!(!kc.is_loaded(), "rien en mémoire : la lecture suivante refait la vérification");
+        assert_eq!(store.combined().unwrap().db_key, "k", "élément combiné inchangé");
         assert!(store.has(LEGACY_ACCOUNT_DB_KEY));
         assert!(dir.path().join(MIGRATION_PENDING_FILE).exists());
     }
@@ -1182,9 +1236,132 @@ pub(crate) mod tests {
         std::fs::create_dir(dir.path().join(TOTP_MARKER_FILE)).unwrap();
         let store = FakeStore::with(&[(LEGACY_ACCOUNT_DB_KEY, "old-key"), (LEGACY_ACCOUNT_TOTP, "S")]);
         let kc = keychain(&store, dir.path());
+        assert!(!kc.totp_marker(), "un dossier n'est pas un marqueur posé");
         assert_eq!(db_key(&kc, Creation::MustExist).unwrap(), "old-key");
+        assert!(!kc.totp_marker());
         assert!(store.has(LEGACY_ACCOUNT_TOTP), "jamais supprimé sans marqueur posé");
         assert!(dir.path().join(MIGRATION_PENDING_FILE).exists(), "réessai à la connexion suivante");
+    }
+
+    #[test]
+    fn migration_base_occupee_ne_relit_pas_l_ancienne_cle() {
+        // Première migration, base momentanément verrouillée : l'ancienne clé vient d'être lue,
+        // elle n'est pas relue (pas de demande macOS de plus, pas de refus possible).
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pcr.db"), b"x").unwrap();
+        let store = FakeStore::with(&[(LEGACY_ACCOUNT_DB_KEY, "k"), (LEGACY_ACCOUNT_TOTP, "S")]);
+        let kc = Keychain::new(Box::new(store.clone()), dir.path().to_path_buf(), Box::new(|_, _| Probe::Unknown));
+        assert_eq!(db_key(&kc, Creation::MustExist).unwrap(), "k");
+        assert_eq!(store.reads_of(LEGACY_ACCOUNT_DB_KEY), 1);
+        assert!(store.has(LEGACY_ACCOUNT_DB_KEY) && store.has(LEGACY_ACCOUNT_TOTP), "rien n'est supprimé");
+        assert!(dir.path().join(MIGRATION_PENDING_FILE).exists());
+    }
+
+    #[test]
+    fn reprise_illisible_base_occupee_ne_relit_pas_l_ancienne_cle() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pcr.db"), b"x").unwrap();
+        std::fs::write(dir.path().join(MIGRATION_PENDING_FILE), b"0").unwrap();
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, "{illisible"), (LEGACY_ACCOUNT_DB_KEY, "k")]);
+        let kc = Keychain::new(Box::new(store.clone()), dir.path().to_path_buf(), Box::new(|_, _| Probe::Unknown));
+        assert_eq!(db_key(&kc, Creation::MustExist).unwrap(), "k");
+        assert_eq!(store.reads_of(LEGACY_ACCOUNT_DB_KEY), 1);
+    }
+
+    #[test]
+    fn message_conflit_de_cles_explique_la_migration_inachevee() {
+        let m = LoadError::KeyConflictUnverified.message();
+        assert!(m.contains("secrets_v2") && m.contains("db_encryption_key"));
+        assert!(m.contains("aucune donnée n'est perdue"));
+    }
+
+    #[test]
+    fn abandon_ancien_totp_non_supprimable_garde_la_migration_en_cours() {
+        // Aucune clé connue n'ouvre la base, suppression de l'ancien TOTP refusée : la migration
+        // reste marquée en cours (essai compté), puis s'arrête après trois essais.
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "autre-cle");
+        let store = FakeStore::with(&[(LEGACY_ACCOUNT_DB_KEY, "old-key"), (LEGACY_ACCOUNT_TOTP, "S")]);
+        store.deny_delete.lock().insert(LEGACY_ACCOUNT_TOTP.into());
+        let pending = dir.path().join(MIGRATION_PENDING_FILE);
+        let kc = keychain(&store, dir.path());
+        assert_eq!(db_key(&kc, Creation::MustExist).unwrap(), "old-key");
+        assert_eq!(std::fs::read_to_string(&pending).unwrap(), "1");
+        assert!(store.has(LEGACY_ACCOUNT_DB_KEY) && store.has(LEGACY_ACCOUNT_TOTP));
+        keychain(&store, dir.path()).with_secrets(Creation::MustExist, |_| ()).unwrap();
+        assert_eq!(std::fs::read_to_string(&pending).unwrap(), "2");
+        keychain(&store, dir.path()).with_secrets(Creation::MustExist, |_| ()).unwrap();
+        assert!(!pending.exists(), "plus de nouvel essai après trois");
+    }
+
+    #[test]
+    fn abandon_ancien_totp_supprime_retire_la_migration_en_cours() {
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "autre-cle");
+        let store = FakeStore::with(&[(LEGACY_ACCOUNT_DB_KEY, "old-key"), (LEGACY_ACCOUNT_TOTP, "S")]);
+        let kc = keychain(&store, dir.path());
+        db_key(&kc, Creation::MustExist).unwrap();
+        assert!(!store.has(LEGACY_ACCOUNT_TOTP));
+        assert!(!dir.path().join(MIGRATION_PENDING_FILE).exists());
+    }
+
+    #[test]
+    fn nouveau_totp_supprime_l_ancien_totp_perime() {
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "k");
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", Some("S1"))), (LEGACY_ACCOUNT_TOTP, "S1")]);
+        let kc = keychain(&store, dir.path());
+        kc.update(|s| s.totp_secret = Some("S2".into())).unwrap();
+        assert!(!store.has(LEGACY_ACCOUNT_TOTP), "un secret remplacé ne peut plus revenir");
+        assert_eq!(store.combined().unwrap().totp_secret.as_deref(), Some("S2"));
+    }
+
+    #[test]
+    fn revocation_supprime_l_ancien_totp_perime() {
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "k");
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", Some("S1"))), (LEGACY_ACCOUNT_TOTP, "S1")]);
+        let kc = keychain(&store, dir.path());
+        kc.update(|s| s.totp_secret = None).unwrap();
+        assert!(!store.has(LEGACY_ACCOUNT_TOTP));
+    }
+
+    #[test]
+    fn ancien_totp_identique_au_nouveau_est_garde() {
+        // Retour au secret précédent (annulation d'une configuration) : l'ancien élément identique
+        // est conservé (sa suppression suit la règle du marqueur, dans la migration).
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "k");
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None)), (LEGACY_ACCOUNT_TOTP, "S1")]);
+        let kc = keychain(&store, dir.path());
+        kc.update(|s| s.totp_secret = Some("S1".into())).unwrap();
+        assert!(store.has(LEGACY_ACCOUNT_TOTP));
+    }
+
+    #[test]
+    fn ancien_totp_perime_non_supprimable_jamais_reconstruit() {
+        // Migration en cours (suppression de l'ancien TOTP refusée), puis nouveau secret : si
+        // l'ancien élément reste, la migration n'est plus marquée en cours, et un élément combiné
+        // devenu illisible n'est jamais reconstruit avec l'ancien secret.
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "k");
+        let store = FakeStore::with(&[
+            (ACCOUNT_SECRETS, &json("k", Some("S1"))),
+            (LEGACY_ACCOUNT_DB_KEY, "k"),
+            (LEGACY_ACCOUNT_TOTP, "S1"),
+        ]);
+        store.deny_delete.lock().insert(LEGACY_ACCOUNT_TOTP.into());
+        let pending = dir.path().join(MIGRATION_PENDING_FILE);
+        std::fs::write(&pending, b"0").unwrap();
+        let kc = keychain(&store, dir.path());
+        db_key(&kc, Creation::MustExist).unwrap();
+        assert!(pending.exists(), "suppression refusée : réessai prévu");
+        kc.update(|s| s.totp_secret = Some("S2".into())).unwrap();
+        assert!(!pending.exists());
+
+        store.items.lock().insert(ACCOUNT_SECRETS.into(), "{illisible".into());
+        let kc2 = keychain(&store, dir.path());
+        assert_eq!(db_key(&kc2, Creation::MustExist), Err(LoadError::Invalid));
     }
 
     #[test]

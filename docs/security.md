@@ -91,11 +91,16 @@ d'accessibilité et même liste de contrôle d'accès que les anciens éléments
   (base absente : rien n'est supprimé). Si la clé combinée n'ouvre pas la base et que l'ancienne
   clé ne peut pas être vérifiée (refus du trousseau, base occupée), la base reste fermée avec un
   message et rien n'est modifié ; de même, base occupée et ancienne clé différente de la clé
-  combinée : base fermée (jamais de base mise de côté avec une clé non vérifiée). Ancienne clé
-  refusée : le message désigne l'élément `db_encryption_key` à autoriser (Trousseau d'accès). Suppression refusée : au plus 3 essais, puis les anciens éléments
+  combinée : base fermée (jamais de base mise de côté avec une clé non vérifiée), avec un message
+  qui signale les deux clés différentes ; l'ancienne clé déjà lue pendant la même lecture n'est pas
+  relue. Ancienne clé refusée : le message désigne l'élément `db_encryption_key` à autoriser
+  (Trousseau d'accès), sans proposer de base vide (décision du 06/12/2026). Suppression refusée
+  (y compris l'ancien TOTP quand aucune clé n'ouvre la base) : au plus 3 essais, puis les anciens éléments
   restent en place (aucune demande à chaque connexion). Un élément combiné illisible n'est jamais
   reconstruit sans TOTP quand le marqueur `totp_actif` est présent ; ce marqueur (que la 1.5.0 ne
-  posait pas) est posé avant toute suppression d'un ancien élément TOTP. Cette migration peut afficher
+  posait pas) est posé avant toute suppression d'un ancien élément TOTP. Quand le secret TOTP change
+  (nouvelle configuration, révocation), un ancien élément TOTP différent est supprimé ; s'il ne peut
+  pas l'être, la migration n'est plus marquée en cours (jamais de retour d'un secret remplacé). Cette migration peut afficher
   quelques demandes une seule fois (lecture et suppression des anciens éléments).
 - **Retour à la 1.5.0 non pris en charge** : la 1.5.0 ne connaît pas `secrets_v2`. Après la
   migration, réinstaller la 1.5.0 ouvrirait une base vide sans code TOTP (la base réelle serait mise

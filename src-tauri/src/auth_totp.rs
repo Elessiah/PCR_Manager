@@ -72,8 +72,9 @@ pub async fn logout(
 
 /// Vrai si le mode TOTP est activé. Sans lecture du trousseau quand le marqueur est présent.
 /// En mode Mac Keychain, aucune lecture du trousseau : seul le marqueur répond. Contrairement à la
-/// 1.5.0 (qui lisait le trousseau), un TOTP configuré en 1.5.0 avant le passage au mode Mac n'est
-/// donc pas signalé (la 1.5.0 ne posait pas le marqueur). Sans effet sur la connexion : la page de
+/// 1.5.0 (qui lisait le trousseau), un TOTP configuré en 1.5.0 n'est signalé que si le marqueur a
+/// été posé (la 1.5.0 ne le posait pas ; la migration du trousseau le pose quand elle a eu lieu
+/// avant le passage au mode Mac). Sans effet sur la connexion : la page de
 /// connexion choisit le déverrouillage Mac dès que `mac_auth_available` (même condition) est vrai.
 #[tauri::command]
 pub async fn totp_available(app: tauri::AppHandle) -> Result<bool, String> {
