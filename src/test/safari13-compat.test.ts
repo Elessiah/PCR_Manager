@@ -82,12 +82,15 @@ describe('CSS écrit à la main : compatible Safari 13', () => {
 });
 
 describe('postcss-safari13', () => {
-  it('sépare une liste de sélecteurs contenant :where() / :is(), dans le même ordre', async () => {
+  it('sépare une liste de sélecteurs contenant :where() / :is() / :has() / :focus-visible, dans le même ordre', async () => {
     const { css } = await postcss([postcssSafari13()]).process(
-      'a{x:0}button,input:where([type=button]),b:is(.c){color:red}d,e{y:1}',
+      'a{x:0}button,input:where([type=button]),b:is(.c){color:red}d,e{y:1}f,g:focus-visible,h:has(i){z:2}',
       { from: undefined },
     );
-    expect(css).toBe('a{x:0}button{color:red}input:where([type=button]){color:red}b:is(.c){color:red}d,e{y:1}');
+    expect(css).toBe(
+      'a{x:0}button{color:red}input:where([type=button]){color:red}b:is(.c){color:red}d,e{y:1}'
+      + 'f{z:2}g:focus-visible{z:2}h:has(i){z:2}',
+    );
   });
 });
 
