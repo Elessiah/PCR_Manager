@@ -57,6 +57,7 @@ export default function DelaisAppareilsSection() {
       setEdition(null);
       setAttempted(false);
       toast.success('Délais de rappel enregistrés');
+      setTimeout(() => document.getElementById('delai-appareil-modifier')?.focus(), 0);
     },
     onError: (err) => {
       qc.invalidateQueries({ queryKey: ['habilitationConfig'] });
@@ -78,7 +79,7 @@ export default function DelaisAppareilsSection() {
   };
 
   return (
-    <Card className="xl:col-span-2" aria-label="Rappels des appareils">
+    <Card className="xl:col-span-2" role="region" aria-label="Rappels des appareils">
       <CardHead>
         <CardTitle>Rappels des appareils</CardTitle>
       </CardHead>
@@ -92,6 +93,7 @@ export default function DelaisAppareilsSection() {
               <FormField
                 key={item}
                 label={`${DELAIS_APPAREILS[item].label} (mois)`}
+                required
                 hint={`De 1 à ${DELAIS_APPAREILS[item].periode} mois.`}
                 error={attempted ? erreurs[item] ?? undefined : undefined}
               >
@@ -110,11 +112,20 @@ export default function DelaisAppareilsSection() {
           <div className="flex gap-2 justify-end">
             {edition ? (
               <>
-                <Button type="button" variant="ghost" onClick={() => { setEdition(null); setAttempted(false); setSubmitError(null); }}>Annuler</Button>
+                <Button type="button" variant="ghost" onClick={() => { setEdition(null); setAttempted(false); setSubmitError(null); setTimeout(() => document.getElementById('delai-appareil-modifier')?.focus(), 0); }}>Annuler</Button>
                 <Button type="submit" variant="primary" disabled={mutation.isPending}>{mutation.isPending ? 'Enregistrement…' : 'Enregistrer'}</Button>
               </>
             ) : (
-              <Button type="button" onClick={() => setEdition(actuels)}>Modifier les rappels</Button>
+              <Button
+                id="delai-appareil-modifier"
+                type="button"
+                onClick={() => {
+                  setEdition(actuels);
+                  setTimeout(() => document.getElementById('delai-appareil-controle_qualite')?.focus(), 0);
+                }}
+              >
+                Modifier les rappels
+              </Button>
             )}
           </div>
         </form>

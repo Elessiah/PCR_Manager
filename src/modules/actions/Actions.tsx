@@ -15,7 +15,7 @@ import { Dot } from '../../components/ui/Dot';
 import { formatDateFr } from '../../lib/dates';
 import { habilitationItemStatuses, useAlertDelayConfig } from '../../lib/alertDelays';
 import { relativeDayLabel } from '../../lib/relativeDays';
-import { useAppareilsEcheances } from '../../lib/appareilEcheances';
+import { urlFicheAppareil, useAppareilsEcheances } from '../../lib/appareilEcheances';
 import { competenceActions, formationActions } from '../../lib/evaluationActions';
 import { useTodayIso } from '../../hooks/useMidnightRefresh';
 import { Button } from '../../components/ui/Button';
@@ -329,7 +329,7 @@ export default function Actions() {
   const targetUrl = (action: Action): string => {
     if (action.cible.type === 'etablissement') return '/etablissement';
     if (action.cible.type === 'appareil') {
-      return `/appareils/${action.cible.id}`;
+      return urlFicheAppareil(action.cible.id, action.id);
     }
     return `/travailleurs/${action.cible.id}?tab=hab`;
   };

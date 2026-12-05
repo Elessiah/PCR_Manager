@@ -186,7 +186,8 @@ export default function AppareilFiche() {
             {o.label}
             {o.id === 'controles' && nombreAr > 0 && (
               <span className="ml-1.5 inline-flex items-center justify-center rounded-full bg-warnBg text-warn text-[11px] font-semibold px-1.5" title={`${nombreAr} élément(s) à réaliser`}>
-                {nombreAr}
+                <span aria-hidden="true">{nombreAr}</span>
+                <span className="sr-only">{nombreAr > 1 ? `, ${nombreAr} éléments à réaliser` : ', 1 élément à réaliser'}</span>
               </span>
             )}
           </button>

@@ -224,6 +224,12 @@ export function appareilEcheances(
   return out;
 }
 
+/** Adresse de la fiche appareil, sur l'onglet qui porte l'échéance (contrôles ou maintenances). */
+export function urlFicheAppareil(appareilId: number, echeanceId?: string): string {
+  const maintenance = echeanceId?.startsWith('rapport-panne-') || echeanceId?.startsWith('rapport-preventive-');
+  return `/appareils/${appareilId}?onglet=${maintenance ? 'maintenances' : 'controles'}`;
+}
+
 export type AppareilGlobalStatus = 'valide' | 'a_prevoir' | 'en_retard' | 'incomplet';
 
 /** Statut de l'appareil : VT interne, VT externe, cycle CQ (CQ externe suivant compris) et AR ouverts. */

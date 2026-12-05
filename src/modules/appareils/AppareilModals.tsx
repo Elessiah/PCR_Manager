@@ -1,8 +1,9 @@
 // Modales de saisie du module appareils : appareil (création / modification),
 // vérification technique, contrôle qualité externe (cycle) et réalisation d'un contrôle interne.
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { X, Users } from 'lucide-react';
+import { toast } from 'sonner';
 import { api } from '../../lib/api';
 import { addMonthsIso, formatDateFr, jourIso, todayIso, validateDate } from '../../lib/dates';
 import { dateACompleter, dateSaisie, isRealise, NOTE_ANCIEN_REALISE } from '../../lib/cqCycles';
@@ -32,15 +33,31 @@ export function focusFirstError<K extends string>(errors: Errors<K>, order: read
   el?.focus();
 }
 
-export function ModalShell({ title, onClose, children, wide }: {
+export function ModalShell({ title, onClose, children, wide, dirty }: {
   title: string;
   onClose: () => void;
   children: React.ReactNode;
   wide?: boolean;
+  /** Saisie en cours : un clic à côté de la fenêtre ne la ferme plus (évite de perdre un long formulaire). */
+  dirty?: boolean;
 }) {
   useEscapeKey(onClose);
+  // Rend le focus au bouton qui a ouvert la fenêtre à sa fermeture (clavier, lecteur d'écran).
+  // (lu au rendu : avant que le champ de la fenêtre ne prenne le focus)
+  const [declencheur] = useState(() => (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null));
+  // Différé : le double montage du mode strict (développement) ne doit pas voler le focus du champ.
+  const monte = useRef(false);
+  useEffect(() => {
+    monte.current = true;
+    return () => {
+      monte.current = false;
+      setTimeout(() => {
+        if (!monte.current && declencheur?.isConnected) declencheur.focus();
+      }, 0);
+    };
+  }, [declencheur]);
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={dirty ? undefined : onClose}>
       <div
         role="dialog"
         aria-modal="true"
@@ -360,6 +377,7 @@ export function VerificationFormModal({ appareilId, type: typeImpose, verificati
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['verifications'] });
       qc.invalidateQueries({ queryKey: ['documents'] });
+      toast.success(verification ? 'Vérification modifiée' : 'Vérification enregistrée');
       onClose();
     },
     onError: (err: unknown) => setSubmitError(getErrorMessage(err, 'Impossible d\'enregistrer la vérification')),
@@ -459,6 +477,7 @@ export function ControleExterneModal({ appareilId, onClose }: { appareilId: numb
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['controles'] });
       qc.invalidateQueries({ queryKey: ['documents'] });
+      toast.success('Contrôle qualité enregistré');
       onClose();
     },
     onError: (err: unknown) => {

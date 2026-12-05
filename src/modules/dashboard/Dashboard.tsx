@@ -17,7 +17,7 @@ import { useMidnightRefresh } from '../../hooks/useMidnightRefresh';
 import { formatDateFr, todayIso } from '../../lib/dates';
 import { habilitationItemStatuses, useAlertDelayConfig, type HabDelaiItemType, type HabItemType } from '../../lib/alertDelays';
 import { relativeDayLabel } from '../../lib/relativeDays';
-import { statutAppareil, useAppareilsEcheances } from '../../lib/appareilEcheances';
+import { statutAppareil, urlFicheAppareil, useAppareilsEcheances } from '../../lib/appareilEcheances';
 import { FieldError, FieldHint, FormError } from '../../components/ui/FormField';
 import {
   IMPORT_CODE_EXAMPLE,
@@ -89,7 +89,7 @@ const statutAction = (a: Pick<Action, 'deadline' | 'alertMonths' | 'statut'>): S
 /** Fiche cible d'une échéance prioritaire. */
 function actionUrl(cible: Action['cible']): string {
   if (cible.type === 'etablissement') return '/etablissement';
-  return cible.type === 'travailleur' ? `/travailleurs/${cible.id}` : `/appareils/${cible.id}`;
+  return cible.type === 'travailleur' ? `/travailleurs/${cible.id}` : urlFicheAppareil(cible.id);
 }
 
 export default function Dashboard() {
@@ -354,7 +354,7 @@ export default function Dashboard() {
     appareils.forEach((app) => {
       const ech = echeancesAppareils.get(app.id) ?? [];
       verificationsMissing += ech.filter(e => (e.kind === 'vt_interne' || e.kind === 'vt_externe') && e.status === 'non_applicable').length;
-      if (!ech.some(e => e.kind === 'cq_externe' || e.kind === 'cq_interne')) controlesMissing++;
+      controlesMissing += ech.filter(e => e.categorie === 'controle' && e.status === 'non_applicable').length;
       rapportsMissing += ech.filter(e => e.kind === 'rapport_manquant').length;
     });
 

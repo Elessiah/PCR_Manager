@@ -29,8 +29,10 @@ function resumeGrille(g: VtInterneGrille): string {
   return `${n('C')} C · ${n('NC')} NC · ${n('AR')} AR`;
 }
 
-function LigneVerification({ appareil, verification, grille, documents, exporter, exportEnCours, onModifier }: {
+function LigneVerification({ appareil, verification, grille, documents, exporter, exportEnCours, onModifier, derniere }: {
   appareil: Appareil;
+  /** Cette vérification est la dernière de son type : ses éléments « À réaliser » restent ouverts. */
+  derniere: boolean;
   verification: VerificationTechnique;
   grille: VtInterneGrille | undefined;
   documents: Document[];
@@ -58,7 +60,7 @@ function LigneVerification({ appareil, verification, grille, documents, exporter
         </div>
         {grille?.items.filter(i => i.cotation === 'AR').map(i => (
           <div key={i.id} className="text-[12px] text-textSoft">
-            À réaliser : {vtItemLibelle(i.code)} — {i.ar_fait_le ? `fait le ${formatDateFr(i.ar_fait_le)}${i.ar_commentaire ? ` (${i.ar_commentaire})` : ''}` : 'non marqué fait'}
+            À réaliser : {vtItemLibelle(i.code)} — {i.ar_fait_le ? `fait le ${formatDateFr(i.ar_fait_le)}${i.ar_commentaire ? ` (${i.ar_commentaire})` : ''}` : derniere ? 'non marqué fait' : 'clôturé par une vérification technique interne plus récente'}
           </div>
         ))}
       </div>
@@ -126,7 +128,7 @@ export default function VerificationTechniqueCard({ appareil, type, echeances, v
   const idBase = interne ? 'vt-interne' : 'vt-externe';
 
   return (
-    <Card className="col-span-2" aria-label={titre}>
+    <Card className="col-span-2" role="region" aria-label={titre}>
       <CardHead>
         <CardTitle>{titre}</CardTitle>
         <div className="flex gap-2">
@@ -170,6 +172,7 @@ export default function VerificationTechniqueCard({ appareil, type, echeances, v
                   key={v.id}
                   appareil={appareil}
                   verification={v}
+                  derniere={v.id === derniere?.id}
                   grille={grille}
                   documents={documents}
                   exporter={exporter}

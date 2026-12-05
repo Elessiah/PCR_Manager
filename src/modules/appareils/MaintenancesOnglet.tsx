@@ -29,7 +29,7 @@ export default function MaintenancesOnglet({ appareilId, pannes, preventives, do
 
   return (
     <div className="space-y-3.5">
-      <Card aria-label="Pannes">
+      <Card role="region" aria-label="Pannes">
         <CardHead>
           <CardTitle>Pannes</CardTitle>
           <Button id="panne-ajouter-btn" variant="primary" size="sm" className="inline-flex items-center gap-1.5 text-[12px]" onClick={() => setModale({ kind: 'panne' })}>
@@ -69,7 +69,7 @@ export default function MaintenancesOnglet({ appareilId, pannes, preventives, do
         </CardBody>
       </Card>
 
-      <Card aria-label="Maintenances préventives">
+      <Card role="region" aria-label="Maintenances préventives">
         <CardHead>
           <CardTitle>Maintenances préventives</CardTitle>
           <Button id="preventive-ajouter-btn" variant="primary" size="sm" className="inline-flex items-center gap-1.5 text-[12px]" onClick={() => setModale({ kind: 'preventive' })}>

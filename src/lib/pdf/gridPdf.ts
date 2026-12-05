@@ -129,19 +129,29 @@ export function buildGridPdf(input: GridPdfInput): ArrayBuffer {
     doc.setTextColor(0);
     for (let i = 0; i < bloc.champs.length; i += 2) {
       const paire = bloc.champs.slice(i, i + 2);
-      paire.forEach(([libelle, valeur], k) => {
+      // Valeurs longues : renvoi à la ligne (jamais coupées), la ligne grandit pour les deux cellules.
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      const valeurs = paire.map(([, valeur]) => doc.splitTextToSize(latin1(valeur), colVal - 3) as string[]);
+      const lignes = Math.max(1, ...valeurs.map(v => v.length));
+      const hauteurLigne = Math.max(7, 3.4 + lignes * 3.8);
+      if (y + hauteurLigne > hauteurPage - MARGE) {
+        doc.addPage();
+        y = MARGE;
+      }
+      paire.forEach(([libelle], k) => {
         const x = MARGE + k * (utile / 2);
         doc.setFillColor(...GRIS);
-        doc.rect(x, y, colLib, 7, 'FD');
-        doc.rect(x + colLib, y, colVal, 7);
+        doc.rect(x, y, colLib, hauteurLigne, 'FD');
+        doc.rect(x + colLib, y, colVal, hauteurLigne);
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8.5);
-        doc.text(doc.splitTextToSize(latin1(libelle), colLib - 2)[0] ?? '', x + colLib / 2, y + 4.6, { align: 'center' });
+        doc.text(doc.splitTextToSize(latin1(libelle), colLib - 2)[0] ?? '', x + colLib / 2, y + hauteurLigne / 2 + 0.9, { align: 'center' });
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(9);
-        doc.text(doc.splitTextToSize(latin1(valeur), colVal - 3)[0] ?? '', x + colLib + 2, y + 4.6);
+        valeurs[k]?.forEach((ligne, n) => doc.text(ligne, x + colLib + 2, y + 4.6 + n * 3.8));
       });
-      y += 7;
+      y += hauteurLigne;
     }
     y += 3;
   };

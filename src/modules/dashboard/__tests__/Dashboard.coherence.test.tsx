@@ -233,6 +233,14 @@ describe('Dashboard — cohérence avec la page Actions et la fiche appareil', (
       }
     })
 
+    it('appareil sans contrôle qualité ni mise en service → « Contrôles qualité » : 1 non renseigné (comme Actions)', async () => {
+      setup({ travailleurs: [travailleur(1)], appareils: [appareil(1, 'Arceau bloc')] })
+      renderWithProviders(<Dashboard />, { route: '/' })
+      await screen.findByText('Sources des alertes')
+
+      expect(within(sourceRow('Contrôles qualité')).getByText('1 non renseigné')).toBeInTheDocument()
+    })
+
     it('« À jour » seulement quand tout est renseigné et valide', async () => {
       setup({
         travailleurs: [travailleur(1)],

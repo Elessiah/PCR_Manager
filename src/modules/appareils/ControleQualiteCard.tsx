@@ -76,7 +76,7 @@ export default function ControleQualiteCard({ appareil, echeances, controles, do
     : null);
 
   return (
-    <Card className="col-span-2" aria-label="Contrôle qualité">
+    <Card className="col-span-2" role="region" aria-label="Contrôle qualité">
       <CardHead>
         <CardTitle>Contrôle qualité</CardTitle>
         <Button id="cq-saisir-externe-btn" variant="primary" size="sm" className="inline-flex items-center gap-1.5 text-[12px]" onClick={() => setShowCQModal(true)}>

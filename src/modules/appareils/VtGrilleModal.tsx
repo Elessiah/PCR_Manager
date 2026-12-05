@@ -63,6 +63,26 @@ export function valeursInitiales(
   };
 }
 
+const CHAMPS_REPRIS = [
+  'detecteur_marque', 'detecteur_type', 'detecteur_numero', 'detecteur_date_etalonnage',
+  'reglage_distance', 'reglage_kv', 'reglage_ma', 'reglage_mode',
+] as const;
+
+/**
+ * Reprise tardive de la précédente grille (requête arrivée après l'ouverture) : ne complète que
+ * les champs détecteur / réglages encore vides, sans toucher à ce qui est déjà saisi (doses, cotations…).
+ */
+export function completerDepuisPrecedente(
+  v: GrilleValeurs,
+  appareil: Pick<Appareil, 'lieu_utilisation'>,
+  precedente: VtInterneGrille,
+): GrilleValeurs {
+  const repris = valeursInitiales(appareil, undefined, precedente);
+  const out = { ...v };
+  for (const k of CHAMPS_REPRIS) if (!v[k].trim()) out[k] = repris[k];
+  return out;
+}
+
 const TEXTES: Array<[keyof GrilleValeurs, string]> = [
   ['intervenant', "L'intervenant"],
   ['salle', 'La salle'],
@@ -148,7 +168,7 @@ export function VtGrilleModal({ appareil, grille, onClose }: {
   const [reprise, setReprise] = useState(Boolean(grille || precedente));
   if (!reprise && precedente) {
     setReprise(true);
-    setValeurs(v => (v.detecteur_marque || v.reglage_distance ? v : { ...valeursInitiales(appareil, undefined, precedente), date_realisation: v.date_realisation, intervenant: v.intervenant, salle: v.salle }));
+    setValeurs(v => completerDepuisPrecedente(v, appareil, precedente));
   }
   const [attempted, setAttempted] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -158,6 +178,8 @@ export function VtGrilleModal({ appareil, grille, onClose }: {
     ...verifications.filter(v => v.type_ === 'annuelle_interne').map(v => v.realise_par),
   ]);
 
+  const [initiales] = useState(valeurs);
+  const modifiee = JSON.stringify(valeurs) !== JSON.stringify(initiales);
   const errors = validateGrille(valeurs);
   const shown = (k: string) => (attempted ? errors[k] : undefined);
   const set = (k: keyof Omit<GrilleValeurs, 'cotations'>) => (val: string) => setValeurs(v => ({ ...v, [k]: val }));
@@ -196,7 +218,7 @@ export function VtGrilleModal({ appareil, grille, onClose }: {
   );
 
   return (
-    <ModalShell title={grille ? 'Modifier la vérification technique interne' : 'Vérification technique interne — grille'} onClose={onClose} wide>
+    <ModalShell title={grille ? 'Modifier la vérification technique interne' : 'Vérification technique interne — grille'} onClose={onClose} wide dirty={modifiee}>
       <form onSubmit={handleSubmit} className="space-y-5" noValidate>
         <p className="text-[12.5px] text-textMuted">Appareil contrôlé : <strong>{appareil.designation}</strong>. Tous les champs sont obligatoires.</p>
         <div className="grid grid-cols-2 gap-3">
@@ -249,10 +271,17 @@ export function VtGrilleModal({ appareil, grille, onClose }: {
             {VT_ITEMS.map(item => {
               const err = shown(`item_${item.code}`);
               return (
-                <div key={item.code} role="radiogroup" aria-label={item.libelle} className="flex items-center gap-3 px-3 py-2">
+                <div
+                  key={item.code}
+                  role="radiogroup"
+                  aria-label={item.libelle}
+                  aria-invalid={err ? true : undefined}
+                  aria-describedby={err ? `vtg-erreur_${item.code}` : undefined}
+                  className="flex items-center gap-3 px-3 py-2"
+                >
                   <div className="flex-1 text-[13px]">
                     {item.libelle}
-                    {err && <div className="text-danger text-[12px] mt-0.5">{err}</div>}
+                    {err && <div id={`vtg-erreur_${item.code}`} role="alert" className="text-danger text-[12px] mt-0.5">{err}</div>}
                   </div>
                   {COTATIONS_VT.map((c, k) => (
                     <label key={c.value} className="inline-flex items-center gap-1 text-[12.5px] font-semibold cursor-pointer" title={c.label}>
@@ -263,7 +292,7 @@ export function VtGrilleModal({ appareil, grille, onClose }: {
                         value={c.value}
                         checked={valeurs.cotations[item.code] === c.value}
                         onChange={() => coter(item.code, c.value)}
-                        aria-label={`${c.label} — ${item.libelle}`}
+                        aria-label={c.label}
                       />
                       {c.court}
                     </label>

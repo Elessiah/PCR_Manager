@@ -246,6 +246,16 @@ export async function waitForText(page: Page, text: string, timeout = WAIT_TIMEO
   await page.waitForFunction((t: string) => document.body.innerText.includes(t), { timeout }, text);
 }
 
+/**
+ * Attend que les notifications (toasts) affichées disparaissent. Le pointeur de la souris reste là
+ * où le dernier clic l'a laissé : s'il survole la zone des notifications (en bas à droite), elles
+ * restent affichées (minuteur suspendu) et recouvrent les boutons voisins. On l'écarte d'abord.
+ */
+export async function waitForNoToast(page: Page, timeout = WAIT_TIMEOUT * 2): Promise<void> {
+  await page.mouse.move(0, 0);
+  await page.waitForFunction(() => !document.querySelector('[data-sonner-toast]'), { timeout });
+}
+
 export async function waitForNoText(page: Page, text: string, timeout = WAIT_TIMEOUT): Promise<void> {
   await page.waitForFunction((t: string) => !document.body.innerText.includes(t), { timeout }, text);
 }

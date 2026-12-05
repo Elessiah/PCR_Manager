@@ -7,6 +7,7 @@ import {
   echeanceVt,
   estAction,
   statutAppareil,
+  urlFicheAppareil,
   type AppareilEcheance,
   type DonneesAppareils,
 } from '../appareilEcheances';
@@ -203,5 +204,20 @@ describe('statutAppareil / estAction', () => {
 
   it('estAction_nonApplicable_true', () => {
     expect(estAction(echeance({ status: 'non_applicable' }))).toBe(true);
+  });
+});
+
+describe('urlFicheAppareil', () => {
+  it('urlFicheAppareil_vtCqOuAr_ongletControles', () => {
+    expect(urlFicheAppareil(4)).toBe('/appareils/4?onglet=controles');
+    expect(urlFicheAppareil(4, 'vt_interne-4')).toBe('/appareils/4?onglet=controles');
+    expect(urlFicheAppareil(4, 'ar-12')).toBe('/appareils/4?onglet=controles');
+    expect(urlFicheAppareil(4, 'rapport-verification-9')).toBe('/appareils/4?onglet=controles');
+    expect(urlFicheAppareil(4, 'rapport-controle_qualite-3')).toBe('/appareils/4?onglet=controles');
+  });
+
+  it('urlFicheAppareil_rapportPanneOuPreventive_ongletMaintenances', () => {
+    expect(urlFicheAppareil(4, 'rapport-panne-2')).toBe('/appareils/4?onglet=maintenances');
+    expect(urlFicheAppareil(4, 'rapport-preventive-7')).toBe('/appareils/4?onglet=maintenances');
   });
 });

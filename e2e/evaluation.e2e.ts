@@ -23,6 +23,7 @@ import {
   waitForModalClosed,
   waitForModalOpen,
   waitForNoText,
+  waitForNoToast,
   waitForText,
   type Session,
 } from './helpers';
@@ -110,16 +111,19 @@ describe('Évaluation des compétences (E2E)', { timeout: 180_000 }, () => {
   });
 
   it("supprime l'évaluation après confirmation dans la ligne → « Non évalué »", async () => {
+    // Notification « PDF enregistré » du test précédent : on attend qu'elle ait disparu (pointeur
+    // écarté, sinon elle reste affichée) avant tout clic, au lieu d'esquiver son recouvrement.
+    await waitForNoToast(page);
     await clickAria(page, `Supprimer l'évaluation du ${dateFr}`);
     await waitForText(page, `Supprimer l'évaluation du ${dateFr} ?`);
     // Bouton de la confirmation dans la ligne (pas « Supprimer » le travailleur de l'en-tête).
     const confirmer = await page.waitForSelector('[role="group"][aria-label="Confirmer la suppression"] button');
-    // Clic dans le DOM. Cause de l'instabilité : la notification « PDF enregistré » du test
-    // précédent reste affichée tant que le pointeur la survole (elle est en bas à droite, comme
-    // ce bouton) et intercepte alors le clic de la souris ; on ne peut pas l'attendre.
     await confirmer!.evaluate(b => (b as HTMLButtonElement).click());
 
-    await waitForText(page, 'Aucune évaluation enregistrée.');
+    // Signal intermédiaire (la suppression a abouti), puis la liste vide : délais doublés, la
+    // suppression recharge l'historique et l'habilitation et la machine peut être chargée.
+    await waitForText(page, 'Évaluation supprimée', 20_000);
+    await waitForText(page, 'Aucune évaluation enregistrée.', 20_000);
     await waitForText(page, 'Non évalué');
   });
 

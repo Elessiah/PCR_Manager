@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { validatePanne, validatePreventive } from '../MaintenanceModals';
 import { validateArFait } from '../ArFaitModal';
-import { validateGrille, valeursInitiales, versSaisie, type GrilleValeurs } from '../VtGrilleModal';
+import { completerDepuisPrecedente, validateGrille, valeursInitiales, versSaisie, type GrilleValeurs } from '../VtGrilleModal';
 import { VT_ITEMS } from '../../../lib/vtInterne';
 import { addMonthsIso, todayIso } from '../../../lib/dates';
 import type { VtInterneGrille } from '../../../types/domain';
@@ -138,5 +138,32 @@ describe('valeursInitiales / versSaisie', () => {
     expect(s.reglage_ma).toBe(2.5);
     expect(s.dose_1m).toBe(0.5);
     expect(s.items.map(i => i.code)).toEqual(VT_ITEMS.map(i => i.code));
+  });
+});
+
+describe('completerDepuisPrecedente', () => {
+  const precedente = {
+    verification_id: 1, appareil_id: 1, date_realisation: '2025-03-01', intervenant: 'Ancien', salle: 'Ancienne salle',
+    detecteur_marque: 'M', detecteur_type: 'T', detecteur_numero: 'N1', detecteur_date_etalonnage: '2025-01-05',
+    reglage_distance: '1 m', reglage_kv: 70, reglage_ma: 2.5, reglage_mode: 'Scopie',
+    dose_1m: 3, dose_paravent: 1, dose_poste_commande: 0, dose_salle_reveil: 0,
+    items: [],
+  } as unknown as VtInterneGrille;
+
+  it('completerDepuisPrecedente_saisieEnCours_garde_dosesEtCotations_remplitDetecteurEtReglages', () => {
+    const saisie = grilleValeurs({
+      detecteur_marque: '', detecteur_type: '', detecteur_numero: '', detecteur_date_etalonnage: '',
+      reglage_distance: '', reglage_kv: '', reglage_ma: '', reglage_mode: '',
+      dose_1m: '0,7', intervenant: 'Moi', salle: 'Bloc', cotations: { affichages: 'C' },
+    });
+    const v = completerDepuisPrecedente(saisie, { lieu_utilisation: 'X' }, precedente);
+    expect(v).toMatchObject({ detecteur_marque: 'M', detecteur_numero: 'N1', reglage_kv: '70', reglage_ma: '2,5', reglage_mode: 'Scopie' });
+    expect(v).toMatchObject({ dose_1m: '0,7', intervenant: 'Moi', salle: 'Bloc', cotations: { affichages: 'C' } });
+  });
+
+  it('completerDepuisPrecedente_champDejaSaisi_nonEcrase', () => {
+    const v = completerDepuisPrecedente(grilleValeurs({ detecteur_marque: 'Saisie', reglage_kv: '' }), { lieu_utilisation: null }, precedente);
+    expect(v.detecteur_marque).toBe('Saisie');
+    expect(v.reglage_kv).toBe('70');
   });
 });
