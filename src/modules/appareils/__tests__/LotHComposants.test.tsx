@@ -1,0 +1,126 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import userEvent from '@testing-library/user-event';
+import { invoke } from '@tauri-apps/api/core';
+import { renderWithProviders, screen, waitFor, within } from '../../../test/test-utils';
+import RapportPdf, { rapportDe, typeDocumentRapport } from '../RapportPdf';
+import { ArFaitModal } from '../ArFaitModal';
+import MaintenancesOnglet from '../MaintenancesOnglet';
+import { PanneModal } from '../MaintenanceModals';
+import type { Document, Panne } from '../../../types/domain';
+
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+
+const calls = (cmd: string) => vi.mocked(invoke).mock.calls.filter(([c]) => c === cmd);
+
+function doc(over: Partial<Document>): Document {
+  return { id: 1, entity_type: 'panne', entity_id: 5, type_document: 'bon_intervention', nom_fichier: 'bon.pdf', chemin_relatif: 'x', uploaded_at: '2025-01-01 10:00:00', ...over };
+}
+function panne(over: Partial<Panne>): Panne {
+  return { id: 5, appareil_id: 1, type_panne: 'Défaut du générateur', date_panne: '2025-03-10', constat: 'Arrêt', created_at: '', ...over };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(invoke).mockImplementation(async () => null);
+});
+
+describe('RapportPdf helpers', () => {
+  it('typeDocumentRapport_panne_bonIntervention', () => {
+    expect(typeDocumentRapport('panne')).toBe('bon_intervention');
+    expect(typeDocumentRapport('verification')).toBe('rapport');
+  });
+
+  it('rapportDe_picksLatestMatchingTypeAndEntity', () => {
+    const docs = [
+      doc({ id: 1, uploaded_at: '2025-01-01' }),
+      doc({ id: 2, uploaded_at: '2025-02-01' }),
+      doc({ id: 3, uploaded_at: '2025-03-01', type_document: 'rapport' }),
+      doc({ id: 4, uploaded_at: '2025-04-01', entity_id: 6 }),
+    ];
+    expect(rapportDe(docs, 'panne', 5)?.id).toBe(2);
+  });
+});
+
+describe('RapportPdf', () => {
+  it('RapportPdf_noDocument_rapportManquantAndJoindreCallsPickAndUpload', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<RapportPdf entite="verification" entiteId={7} documents={[]} libelle="VT externe du 10/03/2025" />);
+    expect(screen.getByText('Rapport manquant')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Joindre le PDF — VT externe du 10/03/2025' }));
+    await waitFor(() => expect(calls('document_pick_and_upload')).toHaveLength(1));
+    expect(calls('document_pick_and_upload')[0][1]).toEqual({ entityType: 'verification', entityId: 7, typeDocument: 'rapport', replaceDocumentId: null });
+  });
+
+  it('RapportPdf_document_openAndSaveAs', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<RapportPdf entite="panne" entiteId={5} documents={[doc({ id: 9 })]} libelle="Panne" />);
+    await user.click(screen.getByRole('button', { name: 'Ouvrir le PDF — Panne' }));
+    await user.click(screen.getByRole('button', { name: 'Enregistrer sous — Panne' }));
+    await waitFor(() => expect(calls('document_save_as')).toEqual([['document_save_as', { id: 9 }]]));
+    expect(calls('document_open')).toEqual([['document_open', { id: 9 }]]);
+  });
+
+  it('RapportPdf_document_replacePassesReplaceId', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<RapportPdf entite="panne" entiteId={5} documents={[doc({ id: 9 })]} libelle="Panne" />);
+    await user.click(screen.getByRole('button', { name: 'Remplacer le PDF — Panne' }));
+    await waitFor(() => expect(calls('document_pick_and_upload')[0]?.[1]).toMatchObject({ replaceDocumentId: 9, typeDocument: 'bon_intervention' }));
+  });
+
+  it('RapportPdf_document_removeRequiresConfirmation', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<RapportPdf entite="panne" entiteId={5} documents={[doc({ id: 9 })]} libelle="Panne" />);
+    await user.click(screen.getByRole('button', { name: 'Retirer le PDF — Panne' }));
+    expect(calls('document_delete')).toHaveLength(0);
+    await user.click(screen.getByRole('button', { name: 'Confirmer le retrait du PDF — Panne' }));
+    await waitFor(() => expect(calls('document_delete')).toHaveLength(1));
+  });
+});
+
+describe('ArFaitModal', () => {
+  it('ArFaitModal_submit_callsArFaitWithTrimmedComment', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    renderWithProviders(<ArFaitModal itemId={50} depuis="2025-03-10" libelle="Affichages" onClose={onClose} />);
+    await user.type(screen.getByLabelText(/Commentaire/), '  Panneau posé  ');
+    await user.click(screen.getByRole('button', { name: 'Marquer comme fait' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(calls('vt_interne_ar_fait')[0][1]).toMatchObject({ itemId: 50, commentaire: 'Panneau posé' });
+  });
+
+  it('ArFaitModal_emptyComment_sendsNull', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<ArFaitModal itemId={50} depuis="2025-03-10" libelle="Affichages" onClose={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: 'Marquer comme fait' }));
+    await waitFor(() => expect(calls('vt_interne_ar_fait')).toHaveLength(1));
+    expect(calls('vt_interne_ar_fait')[0][1]).toMatchObject({ commentaire: null });
+  });
+});
+
+describe('MaintenancesOnglet', () => {
+  it('MaintenancesOnglet_lists_pannesNewestFirst_withBonInterventionManquant', () => {
+    renderWithProviders(
+      <MaintenancesOnglet
+        appareilId={1}
+        pannes={[panne({ id: 5, date_panne: '2025-01-02', type_panne: 'Ancienne' }), panne({ id: 6, date_panne: '2025-05-02', type_panne: 'Récente' })]}
+        preventives={[]}
+        documents={[]}
+      />,
+    );
+    const carte = screen.getByLabelText('Pannes');
+    const textes = within(carte).getAllByText(/Ancienne|Récente/).map(n => n.textContent);
+    expect(textes[0]).toMatch(/Récente/);
+    expect(within(carte).getAllByText("Bon d'intervention manquant")).toHaveLength(2);
+  });
+});
+
+describe('PanneModal', () => {
+  it('PanneModal_typeSuggestions_deduplicatedInDatalist', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === 'panne_list' ? [panne({ id: 1, type_panne: 'Tube' }), panne({ id: 2, type_panne: ' tube ' }), panne({ id: 3, type_panne: 'Arc' })] : null);
+    renderWithProviders(<PanneModal appareilId={1} onClose={vi.fn()} />);
+    await waitFor(() => expect(document.querySelectorAll('#panne-types option')).toHaveLength(2));
+    const valeurs = [...document.querySelectorAll('#panne-types option')].map(o => o.getAttribute('value'));
+    expect(valeurs).toEqual(['Arc', 'Tube']);
+  });
+});
