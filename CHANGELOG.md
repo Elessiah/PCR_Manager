@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0](https://github.com/Elessiah/PCR_Manager/compare/v1.4.0...v1.5.0) (2026-12-05)
+
+
+### Nouveautés
+
+* **appareils:** contrôles, maintenances et vérification technique interne avec grille PDF ([#104](https://github.com/Elessiah/PCR_Manager/issues/104)) ([d61493d](https://github.com/Elessiah/PCR_Manager/commit/d61493d1b617f81d149a68f999b5ecd57a1a5890))
+
 ## [1.4.0](https://github.com/Elessiah/PCR_Manager/compare/v1.3.0...v1.4.0) (2026-12-05)
 
 
