@@ -1,8 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Calendar } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import { isoToFr, isValidIsoDate, maskFrDate, normalizeDateValue, parseFrDate } from '../../lib/dates';
 import { Input } from './FormField';
+import { Calendrier } from './Calendrier';
 
 export interface DateInputProps
   extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'type' | 'min' | 'max'> {
@@ -14,7 +15,7 @@ export interface DateInputProps
   value: string;
   onChange: (value: string) => void;
   invalid?: boolean;
-  /** Bornes ISO du calendrier (n'empêchent pas la saisie clavier : validez avec validateDate). */
+  /** Bornes ISO du calendrier : jours hors bornes non sélectionnables (la saisie clavier reste libre : validez avec validateDate). */
   min?: string;
   max?: string;
   /** Affiche le bouton calendrier (défaut : true). */
@@ -25,7 +26,8 @@ export interface DateInputProps
  * Saisie de date au format français JJ/MM/AAAA, indépendante de la langue du système.
  * - les « / » s'insèrent automatiquement (taper 15031985 → 15/03/1985) ;
  * - formats souples acceptés : 15-03-1985, 15.03.85, 1/3/1985… normalisés à la sortie du champ ;
- * - bouton calendrier optionnel.
+ * - bouton calendrier optionnel : calendrier intégré (pas le sélecteur natif, inopérant dans le
+ *   WebKit des Mac anciens), en français, semaine commençant le lundi, utilisable au clavier.
  */
 export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
   ({ value, onChange, invalid, min, max, showPicker = true, className, onBlur, placeholder, disabled, ...rest }, ref) => {
@@ -33,7 +35,10 @@ export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
       const n = normalizeDateValue(value);
       return n ? isoToFr(n) : value ?? '';
     });
-    const pickerRef = useRef<HTMLInputElement>(null);
+    const [ouvert, setOuvert] = useState(false);
+    const zoneRef = useRef<HTMLDivElement>(null);
+    const boutonRef = useRef<HTMLButtonElement>(null);
+    const calendrierId = useId();
     // Dernier texte remonté au parent : une saisie en cours (« 2016/11/2 ») n'est pas une valeur héritée.
     const emitted = useRef<string | null>(null);
 
@@ -87,19 +92,24 @@ export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
       onBlur?.(e);
     };
 
-    const openPicker = () => {
-      const el = pickerRef.current;
-      if (!el) return;
-      try {
-        (el as HTMLInputElement & { showPicker?: () => void }).showPicker?.();
-      } catch {
-        el.focus();
-        el.click();
-      }
+    // Champ désactivé (ou bouton retiré) pendant l'ouverture : le calendrier se referme.
+    useEffect(() => {
+      if (disabled || !showPicker) setOuvert(false);
+    }, [disabled, showPicker]);
+
+    const fermer = useCallback((rendreFocus: boolean) => {
+      setOuvert(false);
+      if (rendreFocus) boutonRef.current?.focus();
+    }, []);
+
+    const choisir = (iso: string) => {
+      setText(isoToFr(iso));
+      onChange(iso);
+      fermer(true);
     };
 
     return (
-      <div className={cn('relative', className)}>
+      <div ref={zoneRef} className={cn('relative', className)}>
         <Input
           ref={ref}
           type="text"
@@ -118,31 +128,30 @@ export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
         {showPicker && !disabled && (
           <>
             <button
+              ref={boutonRef}
               type="button"
-              onClick={openPicker}
+              onClick={() => setOuvert(o => !o)}
               className="absolute right-1 top-1/2 -translate-y-1/2 p-1.5 rounded text-textSoft hover:text-text hover:bg-surfaceHover"
               aria-label="Choisir dans le calendrier"
               title="Choisir dans le calendrier"
+              aria-haspopup="dialog"
+              aria-expanded={ouvert}
+              aria-controls={ouvert ? calendrierId : undefined}
             >
               <Calendar className="w-4 h-4" aria-hidden="true" />
             </button>
-            <input
-              ref={pickerRef}
-              type="date"
-              tabIndex={-1}
-              aria-hidden="true"
-              className="absolute right-0 bottom-0 w-0 h-0 opacity-0 pointer-events-none"
-              value={normalizeDateValue(value) ?? ''}
-              min={min}
-              max={max}
-              onChange={e => {
-                const v = e.target.value;
-                if (isValidIsoDate(v)) {
-                  setText(isoToFr(v));
-                  onChange(v);
-                }
-              }}
-            />
+            {ouvert && (
+              <Calendrier
+                id={calendrierId}
+                valeur={normalizeDateValue(value)}
+                min={min}
+                max={max}
+                ancreRef={zoneRef}
+                zoneRef={zoneRef}
+                onSelect={choisir}
+                onClose={fermer}
+              />
+            )}
           </>
         )}
       </div>

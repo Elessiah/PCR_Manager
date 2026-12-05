@@ -128,6 +128,9 @@ Décisions détaillées (05/12/2026, réponses aux questions de pré-implémenta
 
 <!-- Problèmes trouvés en dehors du périmètre d'un lot. -->
 
+- [x] **H15 · Bouton calendrier inopérant sur les anciens macOS (lot J)** : sur macOS Monterey 12.7.6, aucun bouton calendrier n'ouvrait de calendrier. Cause : `DateInput` appelait `showPicker?.()` sur un champ date natif caché ; `showPicker()` n'existe qu'à partir de Safari 16, l'appel ne faisait donc rien, sans erreur. Signalé par l'utilisateur le 05/12/2026.
+  - Fait : calendrier intégré (`Calendrier.tsx`, `lib/calendrier.ts`) sans API récente : français, lundi en premier, listes mois / année, « Aujourd'hui », jours hors bornes min / max non sélectionnables ; clavier (flèches, Page préc./suiv., Maj + Page = année, Début / Fin, Entrée, Échap rend le focus au bouton) ; ARIA dialog / grid ; positionné en `fixed` (jamais rogné par une modale), fermé par un clic extérieur, n'envoie jamais le formulaire. Saisie JJ/MM/AAAA inchangée. Test de garde : plus aucun `.showPicker` dans le code.
+
 - [x] **H14 · E2E évaluation instable** : `e2e/evaluation.e2e.ts` « supprime l'évaluation après confirmation dans la ligne » échoue environ une fois sur trois (attente de « Aucune évaluation enregistrée. » à la ligne 114, après le clic DOM sur la confirmation). Fichier non modifié par le lot H ; à fiabiliser (attendre la disparition de la notification « PDF enregistré » ou fermer la notification avant le clic). Trouvé pendant le lot H (CI locale).
   - Fait : cause non reproduite en ~50 exécutions (isolées, en parallèle, processeur ralenti ×10) ; piste retenue : la notification « PDF enregistré » reste affichée tant que le pointeur la survole (minuteur suspendu) et les attentes de 10 s sont trop justes sous charge. Le test attend maintenant la disparition des notifications (pointeur écarté, `waitForNoToast`) avant de cliquer, et laisse 20 s à « Évaluation supprimée » puis à la liste vide.
 

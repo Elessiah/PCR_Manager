@@ -45,4 +45,11 @@ describe('cible de compilation du frontend', () => {
     );
     expect(fautifs).toEqual([]);
   });
+
+  it("le code n'appelle pas .showPicker() (Safari 16+ : sans effet sur les Mac anciens, lot J)", () => {
+    const fautifs = sourceFiles(resolve(ROOT, 'src')).filter(f =>
+      /\.showPicker\b/.test(readFileSync(f, 'utf-8').replace(/\/\/.*$|\/\*[\s\S]*?\*\//gm, '')),
+    );
+    expect(fautifs).toEqual([]);
+  });
 });
