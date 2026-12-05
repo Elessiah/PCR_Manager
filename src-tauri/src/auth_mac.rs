@@ -58,8 +58,9 @@ pub async fn mac_se_activate(
 	app: AppHandle,
 	session: State<'_, SessionState>,
 	db: State<'_, DbState>,
+	kc: State<'_, crate::keychain::Keychain>,
 ) -> Result<(), String> {
-	let already_protected = crate::db::has_mac_wrapped_key(&app) || crate::auth_totp::has_totp();
+	let already_protected = crate::db::has_mac_wrapped_key(&app) || crate::auth_totp::has_totp(&kc);
 	if already_protected {
 		crate::auth_totp::ensure_authenticated(&session)?;
 	}

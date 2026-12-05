@@ -2,8 +2,7 @@ use rusqlite::{Connection, OptionalExtension};
 use anyhow::{Result, Context};
 use parking_lot::{Mutex, MutexGuard, MappedMutexGuard};
 use tauri::Manager;
-use keyring::Entry;
-use uuid::Uuid;
+use zeroize::Zeroizing;
 use std::path::PathBuf;
 
 pub struct DbState {
@@ -28,7 +27,7 @@ impl DbState {
 // Chemins de fichiers
 // ─────────────────────────────────────────────────────────────────────────────
 
-fn app_data_dir(app: &tauri::AppHandle) -> PathBuf {
+pub(crate) fn app_data_dir(app: &tauri::AppHandle) -> PathBuf {
     app.path()
         .app_local_data_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
@@ -45,27 +44,24 @@ pub fn has_mac_wrapped_key(app: &tauri::AppHandle) -> bool {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Gestion de la clé DB (keyring OS — mode legacy et mode TOTP)
+// Gestion de la clé DB (trousseau macOS — mode legacy et mode TOTP) : voir `keychain.rs`
 // ─────────────────────────────────────────────────────────────────────────────
 
-fn get_or_create_db_key() -> Result<String> {
-    let entry = Entry::new("PCRManager", "db_encryption_key")
-        .context("Failed to create keyring entry")?;
-
-    match entry.get_password() {
-        Ok(password) => Ok(password),
-        // Entrée absente → première installation, on génère une clé fraîche.
-        Err(keyring::Error::NoEntry) => {
-            let key = Uuid::new_v4().to_string();
-            entry
-                .set_password(&key)
-                .context("Failed to store database key in keyring")?;
-            Ok(key)
-        }
-        // Toute autre erreur (service indisponible, accès refusé…) est fatale :
-        // générer une nouvelle clé écraserait silencieusement l'ancienne.
-        Err(e) => Err(anyhow::anyhow!("{} (détail : {e})", crate::auth_totp::KEYCHAIN_DENIED)),
+/// Vrai si `key` ouvre la base `pcr.db` de `dir` (ou si la base n'existe pas encore).
+/// Sert à vérifier une clé avant de supprimer quoi que ce soit du trousseau.
+pub fn key_opens_db(dir: &std::path::Path, key: &str) -> bool {
+    let path = dir.join("pcr.db");
+    if !path.exists() {
+        return true;
     }
+    let Ok(conn) = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE) else {
+        return false;
+    };
+    let escaped = Zeroizing::new(key.replace('\'', "''"));
+    conn.execute_batch(&Zeroizing::new(format!("PRAGMA key = '{}';", escaped.as_str()))).is_ok()
+        && conn
+            .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))
+            .is_ok()
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -88,9 +84,11 @@ pub fn open_db_with_key(app: &tauri::AppHandle, key: &str) -> Result<Connection>
 }
 
 /// Ouvre la DB avec la clé stockée dans le keyring (mode legacy).
+/// La clé vient de la mémoire si le trousseau a déjà été lu pendant cette connexion.
 pub fn open_db_keyring(app: &tauri::AppHandle) -> Result<Connection> {
-    let key = get_or_create_db_key()?;
-    open_db_with_key(app, &key)
+    let kc = app.state::<crate::keychain::Keychain>();
+    kc.with_secrets(crate::keychain::Creation::CreateIfMissing, |s| open_db_with_key(app, &s.db_key))
+        .map_err(|e| anyhow::anyhow!(e.message()))?
 }
 
 /// Ouvre la DB et exécute les migrations en attente.
@@ -169,7 +167,6 @@ pub fn rekey_db(conn: &Connection, new_key: &str) -> Result<()> {
 }
 
 /// Génère une clé DB aléatoire (32 octets → 64 chars hex).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn generate_db_key() -> String {
     use rand::{RngCore, TryRngCore};
     let mut bytes = [0u8; 32];
@@ -717,7 +714,10 @@ pub async fn startup_open_db(
     }
     let handle = app.clone();
     let conn = tauri::async_runtime::spawn_blocking(move || -> Result<Option<Connection>, String> {
-        let protected = has_mac_wrapped_key(&handle) || crate::auth_totp::has_totp();
+        // Mode Mac Keychain : aucune lecture du trousseau. Mode TOTP avec marqueur : aucune
+        // lecture non plus (le trousseau sera lu une fois, à la saisie du code).
+        let protected = has_mac_wrapped_key(&handle)
+            || crate::auth_totp::has_totp(&handle.state::<crate::keychain::Keychain>());
         if !should_open_at_startup(protected, false) {
             return Ok(None);
         }

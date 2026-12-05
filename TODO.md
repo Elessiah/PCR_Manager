@@ -124,6 +124,13 @@ Décisions détaillées (05/12/2026, réponses aux questions de pré-implémenta
 - [x] **H10 · Alertes et données** : délais de rappel par type (CQ 2 mois, VT interne 1 mois, VT externe 3 mois) dans le tableau de bord, la page Actions, la barre latérale, la cloche et le statut de l'appareil ; migration, commandes Rust, `api.ts`, mock `dev-data.ts`, import/export (anciennes sauvegardes acceptées).
   - Fait : délais par établissement (« Rappels des appareils », exportés comme H11), source unique `lib/appareilEcheances.ts` pour le tableau de bord, Actions, barre latérale, cloche, liste (pastille AR) et statut ; migration 10, date de mise en service (année déduite par le backend), sauvegarde v4 (v2 à v4 lues, tous les documents inclus), mock et démo à jour.
 
+## Lot I — Trousseau macOS : une seule demande par connexion (fix)
+
+- [x] **I1 · Demande d'accès au trousseau répétée à la connexion** (signalé le 05/12/2026) : macOS demandait le mot de passe de session une fois à l'ouverture puis deux fois après le code à 6 chiffres (secret TOTP lu par `has_totp` à l'ouverture, relu par `verify_code`, puis clé de la base lue par `get_or_create_db_key`).
+  - Fait : un seul élément de trousseau (`secrets_v2` : clé de la base + secret TOTP) lu au plus une fois par connexion et gardé en mémoire (effacé à la déconnexion / au verrouillage) ; présence du TOTP par un marqueur non secret `totp_actif` (jamais une autorité pour « pas de TOTP ») ; mode TOTP : 0 demande à l'ouverture, 1 après le code ; legacy : 1 ; Mac Keychain : aucune lecture de l'élément. Migration des anciens éléments écrite, relue, vérifiée sur la base avant toute suppression, reprenable après un arrêt brutal (`trousseau_migration_en_cours`) ; en cas d'échec les anciens éléments sont gardés. Tests sur un trousseau factice (`keychain.rs`).
+- [x] **I2 · Signature de l'application** — décision (05/12/2026) : certificat **auto-signé** (gratuit), pas de Developer ID.
+  - Fait : `build-macos.yml` signe l'app avec les seuls secrets `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` (notarisation seulement si `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` sont tous présents ; sans secret, build non signé comme avant) ; guide de création du certificat dans `docs/build-deploy.md`. Reste à faire par l'utilisateur : créer le certificat et les 3 secrets ; vérifier l'exigence désignée sur le premier build signé. Gatekeeper avertit toujours au premier lancement (clic droit → Ouvrir) ; une dernière demande de trousseau à la première version signée, puis stable.
+
 ## Hors lot
 
 <!-- Problèmes trouvés en dehors du périmètre d'un lot. -->

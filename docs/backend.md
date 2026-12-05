@@ -81,6 +81,28 @@ state.webauthn.start(...).map_err(|e| e.to_string())?
 
 Enregistrement dans `lib.rs` via `tauri::generate_handler![...]`.
 
+## Trousseau (`keychain.rs`, lot I)
+
+`keychain::Keychain` (état Tauri, créé dans `setup` sans aucune lecture) détient l'accès au
+trousseau (`SecretStore`, réel : `KeyringStore`), le dossier de l'application et une sonde
+`db::key_opens_db`. Les secrets (`Secrets { db_key, totp_secret }`) sont lus au plus une fois puis
+gardés en mémoire :
+
+- `with_secrets(Creation, f)` : lecture si besoin (`CreateIfMissing` génère la clé d'une première
+  installation ; `MustExist` → `LoadError::NotFound`) ; migration des anciens éléments au passage ;
+- `update(f)` : écriture, relecture, comparaison ; ancien contenu réécrit en cas d'échec ;
+- `forget()` : efface la mémoire (déconnexion d'un mode protégé) ;
+- `totp_marker()` / `set_totp_marker()` : marqueur non secret `totp_actif`.
+
+`auth_totp::has_totp(&Keychain)` ne lit pas le trousseau si le marqueur est présent.
+`db::open_db_keyring` prend la clé dans `Keychain`. Les tests utilisent un trousseau factice
+(`keychain::tests::FakeStore`, compteur de lectures) : jamais le trousseau réel.
+
+Commandes concernées (toutes asynchrones, hors fil principal, car elles peuvent lire le
+trousseau) : `startup_open_db`, `totp_available` (sans lecture en mode Mac Keychain),
+`totp_setup_start`, `totp_setup_confirm`, `totp_login`, `totp_revoke`, `logout`,
+`mac_se_activate`. Leurs paramètres côté frontend sont inchangés.
+
 ## Commandes Tauri publiques
 
 ### Utilitaires & DB

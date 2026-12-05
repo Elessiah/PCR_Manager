@@ -43,6 +43,50 @@ La base SQLite est chiffrée au repos en AES-256 via SQLCipher (crate `rusqlite`
 
 **Dérivation de la clé** : actuellement en phase de développement, la clé est statique. En production, elle devra être dérivée de manière sécurisée (voir section Bonnes pratiques opérationnelles).
 
+## Trousseau macOS : une seule demande d'accès par connexion (lot I)
+
+Module `src-tauri/src/keychain.rs`. En mode legacy et en mode TOTP, la clé SQLCipher et le secret
+TOTP sont rangés dans **un seul élément** du trousseau : service `PCRManager`, compte `secrets_v2`,
+contenu JSON `{"db_key": …, "totp_secret": …}`. Même API (`keyring`) et donc même classe
+d'accessibilité et même liste de contrôle d'accès que les anciens éléments.
+
+- **Lecture unique** : l'élément est lu au plus une fois par connexion puis gardé en mémoire
+  (`Keychain`, état Tauri) ; le verrou est tenu pendant la lecture, deux appels simultanés ne
+  provoquent qu'une demande. Les secrets sont effacés de la mémoire (`zeroize`) à la déconnexion
+  et au verrouillage automatique quand la base est refermée (modes protégés) et à la libération.
+  Ils ne sont jamais journalisés (`Debug` masqué, erreurs `keyring` sans le contenu), jamais
+  renvoyés au frontend ni écrits sur disque.
+- **Présence du TOTP sans lecture** : un fichier marqueur non secret `totp_actif` (dossier de
+  l'application) indique qu'il faut demander le code ; l'ouverture de l'app ne lit alors pas le
+  trousseau. Le marqueur ne vaut jamais « pas de TOTP » : s'il manque, l'élément est lu et son
+  contenu fait foi (le marqueur est reposé) ; supprimer le marqueur ne fait donc pas sauter le code.
+  Un refus d'accès ou un élément illisible laisse le code exigé (message `KEYCHAIN_DENIED`).
+  Activation : élément puis marqueur ; révocation : marqueur puis élément (un arrêt entre les deux
+  laisse toujours le code exigé).
+- **Demandes par connexion** (avant → après) :
+
+  | Mode | Avant | Après |
+  |------|-------|-------|
+  | Legacy (aucune protection) | 1 (clé DB ; le secret TOTP absent ne déclenche pas de demande) | 1 à l'ouverture |
+  | TOTP | 1 à l'ouverture + 2 après le code (secret TOTP relu, clé DB) | 0 à l'ouverture, 1 après le code |
+  | Mac Keychain (clé Secure Enclave) | déverrouillage, plus une lecture du secret TOTP par la page de connexion s'il existait | déverrouillage seulement (aucune lecture de l'élément) |
+
+  Un code erroné ne relit pas le trousseau (secrets gardés en mémoire jusqu'à la déconnexion).
+  Le mode iPhone décrit dans les anciens documents n'existe plus dans le code.
+- **Migration (données conservées)** : au premier lancement, les anciens éléments
+  `db_encryption_key` et `totp_secret` sont lus, l'élément combiné est écrit, **relu et comparé**,
+  la clé est **vérifiée sur la base** (`db::key_opens_db`), et seulement ensuite les anciens
+  éléments sont supprimés. Un fichier `trousseau_migration_en_cours` (posé avant l'écriture, retiré
+  après la suppression) rend chaque étape reprenable après un arrêt brutal. Tout échec garde les
+  anciens éléments et l'application continue avec eux ; un élément combiné dont la clé n'ouvre pas
+  la base est rétabli depuis l'ancien élément ; une clé qui n'ouvre pas la base n'est jamais
+  supprimée ; l'élément combiné n'est jamais supprimé par l'application. Cette migration peut
+  afficher quelques demandes une seule fois (lecture et suppression des anciens éléments).
+- **Signature** : une app non signée change d'identité à chaque version, ce qui efface
+  « Toujours autoriser ». Signée avec un certificat auto-signé stable (voir
+  [build-deploy.md](./build-deploy.md#signature-de-lapplication)), l'autorisation est conservée
+  d'une version à l'autre.
+
 ## Stockage des fichiers
 
 - **Base de données** : fichier `pcr.db` dans le répertoire de données de l'application (`app_local_data_dir()` déterminé via la crate `directories`), typiquement `%APPDATA%/PCR Manager/` sous Windows ou `~/Library/Application Support/PCR Manager/` sous macOS.

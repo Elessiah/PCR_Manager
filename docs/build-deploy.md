@@ -202,9 +202,76 @@ artefacts du run (*Actions → CI → run → Artifacts*, conservé 90 jours).
 - Les PR ouvertes avec le `GITHUB_TOKEN` ne déclenchent pas la CI. Pour que la PR de release
   la passe (indispensable si CI OK est obligatoire), créer le secret `RELEASE_PLEASE_TOKEN` :
   PAT *fine-grained* limité au dépôt, permissions *Contents* et *Pull requests* en écriture.
-- Signature et notarisation Apple : secrets `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`,
-  `KEYCHAIN_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`.
-  Sans eux, le `.dmg` n'est pas signé : au premier lancement, clic droit → *Ouvrir*.
+- Signature : voir [Signature de l'application](#signature-de-lapplication). Sans secret, le
+  `.dmg` n'est pas signé (comme avant).
+
+### Signature de l'application
+
+Décision (05/12/2026) : signature par un **certificat auto-signé** (gratuit), sans notarisation.
+
+**Pourquoi** : macOS mémorise « Toujours autoriser » (accès au trousseau) pour l'identité de
+l'application. Non signée, cette identité change à chaque version et la demande revient après
+chaque mise à jour. Signée avec toujours le même certificat, l'identité (exigence désignée :
+identifiant `PCRManager` + empreinte du certificat) reste la même d'une version à l'autre et
+l'autorisation est conservée.
+
+**Créer le certificat (une fois, sur votre Mac)** :
+
+1. Ouvrir *Trousseau d'accès* → menu *Trousseau d'accès* → *Assistant de certification* →
+   *Créer un certificat…*
+2. Nom : par exemple `PCR Manager Signature` (ce nom sera `APPLE_SIGNING_IDENTITY`) ; type
+   d'identité : *Racine auto-signée* ; type de certificat : *Signature de code* ; cocher
+   *Me laisser ignorer les réglages par défaut* puis fixer une **longue validité** (par exemple
+   3650 jours ou plus) : un nouveau certificat changerait l'identité et ferait revenir une demande.
+3. Terminer l'assistant (réglages par défaut pour le reste). Le certificat et sa clé privée
+   apparaissent dans le trousseau *session*.
+
+**Exporter en .p12** : dans *Trousseau d'accès* → *Mes certificats*, clic droit sur
+`PCR Manager Signature` → *Exporter…* → format *Échange d'informations personnelles (.p12)* →
+choisir un mot de passe solide (ce sera `APPLE_CERTIFICATE_PASSWORD`).
+
+**Encoder en base64** (Terminal) :
+
+```bash
+base64 -i ~/Desktop/PCR-Manager-Signature.p12 | pbcopy
+```
+
+**Ajouter les 3 secrets GitHub** (*Settings → Secrets and variables → Actions → New repository
+secret*) :
+
+| Secret | Valeur |
+|--------|--------|
+| `APPLE_CERTIFICATE` | le texte base64 copié ci-dessus |
+| `APPLE_CERTIFICATE_PASSWORD` | le mot de passe du .p12 |
+| `APPLE_SIGNING_IDENTITY` | le nom exact du certificat (`PCR Manager Signature`) |
+
+Puis supprimer le fichier `.p12` du bureau et le vider de la corbeille ; conserver le certificat
+dans le trousseau (ou le .p12 dans un coffre chiffré) : le perdre oblige à en créer un nouveau.
+
+**Ce que fait la CI** (`.github/workflows/build-macos.yml`) : avec ces trois secrets, le
+certificat est importé dans un trousseau temporaire (mot de passe aléatoire si
+`KEYCHAIN_PASSWORD` n'existe pas), l'app est signée (runtime renforcé) et l'exigence désignée est
+affichée dans le journal (« Vérifier la signature »). La notarisation n'est activée que si
+`APPLE_ID`, `APPLE_PASSWORD` et `APPLE_TEAM_ID` sont **tous** renseignés (compte Apple Developer
+payant) ; sinon elle est sautée sans faire échouer le build. Sans aucun secret, build non signé
+comme avant. À vérifier sur le premier build signé : l'étape « Vérifier la signature » doit
+afficher `designated => identifier "PCRManager" and certificate root = H"…"`.
+
+**Limites** :
+
+- Gatekeeper ne connaît pas un certificat auto-signé : au **premier lancement** de chaque
+  installation, il avertit toujours ; faire **clic droit → Ouvrir** (ou *Réglages Système →
+  Confidentialité et sécurité → Ouvrir quand même*). Seuls un Developer ID (99 $/an) et la
+  notarisation suppriment cet avertissement.
+- Le certificat expire à la fin de sa validité : le renouveler change l'identité (une demande de
+  trousseau de plus, puis de nouveau stable).
+
+**Postes déjà installés, à la première version signée** : les éléments du trousseau ont été créés
+par une version non signée ; macOS affiche donc **une dernière demande** (saisir le mot de passe
+de la session puis **« Toujours autoriser »**). L'autorisation est alors enregistrée pour
+l'identité signée et les versions suivantes, signées avec le même certificat, ne demandent plus
+rien. (La migration du lot I vers l'élément unique peut, une seule fois, afficher quelques
+demandes supplémentaires.)
 
 ## Distribution
 
@@ -221,8 +288,9 @@ L'installeur NSIS (`*.exe`) :
 
 Le disque d'installation (`*.dmg`) :
 - Glisser-déposer dans Applications
-- Signature de code non configurée par défaut
-- Notarisation Apple non configurée par défaut
+- Signature de code : certificat auto-signé si les secrets sont configurés (voir
+  [Signature de l'application](#signature-de-lapplication)) ; sinon non signé
+- Notarisation Apple : seulement avec un compte Apple Developer (non utilisée)
 
 ## Stack technique
 

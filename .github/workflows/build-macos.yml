@@ -5,7 +5,12 @@
 #   nom versionné et sous un nom stable (PCR-Manager-macOS.dmg) pour le lien
 #   https://github.com/<owner>/<repo>/releases/latest/download/PCR-Manager-macOS.dmg
 #
-# Signature / notarisation : activées automatiquement si les secrets APPLE_* sont configurés.
+# Signature / notarisation (voir docs/build-deploy.md, « Signature de l'application ») :
+# - aucun secret APPLE_* : build non signé, comme avant ;
+# - APPLE_CERTIFICATE + APPLE_CERTIFICATE_PASSWORD + APPLE_SIGNING_IDENTITY : app signée (certificat
+#   auto-signé ou Developer ID), SANS notarisation ;
+# - en plus APPLE_ID + APPLE_PASSWORD + APPLE_TEAM_ID (tous les trois) : notarisation Apple.
+# KEYCHAIN_PASSWORD est facultatif (mot de passe aléatoire du trousseau temporaire sinon).
 name: Build macOS
 
 on:
@@ -29,6 +34,9 @@ jobs:
     name: macOS universel
     runs-on: macos-latest
     timeout-minutes: 60
+    env:
+      # Les secrets ne sont pas lisibles dans un `if:` : on n'expose que leur présence.
+      HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -45,32 +53,48 @@ jobs:
           workspaces: src-tauri
           shared-key: macos-release
 
-      - name: Import Apple Developer certificate
-        # Ignoré si le secret APPLE_CERTIFICATE n'est pas configuré. Exporte aussi les variables
-        # de signature/notarisation dans GITHUB_ENV, pour que le build ne les reçoive qu'avec un
-        # vrai certificat.
-        if: ${{ env.APPLE_CERTIFICATE != '' }}
+      - name: Importer le certificat de signature
+        # Ignoré sans certificat. Exporte dans GITHUB_ENV l'identité de signature, et les variables
+        # de notarisation SEULEMENT si les trois sont renseignées : Tauri tente la notarisation dès
+        # que ces variables existent, même vides, et le build échouerait.
+        if: ${{ env.HAS_APPLE_CERTIFICATE == 'true' }}
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          set -euo pipefail
           CERTIFICATE_PATH="$RUNNER_TEMP/build_certificate.p12"
           KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          KEYCHAIN_PASSWORD="${KEYCHAIN_PASSWORD:-$(openssl rand -hex 24)}"
           echo -n "$APPLE_CERTIFICATE" | base64 --decode -o "$CERTIFICATE_PATH"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security import "$CERTIFICATE_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" \
             -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
-          security set-key-partition-list -S apple-tool:,apple: \
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
             -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security list-keychain -d user -s "$KEYCHAIN_PATH"
           rm -f "$CERTIFICATE_PATH"
-          echo "APPLE_SIGNING_IDENTITY=${{ secrets.APPLE_SIGNING_IDENTITY }}" >> "$GITHUB_ENV"
-          echo "APPLE_ID=${{ secrets.APPLE_ID }}" >> "$GITHUB_ENV"
-          echo "APPLE_PASSWORD=${{ secrets.APPLE_PASSWORD }}" >> "$GITHUB_ENV"
-          echo "APPLE_TEAM_ID=${{ secrets.APPLE_TEAM_ID }}" >> "$GITHUB_ENV"
+          # Sans -v : un certificat auto-signé n'est pas « valide » (non approuvé) mais signe très bien.
+          security find-identity -p codesigning "$KEYCHAIN_PATH"
+          echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
+          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+            echo "::add-mask::$APPLE_ID"
+            {
+              echo "APPLE_ID=$APPLE_ID"
+              echo "APPLE_PASSWORD=$APPLE_PASSWORD"
+              echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
+            } >> "$GITHUB_ENV"
+            echo "Notarisation activée."
+          else
+            echo "Notarisation désactivée (APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID absents) : signature seule."
+          fi
 
       - run: npm ci
         env:
@@ -85,6 +109,19 @@ jobs:
 
       - name: Build universel (signé si configuré)
         run: npm run tauri:build -- --target universal-apple-darwin --bundles dmg
+
+      - name: Vérifier la signature
+        # Affiche l'exigence désignée (designated requirement) : avec un certificat auto-signé,
+        # elle porte l'identifiant de l'app et l'empreinte du certificat, identiques d'une
+        # version à l'autre tant que le même certificat signe (« Toujours autoriser » conservé).
+        # Diagnostic seulement : ne fait jamais échouer la publication.
+        if: ${{ env.HAS_APPLE_CERTIFICATE == 'true' }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          APP=$(ls -d src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app | head -1)
+          codesign --verify --verbose=2 "$APP"
+          codesign -d -r- "$APP"
 
       - name: Cleanup keychain
         if: always()
