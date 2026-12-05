@@ -426,17 +426,6 @@ export function VerificationFormModal({ appareilId, type: typeImpose, verificati
 // Contrôle qualité externe (point de départ du cycle) — fiche appareil
 // ─────────────────────────────────────────────────────────────────────────────
 
-/**
- * Cycle des contrôles internes générés par le trigger SQL `trg_generer_cq_internes`
- * à l'insertion d'un CQ externe. Le front ne crée PAS ces contrôles lui-même
- * (sinon ils seraient en double) : cette constante ne sert qu'à l'affichage.
- */
-export const CYCLE_INTERNE = [
-  { mois: 3, libelle: 'partiel' },
-  { mois: 6, libelle: 'complet' },
-  { mois: 9, libelle: 'partiel' },
-] as const;
-
 export function ControleExterneModal({ appareilId, onClose }: { appareilId: number; onClose: () => void }) {
   const qc = useQueryClient();
   const [dateRealisation, setDateRealisation] = useState(todayIso());

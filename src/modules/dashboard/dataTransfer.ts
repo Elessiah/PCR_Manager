@@ -89,11 +89,14 @@ export const EVALUATIONS_MODIFIEES = "Import interrompu, aucune donnée n'a ét�
 /** Miroir de FORMATIONS_MODIFIEES (Rust, formation.rs). */
 export const FORMATIONS_MODIFIEES = "Import interrompu, aucune donnée n'a été modifiée : les formations aux appareils de ce poste ont été modifiées depuis l'analyse du fichier. Relancez l'import pour voir les valeurs à jour.";
 
+/** Miroir de MAINTENANCES_MODIFIEES (Rust, import_maintenance.rs). */
+export const MAINTENANCES_MODIFIEES = "Import interrompu, aucune donnée n'a été modifiée : les pannes, maintenances ou vérifications techniques internes de ce poste ont été modifiées depuis l'analyse du fichier. Relancez l'import pour voir les valeurs à jour.";
+
 /** Refus de l'import parce que les différences affichées sont périmées : message à afficher
  *  (retour au formulaire, fichier et code conservés), ou null pour une autre erreur. */
 export function messageAnalysePerimee(err: unknown): string | null {
   const m = rawMessage(err);
-  for (const msg of [ETABLISSEMENT_MODIFIE, DELAIS_MODIFIES, EVALUATIONS_MODIFIEES, FORMATIONS_MODIFIEES]) {
+  for (const msg of [ETABLISSEMENT_MODIFIE, DELAIS_MODIFIES, EVALUATIONS_MODIFIEES, FORMATIONS_MODIFIEES, MAINTENANCES_MODIFIEES]) {
     if (m.includes(msg)) return msg;
   }
   return null;

@@ -7,8 +7,8 @@
 //   2. sinon délai configuré pour l'établissement (table habilitation_config) ;
 //   3. sinon valeur par défaut (DEFAULT_ALERT_DELAYS, identique aux valeurs initiales de la base).
 //
-// Les vérifications techniques et contrôles qualité des appareils n'ont pas de configuration :
-// ils gardent le seuil fixe ALERT_MONTHS (3 mois) de appareilStatus.ts.
+// Les vérifications techniques et contrôles qualité des appareils ont leurs propres délais de
+// rappel par établissement (lot H) : voir lib/appareilEcheances.ts.
 
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';

@@ -1773,6 +1773,21 @@ mod tests {
         );
     }
 
+    /// Seed de démonstration (lot H) : date de mise en service, grille avec un item « À réaliser »,
+    /// une panne et une maintenance préventive.
+    #[test]
+    fn seed_demo_lot_h_grille_panne_preventive() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        run_migrations(&mut conn).unwrap();
+        let compter = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(compter("SELECT COUNT(*) FROM appareil WHERE date_mise_en_service IS NULL"), 0);
+        assert_eq!(compter("SELECT COUNT(*) FROM vt_interne_grille"), 1);
+        assert_eq!(compter("SELECT COUNT(*) FROM vt_interne_item WHERE verification_id = 1"), 8);
+        assert_eq!(compter("SELECT COUNT(*) FROM vt_interne_item WHERE cotation = 'AR'"), 1);
+        assert_eq!(compter("SELECT COUNT(*) FROM panne"), 1);
+        assert_eq!(compter("SELECT COUNT(*) FROM maintenance_preventive"), 1);
+    }
+
     // ── Lot B, revue sécurité 1 : revalidation sans validation, point de sauvegarde ──
 
     #[test]

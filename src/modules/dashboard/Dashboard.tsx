@@ -32,7 +32,7 @@ import {
   validateImportCode,
   validateImportFile,
 } from './dataTransfer';
-import type { Habilitation, HabilitationStatus, ImportResultExtended, ChoixEtablissement, ConflitEtablissement, ChoixDelais, ChoixEvaluations, ChoixFormations, ConflitDelai, ConflitEvaluation, ConflitFormation } from '../../types/domain';
+import type { Habilitation, HabilitationStatus, ImportResultExtended, ChoixEtablissement, ConflitEtablissement, ChoixDelais, ChoixEvaluations, ChoixFormations, ChoixMaintenances, ConflitDelai, ConflitEvaluation, ConflitFormation, ConflitMaintenance } from '../../types/domain';
 import { competenceActions, formationActions } from '../../lib/evaluationActions';
 import { ImportConflitsEtablissement } from './ImportConflitsEtablissement';
 import { RefreshCw, FileCheck, CheckCircle, ShieldCheck, Activity, Zap, Database, ChevronDown, GraduationCap, X, Building2, FileWarning } from 'lucide-react';
@@ -106,6 +106,8 @@ export default function Dashboard() {
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [exportCode, setExportCode] = useState<string>('');
   const [exportFileB64, setExportFileB64] = useState<string>('');
+  // Documents joints dont le fichier est introuvable : non exportés (lot H).
+  const [exportDocumentsManquants, setExportDocumentsManquants] = useState(0);
   const [exportLoading, setExportLoading] = useState(false);
   const [exportError, setExportError] = useState<string>('');
 
@@ -130,6 +132,7 @@ export default function Dashboard() {
     delais: ConflitDelai[];
     evaluations: ConflitEvaluation[];
     formations: ConflitFormation[];
+    maintenances: ConflitMaintenance[];
     appariement: string[];
     /** `AnalyseImport.jour_analyse` : renvoyé à la confirmation. */
     jourAnalyse?: string;
@@ -445,6 +448,7 @@ export default function Dashboard() {
       const result = await api.data.exportEncrypted();
       setExportCode(result.code);
       setExportFileB64(result.file_b64);
+      setExportDocumentsManquants(result.documents_manquants ?? 0);
     } catch (err) {
       setExportError(exportErrorMessage(err, 'generate'));
     } finally {
@@ -513,8 +517,9 @@ export default function Dashboard() {
     choixEvaluations?: ChoixEvaluations,
     choixFormations?: ChoixFormations,
     jourAnalyse?: string,
+    choixMaintenances?: ChoixMaintenances,
   ) => {
-    const result = await api.data.importEncrypted({ fileB64, code, choixEtablissement, appariementVu, choixDelais, choixEvaluations, choixFormations, jourAnalyse });
+    const result = await api.data.importEncrypted({ fileB64, code, choixEtablissement, appariementVu, choixDelais, choixEvaluations, choixFormations, choixMaintenances, jourAnalyse });
     setImportSuccess(result);
     resetImportForm();
 
@@ -544,12 +549,12 @@ export default function Dashboard() {
     }
   }, [importModalOpen, importConflits]);
 
-  const handleConfirmConflits = async (choix: ChoixEtablissement[], choixDelais: ChoixDelais, choixEvaluations: ChoixEvaluations, choixFormations: ChoixFormations) => {
+  const handleConfirmConflits = async (choix: ChoixEtablissement[], choixDelais: ChoixDelais, choixEvaluations: ChoixEvaluations, choixFormations: ChoixFormations, choixMaintenances: ChoixMaintenances) => {
     if (!importConflits || importLoading) return;
     setImportLoading(true);
     setImportError('');
     try {
-      await appliquerImport(importConflits.fileB64, importConflits.code, choix, importConflits.appariement, choixDelais, choixEvaluations, choixFormations, importConflits.jourAnalyse);
+      await appliquerImport(importConflits.fileB64, importConflits.code, choix, importConflits.appariement, choixDelais, choixEvaluations, choixFormations, importConflits.jourAnalyse, choixMaintenances);
     } catch (err) {
       // L'étape reste affichée : l'utilisateur peut corriger ses choix (rien n'a été écrit).
       // Établissement, délais ou évaluations modifiés depuis l'analyse : les différences
@@ -612,8 +617,9 @@ export default function Dashboard() {
           const delais = analyse.conflits_delais ?? [];
           const evaluations = analyse.conflits_evaluations ?? [];
           const formations = analyse.conflits_formations ?? [];
-          if (analyse.conflits_etablissement.length > 0 || delais.length > 0 || evaluations.length > 0 || formations.length > 0) {
-            setImportConflits({ fileB64, code, conflits: analyse.conflits_etablissement, delais, evaluations, formations, appariement: analyse.appariement_etablissements, jourAnalyse: analyse.jour_analyse });
+          const maintenances = analyse.conflits_maintenances ?? [];
+          if (analyse.conflits_etablissement.length > 0 || delais.length > 0 || evaluations.length > 0 || formations.length > 0 || maintenances.length > 0) {
+            setImportConflits({ fileB64, code, conflits: analyse.conflits_etablissement, delais, evaluations, formations, maintenances, appariement: analyse.appariement_etablissements, jourAnalyse: analyse.jour_analyse });
             return;
           }
           await appliquerImport(fileB64, code, [], analyse.appariement_etablissements, undefined, undefined, undefined, analyse.jour_analyse);
@@ -1020,6 +1026,12 @@ export default function Dashboard() {
                 </div>
                 <FormError>{exportError || null}</FormError>
 
+                {exportDocumentsManquants > 0 && (
+                  <p role="status" className="p-3 bg-orange-50 border border-orange-200 rounded-md text-xs text-orange-800" data-testid="export-documents-manquants">
+                    {exportDocumentsManquants} document(s) joint(s) introuvable(s) sur ce poste n'ont pas été inclus dans la sauvegarde.
+                    Les autres données et documents sont bien exportés. Joignez de nouveau ces documents depuis les fiches concernées.
+                  </p>
+                )}
                 <div className="p-3 bg-orange-50 border border-orange-200 rounded-md text-xs text-orange-800">
                   <strong>⚠ Important :</strong> Notez ou copiez ce code MAINTENANT. Il ne sera plus jamais affiché.
                 </div>
@@ -1079,6 +1091,7 @@ export default function Dashboard() {
                 conflitsDelais={importConflits.delais}
                 conflitsEvaluations={importConflits.evaluations}
                 conflitsFormations={importConflits.formations}
+                conflitsMaintenances={importConflits.maintenances}
                 loading={importLoading}
                 error={importError}
                 onConfirm={handleConfirmConflits}
@@ -1193,6 +1206,27 @@ export default function Dashboard() {
                   )}
                   {(importSuccess.formations_non_importees ?? 0) > 0 && (
                     <p>{importSuccess.formations_non_importees} formation(s) aux appareils non importée(s) : date absente, invalide ou future, ou formation en double dans le fichier.</p>
+                  )}
+                  {(importSuccess.pannes_added ?? 0) > 0 && (
+                    <p>{importSuccess.pannes_added} panne(s) importée(s)</p>
+                  )}
+                  {(importSuccess.preventives_added ?? 0) > 0 && (
+                    <p>{importSuccess.preventives_added} maintenance(s) préventive(s) importée(s)</p>
+                  )}
+                  {(importSuccess.grilles_vt_interne_added ?? 0) > 0 && (
+                    <p>{importSuccess.grilles_vt_interne_added} grille(s) de vérification technique interne importée(s)</p>
+                  )}
+                  {(importSuccess.maintenances_remplacees ?? 0) > 0 && (
+                    <p>{importSuccess.maintenances_remplacees} panne(s), maintenance(s) ou vérification(s) technique(s) interne(s) remplacée(s) par celle du fichier</p>
+                  )}
+                  {(importSuccess.maintenances_non_importees ?? 0) > 0 && (
+                    <p>{importSuccess.maintenances_non_importees} panne(s), maintenance(s) ou vérification(s) technique(s) interne(s) non importée(s) : appareil absent, date invalide ou future, ou ligne incomplète.</p>
+                  )}
+                  {(importSuccess.documents_added ?? 0) > 0 && (
+                    <p>{importSuccess.documents_added} document(s) joint(s) importé(s)</p>
+                  )}
+                  {(importSuccess.documents_non_importes ?? 0) > 0 && (
+                    <p>{importSuccess.documents_non_importes} document(s) joint(s) non importé(s) : élément absent de ce poste, ou fichier invalide (type, taille ou extension).</p>
                   )}
                   {(importSuccess.evaluations_added ?? 0) > 0 && (
                     <p>{importSuccess.evaluations_added} évaluation(s) des compétences importée(s)</p>
