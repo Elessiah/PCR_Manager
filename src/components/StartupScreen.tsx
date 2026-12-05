@@ -12,12 +12,19 @@ export const KEYCHAIN_HINT_DELAY_MS = 3000;
 export default function StartupScreen() {
   const { startupError, retryStartup } = useAuth();
   const [showHint, setShowHint] = useState(false);
+  const [elapsedS, setElapsedS] = useState(0);
 
   useEffect(() => {
     if (startupError) return;
     setShowHint(false);
+    setElapsedS(0);
     const t = setTimeout(() => setShowHint(true), KEYCHAIN_HINT_DELAY_MS);
-    return () => clearTimeout(t);
+    // Compteur visible : s'il avance, l'application n'est pas bloquée, seulement lente.
+    const tick = setInterval(() => setElapsedS(s => s + 1), 1000);
+    return () => {
+      clearTimeout(t);
+      clearInterval(tick);
+    };
   }, [startupError]);
 
   return (
@@ -37,7 +44,12 @@ export default function StartupScreen() {
           </>
         ) : (
           <>
+            <div
+              aria-hidden="true"
+              className="mx-auto h-8 w-8 rounded-full border-4 border-border border-t-accent animate-spin"
+            />
             <p className="text-textSoft text-sm">Ouverture de la base de données…</p>
+            <p className="text-textSoft text-xs font-mono">Temps écoulé : {elapsedS} s</p>
             {showHint && (
               <p className="text-textSoft text-xs">
                 macOS demande peut-être l'accès au trousseau : la fenêtre de mot de passe peut
