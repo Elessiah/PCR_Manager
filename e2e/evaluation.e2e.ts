@@ -83,7 +83,9 @@ describe('Évaluation des compétences (E2E)', { timeout: 180_000 }, () => {
     await waitForText(page, "Modifier l'évaluation");
     const acquis = await page.$$('input[type="radio"][value="A"]');
     expect(acquis).toHaveLength(14);
-    for (const radio of acquis) await radio.click();
+    // Clic dans le DOM : une notification (toast) peut recouvrir les derniers boutons radio,
+    // un clic à la souris tomberait alors sur elle et laisserait un item non coté.
+    for (const radio of acquis) await radio.evaluate(r => (r as HTMLInputElement).click());
     // Entrée dans le champ date (envoi du formulaire) : la notification « Brouillon enregistré »
     // peut encore recouvrir les boutons en bas de page.
     await pressEnterIn(page, "Date de l'évaluation");

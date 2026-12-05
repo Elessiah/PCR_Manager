@@ -176,7 +176,9 @@ describe('Habilitation — cycle complet du badge (E2E)', { timeout: 180_000 }, 
     // Travailleur présélectionné, date du jour par défaut : on cote les 14 items « A ».
     const acquis = await page.$$('input[type="radio"][value="A"]');
     expect(acquis).toHaveLength(14);
-    for (const radio of acquis) await radio.click();
+    // Clic dans le DOM : une notification (toast) peut recouvrir les derniers boutons radio,
+    // un clic à la souris tomberait alors sur elle et laisserait un item non coté.
+    for (const radio of acquis) await radio.evaluate(r => (r as HTMLInputElement).click());
     await clickButton(page, "Enregistrer l'évaluation", { exact: true });
 
     await waitForText(page, "Items d'habilitation");
