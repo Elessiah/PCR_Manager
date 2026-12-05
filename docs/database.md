@@ -27,6 +27,7 @@ Les évolutions de schéma suivantes sont appliquées par `run_migrations()` (db
 | 6 | Dates enregistrées dans un ancien format (versions antérieures, fichiers importés : « 2016/11/02 », « 1976-04-12 00:00:00 », « 02/11/2016 »…) réécrites en ISO `AAAA-MM-JJ` (avec une heure, même suivie d'un fuseau « …T23:00:00Z », la date écrite est gardée : aucun calcul de fuseau, résultat identique quel que soit le fuseau du Mac, et date affichée avant la migration) dans toutes les colonnes de date (`COLONNES_DATES` dans db.rs : établissement, travailleur, habilitation, compétences, vérifications, contrôles qualité ; jamais les horodatages `created_at` / `updated_at`), par `convertir_dates_heritees` avec la règle unique `date_heritee_en_iso` (export_import.rs : `date_enregistree_iso` + `validate_date`). Une valeur déjà ISO, vide, NULL, non textuelle, illisible ou impossible (31/02, année hors 1900–2200) n'est jamais modifiée ni effacée ; seul le nombre de valeurs laissées par colonne est écrit dans le journal (`[migration 6]`, aucune valeur). `updated_at` est conservé (triggers retirés et recréés à l'identique dans la transaction). Les contrôles qualité dont une date a été convertie, et les internes des externes d'un appareil dont un externe a été converti (leur jalon et l'externe de référence du cycle dépendent de son échéance), repassent par `normaliser_statuts_cq_portee` (règles de la migration 4, limitées à ces lignes : la migration 4 n'avait pas pu lire leurs dates). Une compétence désactivée (`validated = 0`) dont la péremption convertie est à venir est revalidée seulement si la valeur écrite passait pour atteinte en comparaison de texte (`desactivee_par_comparaison_texte` : « 15/03/2027 » ≤ « 2026-12-01 ») : les anciennes versions la désactivaient à tort ; « 30/12/2027 » ou « 2027/03/15 » n'ont jamais été lues atteintes, une telle compétence désactivée l'a été pour une autre raison et reste désactivée (une invalidation à la main efface la péremption). Une compétence sans date de validation lisible et atteinte n'est jamais revalidée (`validation_atteinte`). Seule une vraie heure (`HH:MM[:SS[.f]]` ou fraction après une virgule, `AM`/`PM` facultatif, fuseau facultatif `Z`, `UTC`, `GMT` ou `±HH[[:]MM]`, chacun précédé au plus d'une espace) peut suivre la date : « 2016-11-02 2e passage » est illisible, laissée entière ; une valeur de plus de 64 caractères (blancs autour retirés) est illisible. La conversion s'exécute dans un point de sauvegarde (erreur : tout annulé, triggers restaurés). Idempotente ; `user_version` passe à 6 si la base est en version 5. L'import applique la même règle à toutes les dates du fichier dès sa lecture (`normaliser_dates_fichier`, analyse comprise, compétences désactivées à tort revalidées de même), une valeur illisible restant traitée comme avant. |
 | 7 | `travailleur` : colonne `numero_dosimetrie_operationnelle` (n° attribué au travailleur par l'application de dosimétrie opérationnelle, lot E), ajoutée seulement si absente (sans effet sur une base neuve, aucune perte de données). `user_version` passe à 7 si la base est en version 6. |
 | 8 | Lot F : compétences générales remplacées par l'évaluation des compétences par grille. Table `competence_travailleur_general` supprimée, compétences `propre_appareil = 0` supprimées avec leurs liens `appareil_competence_ref` et `competence_travailleur` (décision de l'utilisateur : aucune compatibilité gardée). Tables `evaluation` / `evaluation_item` créées par `schema.sql`. `etablissement` : colonnes `logo` (BLOB) et `logo_mime` (`image/png` ou `image/jpeg`), ajoutées seulement si absentes. `user_version` passe à 8 si la base est en version 7. |
+| 10 | Lot H : colonne `appareil.date_mise_en_service` (AAAA-MM-JJ, ajoutée si absente) ; table `document` reconstruite (ids et horodatages conservés) pour accepter les rapports PDF rattachés à `controle_qualite`, `verification`, `panne` et `preventive`. Tables `panne`, `maintenance_preventive`, `vt_interne_grille` et `vt_interne_item` créées par `schema.sql` ; délais de rappel `controle_qualite` (2 mois), `vt_interne` (1) et `vt_externe` (3) ajoutés à `habilitation_config`. `user_version` passe à 10 si la base est en version 9. |
 | 9 | Lot G : les compétences par appareil sont remplacées par une date de formation par couple (travailleur, appareil). Tables `competence_travailleur`, `appareil_competence_ref` et `competence_ref` supprimées sans conversion (décision de l'utilisateur, 05/12/2026 : aucun poste n'a encore de données). Table `formation_appareil` créée par `schema.sql`. `user_version` passe à 9 si la base est en version 8. |
 
 ## Tables
@@ -155,7 +156,8 @@ Cotations d'une évaluation : 14 items en 3 sections pour une évaluation termin
 | modele | TEXT | | Modèle |
 | numero_serie | TEXT | | Numéro de série |
 | type | TEXT | CHECK(IN ('Fixe', 'Deplacable')) | Type (fixe ou déplaçable) |
-| annee_mise_en_service | INTEGER | | Année de mise en service |
+| annee_mise_en_service | INTEGER | | Année de mise en service, déduite par le backend de `date_mise_en_service` (le formulaire ne la demande plus) |
+| date_mise_en_service | TEXT | | Date de mise en service (AAAA-MM-JJ, jamais dans le futur ; lot H, migration 10). Sans contrôle saisi : 1ʳᵉ VT interne à +1 an, VT externe à +3 ans, CQ externe à +12 mois |
 | lieu_utilisation | TEXT | | Localisation |
 | utilisation_partagee | INTEGER | NOT NULL DEFAULT 0 CHECK(IN (0, 1)) | Utilisé par plusieurs travailleurs |
 | tension_nominale_kv | REAL | | Tension nominale (kV) |
@@ -191,7 +193,15 @@ Formation d'un travailleur à un appareil (lot G, migration 9), sans échéance.
 | observations | TEXT | | Notes d'inspection |
 | created_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp de création |
 
-Vérifie l'état technique annuel (interne) ou triennal (externe) d'un appareil.
+Vérifie l'état technique annuel (interne) ou triennal (externe) d'un appareil. Une seule VT interne par appareil et par jour. Une VT interne est saisie avec la grille (`vt_interne_grille`) ou en saisie simple (date + rapport PDF facultatif). Création, modification et suppression écrites dans `journal_acces` (identifiants seulement).
+
+### vt_interne_grille / vt_interne_item (lot H)
+
+Grille d'une VT interne (`verification_id` clé primaire, `ON DELETE CASCADE`) : intervenant, salle, détecteur (marque, type, numéro, date d'étalonnage), réglages (distance, kV > 0, mA > 0, mode), quatre débits de dose en µSv/h (≥ 0) ; tout est obligatoire. `vt_interne_item` : une cotation `C` / `NC` / `AR` par item (`UNIQUE(verification_id, code)`, 8 items). Un item `AR` est clos par `ar_fait_le` (date, ni future ni avant la vérification) et `ar_commentaire` facultatif, ou par la VT interne suivante.
+
+### panne / maintenance_preventive (lot H)
+
+`panne` : `type_panne` (100 caractères au plus), `date_panne` (jamais future), `constat` obligatoire (2000 au plus) ; plusieurs pannes le même jour permises. `maintenance_preventive` : `date_maintenance` obligatoire, `constat` et `intervenant` facultatifs. Toutes deux `ON DELETE CASCADE` sur l'appareil, sans effet sur son statut ; création, modification et suppression écrites dans `journal_acces` (identifiants seulement). Exportées et importées dans la sauvegarde chiffrée v4 (clé d'import : appareil + date, + type de panne sans casse ni blancs ; différence : valeur de ce poste gardée par défaut).
 
 ### controle_qualite
 
@@ -216,14 +226,14 @@ Contrôle de qualité avec suivi de l'état. Insertion d'un contrôle `externe` 
 | Nom | Type | Contraintes | Description |
 |-----|------|-------------|-------------|
 | id | INTEGER | PRIMARY KEY AUTOINCREMENT | Identifiant unique |
-| entity_type | TEXT | NOT NULL CHECK(IN ('etablissement', 'travailleur', 'appareil')) | Type d'entité |
+| entity_type | TEXT | NOT NULL CHECK(IN ('etablissement', 'travailleur', 'appareil', 'controle_qualite', 'verification', 'panne', 'preventive')) | Type d'entité |
 | entity_id | INTEGER | NOT NULL | Identifiant de l'entité |
 | type_document | TEXT | NOT NULL | Classification (ex: 'kbis', 'formation', 'controle') |
 | nom_fichier | TEXT | NOT NULL | Nom du fichier |
 | chemin_relatif | TEXT | NOT NULL | Chemin relatif dans AppData |
 | uploaded_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp d'ajout, en UTC (converti en date locale à l'affichage) |
 
-Indexe les documents téléchargés (PDFs, certifications, etc.) avec chemins relatifs au répertoire de l'application.
+Indexe les documents téléchargés (PDFs, certifications, etc.) avec chemins relatifs au répertoire de l'application. Lot H : un rapport PDF par contrôle ou maintenance (`type_document` = `rapport`, ou `bon_intervention` pour une panne), remplaçable ; sans rapport, l'action « Rapport manquant » apparaît. Supprimer un appareil, un contrôle ou une maintenance supprime ses lignes `document` et leurs fichiers. Tous les documents sont inclus dans la sauvegarde chiffrée (v4).
 
 ## Vues
 

@@ -136,9 +136,9 @@ Breadcrumb de navigation + barre de recherche + avatar utilisateur. Sticky.
 | Dossier | Pages |
 |---------|-------|
 | `actions` | `Actions.tsx` |
-| `appareils` | `AppareilsList.tsx`, `AppareilFiche.tsx`, `VerificationsSection.tsx` |
+| `appareils` | `AppareilsList.tsx` (badge « AR »), `AppareilFiche.tsx` (onglets Informations / Contrôles / Maintenances, `?onglet=`), `VerificationsTechniques.tsx`, `ControleQualiteCard.tsx`, `MaintenancesOnglet.tsx`, `MaintenanceModals.tsx`, `VtGrilleModal.tsx`, `ArFaitModal.tsx`, `RapportPdf.tsx`, `useVtInternePdf.ts` ; échéances communes dans `lib/appareilEcheances.ts` (tableau de bord, Actions, barre latérale, cloche, liste, fiche) |
 | `dashboard` | `Dashboard.tsx`, `AlertesCard.tsx` |
-| `etablissement` | `Etablissement.tsx`, `EcheancesSections.tsx`, `DocumentPdfRow.tsx`, `LogoSection.tsx` |
+| `etablissement` | `Etablissement.tsx`, `EcheancesSections.tsx`, `DocumentPdfRow.tsx`, `LogoSection.tsx`, `DelaisAppareilsSection.tsx` (rappels des appareils) |
 | `evaluations` | `EvaluationsPage.tsx` (entrée « Évaluations » du menu), `EvaluationForm.tsx`, `EvaluationHistorique.tsx`, `useEvaluationPdf.ts` |
 | `travailleurs` | `TravailleursList.tsx`, `TravailleurFiche.tsx`, `DonneesPersonnellesTab.tsx`, `HabilitationTab.tsx` |
 | `formations` | `FormationAppareilLigne.tsx` (carte « Appareils et formation » de l'onglet Habilitation), `TravailleursAffectes.tsx` (fiche appareil, saisie groupée), `SaisieDateFormation.tsx`, `formationQueries.ts` |

@@ -47,6 +47,7 @@ La base SQLite est chiffrée au repos en AES-256 via SQLCipher (crate `rusqlite`
 
 - **Base de données** : fichier `pcr.db` dans le répertoire de données de l'application (`app_local_data_dir()` déterminé via la crate `directories`), typiquement `%APPDATA%/PCR Manager/` sous Windows ou `~/Library/Application Support/PCR Manager/` sous macOS.
 - **Documents** (K-Bis, PDFs) : stockés dans un sous-dossier `documents/` du même répertoire. La base de données conserve uniquement le chemin relatif de chaque document.
+- **Rapports des contrôles et maintenances (lot H)** : les rapports PDF des contrôles qualité, des vérifications techniques, des pannes (bon d'intervention) et des maintenances préventives sont stockés **en clair** dans `documents/`, comme le K-bis. Décision confirmée explicitement par l'utilisateur (05/12/2026). Ils ne quittent le poste que par la sauvegarde chiffrée (format v4, tous les documents inclus) ou par « Enregistrer sous… », à l'endroit choisi par l'utilisateur. Le PDF de la grille de VT interne est généré en mémoire et enregistré seulement là où l'utilisateur le choisit (aucun fichier temporaire).
 
 ## Surface IPC
 

@@ -137,6 +137,25 @@ Retourne `HabilitationStatus { statut: "validee" \| "partielle" \| "non_validee"
 | `appareil_update` | `id: i64, etablissement_id: i64, designation: String, ..., state: DbState` | `Result<(), String>` |
 | `appareil_delete` | `id: i64, state: DbState` | `Result<(), String>` |
 
+`appareil_create` / `appareil_update` reçoivent `date_mise_en_service` (AAAA-MM-JJ, facultative, jamais future) ; `annee_mise_en_service` en est déduite.
+
+### Maintenances et VT interne (lot H)
+
+| Commande | Entrée | Sortie |
+|----------|--------|--------|
+| `panne_list` / `preventive_list` | — | `Result<Vec<Panne \| MaintenancePreventive>, String>` |
+| `panne_create` / `panne_update` | `appareil_id` (création) ou `id`, `type_panne`, `date_panne`, `constat` | `Result<i64 \| (), String>` |
+| `preventive_create` / `preventive_update` | `appareil_id` ou `id`, `date_maintenance`, `constat?`, `intervenant?` | `Result<i64 \| (), String>` |
+| `panne_delete` / `preventive_delete` | `id` | `Result<(), String>` (documents joints supprimés) |
+| `vt_interne_grille_list` | — | `Result<Vec<VtInterneGrille>, String>` |
+| `vt_interne_grille_create` | `appareil_id`, `grille` | `Result<i64, String>` (crée la vérification `annuelle_interne` et sa grille) |
+| `vt_interne_grille_update` | `verification_id`, `grille` | `Result<(), String>` (un item resté AR garde sa réalisation) |
+| `vt_interne_ar_fait` | `item_id`, `date`, `commentaire?` | `Result<(), String>` |
+| `vt_interne_pdf_enregistrer` | `verification_id`, `nom_fichier`, `file_b64` | `Result<bool, String>` (boîte d'enregistrement ; `false` si annulée ; contenu PDF vérifié) |
+| `document_save_as` | `id` | `Result<bool, String>` (« Enregistrer sous… » ; `false` si annulé) |
+
+Toutes commencent par `ensure_authenticated` ; création, modification et suppression écrites dans `journal_acces` (identifiants seulement). `habilitation_alerte_propagate` accepte aussi `controle_qualite`, `vt_interne` et `vt_externe` (délais par établissement, 1 à 120 mois).
+
 ### Formation aux appareils (lot G)
 
 | Commande | Entrée | Sortie |
