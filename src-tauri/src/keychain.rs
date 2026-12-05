@@ -144,6 +144,9 @@ pub enum LoadError {
     Invalid,
     /// La clé de la base n'a pas pu être vérifiée (base occupée, erreur d'E/S) : base fermée.
     Unverified,
+    /// Migration inachevée : l'ancien élément `db_encryption_key`, seul à pouvoir confirmer la clé
+    /// de la base, est refusé. Base fermée, rien n'est modifié.
+    LegacyKeyDenied(String),
 }
 
 impl LoadError {
@@ -153,6 +156,7 @@ impl LoadError {
             LoadError::Denied(detail) => format!("{KEYCHAIN_DENIED} (détail : {detail})"),
             LoadError::Invalid => "Le contenu du trousseau de PCR Manager est illisible : rien n'a été modifié. Restaurez une sauvegarde.".into(),
             LoadError::Unverified => "La clé de la base de données n'a pas pu être vérifiée (base occupée ou inaccessible) : rien n'a été modifié. Fermez les autres programmes qui utilisent la base puis réessayez.".into(),
+            LoadError::LegacyKeyDenied(detail) => format!("La clé de la base de données se trouve encore dans l'ancien élément du trousseau « PCRManager » (compte « db_encryption_key »), dont l'accès est refusé : la base reste fermée et rien n'a été modifié (aucune donnée perdue). Relancez PCR Manager et cliquez « Toujours autoriser » quand macOS demande l'accès. Si la demande n'apparaît plus : ouvrez l'app Trousseau d'accès, double-cliquez sur cet élément, onglet « Contrôle d'accès », ajoutez PCR Manager, enregistrez puis relancez PCR Manager. (détail : {detail})"),
         }
     }
 }
@@ -256,6 +260,19 @@ impl Keychain {
         self.store.get(account).map_err(|e| LoadError::Denied(e.0))
     }
 
+    /// Ancienne clé de la base, lue pour confirmer ou contredire la clé combinée : un refus garde
+    /// la base fermée avec un message qui désigne l'élément à autoriser.
+    fn legacy_key_for_check(&self) -> Result<Option<Zeroizing<String>>, LoadError> {
+        self.store.get(LEGACY_ACCOUNT_DB_KEY).map_err(|e| LoadError::LegacyKeyDenied(e.0))
+    }
+
+    /// Pose le marqueur TOTP avant de supprimer l'ancien élément TOTP : la 1.5.0 ne le posait
+    /// pas, et sans lui un élément combiné devenu illisible pourrait être reconstruit sans TOTP.
+    /// Faux si le marqueur ne peut pas être posé (l'ancien élément TOTP est alors conservé).
+    fn mark_totp_before_legacy_delete(&self) -> bool {
+        self.set_totp_marker(true).is_ok()
+    }
+
     fn load(&self, creation: Creation) -> Result<Secrets, LoadError> {
         match self.get(ACCOUNT_SECRETS)? {
             Some(raw) => {
@@ -350,13 +367,20 @@ impl Keychain {
                 self.cleanup_legacy(&combined);
                 return Ok(combined);
             }
-            // Base momentanément inaccessible : on réessaiera à la connexion suivante.
-            Probe::Unknown => return Ok(combined),
+            // Base momentanément inaccessible : rien n'est supprimé, on réessaiera à la connexion
+            // suivante. La clé combinée n'est rendue que si aucune ancienne clé différente ne la
+            // contredit : sinon, si elle est fausse, la base serait mise de côté avec elle.
+            Probe::Unknown => {
+                return match self.legacy_key_for_check()? {
+                    Some(k) if k.as_str() != combined.db_key => Err(LoadError::Unverified),
+                    _ => Ok(combined),
+                };
+            }
             Probe::WrongKey => {}
         }
         // L'élément combiné ne porte pas la clé de la base : l'ancienne clé est vérifiée. Tant
         // qu'elle ne peut pas l'être (refus, base occupée), la base reste fermée.
-        match self.get(LEGACY_ACCOUNT_DB_KEY)? {
+        match self.legacy_key_for_check()? {
             Some(k) => match (self.probe)(&self.dir, &k) {
                 Probe::Opens => {
                     // La clé de l'ancien élément est rétablie dans l'élément combiné.
@@ -380,6 +404,7 @@ impl Keychain {
     fn give_up_migration(&self, combined: Secrets) -> Result<Secrets, LoadError> {
         if let Ok(Some(t)) = self.store.get(LEGACY_ACCOUNT_TOTP)
             && Some(t.as_str()) == combined.totp_secret.as_deref()
+            && self.mark_totp_before_legacy_delete()
         {
             let _ = self.store.delete(LEGACY_ACCOUNT_TOTP);
         }
@@ -392,8 +417,9 @@ impl Keychain {
     /// ou un secret. Un ancien élément de valeur différente est conservé. Clé de la base d'abord,
     /// TOTP ensuite : un arrêt entre les deux ne laisse jamais un ancien TOTP absent à côté
     /// d'une ancienne clé qui servirait à reconstruire l'élément sans TOTP.
-    /// Si la suppression est refusée, au plus `MAX_CLEANUP_ATTEMPTS` nouvelles tentatives
-    /// (une demande macOS à chaque fois), puis les anciens éléments sont laissés en place.
+    /// Si la suppression est refusée : au plus `MAX_CLEANUP_ATTEMPTS` essais au total (premier
+    /// essai compris, une demande macOS à chaque fois), puis les anciens éléments sont laissés en
+    /// place.
     fn cleanup_legacy(&self, combined: &Secrets) {
         let done = (|| -> Result<(), ()> {
             let old_key = self.store.get(LEGACY_ACCOUNT_DB_KEY).map_err(|_| ())?;
@@ -402,6 +428,9 @@ impl Keychain {
             }
             let old_totp = self.store.get(LEGACY_ACCOUNT_TOTP).map_err(|_| ())?;
             if old_totp.as_deref().is_some_and(|t| Some(t.as_str()) == combined.totp_secret.as_deref()) {
+                if !self.mark_totp_before_legacy_delete() {
+                    return Err(());
+                }
                 self.store.delete(LEGACY_ACCOUNT_TOTP).map_err(|_| ())?;
             }
             Ok(())
@@ -917,7 +946,7 @@ pub(crate) mod tests {
         let kc = keychain(&store, dir.path());
         // Jamais la clé combinée fausse : la base serait mise de côté et, au lancement suivant,
         // la nouvelle base vide « validerait » la suppression de la seule bonne clé.
-        assert!(matches!(db_key(&kc, Creation::MustExist), Err(LoadError::Denied(_))));
+        assert!(matches!(db_key(&kc, Creation::MustExist), Err(LoadError::LegacyKeyDenied(_))));
         assert!(!kc.is_loaded());
         assert!(store.has(LEGACY_ACCOUNT_DB_KEY));
         assert!(dir.path().join(MIGRATION_PENDING_FILE).exists(), "réessai à la connexion suivante");
@@ -1051,6 +1080,111 @@ pub(crate) mod tests {
         assert_eq!(db_key(&kc, Creation::MustExist), Err(LoadError::Unverified), "base fermée");
         assert!(store.has(LEGACY_ACCOUNT_DB_KEY));
         assert!(dir.path().join(MIGRATION_PENDING_FILE).exists());
+    }
+
+    #[test]
+    fn finish_migration_base_occupee_ancienne_cle_differente_base_fermee() {
+        // Clé combinée fausse, base momentanément verrouillée : jamais rendue, sinon la base serait
+        // mise de côté une fois le verrou levé alors que l'ancienne clé l'ouvre.
+        let dir = tempfile::tempdir().unwrap();
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("bad", None)), (LEGACY_ACCOUNT_DB_KEY, "old")]);
+        std::fs::write(dir.path().join(MIGRATION_PENDING_FILE), b"0").unwrap();
+        std::fs::write(dir.path().join("pcr.db"), b"x").unwrap();
+        let probe = |_: &Path, k: &str| if k == "bad" { Probe::Unknown } else { Probe::Opens };
+        let kc = Keychain::new(Box::new(store.clone()), dir.path().to_path_buf(), Box::new(probe));
+        assert_eq!(db_key(&kc, Creation::MustExist), Err(LoadError::Unverified));
+        assert!(!kc.is_loaded());
+        assert!(store.has(LEGACY_ACCOUNT_DB_KEY));
+        assert_eq!(store.combined().unwrap().db_key, "bad", "rien n'est réécrit");
+        assert!(dir.path().join(MIGRATION_PENDING_FILE).exists());
+    }
+
+    #[test]
+    fn finish_migration_base_occupee_ancienne_cle_refusee_base_fermee_avec_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None)), (LEGACY_ACCOUNT_DB_KEY, "k")]);
+        store.deny_get.lock().insert(LEGACY_ACCOUNT_DB_KEY.into());
+        std::fs::write(dir.path().join(MIGRATION_PENDING_FILE), b"0").unwrap();
+        std::fs::write(dir.path().join("pcr.db"), b"x").unwrap();
+        let kc = Keychain::new(Box::new(store.clone()), dir.path().to_path_buf(), Box::new(|_, _| Probe::Unknown));
+        let err = db_key(&kc, Creation::MustExist).unwrap_err();
+        assert!(matches!(err, LoadError::LegacyKeyDenied(_)));
+        assert!(store.has(LEGACY_ACCOUNT_DB_KEY));
+        assert!(dir.path().join(MIGRATION_PENDING_FILE).exists());
+    }
+
+    #[test]
+    fn finish_migration_base_occupee_sans_ancienne_cle_rend_la_cle_combinee() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", Some("S"))), (LEGACY_ACCOUNT_TOTP, "S")]);
+        std::fs::write(dir.path().join(MIGRATION_PENDING_FILE), b"0").unwrap();
+        std::fs::write(dir.path().join("pcr.db"), b"x").unwrap();
+        let kc = Keychain::new(Box::new(store.clone()), dir.path().to_path_buf(), Box::new(|_, _| Probe::Unknown));
+        assert_eq!(db_key(&kc, Creation::MustExist).unwrap(), "k");
+        assert!(store.has(LEGACY_ACCOUNT_TOTP), "rien n'est supprimé sans vérification");
+        assert!(dir.path().join(MIGRATION_PENDING_FILE).exists());
+    }
+
+    #[test]
+    fn message_ancienne_cle_refusee_designe_l_element_sans_secret() {
+        let m = LoadError::LegacyKeyDenied("refus".into()).message();
+        assert!(m.contains("db_encryption_key") && m.contains("Toujours autoriser"));
+        assert!(m.contains("aucune donnée perdue"));
+    }
+
+    #[test]
+    fn migration_pose_le_marqueur_totp_avant_de_supprimer_l_ancien_totp() {
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "old-key");
+        let store = FakeStore::with(&[(LEGACY_ACCOUNT_DB_KEY, "old-key"), (LEGACY_ACCOUNT_TOTP, "S")]);
+        let kc = keychain(&store, dir.path());
+        assert!(!kc.totp_marker(), "la 1.5.0 ne posait pas le marqueur");
+        db_key(&kc, Creation::MustExist).unwrap();
+        assert!(!store.has(LEGACY_ACCOUNT_TOTP));
+        assert!(kc.totp_marker());
+    }
+
+    #[test]
+    fn migration_legacy_sans_totp_ne_pose_pas_le_marqueur() {
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "old-key");
+        let store = FakeStore::with(&[(LEGACY_ACCOUNT_DB_KEY, "old-key")]);
+        let kc = keychain(&store, dir.path());
+        db_key(&kc, Creation::MustExist).unwrap();
+        assert!(!kc.totp_marker());
+    }
+
+    #[test]
+    fn abandon_de_migration_pose_le_marqueur_puis_jamais_de_reconstruction_sans_totp() {
+        // Ancienne clé qui n'ouvre pas la base : abandon, l'ancienne clé est gardée et l'ancien
+        // TOTP identique supprimé. Si l'élément combiné devient illisible avec une migration
+        // marquée en cours (arrêt brutal), il n'est jamais reconstruit sans TOTP.
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "autre-cle");
+        let store = FakeStore::with(&[(LEGACY_ACCOUNT_DB_KEY, "old-key"), (LEGACY_ACCOUNT_TOTP, "S")]);
+        let kc = keychain(&store, dir.path());
+        db_key(&kc, Creation::MustExist).unwrap();
+        assert!(store.has(LEGACY_ACCOUNT_DB_KEY) && !store.has(LEGACY_ACCOUNT_TOTP));
+        assert!(kc.totp_marker());
+
+        store.items.lock().insert(ACCOUNT_SECRETS.into(), "{illisible".into());
+        std::fs::write(dir.path().join(MIGRATION_PENDING_FILE), b"0").unwrap();
+        let kc2 = keychain(&store, dir.path());
+        assert_eq!(db_key(&kc2, Creation::MustExist), Err(LoadError::Invalid));
+        assert_eq!(store.items.lock().get(ACCOUNT_SECRETS).unwrap(), "{illisible");
+    }
+
+    #[test]
+    fn marqueur_totp_impossible_a_poser_l_ancien_totp_est_conserve() {
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "old-key");
+        // Un dossier à la place du fichier marqueur : l'écriture échoue.
+        std::fs::create_dir(dir.path().join(TOTP_MARKER_FILE)).unwrap();
+        let store = FakeStore::with(&[(LEGACY_ACCOUNT_DB_KEY, "old-key"), (LEGACY_ACCOUNT_TOTP, "S")]);
+        let kc = keychain(&store, dir.path());
+        assert_eq!(db_key(&kc, Creation::MustExist).unwrap(), "old-key");
+        assert!(store.has(LEGACY_ACCOUNT_TOTP), "jamais supprimé sans marqueur posé");
+        assert!(dir.path().join(MIGRATION_PENDING_FILE).exists(), "réessai à la connexion suivante");
     }
 
     #[test]

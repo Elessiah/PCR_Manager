@@ -65,8 +65,9 @@ jobs:
         run: node scripts/check-versions.mjs
 
       - name: Importer le certificat de signature
-        # Ignoré sans certificat. Placé APRÈS `npm ci` : les scripts d'installation des
-        # dépendances ne voient ni les secrets ni un trousseau de signature déverrouillé.
+        # Ignoré sans certificat. Placé APRÈS `npm ci` : les scripts d'INSTALLATION des
+        # dépendances ne voient ni les secrets ni un trousseau de signature déverrouillé. Le code
+        # exécuté par l'étape de build (vite et ses plugins, build.rs des crates) les voit, lui.
         # Rien n'est écrit dans GITHUB_ENV : les variables APPLE_* ne sont données qu'à l'étape
         # de build.
         if: ${{ env.HAS_APPLE_CERTIFICATE == 'true' }}

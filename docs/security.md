@@ -90,13 +90,19 @@ d'accessibilité et même liste de contrôle d'accès que les anciens éléments
   d'abord, ancien TOTP ensuite) et seulement après ouverture réussie d'une base `pcr.db` existante
   (base absente : rien n'est supprimé). Si la clé combinée n'ouvre pas la base et que l'ancienne
   clé ne peut pas être vérifiée (refus du trousseau, base occupée), la base reste fermée avec un
-  message et rien n'est modifié. Suppression refusée : au plus 3 essais, puis les anciens éléments
+  message et rien n'est modifié ; de même, base occupée et ancienne clé différente de la clé
+  combinée : base fermée (jamais de base mise de côté avec une clé non vérifiée). Ancienne clé
+  refusée : le message désigne l'élément `db_encryption_key` à autoriser (Trousseau d'accès). Suppression refusée : au plus 3 essais, puis les anciens éléments
   restent en place (aucune demande à chaque connexion). Un élément combiné illisible n'est jamais
-  reconstruit sans TOTP quand le marqueur `totp_actif` est présent. Cette migration peut afficher
+  reconstruit sans TOTP quand le marqueur `totp_actif` est présent ; ce marqueur (que la 1.5.0 ne
+  posait pas) est posé avant toute suppression d'un ancien élément TOTP. Cette migration peut afficher
   quelques demandes une seule fois (lecture et suppression des anciens éléments).
 - **Retour à la 1.5.0 non pris en charge** : la 1.5.0 ne connaît pas `secrets_v2`. Après la
   migration, réinstaller la 1.5.0 ouvrirait une base vide sans code TOTP (la base réelle serait mise
-  de côté, jamais supprimée, et resterait lisible en réinstallant une version récente).
+  de côté sous `pcr.db.illisible-*`, jamais supprimée). Réinstaller ensuite une version récente ne
+  la rouvre **pas** automatiquement : la base créée par la 1.5.0 serait à son tour mise de côté et
+  une base vide créée ; la base d'origine reste récupérable seulement en la renommant à la main en
+  `pcr.db` (application fermée), sa clé étant toujours dans `secrets_v2`.
 - **Signature** : une app non signée change d'identité à chaque version, ce qui efface
   « Toujours autoriser ». Signée avec un certificat auto-signé stable (voir
   [build-deploy.md](./build-deploy.md#signature-de-lapplication)), l'autorisation est conservée
