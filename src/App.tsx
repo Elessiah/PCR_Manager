@@ -11,6 +11,7 @@ import Actions from './modules/actions/Actions';
 import CompetencesList from './modules/competences/CompetencesList';
 import LoginPage from './modules/auth/LoginPage';
 import TotpSetupPage from './modules/auth/TotpSetupPage';
+import StartupScreen from './components/StartupScreen';
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isAuthLoading } = useAuth();
@@ -20,6 +21,10 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
 }
 
 function App() {
+  const { isAuthLoading, startupError } = useAuth();
+  // Tant que la base n'est pas prête, aucune page (connexion comprise) ne doit appeler le backend.
+  if (isAuthLoading || startupError) return <StartupScreen />;
+
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />

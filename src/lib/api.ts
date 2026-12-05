@@ -396,6 +396,11 @@ export const api = {
     activate: () => invoke<void>('mac_se_activate'),
   },
 
+  startup: {
+    /** Ouvre la base au démarrage (mode legacy) ; peut attendre une demande d'accès au trousseau. */
+    openDb: () => invoke<void>('startup_open_db'),
+  },
+
   totpAuth: {
     available: () => invoke<boolean>('totp_available'),
     setupStart: () => invoke<string>('totp_setup_start'),

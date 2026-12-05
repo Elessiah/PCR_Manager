@@ -608,6 +608,58 @@ pub fn log_acces(conn: &Connection, operation: &str, entite: &str, entite_id: Op
 // Commande Tauri
 // ─────────────────────────────────────────────────────────────────────────────
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Ouverture au démarrage
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Sérialise les appels à `startup_open_db` (le frontend peut l'appeler deux fois,
+/// ex. React StrictMode ou bouton « Réessayer ») pour ne jamais ouvrir deux connexions.
+#[derive(Default)]
+pub struct StartupLock(pub tauri::async_runtime::Mutex<()>);
+
+/// Vrai s'il faut ouvrir la DB dès le démarrage : seulement en mode legacy (aucun mode de
+/// protection configuré), pour permettre l'activation, et si elle n'est pas déjà ouverte.
+/// En mode Mac Keychain ou TOTP, la DB reste fermée jusqu'à l'authentification.
+fn should_open_at_startup(protected: bool, already_open: bool) -> bool {
+    !protected && !already_open
+}
+
+/// Ouvre la DB au démarrage (mode legacy) hors du fil principal.
+/// Appelée par le frontend une fois la fenêtre affichée : une demande d'accès au trousseau
+/// macOS ne fige donc plus l'interface, et un refus est affiché au lieu d'un blocage.
+/// Idempotente : ne fait rien si la DB est déjà ouverte ou si un mode protégé est actif.
+#[tauri::command]
+pub async fn startup_open_db(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, DbState>,
+    lock: tauri::State<'_, StartupLock>,
+) -> Result<(), String> {
+    let _guard = lock.0.lock().await;
+    if db.conn.lock().is_some() {
+        return Ok(());
+    }
+    let handle = app.clone();
+    let conn = tauri::async_runtime::spawn_blocking(move || -> Result<Option<Connection>, String> {
+        let protected = has_mac_wrapped_key(&handle) || crate::auth_totp::has_totp();
+        if !should_open_at_startup(protected, false) {
+            return Ok(None);
+        }
+        open_and_migrate(&handle, None)
+            .map(Some)
+            .map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| format!("Échec de l'ouverture de la base : {e}"))??;
+
+    if let Some(conn) = conn {
+        let mut slot = db.conn.lock();
+        if should_open_at_startup(false, slot.is_some()) {
+            *slot = Some(conn);
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn init_db(state: tauri::State<'_, DbState>) -> Result<(), String> {
     let mut conn = state.get()?;
@@ -621,6 +673,14 @@ pub async fn init_db(state: tauri::State<'_, DbState>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_ouvre_la_db_seulement_en_mode_legacy_fermee() {
+        assert!(should_open_at_startup(false, false));
+        assert!(!should_open_at_startup(true, false), "mode protégé : DB fermée jusqu'à l'auth");
+        assert!(!should_open_at_startup(false, true), "déjà ouverte : pas de seconde connexion");
+        assert!(!should_open_at_startup(true, true));
+    }
 
     fn create_test_db() -> Result<(Connection, tempfile::TempDir)> {
         let dir = tempfile::tempdir()?;
