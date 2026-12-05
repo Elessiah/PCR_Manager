@@ -1901,7 +1901,9 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     // ── Grille de vérification technique interne (lot H) ────────────────────
     case 'vt_interne_grille_list':
       return grilles
-        .map(g => ({ ...g, date_realisation: verifications.find(v => v.id === g.verification_id)?.date_realisation ?? g.date_realisation }))
+        // Copie profonde des items : « Marquer comme fait » les modifie sur place ; sans copie, le
+        // partage structurel de React Query garderait l'ancienne référence (échéances non recalculées).
+        .map(g => ({ ...g, items: g.items.map(i => ({ ...i })), date_realisation: verifications.find(v => v.id === g.verification_id)?.date_realisation ?? g.date_realisation }))
         .sort((x, y) => y.date_realisation.localeCompare(x.date_realisation) || y.verification_id - x.verification_id) as T;
     case 'vt_interne_grille_create': {
       const g = verifierGrilleMock(a?.grille as Record<string, unknown>);
