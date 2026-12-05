@@ -164,11 +164,13 @@ describe('devMockInvoke — rejets en chaîne (comme Tauri)', () => {
       .rejects.toMatch(/^Un appareil avec ce numéro de série existe déjà .*: A\)/);
   });
 
-  it("compétence : libellé obligatoire, numéro d'ordre déjà pris", async () => {
-    await expect(devMockInvoke('competence_ref_create', { libelle: ' ', ordre: 500, propreAppareil: 1, dureeAlerteMois: 3 }))
-      .rejects.toMatch(/libellé .* obligatoire/);
-    await devMockInvoke('competence_ref_create', { libelle: 'Nouvelle', ordre: 501, propreAppareil: 1, dureeAlerteMois: 3 });
-    await expect(devMockInvoke('competence_ref_create', { libelle: 'Autre', ordre: 501, propreAppareil: 1, dureeAlerteMois: 3 }))
-      .rejects.toMatch(/^Impossible de créer la compétence : une compétence porte déjà ce numéro d'ordre/);
+  it('formation : date obligatoire, jamais dans le futur, au moins un travailleur', async () => {
+    await expect(devMockInvoke('formation_set', { travailleurIds: [1], appareilId: 1, dateFormation: '' }))
+      .rejects.toMatch(/date de formation .*obligatoire/i);
+    const apresDemain = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+    await expect(devMockInvoke('formation_set', { travailleurIds: [1], appareilId: 1, dateFormation: apresDemain }))
+      .rejects.toMatch(/ne peut pas être dans le futur/);
+    await expect(devMockInvoke('formation_set', { travailleurIds: [], appareilId: 1, dateFormation: '2025-01-01' }))
+      .rejects.toMatch(/^Impossible d'enregistrer la formation : cochez au moins un travailleur/);
   });
 });

@@ -23,7 +23,7 @@ PCR Manager est une application de gestion réglementaire basée sur Tauri 2, un
 | Modules métier | `src/modules/<domaine>/` | Pages par domaine : Dashboard, Établissement, TravailleursList/Fiche, AppareilsList/Fiche, Actions. |
 | Lib pure (frontend) | `src/lib/` | api.ts (wrapper IPC), utilitaires (status, habilitation, cn). |
 | Types partagés | `src/types/domain.ts` | Interfaces TypeScript (Établissement, Travailleur, Appareil, Document, etc.). |
-| Commandes Tauri | `src-tauri/src/commands/` | Modules : établissement, travailleur, habilitation, compétence, appareil, vérification, contrôle qualité, document. |
+| Commandes Tauri | `src-tauri/src/commands/` | Modules : établissement, travailleur, habilitation, formation, évaluation, appareil, vérification, contrôle qualité, document. |
 | Auth | `src-tauri/src/auth.rs` | Gestion WebAuthn (Passkey), états `reg_states` et `auth_states`. |
 | DB | `src-tauri/src/db.rs` | Ouverture SQLite, PRAGMA clé SQLCipher, migrations versionnées, DbState (Mutex). |
 | Modèles Rust | `src-tauri/src/models.rs` | Structs `Serialize`/`Deserialize` Serde alignées aux types TS. |

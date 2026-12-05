@@ -14,7 +14,7 @@ Les migrations sont gérées par `run_migrations()` (`src-tauri/src/db.rs`) : `s
 
 | Version | Contenu |
 |---------|---------|
-| 1 | `competence_travailleur.competence_ref_id` en `ON DELETE CASCADE` (recréation de la table) |
+| 1 | `competence_travailleur.competence_ref_id` en `ON DELETE CASCADE` (recréation de la table). Table supprimée par la migration 9 : sans effet depuis, seule la version avance. |
 | 2 | Colonnes `delai_alerte_*` de `habilitation` + table `habilitation_config` |
 | 3 | Nettoyage des CQ internes en double créés par l'ancien formulaire (jamais un contrôle réalisé) |
 | 4 | Statut ⇔ date des CQ hérités (`normaliser_statuts_cq`) : « Réalisé » sans date d'un interne du cycle courant, sur un jalon du trigger libre → `planifie` (observation « Ancienne saisie « Réalisé » sans date… » si vide), date passée sans statut → `realise`, `en_retard` avant l'échéance → `planifie`. Cas ambigus laissés tels quels et listés dans le journal (`[migration 4]`). Même normalisation en fin d'import, limitée aux lignes importées. |
@@ -27,6 +27,7 @@ Les évolutions de schéma suivantes sont appliquées par `run_migrations()` (db
 | 6 | Dates enregistrées dans un ancien format (versions antérieures, fichiers importés : « 2016/11/02 », « 1976-04-12 00:00:00 », « 02/11/2016 »…) réécrites en ISO `AAAA-MM-JJ` (avec une heure, même suivie d'un fuseau « …T23:00:00Z », la date écrite est gardée : aucun calcul de fuseau, résultat identique quel que soit le fuseau du Mac, et date affichée avant la migration) dans toutes les colonnes de date (`COLONNES_DATES` dans db.rs : établissement, travailleur, habilitation, compétences, vérifications, contrôles qualité ; jamais les horodatages `created_at` / `updated_at`), par `convertir_dates_heritees` avec la règle unique `date_heritee_en_iso` (export_import.rs : `date_enregistree_iso` + `validate_date`). Une valeur déjà ISO, vide, NULL, non textuelle, illisible ou impossible (31/02, année hors 1900–2200) n'est jamais modifiée ni effacée ; seul le nombre de valeurs laissées par colonne est écrit dans le journal (`[migration 6]`, aucune valeur). `updated_at` est conservé (triggers retirés et recréés à l'identique dans la transaction). Les contrôles qualité dont une date a été convertie, et les internes des externes d'un appareil dont un externe a été converti (leur jalon et l'externe de référence du cycle dépendent de son échéance), repassent par `normaliser_statuts_cq_portee` (règles de la migration 4, limitées à ces lignes : la migration 4 n'avait pas pu lire leurs dates). Une compétence désactivée (`validated = 0`) dont la péremption convertie est à venir est revalidée seulement si la valeur écrite passait pour atteinte en comparaison de texte (`desactivee_par_comparaison_texte` : « 15/03/2027 » ≤ « 2026-12-01 ») : les anciennes versions la désactivaient à tort ; « 30/12/2027 » ou « 2027/03/15 » n'ont jamais été lues atteintes, une telle compétence désactivée l'a été pour une autre raison et reste désactivée (une invalidation à la main efface la péremption). Une compétence sans date de validation lisible et atteinte n'est jamais revalidée (`validation_atteinte`). Seule une vraie heure (`HH:MM[:SS[.f]]` ou fraction après une virgule, `AM`/`PM` facultatif, fuseau facultatif `Z`, `UTC`, `GMT` ou `±HH[[:]MM]`, chacun précédé au plus d'une espace) peut suivre la date : « 2016-11-02 2e passage » est illisible, laissée entière ; une valeur de plus de 64 caractères (blancs autour retirés) est illisible. La conversion s'exécute dans un point de sauvegarde (erreur : tout annulé, triggers restaurés). Idempotente ; `user_version` passe à 6 si la base est en version 5. L'import applique la même règle à toutes les dates du fichier dès sa lecture (`normaliser_dates_fichier`, analyse comprise, compétences désactivées à tort revalidées de même), une valeur illisible restant traitée comme avant. |
 | 7 | `travailleur` : colonne `numero_dosimetrie_operationnelle` (n° attribué au travailleur par l'application de dosimétrie opérationnelle, lot E), ajoutée seulement si absente (sans effet sur une base neuve, aucune perte de données). `user_version` passe à 7 si la base est en version 6. |
 | 8 | Lot F : compétences générales remplacées par l'évaluation des compétences par grille. Table `competence_travailleur_general` supprimée, compétences `propre_appareil = 0` supprimées avec leurs liens `appareil_competence_ref` et `competence_travailleur` (décision de l'utilisateur : aucune compatibilité gardée). Tables `evaluation` / `evaluation_item` créées par `schema.sql`. `etablissement` : colonnes `logo` (BLOB) et `logo_mime` (`image/png` ou `image/jpeg`), ajoutées seulement si absentes. `user_version` passe à 8 si la base est en version 7. |
+| 9 | Lot G : les compétences par appareil sont remplacées par une date de formation par couple (travailleur, appareil). Tables `competence_travailleur`, `appareil_competence_ref` et `competence_ref` supprimées sans conversion (décision de l'utilisateur, 05/12/2026 : aucun poste n'a encore de données). Table `formation_appareil` créée par `schema.sql`. `user_version` passe à 9 si la base est en version 8. |
 
 ## Tables
 
@@ -114,29 +115,6 @@ Professionnel rattaché à un établissement. Les colonnes sensibles (SSN, dosim
 
 Synthétise les autorisations d'un travailleur. Le statut (valide, expirant, expiré) est calculé dynamiquement ; seules les dates de complétion sont stockées. Les dosimétries n'ont pas d'échéance (lot E) : les colonnes `delai_alerte_dosimetrie_passive` / `delai_alerte_dosimetrie_op` et les lignes `dosimetrie_*` de `habilitation_config` sont conservées (anciennes bases, anciennes sauvegardes) mais ne sont plus lues ni écrites.
 
-### competence_ref
-
-| Nom | Type | Contraintes | Description |
-|-----|------|-------------|-------------|
-| id | INTEGER | PRIMARY KEY AUTOINCREMENT | Identifiant unique |
-| libelle | TEXT | NOT NULL | Intitulé de la compétence |
-| ordre | INTEGER | NOT NULL UNIQUE | Ordre d'affichage |
-| description | TEXT | | Description |
-| propre_appareil | INTEGER | NOT NULL DEFAULT 1 CHECK(IN (0, 1)) | Toujours 1 depuis la migration 8 (compétences générales supprimées, valeur 0 refusée) |
-| duree_validite_mois | INTEGER | | Durée de validité (mois) |
-| duree_alerte_mois | INTEGER | NOT NULL DEFAULT 3 | Délai d'alerte (mois) |
-
-Référentiel des 9 compétences de base, pré-peuplé au démarrage. Valeurs :
-1. Mise sous tension de l'appareil
-2. Mise en marche de l'appareil
-3. Enregistrement patient (vérification identité)
-4. Détection patients à risque
-5. Compétence 5
-6. Compétence 6
-7. Compétence 7
-8. Compétence 8
-9. Compétence 9
-
 ### evaluation
 
 | Nom | Type | Contraintes | Description |
@@ -187,19 +165,18 @@ Cotations d'une évaluation : 14 items en 3 sections pour une évaluation termin
 
 Équipement radiologique rattaché à un établissement, avec caractéristiques techniques.
 
-### competence_travailleur
+### formation_appareil
 
 | Nom | Type | Contraintes | Description |
 |-----|------|-------------|-------------|
 | id | INTEGER | PRIMARY KEY AUTOINCREMENT | Identifiant unique |
-| travailleur_id | INTEGER | NOT NULL REFERENCES travailleur(id) ON DELETE CASCADE | Travailleur |
+| travailleur_id | INTEGER | NOT NULL REFERENCES travailleur(id) ON DELETE CASCADE | Travailleur formé |
 | appareil_id | INTEGER | NOT NULL REFERENCES appareil(id) ON DELETE CASCADE | Appareil |
-| competence_ref_id | INTEGER | NOT NULL REFERENCES competence_ref(id) | Compétence |
-| date_validation | TEXT | | Date de validation |
-| validated | INTEGER | NOT NULL DEFAULT 0 CHECK(IN (0, 1)) | État de validation (0/1) |
-| UNIQUE(travailleur_id, appareil_id, competence_ref_id) | | | |
+| date_formation | TEXT | NOT NULL | Date de la formation à l'appareil (ISO AAAA-MM-JJ, jamais dans le futur) |
+| created_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp de création |
+| UNIQUE(travailleur_id, appareil_id) | | | Une seule date par couple : une nouvelle saisie remplace la précédente |
 
-Validation de compétence : un travailleur valide une compétence sur un appareil donné.
+Formation d'un travailleur à un appareil (lot G, migration 9), sans échéance. Tout appareil assigné (`travailleur_appareil`) sans ligne ici est « À former » et rend l'habilitation « Partielle » (`formations_ok`). Enregistrer une formation pour un appareil non assigné l'assigne au travailleur (affectation écrite dans `journal_acces`) ; retirer l'appareil garde la date. Supprimée avec le travailleur ou l'appareil (la suppression et chaque formation emportée sont écrites dans `journal_acces`, dans la transaction de la suppression : si le journal ne peut pas être écrit, rien n'est supprimé). Saisie, modification et effacement écrits dans `journal_acces` (identifiants seulement, même transaction : pas d'écriture sans sa trace). Exportée et importée dans les sauvegardes chiffrées (`formations_appareils`, clé d'import : travailleur + appareil).
 
 ### verification_technique
 
@@ -339,15 +316,6 @@ CREATE TRIGGER trg_generer_cq_internes
 **Clés primaires** — `INTEGER PRIMARY KEY AUTOINCREMENT` sur toutes les tables.
 
 **Clés étrangères** — `ON DELETE CASCADE` systématique pour les entités enfants (travailleur → établissement, appareil → établissement, etc.). Seul `controle_externe_id` dans `controle_qualite` est sans CASCADE (auto-référence optionnelle).
-
-## Seed
-
-La table `competence_ref` est pré-peuplée avec 9 compétences à l'initialisation :
-1. Mise sous tension de l'appareil
-2. Mise en marche de l'appareil
-3. Enregistrement patient (vérification identité)
-4. Détection patients à risque
-5. Compétence 5 à 9 (libellés génériques)
 
 ## Chiffrement
 

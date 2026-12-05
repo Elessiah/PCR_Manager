@@ -8,7 +8,7 @@ import { within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { invoke } from '@tauri-apps/api/core'
 import HabilitationTab from '../HabilitationTab'
-import type { Habilitation, CompetenceRef, CompetenceTravailleur, Appareil, Evaluation } from '../../../types/domain'
+import type { Habilitation, FormationAppareil, Appareil, Evaluation } from '../../../types/domain'
 
 // « Aujourd'hui » déterministe : 01/03/2026 (seule Date est simulée, les timers restent réels).
 const TODAY = new Date('2026-03-01T10:00:00')
@@ -34,10 +34,6 @@ function hab(overrides: Partial<Habilitation> = {}): Habilitation {
   }
 }
 
-const refs: CompetenceRef[] = [
-  { id: 20, libelle: 'Manipulation du capteur', ordre: 2, description: null, propre_appareil: 1, duree_validite_mois: null, duree_alerte_mois: 3 },
-]
-
 const appareil: Appareil = {
   id: 5, etablissement_id: 1, designation: 'Panoramique Salle 2', marque: null, modele: null, numero_serie: null,
   type_: null, annee_mise_en_service: null, lieu_utilisation: null, utilisation_partagee: 0,
@@ -47,11 +43,11 @@ const appareil: Appareil = {
 interface Setup {
   habilitation?: Habilitation
   evaluations?: Evaluation[]
-  perAppareil?: CompetenceTravailleur[]
+  formations?: FormationAppareil[]
   overrides?: Record<string, (args: unknown) => unknown>
 }
 
-function setup({ habilitation = hab(), evaluations = [], perAppareil = [], overrides = {} }: Setup = {}) {
+function setup({ habilitation = hab(), evaluations = [], formations = [], overrides = {} }: Setup = {}) {
   vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
     if (overrides[cmd]) return overrides[cmd](args)
     switch (cmd) {
@@ -61,10 +57,8 @@ function setup({ habilitation = hab(), evaluations = [], perAppareil = [], overr
       case 'travailleur_get': return { id: 1, nom: 'Dupont', prenom: 'Marie' }
       case 'appareil_list': return [appareil]
       case 'travailleur_appareil_list': return [5]
-      case 'competence_list': return refs
       case 'evaluation_list_for_travailleur': return evaluations
-      case 'competence_get_for_travailleur': return perAppareil
-      case 'appareil_competence_list': return [20]
+      case 'formation_list_for_travailleur': return formations
       case 'habilitation_config_get': return []
       default: return null
     }
@@ -413,53 +407,112 @@ describe('HabilitationTab — évaluation des compétences (lot F)', () => {
   })
 })
 
-describe('HabilitationTab — compétences par appareil', () => {
-  it('valider : envoie competence_set avec l\'appareil et la date ISO', async () => {
+describe('HabilitationTab — formation aux appareils (lot G)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-03-01T10:00:00'))
+  })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('appareil sans date : « À former », la saisie propose la date du jour et envoie la date ISO', async () => {
     const user = setup()
-    await user.click(await screen.findByRole('button', { name: /Manipulation du capteur/ }))
-    const date = screen.getByLabelText(/Date de validation/)
+    expect(await screen.findByText('À former')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Saisir la formation : Panoramique Salle 2' }))
+    const date = screen.getByLabelText(/Date de formation/)
+    expect(date).toHaveValue('01/03/2026')
     await user.clear(date)
     await user.type(date, '01022026')
-    await user.click(screen.getByRole('button', { name: /^Valider$/ }))
+    await user.click(screen.getByRole('button', { name: 'Enregistrer : Panoramique Salle 2' }))
     await waitFor(() => {
-      expect(vi.mocked(invoke)).toHaveBeenCalledWith('competence_set', {
-        travailleurId: 1, appareilId: 5, competenceRefId: 20, dateValidation: '2026-02-01', validated: 1,
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith('formation_set', {
+        travailleurIds: [1], appareilId: 5, dateFormation: '2026-02-01',
       })
     })
   })
 
-  it('date incomplète : message explicite, aucun envoi', async () => {
+  it('date dans le futur : message explicite, aucun envoi', async () => {
     const user = setup()
-    await user.click(await screen.findByRole('button', { name: /Manipulation du capteur/ }))
-    const date = screen.getByLabelText(/Date de validation/)
+    await user.click(await screen.findByRole('button', { name: 'Saisir la formation : Panoramique Salle 2' }))
+    const date = screen.getByLabelText(/Date de formation/)
     await user.clear(date)
-    await user.type(date, '15/03')
-    await user.click(screen.getByRole('button', { name: /^Valider$/ }))
-    expect(await screen.findByText(/La date de validation est incomplète/)).toBeInTheDocument()
-    expect(callsOf('competence_set')).toHaveLength(0)
+    await user.type(date, '02032026')
+    await user.click(screen.getByRole('button', { name: 'Enregistrer : Panoramique Salle 2' }))
+    expect(await screen.findByText(/ne peut pas être dans le futur/)).toBeInTheDocument()
+    expect(callsOf('formation_set')).toHaveLength(0)
   })
 
-  it('compétence par appareil expirée : « Invalider » disponible', async () => {
-    const user = setup({
-      perAppareil: [{ id: 1, travailleur_id: 1, appareil_id: 5, competence_ref_id: 20, date_validation: '2024-01-10', validated: 0, date_peremption: '2026-01-10' }],
-    })
-    await user.click(await screen.findByRole('button', { name: /Manipulation du capteur/ }))
-    await user.click(screen.getByRole('button', { name: 'Invalider' }))
+  it('date vide : obligatoire, aucun envoi', async () => {
+    const user = setup()
+    await user.click(await screen.findByRole('button', { name: 'Saisir la formation : Panoramique Salle 2' }))
+    await user.clear(screen.getByLabelText(/Date de formation/))
+    await user.click(screen.getByRole('button', { name: 'Enregistrer : Panoramique Salle 2' }))
+    expect(await screen.findByText(/La date de formation est obligatoire/)).toBeInTheDocument()
+    expect(callsOf('formation_set')).toHaveLength(0)
+  })
+
+  it('appareil formé : « Formé le JJ/MM/AAAA » ; « Modifier » préremplit la date enregistrée', async () => {
+    const user = setup({ formations: [{ travailleur_id: 1, appareil_id: 5, date_formation: '2025-06-01' }] })
+    expect(await screen.findByText('Formé le 01/06/2025')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Modifier la date de formation : Panoramique Salle 2' }))
+    expect(screen.getByLabelText(/Date de formation/)).toHaveValue('01/06/2025')
+  })
+
+  it("dates de formation illisibles : message d'erreur, aucun appareil affiché « À former »", async () => {
+    setup({ overrides: { formation_list_for_travailleur: async () => { throw 'Base indisponible' } } })
+    expect(await screen.findByText(/Impossible de charger les dates de formation aux appareils/)).toBeInTheDocument()
+    expect(screen.queryByText('À former')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Saisir la formation : Panoramique Salle 2' })).not.toBeInTheDocument()
+  })
+
+  it('« Effacer » demande confirmation sur place puis appelle formation_delete', async () => {
+    const user = setup({ formations: [{ travailleur_id: 1, appareil_id: 5, date_formation: '2025-06-01' }] })
+    await user.click(await screen.findByRole('button', { name: 'Effacer la date de formation : Panoramique Salle 2' }))
+    expect(screen.getByText(/L'appareil repassera « À former »/)).toBeInTheDocument()
+    expect(callsOf('formation_delete')).toHaveLength(0)
+    await user.click(screen.getByRole('button', { name: 'Effacer la date' }))
     await waitFor(() => {
-      expect(vi.mocked(invoke)).toHaveBeenCalledWith('competence_set', expect.objectContaining({ appareilId: 5, competenceRefId: 20, validated: 0 }))
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith('formation_delete', { travailleurId: 1, appareilId: 5 })
     })
   })
 
-  it('invalider une compétence validée et traduire une erreur backend', async () => {
+  it('ouverture de la saisie : le focus est dans le champ date ; Échap annule et rend le focus au bouton', async () => {
+    const user = setup()
+    await user.click(await screen.findByRole('button', { name: 'Saisir la formation : Panoramique Salle 2' }))
+    expect(screen.getByLabelText(/Date de formation/)).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByTestId('saisie-formation')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Saisir la formation : Panoramique Salle 2' })).toHaveFocus()
+    expect(callsOf('formation_set')).toHaveLength(0)
+  })
+
+  it("confirmation d'effacement : focus sur « Annuler », Échap ferme et rend le focus ; « Retirer » désactivé pendant ce temps", async () => {
+    const user = setup({ formations: [{ travailleur_id: 1, appareil_id: 5, date_formation: '2025-06-01' }] })
+    await user.click(await screen.findByRole('button', { name: 'Effacer la date de formation : Panoramique Salle 2' }))
+    expect(screen.getByRole('button', { name: 'Annuler' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Retirer Panoramique Salle 2' })).toBeDisabled()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByText(/L'appareil repassera/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Modifier la date de formation : Panoramique Salle 2' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Retirer Panoramique Salle 2' })).toBeEnabled()
+    expect(callsOf('formation_delete')).toHaveLength(0)
+  })
+
+  it('« Effacer » puis « Annuler » : rien n\'est effacé', async () => {
+    const user = setup({ formations: [{ travailleur_id: 1, appareil_id: 5, date_formation: '2025-06-01' }] })
+    await user.click(await screen.findByRole('button', { name: 'Effacer la date de formation : Panoramique Salle 2' }))
+    await user.click(screen.getByRole('button', { name: 'Annuler' }))
+    expect(screen.queryByText(/L'appareil repassera/)).not.toBeInTheDocument()
+    expect(callsOf('formation_delete')).toHaveLength(0)
+  })
+
+  it('erreur backend à l\'effacement : message traduit dans la confirmation', async () => {
     const user = setup({
-      perAppareil: [{ id: 1, travailleur_id: 1, appareil_id: 5, competence_ref_id: 20, date_validation: '2025-06-01', validated: 1, date_peremption: null }],
-      overrides: { competence_set: () => Promise.reject('Query returned no rows') },
+      formations: [{ travailleur_id: 1, appareil_id: 5, date_formation: '2025-06-01' }],
+      overrides: { formation_delete: () => Promise.reject("Impossible d'effacer la formation : cette formation n'existe plus. Rechargez la page.") },
     })
-    await user.click(await screen.findByRole('button', { name: /Manipulation du capteur/ }))
-    expect(screen.getByRole('heading', { name: 'Modifier la validation' })).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Invalider' }))
-    expect(await screen.findByText(/Impossible d'invalider la compétence : élément introuvable/)).toBeInTheDocument()
-    expect(vi.mocked(invoke)).toHaveBeenCalledWith('competence_set', expect.objectContaining({ appareilId: 5, competenceRefId: 20, validated: 0 }))
+    await user.click(await screen.findByRole('button', { name: 'Effacer la date de formation : Panoramique Salle 2' }))
+    await user.click(screen.getByRole('button', { name: 'Effacer la date' }))
+    expect(await screen.findByText(/cette formation n'existe plus/)).toBeInTheDocument()
   })
 })
 

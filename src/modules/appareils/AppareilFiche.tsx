@@ -21,6 +21,7 @@ import { appareilTypeLabel, nextVerificationDue, useEscapeKey } from './labels';
 import { cycleMilestoneMonths, dateACompleter, dateSaisie, externeDate, interneLabel, isRealise, splitCqCycles } from '../../lib/cqCycles';
 import CqHistorique from './CqHistorique';
 import CqExterneSuppression from './CqExterneSuppression';
+import TravailleursAffectes from '../formations/TravailleursAffectes';
 
 /** Nombre de jours entre aujourd'hui et une date ISO (négatif si passée), sans effet de fuseau horaire. */
 function daysFromToday(iso: string): number {
@@ -87,12 +88,24 @@ export default function AppareilFiche() {
     queryFn: () => api.controleQualite.list(),
   });
 
+  // Formations supprimées avec l'appareil (lot G) : nombre annoncé dans la confirmation.
+  const { data: nombreFormations, isError: nombreFormationsInconnu, isFetching: nombreFormationsEnCours } = useQuery({
+    queryKey: ['formations', 'count', Number(id!)],
+    queryFn: () => api.formation.countForAppareil(Number(id!)),
+    enabled: !!id && showDeleteModal,
+    // Nombre relu à chaque ouverture (jamais un chiffre périmé) et sans nouvelles tentatives : une
+    // erreur débloque tout de suite la confirmation.
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+  });
+
   const deleteAppareilMutation = useMutation({
     mutationFn: () => api.appareil.delete(Number(id!)),
     onSuccess: () => {
-      // La suppression retire aussi en base les liens, affectations, validations de compétences,
-      // vérifications et contrôles qualité de l'appareil.
-      for (const key of ['appareils', 'verifications', 'controles', 'appareilCompetenceLinks', 'appareilCompetences', 'travailleurAppareils', 'competence', 'habilitation', 'habilitationRaw']) queryClient.invalidateQueries({ queryKey: [key] });
+      // La suppression retire aussi en base les affectations, formations, vérifications et
+      // contrôles qualité de l'appareil.
+      for (const key of ['appareils', 'verifications', 'controles', 'travailleurAppareils', 'formations', 'habilitation', 'habilitationRaw']) queryClient.invalidateQueries({ queryKey: [key] });
       navigate('/appareils');
     },
   });
@@ -343,6 +356,8 @@ export default function AppareilFiche() {
         </Card>
       </div>
 
+      <TravailleursAffectes appareilId={appareil.id} designation={appareil.designation} />
+
       {showVerifModal && <VerificationFormModal appareilId={appareil.id} onClose={() => setShowVerifModal(false)} />}
 
       {showCQModal && <ControleExterneModal appareilId={appareil.id} onClose={() => setShowCQModal(false)} />}
@@ -367,8 +382,17 @@ export default function AppareilFiche() {
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={() => setShowDeleteModal(false)}>
           <div className="bg-surface border border-border rounded-lg shadow-lg w-full max-w-sm p-6" onClick={e => e.stopPropagation()}>
             <h2 className="text-lg font-semibold mb-2">Supprimer l'appareil</h2>
-            <p className="text-sm text-textMuted mb-6">
+            <p className="text-sm text-textMuted mb-3">
               Êtes-vous sûr de vouloir supprimer <strong>{appareil.designation}</strong> ? Cette action est irréversible.
+            </p>
+            <p className="text-sm text-textMuted mb-6" data-testid="suppression-formations">
+              {nombreFormationsInconnu && !nombreFormationsEnCours
+                ? 'Les formations des travailleurs à cet appareil seront aussi supprimées.'
+                : nombreFormationsEnCours || nombreFormations === undefined
+                ? 'Calcul des formations concernées…'
+                : nombreFormations === 0
+                ? "Aucune formation de travailleur à cet appareil n'est enregistrée."
+                : `${nombreFormations} formation${nombreFormations > 1 ? 's' : ''} de travailleur${nombreFormations > 1 ? 's' : ''} à cet appareil ${nombreFormations > 1 ? 'seront aussi supprimées' : 'sera aussi supprimée'}.`}
             </p>
             {deleteAppareilMutation.isError && (
               <FormError className="mb-4">
@@ -381,7 +405,8 @@ export default function AppareilFiche() {
                 variant="primary"
                 className="bg-danger hover:bg-danger/90"
                 onClick={() => deleteAppareilMutation.mutate()}
-                disabled={deleteAppareilMutation.isPending}
+                // Attend le nombre de formations supprimées (ou son échec) : la confirmation l'annonce.
+                disabled={deleteAppareilMutation.isPending || (nombreFormationsEnCours || (nombreFormations === undefined && !nombreFormationsInconnu))}
               >
                 {deleteAppareilMutation.isPending ? 'Suppression...' : 'Supprimer'}
               </Button>

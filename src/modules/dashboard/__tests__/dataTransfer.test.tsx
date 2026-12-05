@@ -121,7 +121,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     champs: [{ champ: 'denomination', libelle: 'Dénomination', est_date: false, groupe: null, valeur_actuelle: 'Clinique Locale', valeur_importee: 'Clinique Importée' }],
   }];
   const resultat = {
-    travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
+    travailleurs_added: 0, appareils_added: 0, habilitations_added: 0,
     etablissements_added: 0, etablissement_champs_modifies: 1, verifications_added: 0, controles_added: 0,
   };
 
@@ -219,6 +219,40 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     expect((importCalls()[0][1] as { appariementVu: unknown }).appariementVu).toEqual(['existant:1:[]']);
   });
 
+  it('import_sansConflits_envoieJourAnalyse (lot G, revue données cycle 1)', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_analyser') return { conflits_etablissement: [], appariement_etablissements: ['nouveau'], jour_analyse: '2026-12-04' };
+      if (cmd === 'data_import_encrypted') return resultat;
+      return [];
+    });
+    await lancerImport();
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    expect((importCalls()[0][1] as { jourAnalyse: unknown }).jourAnalyse).toBe('2026-12-04');
+  });
+
+  it('import_confirmerConflits_envoieJourAnalyse (lot G, revue données cycle 1)', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_analyser') return { conflits_etablissement: conflits, appariement_etablissements: ['existant:1:[]'], jour_analyse: '2026-12-04' };
+      if (cmd === 'data_import_encrypted') return resultat;
+      return [];
+    });
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    expect((importCalls()[0][1] as { jourAnalyse: unknown }).jourAnalyse).toBe('2026-12-04');
+  });
+
+  it('import_analyseSansJour_envoieNull', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_analyser') return { conflits_etablissement: [], appariement_etablissements: ['nouveau'] };
+      if (cmd === 'data_import_encrypted') return resultat;
+      return [];
+    });
+    await lancerImport();
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    expect((importCalls()[0][1] as { jourAnalyse: unknown }).jourAnalyse).toBeNull();
+  });
+
   it('import_seulementConflitsEvaluations_etapeAfficheePuisChoixEnvoye (revue données cycle 1)', async () => {
     const conflitEvaluation = {
       cle: 'evaluation:1:2026-03-01', travailleur: 'Jean Dupont', date_evaluation: '2026-03-01',
@@ -242,6 +276,31 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     expect((importCalls()[0][1] as { choixEvaluations: unknown }).choixEvaluations).toEqual({
       evaluationsImportees: ['evaluation:1:2026-03-01'],
       evaluationsVues: [{ cle: 'evaluation:1:2026-03-01', empreinteActuelle: 'T|a=A', empreinteImportee: 'T|a=E' }],
+    });
+  });
+
+  it('import_seulementConflitsFormations_etapeAfficheePuisChoixEnvoye (lot G)', async () => {
+    const conflitFormation = {
+      cle: 'formation:1:2', travailleur: 'Jean Dupont', appareil: 'Arceau bloc',
+      date_actuelle: '2026-01-15', date_importee: '2025-11-02',
+    };
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_analyser') {
+        return { conflits_etablissement: [], conflits_delais: [], conflits_evaluations: [], conflits_formations: [conflitFormation], appariement_etablissements: ['existant:1:[]'] };
+      }
+      if (cmd === 'data_import_encrypted') return resultat;
+      return [];
+    });
+    const user = await lancerImport();
+
+    await user.click(await screen.findByLabelText(/^Jean Dupont — Arceau bloc : prendre la valeur importée, Formé le 02\/11\/2025/));
+    expect(importCalls()).toHaveLength(0);
+    await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
+
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    expect((importCalls()[0][1] as { choixFormations: unknown }).choixFormations).toEqual({
+      formationsImportees: ['formation:1:2'],
+      formationsVues: [{ cle: 'formation:1:2', dateActuelle: '2026-01-15', dateImportee: '2025-11-02' }],
     });
   });
 
@@ -309,14 +368,14 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     expect(screen.getByRole('status')).toHaveTextContent("aucune donnée n'a été modifiée");
   });
 
-  it('import_succes_invalideAussiLesCompetences', async () => {
+  it('import_succes_invalideAussiLesFormations', async () => {
     const spy = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
     mockImport(conflits);
     const user = await lancerImport();
     await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
     expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
     const cles = spy.mock.calls.map(([f]) => JSON.stringify((f as { queryKey?: unknown })?.queryKey));
-    for (const k of ['competences', 'competence', 'competenceRefs', 'evaluations', 'etablissementLogo', 'habilitationConfig']) {
+    for (const k of ['formations', 'evaluations', 'etablissementLogo', 'habilitationConfig']) {
       expect(cles).toContain(JSON.stringify([k]));
     }
     spy.mockRestore();
@@ -326,7 +385,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {
         return {
-          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
+          travailleurs_added: 0, appareils_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
           etablissements_added: 0, verifications_added: 0, controles_added: 0,
           appareils_non_rattaches: ['Scanner B'], lignes_non_importees: 3, externes_planifies_en_double: [], controles_a_verifier: [],
         };
@@ -340,7 +399,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
 
     const alerte = await screen.findByRole('alert');
     expect(alerte).toHaveTextContent('Appareil(s) non rattaché(s) : Scanner B');
-    expect(alerte).toHaveTextContent("3 ligne(s) liée(s) (contrôles, vérifications, compétences, affectations) n'ont pas été importées");
+    expect(alerte).toHaveTextContent("3 ligne(s) liée(s) (contrôles, vérifications, affectations, formations) n'ont pas été importées");
     expect(alerte).toHaveTextContent('saisissez le même numéro de série sur les deux postes');
     expect(alerte).toHaveTextContent("lieu d'utilisation et année de mise en service");
     expect(alerte).toHaveTextContent("la même désignation, marque, modèle, établissement, lieu d'utilisation");
@@ -352,7 +411,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {
         return {
-          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
+          travailleurs_added: 0, appareils_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
           etablissements_added: 0, verifications_added: 0, controles_added: 0,
           appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [],
           travailleurs_non_rattaches: ['Paul Martin'], lignes_travailleurs_non_importees: 2,
@@ -367,7 +426,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
 
     const alerte = await screen.findByRole('alert');
     expect(alerte).toHaveTextContent('Travailleur(s) non rattaché(s) : Paul Martin');
-    expect(alerte).toHaveTextContent("2 ligne(s) liée(s) (habilitations, compétences, affectations) n'ont pas été importées");
+    expect(alerte).toHaveTextContent("2 ligne(s) liée(s) (habilitations, affectations, formations) n'ont pas été importées");
     expect(alerte).toHaveTextContent('nom corrigé sur un poste sans aucun de ces numéros identique des deux côtés');
     expect(alerte).toHaveTextContent('le même numéro de sécurité sociale, ADELI/RPPS, de suivi médical ou de porteur de dosimètre)');
     expect(alerte).toHaveTextContent("corrigez un numéro (sécurité sociale, ADELI/RPPS, suivi médical, porteur de dosimètre) qui diffère d'un poste à l'autre");
@@ -378,7 +437,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {
         return {
-          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
+          travailleurs_added: 0, appareils_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
           etablissements_added: 0, verifications_added: 0, controles_added: 0,
           appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [],
           ...resultat,
@@ -425,7 +484,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {
         return {
-          travailleurs_added: 1, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
+          travailleurs_added: 1, appareils_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
           etablissements_added: 0, verifications_added: 0, controles_added: 0,
           appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [],
           lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [], numeros_dosimetrie_non_repris: [],
@@ -446,7 +505,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {
         return {
-          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 2,
+          travailleurs_added: 0, appareils_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 2,
           etablissements_added: 0, verifications_added: 0, controles_added: 0,
           appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [],
         };
@@ -465,7 +524,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {
         return {
-          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
+          travailleurs_added: 0, appareils_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
           etablissements_added: 0, verifications_added: 0, controles_added: 4,
           appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: ['Scanner A — 15/01/2026'], controles_a_verifier: [],
         };
@@ -486,7 +545,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {
         return {
-          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
+          travailleurs_added: 0, appareils_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
           etablissements_added: 0, verifications_added: 0, controles_added: 1,
           appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [],
           controles_a_verifier: ['Scanner A — contrôle partiel interne — 15/04/2026'],
@@ -508,7 +567,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {
         return {
-          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
+          travailleurs_added: 0, appareils_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
           etablissements_added: 0, verifications_added: 0, controles_added: 0,
           appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [],
           verifications_a_verifier: ['Scanner A — vérification annuelle interne — 20/11/2026'],
@@ -534,7 +593,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {
         return {
-          travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
+          travailleurs_added: 0, appareils_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
           etablissements_added: 0, verifications_added: 0, controles_added: 0,
           appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [],
           verifications_a_verifier: ['Scanner A — vérification annuelle interne — 20/11/2026', 'Scanner B — vérification annuelle interne — 01/03/2026'],
@@ -553,11 +612,11 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     expect(alerte).toHaveTextContent('Vérifiez-les');
   });
 
-  it("signale les compétences d'un ancien export dont le type n'a pas pu être confirmé", async () => {
+  it('import_formationsAjoutees_afficheLeCompteur (lot G)', async () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {
-        return { travailleurs_added: 0, appareils_added: 0, competences_added: 2, habilitations_added: 0,
-          etablissements_added: 0, verifications_added: 0, controles_added: 0, competences_type_a_verifier: 1 };
+        return { travailleurs_added: 0, appareils_added: 0, formations_added: 2, habilitations_added: 0,
+          etablissements_added: 0, verifications_added: 0, controles_added: 0 };
       }
       return [];
     });
@@ -566,15 +625,15 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
     await user.click(screen.getByRole('button', { name: 'Importer' }));
 
-    expect(await screen.findByText(/2 compétence\(s\) importée\(s\)/)).toBeInTheDocument();
-    expect(screen.getByText(/1 compétence\(s\) d'un ancien export importée\(s\) comme propre\(s\) aux appareils : vérifiez les appareils concernés dans la page Évaluations/)).toBeInTheDocument();
+    expect(await screen.findByText('2 formation(s) aux appareils importée(s)')).toBeInTheDocument();
+    expect(screen.queryByText(/compétence\(s\) importée\(s\)/)).not.toBeInTheDocument();
   });
 
-  it('signale les validations de compétences dont la péremption a été recalculée', async () => {
+  it('import_formationsRemplaceesEtNonImportees_afficheLesCompteurs (lot G)', async () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {
-        return { travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
-          etablissements_added: 0, verifications_added: 0, controles_added: 0, competences_type_a_verifier: 0, peremptions_recalculees: 3 };
+        return { travailleurs_added: 0, appareils_added: 0, habilitations_added: 0,
+          etablissements_added: 0, verifications_added: 0, controles_added: 0, formations_remplacees: 3, formations_non_importees: 1 };
       }
       return [];
     });
@@ -583,14 +642,15 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     await user.type(screen.getByLabelText(/Code d'export/), 'AB3KD7XQ2M');
     await user.click(screen.getByRole('button', { name: 'Importer' }));
 
-    expect(await screen.findByText(/3 validation\(s\) de compétence dont la date de péremption a été recalculée avec la durée de validité de ce poste/)).toBeInTheDocument();
+    expect(await screen.findByText('3 date(s) de formation aux appareils remplacée(s) par celle du fichier')).toBeInTheDocument();
+    expect(screen.getByText(/1 formation\(s\) aux appareils non importée\(s\) : date absente, invalide ou future/)).toBeInTheDocument();
   });
 
   it('import_evaluationsEtDelais_afficheLesCompteurs (lot F, H11)', async () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {
-        return { travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
-          etablissements_added: 0, verifications_added: 0, controles_added: 0, competences_type_a_verifier: 0,
+        return { travailleurs_added: 0, appareils_added: 0, habilitations_added: 0,
+          etablissements_added: 0, verifications_added: 0, controles_added: 0,
           evaluations_added: 2, evaluations_remplacees: 1, evaluations_non_importees: 1, delais_modifies: 3 };
       }
       return [];

@@ -18,11 +18,10 @@ import { ALERT_MONTHS } from '../../lib/appareilStatus';
 import { habilitationItemStatuses, useAlertDelayConfig } from '../../lib/alertDelays';
 import { relativeDayLabel } from '../../lib/relativeDays';
 import { currentCycleLabels, filterCurrentCycles, isRealise } from '../../lib/cqCycles';
-import { competenceDeadlines } from '../../lib/competenceDeadlines';
-import { competenceActions } from '../../lib/evaluationActions';
+import { competenceActions, formationActions } from '../../lib/evaluationActions';
 
-type FilterValue = 'tout' | 'en_retard' | 'a_venir' | 'non_renseigne' | 'formation' | 'controle' | 'visite_med' | 'dosimetrie' | 'competence' | 'etablissement';
-type ActionCategory = 'verification' | 'controle' | 'formation' | 'visite_med' | 'dosimetrie' | 'competence' | 'etablissement';
+type FilterValue = 'tout' | 'en_retard' | 'a_venir' | 'non_renseigne' | 'formation' | 'controle' | 'visite_med' | 'dosimetrie' | 'formation_appareil' | 'evaluation' | 'etablissement';
+type ActionCategory = 'verification' | 'controle' | 'formation' | 'visite_med' | 'dosimetrie' | 'formation_appareil' | 'evaluation' | 'etablissement';
 
 interface Action {
   id: string;
@@ -94,23 +93,16 @@ export default function Actions() {
     }
   });
 
-  // Échéances des compétences (même cache que le tableau de bord et l'onglet Habilitation)
-  const { data: competenceRefs = [] } = useQuery({
-    queryKey: ['competenceRefs'],
-    queryFn: () => api.competence.list(),
+  // Appareils assignés sans date de formation (lot G), même cache que le tableau de bord.
+  const { data: aFormer = [] } = useQuery({
+    queryKey: ['formations', 'aFormer'],
+    queryFn: () => api.formation.aFormer(),
   });
   // Dernière évaluation terminée de chaque travailleur (lot F).
   const { data: dernieresEvaluations = [], isSuccess: dernieresConnues } = useQuery({
     queryKey: ['evaluations', 'dernieres'],
     queryFn: () => api.evaluation.dernieres(),
   });
-  const competencesAppareilQueries = useQueries({
-    queries: travailleurs.map((t) => ({
-      queryKey: ['competence', t.id],
-      queryFn: () => api.competence.getForTravailleur(t.id),
-    })),
-  });
-
   const buildActions = (): Action[] => {
     const actions: Action[] = [];
     const appareilMap = new Map(appareils.map(a => [a.id, a]));
@@ -218,33 +210,30 @@ export default function Actions() {
       actions.push(item('visite_med', 'visite_med', 'Visite médicale', it.visite_medicale));
     });
 
-    // Compétences à renouveler / expirées : une action par compétence, avec sa date de péremption
-    travailleurs.forEach((travailleur, idx) => {
-      competenceDeadlines(
-        competenceRefs,
-        competencesAppareilQueries[idx]?.data ?? [],
-        (appareilId) => appareilMap.get(appareilId)?.designation,
-      ).forEach((c) => {
+    // Formation aux appareils (lot G) : « À former : <appareil> », une action par appareil
+    // assigné sans date de formation, sans échéance.
+    travailleurs.forEach((travailleur) => {
+      formationActions(aFormer, travailleur.id, (appareilId) => appareilMap.get(appareilId)?.designation).forEach((f) => {
         actions.push({
-          id: `competence-${travailleur.id}-${c.id}`,
-          categorie: 'competence',
-          libelle: c.libelle,
-          deadline: c.deadline,
-          alertMonths: c.alertMonths,
+          id: `${f.id}-${travailleur.id}`,
+          categorie: 'formation_appareil',
+          libelle: f.libelle,
+          deadline: null,
+          alertMonths: ALERT_MONTHS,
           cible: { type: 'travailleur', id: travailleur.id, label: `${travailleur.prenom} ${travailleur.nom}` },
         });
       });
     });
 
-    // Compétences des appareils non validées, évaluation des compétences « Non évalué » ou
-    // « Évaluation à compléter » (lot F) : une action par travailleur concerné, sans échéance.
+    // Évaluation des compétences « Non évalué » ou « Évaluation à compléter » (lot F) : une
+    // action par travailleur concerné, sans échéance.
     travailleurs.forEach((travailleur) => {
       const status = habStatuses.get(travailleur.id);
       const derniere = dernieresEvaluations.find((e) => e.travailleur_id === travailleur.id);
       competenceActions(status?.details, derniere, dernieresConnues).forEach((c) => {
         actions.push({
           id: `${c.id}-${travailleur.id}`,
-          categorie: 'competence',
+          categorie: 'evaluation',
           libelle: c.libelle,
           deadline: null,
           alertMonths: ALERT_MONTHS,
@@ -295,10 +284,11 @@ export default function Actions() {
     const labels: Record<ActionCategory, string> = {
       verification: 'Vérification',
       controle: 'Contrôle',
-      formation: 'Formation',
+      formation: 'Formation RP',
       visite_med: 'Visite médicale',
       dosimetrie: 'Dosimétrie',
-      competence: 'Compétence',
+      formation_appareil: 'Formation appareil',
+      evaluation: 'Évaluation',
       etablissement: 'Établissement',
     };
     return labels[categorie];
@@ -310,6 +300,8 @@ export default function Actions() {
     if (action.categorie === 'etablissement') return ETAB_STATUS_LABELS[status];
     // Dosimétrie (lot E) : inscrit / non inscrit, sans échéance.
     if (action.categorie === 'dosimetrie') return 'Non inscrit';
+    // Formation aux appareils (lot G) : sans échéance.
+    if (action.categorie === 'formation_appareil') return 'À former';
     const labels: Record<string, string> = {
       en_retard: 'En retard',
       a_prevoir: 'À prévoir',
@@ -326,11 +318,12 @@ export default function Actions() {
     { value: 'en_retard' as FilterValue, label: 'En retard', count: countByStatus('en_retard') },
     { value: 'a_venir' as FilterValue, label: 'À venir', count: countByStatus('a_prevoir') },
     { value: 'non_renseigne' as FilterValue, label: 'Non renseigné', count: countNonRenseigne() },
-    { value: 'formation' as FilterValue, label: 'Formation', count: countByCategorie('formation') },
+    { value: 'formation' as FilterValue, label: 'Formation RP', count: countByCategorie('formation') },
     { value: 'controle' as FilterValue, label: 'Contrôle', count: countByCategorie('controle') },
     { value: 'visite_med' as FilterValue, label: 'Visite méd.', count: countByCategorie('visite_med') },
     { value: 'dosimetrie' as FilterValue, label: 'Dosimétrie', count: countByCategorie('dosimetrie') },
-    { value: 'competence' as FilterValue, label: 'Compétences', count: countByCategorie('competence') },
+    { value: 'formation_appareil' as FilterValue, label: 'Formation appareils', count: countByCategorie('formation_appareil') },
+    { value: 'evaluation' as FilterValue, label: 'Évaluations', count: countByCategorie('evaluation') },
     { value: 'etablissement' as FilterValue, label: 'Établissement', count: countByCategorie('etablissement') },
   ];
 
@@ -345,7 +338,8 @@ export default function Actions() {
     if (filter === 'formation') return action.categorie === 'formation';
     if (filter === 'visite_med') return action.categorie === 'visite_med';
     if (filter === 'dosimetrie') return action.categorie === 'dosimetrie';
-    if (filter === 'competence') return action.categorie === 'competence';
+    if (filter === 'formation_appareil') return action.categorie === 'formation_appareil';
+    if (filter === 'evaluation') return action.categorie === 'evaluation';
     if (filter === 'etablissement') return action.categorie === 'etablissement';
 
     return true;

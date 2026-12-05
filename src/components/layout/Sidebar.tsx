@@ -1,12 +1,11 @@
 import { LayoutDashboard, Building2, Users, Wrench, ListChecks, BookOpen, LogOut } from 'lucide-react';
 import { filterCurrentCycles, isRealise } from '../../lib/cqCycles';
-import { NavLink, useLocation, useNavigate } from 'react-router';
+import { NavLink, useNavigate } from 'react-router';
 import { useQuery, useQueries } from '@tanstack/react-query';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../lib/api';
 import { statusFromDate } from '../../lib/status';
-import { competenceDeadlines } from '../../lib/competenceDeadlines';
-import { competenceActions } from '../../lib/evaluationActions';
+import { competenceActions, formationActions } from '../../lib/evaluationActions';
 import { formatSiret } from '../../lib/formats';
 import { latestVerifications, verificationDeadline } from '../../lib/deadlines';
 import { ALERT_MONTHS } from '../../lib/appareilStatus';
@@ -34,15 +33,9 @@ function getInitials(denomination: string | null | undefined): string {
     .slice(0, 3);
 }
 
-/** L'entrée « Évaluations » reste active sur les pages de rédaction / modification. */
-function estEvaluation(to: string, pathname: string): boolean {
-  return to === '/competences' && pathname.startsWith('/evaluations/');
-}
-
 export default function Sidebar() {
   const { logout } = useAuth();
   const navigate = useNavigate();
-  const { pathname } = useLocation();
 
   const handleLogout = () => {
     logout();
@@ -93,20 +86,14 @@ export default function Sidebar() {
     })),
   });
 
-  const { data: competenceRefs = [] } = useQuery({
-    queryKey: ['competenceRefs'],
-    queryFn: () => api.competence.list(),
-    staleTime: 60_000,
+  // Appareils assignés sans date de formation (lot G) : « À former », comptés « non renseigné ».
+  const { data: aFormer = [] } = useQuery({
+    queryKey: ['formations', 'aFormer'],
+    queryFn: () => api.formation.aFormer(),
   });
   const { data: dernieresEvaluations = [] } = useQuery({
     queryKey: ['evaluations', 'dernieres'],
     queryFn: () => api.evaluation.dernieres(),
-  });
-  const competencesAppareilQueries = useQueries({
-    queries: travailleurs.map((t) => ({
-      queryKey: ['competence', t.id],
-      queryFn: () => api.competence.getForTravailleur(t.id),
-    })),
   });
 
   const alertConfig = useAlertDelayConfig();
@@ -156,18 +143,11 @@ export default function Sidebar() {
       if (q.data && travailleurs[idx]) habStatusMap.set(travailleurs[idx].id, q.data as HabilitationStatus);
     });
 
-    // Compétences à renouveler / expirées : même règle que la page Actions (une par compétence).
-    travailleurs.forEach((_t, idx) => {
-      competenceDeadlines(
-        competenceRefs,
-        competencesAppareilQueries[idx]?.data ?? [],
-        () => undefined,
-      ).forEach((c) => tallyStatus(statusFromDate(c.deadline, c.alertMonths)));
-    });
-
     travailleurs.forEach((t) => {
-      // Compétences des appareils et évaluation des compétences (lot F) : sans échéance,
-      // comptées d'après le statut calculé (même sans ligne d'habilitation lue).
+      // Formation aux appareils (lot G, une par appareil « À former ») et évaluation des
+      // compétences (lot F) : sans échéance, comptées comme la page Actions (même sans ligne
+      // d'habilitation lue).
+      nonRenseigne += formationActions(aFormer, t.id, () => undefined).length;
       nonRenseigne += competenceActions(
         habStatusMap.get(t.id)?.details,
         dernieresEvaluations.find((e) => e.travailleur_id === t.id),
@@ -197,7 +177,7 @@ export default function Sidebar() {
     { to: '/etablissement', icon: <Building2 size={16} strokeWidth={1.75} />, label: 'Établissement' },
     { to: '/travailleurs', icon: <Users size={16} strokeWidth={1.75} />, label: 'Travailleurs', count: travailleurs.length, countVariant: 'accent' },
     { to: '/appareils', icon: <Wrench size={16} strokeWidth={1.75} />, label: 'Appareils', count: appareils.length, countVariant: 'accent' },
-    { to: '/competences', icon: <BookOpen size={16} strokeWidth={1.75} />, label: 'Évaluations' },
+    { to: '/evaluations', icon: <BookOpen size={16} strokeWidth={1.75} />, label: 'Évaluations' },
     { to: '/actions', icon: <ListChecks size={16} strokeWidth={1.75} />, label: 'Actions', count: actionsCounter.count, countVariant: actionsCounter.variant },
   ];
 
@@ -227,14 +207,14 @@ export default function Sidebar() {
             key={item.to}
             to={item.to}
             className={({ isActive }) => `flex items-center gap-2.5 px-2.5 py-[7px] rounded text-[13.5px] font-medium ${
-              isActive || estEvaluation(item.to, pathname)
+              isActive
                 ? 'bg-accentSoft text-accent'
                 : 'text-textMuted hover:bg-surfaceHover hover:text-text'
             }`}
             end={item.to === '/'}
           >
             {({ isActive: actifRoute }) => {
-              const isActive = actifRoute || estEvaluation(item.to, pathname);
+              const isActive = actifRoute;
               return (
               <>
                 <span className="flex-shrink-0">{item.icon}</span>

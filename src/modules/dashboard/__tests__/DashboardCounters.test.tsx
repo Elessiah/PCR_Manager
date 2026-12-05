@@ -18,7 +18,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderWithProviders, screen, waitFor, within } from '../../../test/test-utils'
 import { invoke } from '@tauri-apps/api/core'
 import Dashboard from '../Dashboard'
-import type { CompetenceRef, CompetenceTravailleur, EvaluationResume, HabilitationDetails, Travailleur, Habilitation, HabilitationStatus } from '../../../types/domain'
+import type { AFormer, EvaluationResume, HabilitationDetails, Travailleur, Habilitation, HabilitationStatus } from '../../../types/domain'
 
 const FIXED_DATE = new Date('2026-05-27T00:00:00')
 
@@ -82,7 +82,7 @@ function setupMocks(
   travailleurs: Travailleur[],
   habilitations: Record<number, Partial<Habilitation>>,
   habStatuses: Record<number, HabilitationStatus['statut']> = {},
-  competences: { refs: CompetenceRef[]; parAppareil?: CompetenceTravailleur[] } = { refs: [] },
+  aFormer: AFormer[] = [],
   evaluation: { details?: Partial<HabilitationDetails>; dernieres?: EvaluationResume[] } = {},
 ) {
   vi.mocked(invoke).mockImplementation(async (cmd, args?: unknown) => {
@@ -99,17 +99,15 @@ function setupMocks(
         return baseHab(tId, habilitations[tId] ?? {})
       }
       case 'appareil_list':
-        return []
+        return [{ id: 10, designation: 'Arceau' }]
       case 'verification_list':
         return []
       case 'controle_qualite_list':
         return []
-      case 'competence_list':
-        return competences.refs
+      case 'formation_a_former':
+        return aFormer
       case 'evaluation_dernieres':
         return evaluation.dernieres ?? []
-      case 'competence_get_for_travailleur':
-        return (competences.parAppareil ?? []).filter(c => c.travailleur_id === a?.travailleurId)
       default:
         return []
     }
@@ -251,97 +249,48 @@ describe('Dashboard — compteurs KPI basés sur les habilitations', () => {
     })
   })
 
-  describe('Compétence par appareil désactivée à sa péremption → "1 retard" dans Compétences', () => {
-    beforeEach(() => {
-      setupMocks(
-        [makeTravailleur(1, 'Dupont')],
-        {},
-        {},
-        {
-          refs: [{ id: 5, libelle: 'Culture RP', ordre: 5, description: null, propre_appareil: 1, duree_validite_mois: 12, duree_alerte_mois: 3 }],
-          // validated = 0 + date_peremption conservée : désactivation automatique (desactiver_competences_perimees)
-          parAppareil: [{ id: 1, travailleur_id: 1, appareil_id: 10, competence_ref_id: 5, date_validation: '2025-04-01', date_peremption: '2026-04-01', validated: 0 }],
-        },
-      )
-    })
-
-    it('competencesCounters_desactiveeExpiree_compteEnRetard', async () => {
-      renderWithProviders(<Dashboard />, { route: '/' })
-      await waitFor(() => {
-        expect(screen.getByText('1 retard')).toBeInTheDocument()
-      })
-    })
-  })
-
-  describe('Évaluation des compétences (lot F) : « Non évalué » / « à compléter » → non renseigné dans Compétences', () => {
-    const ligneCompetences = () => screen.getByText('Compétences', { selector: 'div' }).parentElement as HTMLElement
+  describe('Évaluation (lot F) et formation aux appareils (lot G) → non renseigné dans « Formation appareils et évaluations »', () => {
+    const ligneCompetences = () => screen.getByText('Formation appareils et évaluations', { selector: 'div' }).parentElement as HTMLElement
 
     it('competencesCounters_evaluationManquante_compteNonRenseigne', async () => {
-      setupMocks([makeTravailleur(1, 'Dupont')], {}, {}, { refs: [] },
-        { details: { evaluation_ok: false, competences_appareils_ok: true } })
+      setupMocks([makeTravailleur(1, 'Dupont')], {}, {}, [],
+        { details: { evaluation_ok: false, formations_ok: true } })
       renderWithProviders(<Dashboard />, { route: '/' })
       await waitFor(() => expect(within(ligneCompetences()).getByText('1 non renseigné')).toBeInTheDocument())
     })
 
-    it('competencesCounters_evaluationEtCompetencesAppareils_compteDeux', async () => {
-      setupMocks([makeTravailleur(1, 'Dupont')], {}, {}, { refs: [] },
-        { details: { evaluation_ok: false, competences_appareils_ok: false },
+    it('competencesCounters_appareilAFormer_compteNonRenseigneJamaisEnRetard', async () => {
+      setupMocks([makeTravailleur(1, 'Dupont')], {}, {}, [{ travailleur_id: 1, appareil_id: 10 }],
+        { details: { evaluation_ok: true, formations_ok: false } })
+      renderWithProviders(<Dashboard />, { route: '/' })
+      await waitFor(() => expect(within(ligneCompetences()).getByText('1 non renseigné')).toBeInTheDocument())
+      expect(within(ligneCompetences()).queryByText(/retard|à prévoir/)).not.toBeInTheDocument()
+    })
+
+    it('competencesCounters_evaluationEtAFormer_compteDeux', async () => {
+      setupMocks([makeTravailleur(1, 'Dupont')], {}, {}, [{ travailleur_id: 1, appareil_id: 10 }],
+        { details: { evaluation_ok: false, formations_ok: false },
           dernieres: [{ travailleur_id: 1, evaluation_id: 1, date_evaluation: '2026-05-01', non_acquis: ['Item'] }] })
       renderWithProviders(<Dashboard />, { route: '/' })
       await waitFor(() => expect(within(ligneCompetences()).getByText('2 non renseignés')).toBeInTheDocument())
     })
 
-    it('competencesCounters_evaluationOk_rienACompter', async () => {
-      setupMocks([makeTravailleur(1, 'Dupont')], {}, {}, { refs: [] },
-        { details: { evaluation_ok: true, competences_appareils_ok: true } })
+    it('competencesCounters_aFormerAutreTravailleur_nonCompte', async () => {
+      setupMocks([makeTravailleur(1, 'Dupont')], {}, {}, [{ travailleur_id: 99, appareil_id: 10 }],
+        { details: { evaluation_ok: true, formations_ok: true } })
       renderWithProviders(<Dashboard />, { route: '/' })
-      await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith('habilitation_compute', { travailleurId: 1 }))
-      await screen.findAllByText('Compétences')
+      await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith('formation_a_former'))
+      await screen.findAllByText('Formation appareils et évaluations')
       expect(within(ligneCompetences()).queryByText(/non renseigné/)).not.toBeInTheDocument()
     })
-  })
 
-  describe('Validation par appareil qui n\'est plus exigée (appareil retiré) → non comptée', () => {
-    beforeEach(() => {
-      setupMocks(
-        [makeTravailleur(1, 'Dupont')],
-        {},
-        {},
-        {
-          refs: [{ id: 5, libelle: 'Tension', ordre: 5, description: null, propre_appareil: 1, duree_validite_mois: 12, duree_alerte_mois: 3 }],
-          parAppareil: [{ id: 1, travailleur_id: 1, appareil_id: 10, competence_ref_id: 5, date_validation: '2025-04-01', date_peremption: '2026-04-01', validated: 0, requis: false }],
-        },
-      )
-    })
-
-    it('competencesCounters_parAppareilNonRequis_nonCompte', async () => {
+    it('competencesCounters_evaluationOk_rienACompter', async () => {
+      setupMocks([makeTravailleur(1, 'Dupont')], {}, {}, [],
+        { details: { evaluation_ok: true, formations_ok: true } })
       renderWithProviders(<Dashboard />, { route: '/' })
-      await screen.findAllByText('Compétences')
-      await waitFor(() => {
-        expect(vi.mocked(invoke)).toHaveBeenCalledWith('competence_get_for_travailleur', { travailleurId: 1 })
-      })
-      expect(screen.queryByText('1 retard')).not.toBeInTheDocument()
-    })
-  })
-
-  describe('Validation par appareil exigée et expirée → comptée', () => {
-    beforeEach(() => {
-      setupMocks(
-        [makeTravailleur(1, 'Dupont')],
-        {},
-        {},
-        {
-          refs: [{ id: 5, libelle: 'Tension', ordre: 5, description: null, propre_appareil: 1, duree_validite_mois: 12, duree_alerte_mois: 3 }],
-          parAppareil: [{ id: 1, travailleur_id: 1, appareil_id: 10, competence_ref_id: 5, date_validation: '2025-04-01', date_peremption: '2026-04-01', validated: 0, requis: true }],
-        },
-      )
-    })
-
-    it('competencesCounters_parAppareilRequisExpire_compteEnRetard', async () => {
-      renderWithProviders(<Dashboard />, { route: '/' })
-      await waitFor(() => {
-        expect(screen.getByText('1 retard')).toBeInTheDocument()
-      })
+      await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith('habilitation_compute', { travailleurId: 1 }))
+      await screen.findAllByText('Formation appareils et évaluations')
+      expect(within(ligneCompetences()).queryByText(/non renseigné/)).not.toBeInTheDocument()
     })
   })
 

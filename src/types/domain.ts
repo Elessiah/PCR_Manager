@@ -74,14 +74,14 @@ export interface HabilitationDetails {
   formation_rp_ok: boolean;
   formation_rp_patients_ok: boolean;
   dosimetries_ok: boolean;
-  /** Compétences des appareils ET évaluation des compétences (lot F). */
+  /** Formation aux appareils ET évaluation des compétences (lots F et G). */
   competences_ok: boolean;
   visite_med_ok: boolean;
   /** Évaluation des compétences : sans appareil, toujours vrai ; avec un appareil, dernière
    *  évaluation existante et entièrement « A ». */
   evaluation_ok?: boolean;
-  /** Compétences propres aux appareils seules (sans l'évaluation). */
-  competences_appareils_ok?: boolean;
+  /** Formation à chaque appareil assigné (lot G) : sans appareil, toujours vrai. */
+  formations_ok?: boolean;
 }
 
 export interface HabilitationStatus {
@@ -89,32 +89,25 @@ export interface HabilitationStatus {
   details: HabilitationDetails;
 }
 
-export interface CompetenceRef {
-  id: number;
-  libelle: string;
-  ordre: number;
-  description: string | null;
-  propre_appareil: number;
-  duree_validite_mois: number | null;
-  duree_alerte_mois: number;
-}
-
-/** Compétence propre à l'appareil requise pour un appareil (table appareil_competence_ref). */
-export interface AppareilCompetenceLink {
-  appareil_id: number;
-  competence_ref_id: number;
-}
-
-export interface CompetenceTravailleur {
-  id: number;
+/** Date de formation d'un travailleur à un appareil (lot G), AAAA-MM-JJ. */
+export interface FormationAppareil {
   travailleur_id: number;
   appareil_id: number;
-  competence_ref_id: number;
-  date_validation: string | null;
-  validated: number;
-  date_peremption: string | null;
-  /** Appareil encore affecté au travailleur, exigeant encore la compétence, toujours propre à l'appareil (calculé par le backend). */
-  requis?: boolean;
+  date_formation: string;
+}
+
+/** Travailleur affecté à un appareil, avec sa date de formation (`null` : « À former »). */
+export interface AffectationFormation {
+  travailleur_id: number;
+  date_formation: string | null;
+  /** false : appareil retiré au travailleur, date de formation gardée. */
+  affecte: boolean;
+}
+
+/** Appareil assigné à un travailleur sans date de formation (« À former »). */
+export interface AFormer {
+  travailleur_id: number;
+  appareil_id: number;
 }
 
 export interface Appareil {
@@ -244,7 +237,6 @@ export interface ExportEncryptedResult {
 export interface ImportResultExtended {
   travailleurs_added: number;
   appareils_added: number;
-  competences_added: number;
   habilitations_added: number;
   /** Habilitations déjà en base dont des dates plus récentes ont été reprises du fichier. */
   habilitations_mises_a_jour: number;
@@ -253,13 +245,9 @@ export interface ImportResultExtended {
   etablissement_champs_modifies: number;
   verifications_added: number;
   controles_added: number;
-  /** Compétences d'un ancien export importées sans type connu (à vérifier). */
-  competences_type_a_verifier: number;
-  /** Validations de compétences dont la péremption a été recalculée avec la durée de validité de ce poste. */
-  peremptions_recalculees?: number;
   /** Appareils du fichier dont le numéro est pris en base par un autre appareil (ou refusés). */
   appareils_non_rattaches: string[];
-  /** Contrôles, vérifications, compétences et affectations de ces appareils, non importés. */
+  /** Contrôles, vérifications, affectations et formations de ces appareils, non importés. */
   lignes_non_importees: number;
   /** Contrôles externes planifiés conservés à côté d'un externe réalisé importé (même appareil, même échéance) : « désignation — JJ/MM/AAAA ». */
   externes_planifies_en_double: string[];
@@ -269,13 +257,13 @@ export interface ImportResultExtended {
   verifications_a_verifier: string[];
   /** Travailleurs du fichier dont le numéro est pris en base par une autre personne (nom, prénom, date de naissance ou identifiant personnel différents, nom corrigé sans identifiant commun), ou refusés : « Prénom Nom ». */
   travailleurs_non_rattaches: string[];
-  /** Habilitations, compétences et affectations de ces travailleurs, non importées. */
+  /** Habilitations, formations et affectations de ces travailleurs, non importées. */
   lignes_travailleurs_non_importees: number;
-  /** Lignes liées à un travailleur, un appareil ou une compétence absent de la liste du fichier (ou à une compétence refusée), non importées. */
+  /** Lignes liées à un travailleur ou un appareil absent de la liste du fichier, non importées. */
   lignes_orphelines: number;
   /** Appareils du fichier dont les contrôles ou les vérifications dépassent les limites d'un export réel : ces lignes ne sont pas importées. */
   appareils_hors_limites: string[];
-  /** Travailleurs dont une date d'habilitation ou de compétence du fichier (invalide, future pour une mise à jour, incohérente) n'a pas été reprise : « Prénom Nom ». */
+  /** Travailleurs dont une date d'habilitation du fichier (invalide, future pour une mise à jour, incohérente) n'a pas été reprise : « Prénom Nom ». */
   dates_non_reprises: string[];
   /** Travailleurs dont un numéro de dosimétrie du fichier (invalide, ou différent de celui déjà saisi ici) n'a pas été repris : « Prénom Nom ». */
   numeros_dosimetrie_non_repris: string[];
@@ -287,6 +275,12 @@ export interface ImportResultExtended {
   evaluations_non_importees?: number;
   /** Délais d'alerte repris du fichier (H11). */
   delais_modifies?: number;
+  /** Formations aux appareils ajoutées (lot G). */
+  formations_added?: number;
+  /** Formations dont la date du fichier a remplacé celle de ce poste (choisie à l'étape des conflits). */
+  formations_remplacees?: number;
+  /** Formations du fichier invalides (date absente, invalide ou future) ou en double. */
+  formations_non_importees?: number;
 }
 
 /** Champ dont la valeur importée diffère de la valeur actuelle (commands::import_etablissement). */
@@ -319,6 +313,27 @@ export interface AnalyseImport {
   conflits_delais?: ConflitDelai[];
   /** Évaluations dont les cotations diffèrent (même travailleur, même date). */
   conflits_evaluations?: ConflitEvaluation[];
+  /** Formations aux appareils dont la date diffère (même travailleur, même appareil ; lot G). */
+  conflits_formations?: ConflitFormation[];
+  /** Jour de l'analyse (AAAA-MM-JJ) : renvoyé à la confirmation, les dates futures du fichier
+   *  sont écartées par rapport au même jour (confirmation après minuit). */
+  jour_analyse?: string;
+}
+
+/** Date de formation différente entre ce poste et le fichier (AAAA-MM-JJ). */
+export interface ConflitFormation {
+  /** `formation:<travailleur_id>:<appareil_id>`. */
+  cle: string;
+  travailleur: string;
+  appareil: string;
+  date_actuelle: string;
+  date_importee: string;
+}
+
+/** Formations dont la date du fichier remplace celle de ce poste, et différences affichées. */
+export interface ChoixFormations {
+  formationsImportees: string[];
+  formationsVues: { cle: string; dateActuelle: string; dateImportee: string }[];
 }
 
 /** Délai d'alerte (mois) différent entre ce poste et le fichier. `null` : délai par défaut. */

@@ -1,6 +1,7 @@
 // Page « Évaluations » (lot F, décision de l'utilisateur) : chaque travailleur avec la date et le
-// résultat de sa dernière évaluation terminée, et le bouton « Rédiger une évaluation ». Les
-// compétences des appareils restent en dessous (jusqu'au lot G).
+// résultat de sa dernière évaluation terminée, et le bouton « Rédiger une évaluation ». Le
+// référentiel des compétences des appareils a été retiré (lot G : formation aux appareils dans
+// l'onglet Habilitation et la fiche appareil).
 
 import { useNavigate } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
@@ -15,7 +16,6 @@ import { formatDateFr } from '../../lib/dates';
 import { fonctionLabel } from '../../lib/labels';
 import { getErrorMessage } from '../../lib/errors';
 import { resultatDerniere } from '../../lib/evaluationGrille';
-import CompetencesList from '../competences/CompetencesList';
 import { DERNIERES_KEY } from './evaluationQueries';
 
 export default function EvaluationsPage() {
@@ -110,7 +110,6 @@ export default function EvaluationsPage() {
           )}
         </Card>
       </div>
-      <CompetencesList />
     </div>
   );
 }

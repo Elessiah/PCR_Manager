@@ -7,7 +7,7 @@ import {
   resultatDerniere,
   resultatEvaluation,
 } from '../evaluationGrille';
-import { competenceActions } from '../evaluationActions';
+import { competenceActions, formationActions, libelleAFormer } from '../evaluationActions';
 import type { EvaluationResume, HabilitationDetails } from '../../types/domain';
 
 const details = (overrides: Partial<HabilitationDetails> = {}): HabilitationDetails => ({
@@ -17,7 +17,7 @@ const details = (overrides: Partial<HabilitationDetails> = {}): HabilitationDeta
   competences_ok: true,
   visite_med_ok: true,
   evaluation_ok: true,
-  competences_appareils_ok: true,
+  formations_ok: true,
   ...overrides,
 });
 
@@ -93,14 +93,9 @@ describe('competenceActions', () => {
       .toEqual([{ id: 'evaluation', libelle: 'Évaluation à compléter' }]);
   });
 
-  it('competenceActions_competencesAppareilsKo_competencesNonValidees', () => {
-    expect(competenceActions(details({ competences_appareils_ok: false }), undefined))
-      .toEqual([{ id: 'competences', libelle: 'Compétences non validées' }]);
-  });
-
-  it('competenceActions_ancienFormatCompetencesKo_competencesNonValidees', () => {
-    const ancien = details({ competences_ok: false, evaluation_ok: undefined, competences_appareils_ok: undefined });
-    expect(competenceActions(ancien, undefined)).toEqual([{ id: 'competences', libelle: 'Compétences non validées' }]);
+  it('competenceActions_formationsKo_aucuneActionCompetence', () => {
+    // Lot G : la formation aux appareils a ses propres actions (formationActions).
+    expect(competenceActions(details({ competences_ok: false, formations_ok: false }), resume([]))).toEqual([]);
   });
 
   it('competenceActions_dernieresNonLues_evaluationRequise', () => {
@@ -116,5 +111,37 @@ describe('competenceActions', () => {
 
   it('competenceActions_toutOk_aucuneAction', () => {
     expect(competenceActions(details(), resume([]))).toEqual([]);
+  });
+});
+
+describe('formationActions', () => {
+  const designation = (id: number) => ({ 1: 'Arceau Siemens', 2: 'Scanner' } as Record<number, string>)[id];
+
+  it('formationActions_listeAbsente_aucuneAction', () => {
+    expect(formationActions(undefined, 1, designation)).toEqual([]);
+  });
+
+  it('formationActions_listeMalFormee_aucuneAction', () => {
+    expect(formationActions({} as never, 1, designation)).toEqual([]);
+  });
+
+  it('formationActions_appareilsAFormer_uneActionParAppareilDuTravailleur', () => {
+    const aFormer = [
+      { travailleur_id: 1, appareil_id: 1 },
+      { travailleur_id: 2, appareil_id: 1 },
+      { travailleur_id: 1, appareil_id: 2 },
+    ];
+    expect(formationActions(aFormer, 1, designation)).toEqual([
+      { id: 'formation-1', appareilId: 1, libelle: 'À former : Arceau Siemens' },
+      { id: 'formation-2', appareilId: 2, libelle: 'À former : Scanner' },
+    ]);
+  });
+
+  it('libelleAFormer_designationVide_libelleParDefaut', () => {
+    expect(libelleAFormer('  ')).toBe('À former : (sans désignation)');
+  });
+
+  it('libelleAFormer_designationAbsente_libelleParDefaut', () => {
+    expect(libelleAFormer(undefined)).toBe('À former : (sans désignation)');
   });
 });

@@ -59,7 +59,7 @@ pub async fn travailleur_appareil_remove(
     .map_err(crate::validators::db_err(
         "Impossible de retirer l'appareil du travailleur",
         "conflit de données.",
-        "des compétences validées sur cet appareil y sont encore liées.",
+        "le travailleur ou l'appareil n'existe plus. Rechargez la page.",
     ))?;
     Ok(())
 }

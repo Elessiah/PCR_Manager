@@ -86,11 +86,9 @@ function setupMocks(habOverrides: Partial<Habilitation>, habStatus: Habilitation
         return habStatus
       case 'habilitation_get_for_travailleur':
         return { ...baseHab, ...habOverrides }
-      case 'competence_list':
+      case 'formation_list_for_travailleur':
         return []
-      case 'competence_general_get_for_travailleur':
-        return []
-      case 'competence_get_for_travailleur':
+      case 'evaluation_list_for_travailleur':
         return []
       case 'appareil_list':
         return []
@@ -492,7 +490,7 @@ describe('HabilitationTab — statuts des badges par item', () => {
         statut: 'partielle',
         details: {
           formation_rp_ok: true, formation_rp_patients_ok: true, dosimetries_ok: true, visite_med_ok: true,
-          competences_ok: false, competences_appareils_ok: true, evaluation_ok: false,
+          competences_ok: false, formations_ok: true, evaluation_ok: false,
         },
       })
       await openHabilitationTab()
@@ -505,7 +503,7 @@ describe('HabilitationTab — statuts des badges par item', () => {
         statut: 'validee',
         details: {
           formation_rp_ok: true, formation_rp_patients_ok: true, dosimetries_ok: true, visite_med_ok: true,
-          competences_ok: true, competences_appareils_ok: true, evaluation_ok: true,
+          competences_ok: true, formations_ok: true, evaluation_ok: true,
         },
       })
       await openHabilitationTab()

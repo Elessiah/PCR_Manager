@@ -3,7 +3,8 @@
 // valeur importée, comme une résolution de conflit git. Rien n'est écrit avant la confirmation.
 // Les valeurs importées invalides (validateurs de la fiche) ne sont jamais proposées par le Rust.
 // Même étape pour les délais d'alerte par défaut (H11) et les évaluations des compétences d'un
-// même travailleur à la même date dont les cotations diffèrent (lot F) — décisions de l'utilisateur.
+// même travailleur à la même date dont les cotations diffèrent (lot F), et les formations aux
+// appareils dont la date diffère (lot G) — décisions de l'utilisateur.
 import React, { useEffect, useRef, useState } from 'react';
 import { FormError } from '../../components/ui/FormField';
 import { formatDateFr } from '../../lib/dates';
@@ -12,9 +13,11 @@ import type {
   ChoixDelais,
   ChoixEtablissement,
   ChoixEvaluations,
+  ChoixFormations,
   ConflitDelai,
   ConflitEtablissement,
   ConflitEvaluation,
+  ConflitFormation,
 } from '../../types/domain';
 
 const cle = (etablissementId: number, champ: string) => `${etablissementId}:${champ}`;
@@ -57,12 +60,21 @@ export function choixEvaluations(conflits: readonly ConflitEvaluation[], importe
   };
 }
 
+/** Choix des formations aux appareils : clés retenues et différences affichées (refus si
+ *  modifiées depuis). */
+export function choixFormations(conflits: readonly ConflitFormation[], importes: ReadonlySet<string>): ChoixFormations {
+  return {
+    formationsImportees: conflits.filter(c => importes.has(c.cle)).map(c => c.cle),
+    formationsVues: conflits.map(c => ({ cle: c.cle, dateActuelle: c.date_actuelle, dateImportee: c.date_importee })),
+  };
+}
+
 /** Texte d'un délai d'alerte : « n mois » ou « délai par défaut ». */
 export function texteDelai(valeur: number | null): string {
   return valeur === null ? 'délai par défaut' : `${valeur} mois`;
 }
 
-/** Ligne de conflit simple (délai, évaluation) : libellé et deux textes à choisir. */
+/** Ligne de conflit simple (délai, évaluation, formation) : libellé et deux textes à choisir. */
 interface LigneSimple {
   cle: string;
   libelle: string;
@@ -163,9 +175,10 @@ interface Props {
   conflits: ConflitEtablissement[];
   conflitsDelais?: ConflitDelai[];
   conflitsEvaluations?: ConflitEvaluation[];
+  conflitsFormations?: ConflitFormation[];
   loading: boolean;
   error: string;
-  onConfirm: (choix: ChoixEtablissement[], delais: ChoixDelais, evaluations: ChoixEvaluations) => void;
+  onConfirm: (choix: ChoixEtablissement[], delais: ChoixDelais, evaluations: ChoixEvaluations, formations: ChoixFormations) => void;
   onCancel: () => void;
 }
 
@@ -173,6 +186,7 @@ export function ImportConflitsEtablissement({
   conflits,
   conflitsDelais = [],
   conflitsEvaluations = [],
+  conflitsFormations = [],
   loading,
   error,
   onConfirm,
@@ -200,6 +214,7 @@ export function ImportConflitsEtablissement({
       ...conflits.flatMap(c => c.champs.map(ch => cle(c.etablissement_id, ch.champ))),
       ...conflitsDelais.map(c => c.cle),
       ...conflitsEvaluations.map(c => c.cle),
+      ...conflitsFormations.map(c => c.cle),
     ]));
   };
 
@@ -210,6 +225,7 @@ export function ImportConflitsEtablissement({
       choixEtablissement(conflits, importes),
       choixDelais(conflitsDelais, importes),
       choixEvaluations(conflitsEvaluations, importes),
+      choixFormations(conflitsFormations, importes),
     );
   };
 
@@ -224,6 +240,12 @@ export function ImportConflitsEtablissement({
     libelle: `${c.travailleur} — ${formatDateFr(c.date_evaluation)}`,
     actuel: c.resume_actuel,
     importe: c.resume_importe,
+  }));
+  const lignesFormations: LigneSimple[] = conflitsFormations.map(c => ({
+    cle: c.cle,
+    libelle: `${c.travailleur} — ${c.appareil}`,
+    actuel: `Formé le ${formatDateFr(c.date_actuelle)}`,
+    importe: `Formé le ${formatDateFr(c.date_importee)}`,
   }));
 
   const btnSecondaire = 'px-3 py-1.5 text-xs font-semibold border border-border rounded-md hover:bg-surface2 disabled:opacity-50';
@@ -320,6 +342,9 @@ export function ImportConflitsEtablissement({
       )}
       {lignesEvaluations.length > 0 && (
         <TableSimple titre="Évaluations des compétences" lignes={lignesEvaluations} importes={importes} loading={loading} choisir={choisir} />
+      )}
+      {lignesFormations.length > 0 && (
+        <TableSimple titre="Formations aux appareils" lignes={lignesFormations} importes={importes} loading={loading} choisir={choisir} />
       )}
 
       <button

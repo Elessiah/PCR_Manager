@@ -1,7 +1,6 @@
 ﻿pub mod etablissement;
 pub mod travailleur;
 pub mod habilitation;
-pub mod competence;
 pub mod appareil;
 pub mod verification;
 pub mod controle_qualite;
@@ -11,4 +10,5 @@ pub mod travailleur_appareil;
 pub mod import_etablissement;
 pub mod etablissement_logo;
 pub mod evaluation;
+pub mod formation;
 pub mod import_delais;

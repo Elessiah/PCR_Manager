@@ -21,7 +21,6 @@ import { relativeDayLabel } from '../../lib/relativeDays';
 import { currentCycleLabels, filterCurrentCycles, isRealise } from '../../lib/cqCycles';
 import { ALERT_MONTHS, appareilGlobalStatus } from '../../lib/appareilStatus';
 import { FieldError, FieldHint, FormError } from '../../components/ui/FormField';
-import { competenceStatus } from '../../lib/status';
 import {
   IMPORT_CODE_EXAMPLE,
   IMPORT_MAX_LABEL,
@@ -35,8 +34,8 @@ import {
   validateImportCode,
   validateImportFile,
 } from './dataTransfer';
-import type { ControleQualite, Habilitation, VerificationTechnique, HabilitationStatus, CompetenceTravailleur, ImportResultExtended, ChoixEtablissement, ConflitEtablissement, ChoixDelais, ChoixEvaluations, ConflitDelai, ConflitEvaluation } from '../../types/domain';
-import { competenceActions } from '../../lib/evaluationActions';
+import type { ControleQualite, Habilitation, VerificationTechnique, HabilitationStatus, ImportResultExtended, ChoixEtablissement, ConflitEtablissement, ChoixDelais, ChoixEvaluations, ChoixFormations, ConflitDelai, ConflitEvaluation, ConflitFormation } from '../../types/domain';
+import { competenceActions, formationActions } from '../../lib/evaluationActions';
 import { ImportConflitsEtablissement } from './ImportConflitsEtablissement';
 import { RefreshCw, FileCheck, CheckCircle, ShieldCheck, Activity, Zap, Database, ChevronDown, GraduationCap, X, Building2 } from 'lucide-react';
 
@@ -126,7 +125,10 @@ export default function Dashboard() {
     conflits: ConflitEtablissement[];
     delais: ConflitDelai[];
     evaluations: ConflitEvaluation[];
+    formations: ConflitFormation[];
     appariement: string[];
+    /** `AnalyseImport.jour_analyse` : renvoyé à la confirmation. */
+    jourAnalyse?: string;
   } | null>(null);
   const [importAnnule, setImportAnnule] = useState(false);
 
@@ -219,17 +221,10 @@ export default function Dashboard() {
     retry: 1,
   });
 
-  const competencesAppareilQueries = useQueries({
-    queries: travailleurs.map(t => ({
-      queryKey: ['competence', t.id],
-      queryFn: () => api.competence.getForTravailleur(t.id),
-      retry: 1,
-    })),
-  });
-
-  const { data: competenceRefs = [], isLoading: loadingCompRefs } = useQuery({
-    queryKey: ['competenceRefs'],
-    queryFn: () => api.competence.list(),
+  // Appareils assignés sans date de formation (lot G) : « À former ».
+  const { data: aFormer = [], isLoading: loadingAFormer } = useQuery({
+    queryKey: ['formations', 'aFormer'],
+    queryFn: () => api.formation.aFormer(),
     retry: 1,
   });
 
@@ -239,7 +234,7 @@ export default function Dashboard() {
   // `jour` : recalcule les statuts à minuit même si `etablissement` n'a pas changé.
   const etabEcheances = useMemo(() => etablissementEcheances(etablissement), [etablissement, jour]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const isLoading = loadingTrav || loadingApp || loadingVerif || loadingControle || loadingCompRefs || loadingEvaluations || habilitationQueries.some(q => q.isPending) || habilitationRawQueries.some(q => q.isPending) || competencesAppareilQueries.some(q => q.isPending);
+  const isLoading = loadingTrav || loadingApp || loadingVerif || loadingControle || loadingAFormer || loadingEvaluations || habilitationQueries.some(q => q.isPending) || habilitationRawQueries.some(q => q.isPending);
 
   const habitationsData = useMemo(() => {
     return habilitationQueries.map((q, idx) => ({
@@ -387,29 +382,6 @@ export default function Dashboard() {
       if (!controles.some(c => c.appareil_id === app.id && c.type_ === 'externe')) controlesMissing++;
     });
 
-    let competencesDanger = 0;
-    let competencesWarn = 0;
-
-    const checkCompetenceExpiry = (
-      comp: { validated: number; date_peremption: string | null; competence_ref_id: number },
-    ) => {
-      const compRef = competenceRefs.find(r => r.id === comp.competence_ref_id);
-      // Seules les compétences propres aux appareils restent (lot F : générales supprimées).
-      if (!compRef || compRef.propre_appareil !== 1) return;
-      // Même statut que l'onglet Habilitation : une compétence désactivée à sa péremption reste « expirée ».
-      const st = competenceStatus(comp.validated, comp.date_peremption, compRef.duree_alerte_mois);
-      if (st === 'en_retard') {
-        competencesDanger++;
-      } else if (st === 'a_prevoir') {
-        competencesWarn++;
-      }
-    };
-
-    competencesAppareilQueries.forEach((query) => {
-      // Comme competenceDeadlines : une validation par appareil qui n'est plus exigée ne compte pas.
-      (query.data || []).forEach((comp: CompetenceTravailleur) => { if (comp.requis !== false) checkCompetenceExpiry(comp); });
-    });
-
     // Habilitations : délai d'alerte par item, comme la page Actions et la fiche travailleur ;
     // une date jamais saisie compte comme « non renseignée », jamais comme « à jour ».
     const formations = { danger: 0, warn: 0, missing: 0 };
@@ -438,12 +410,15 @@ export default function Dashboard() {
     const etablissementBucket = { danger: 0, warn: 0, missing: 0 };
     etabEcheances.forEach(e => tally(etablissementBucket, e.status));
 
-    // Compétences des appareils non validées et évaluations « Non évalué » / « à compléter »
-    // (statut calculé par le backend), comme la page Actions.
+    // Appareils « À former » (lot G) et évaluations « Non évalué » / « à compléter » (statut
+    // calculé par le backend), comme la page Actions : sans échéance, « non renseignés ».
     const competencesMissing = habilitationQueries.reduce((n, q, idx) => {
       const tid = travailleurs[idx]?.id;
+      if (tid === undefined) return n;
       const derniere = dernieresEvaluations.find(e => e.travailleur_id === tid);
-      return n + competenceActions((q.data as HabilitationStatus | undefined)?.details, derniere).length;
+      return n
+        + formationActions(aFormer, tid, () => undefined).length
+        + competenceActions((q.data as HabilitationStatus | undefined)?.details, derniere).length;
     }, 0);
 
     return {
@@ -452,10 +427,10 @@ export default function Dashboard() {
       verifications: { ...countByStatus(actions.filter(a => a.categorie === 'verification')), missing: verificationsMissing, hasData: hasAppareils },
       controles: { ...countByStatus(actions.filter(a => a.categorie === 'controle')), missing: controlesMissing, hasData: hasAppareils },
       dosimetrie: { ...dosimetrie, hasData: hasTravailleurs },
-      competences: { danger: competencesDanger, warn: competencesWarn, missing: competencesMissing, hasData: hasTravailleurs },
+      competences: { danger: 0, warn: 0, missing: competencesMissing, hasData: hasTravailleurs },
       etablissement: { ...etablissementBucket, hasData: etabEcheances.length > 0 },
     };
-  }, [etabEcheances, actions, travailleurs, appareils, verifications, controles, dernieresEvaluations, competencesAppareilQueries, competenceRefs, habilitationRawQueries, habilitationQueries, alertConfig]);
+  }, [etabEcheances, actions, travailleurs, appareils, verifications, controles, dernieresEvaluations, aFormer, habilitationRawQueries, habilitationQueries, alertConfig]);
 
   const habilitationsStats = useMemo(() => {
     const stats = { validee: 0, partielle: 0, non_validee: 0 };
@@ -574,8 +549,10 @@ export default function Dashboard() {
     appariementVu: string[],
     choixDelais?: ChoixDelais,
     choixEvaluations?: ChoixEvaluations,
+    choixFormations?: ChoixFormations,
+    jourAnalyse?: string,
   ) => {
-    const result = await api.data.importEncrypted({ fileB64, code, choixEtablissement, appariementVu, choixDelais, choixEvaluations });
+    const result = await api.data.importEncrypted({ fileB64, code, choixEtablissement, appariementVu, choixDelais, choixEvaluations, choixFormations, jourAnalyse });
     setImportSuccess(result);
     resetImportForm();
 
@@ -591,9 +568,7 @@ export default function Dashboard() {
     await qc.invalidateQueries({ queryKey: ['evaluations'] });
     await qc.invalidateQueries({ queryKey: ['etablissementLogo'] });
     await qc.invalidateQueries({ queryKey: ['habilitationConfig'] });
-    for (const key of ['competence', 'competenceRefs', 'competences', 'competence_list', 'appareilCompetenceLinks', 'appareilCompetences']) {
-      await qc.invalidateQueries({ queryKey: [key] });
-    }
+    await qc.invalidateQueries({ queryKey: ['formations'] });
   };
 
   useEffect(() => {
@@ -603,12 +578,12 @@ export default function Dashboard() {
     }
   }, [importModalOpen, importConflits]);
 
-  const handleConfirmConflits = async (choix: ChoixEtablissement[], choixDelais: ChoixDelais, choixEvaluations: ChoixEvaluations) => {
+  const handleConfirmConflits = async (choix: ChoixEtablissement[], choixDelais: ChoixDelais, choixEvaluations: ChoixEvaluations, choixFormations: ChoixFormations) => {
     if (!importConflits || importLoading) return;
     setImportLoading(true);
     setImportError('');
     try {
-      await appliquerImport(importConflits.fileB64, importConflits.code, choix, importConflits.appariement, choixDelais, choixEvaluations);
+      await appliquerImport(importConflits.fileB64, importConflits.code, choix, importConflits.appariement, choixDelais, choixEvaluations, choixFormations, importConflits.jourAnalyse);
     } catch (err) {
       // L'étape reste affichée : l'utilisateur peut corriger ses choix (rien n'a été écrit).
       // Établissement, délais ou évaluations modifiés depuis l'analyse : les différences
@@ -670,11 +645,12 @@ export default function Dashboard() {
           const analyse = await api.data.analyseImport({ fileB64, code });
           const delais = analyse.conflits_delais ?? [];
           const evaluations = analyse.conflits_evaluations ?? [];
-          if (analyse.conflits_etablissement.length > 0 || delais.length > 0 || evaluations.length > 0) {
-            setImportConflits({ fileB64, code, conflits: analyse.conflits_etablissement, delais, evaluations, appariement: analyse.appariement_etablissements });
+          const formations = analyse.conflits_formations ?? [];
+          if (analyse.conflits_etablissement.length > 0 || delais.length > 0 || evaluations.length > 0 || formations.length > 0) {
+            setImportConflits({ fileB64, code, conflits: analyse.conflits_etablissement, delais, evaluations, formations, appariement: analyse.appariement_etablissements, jourAnalyse: analyse.jour_analyse });
             return;
           }
-          await appliquerImport(fileB64, code, [], analyse.appariement_etablissements);
+          await appliquerImport(fileB64, code, [], analyse.appariement_etablissements, undefined, undefined, undefined, analyse.jour_analyse);
         } catch (err) {
           // Refus « modifié depuis l'analyse » sans étape de différences : aucune différence n'a
           // été affichée, message sans « différences ».
@@ -734,7 +710,7 @@ export default function Dashboard() {
   const sources = [
     { key: 'formations', label: 'Formations', icon: FileCheck, ...alertCategories.formations },
     { key: 'visites', label: 'Visites médicales', icon: CheckCircle, ...alertCategories.visites },
-    { key: 'competences', label: 'Compétences', icon: GraduationCap, ...alertCategories.competences },
+    { key: 'competences', label: 'Formation appareils et évaluations', icon: GraduationCap, ...alertCategories.competences },
     { key: 'verifications', label: 'Vérifications', icon: ShieldCheck, ...alertCategories.verifications },
     { key: 'controles', label: 'Contrôles qualité', icon: Activity, ...alertCategories.controles },
     { key: 'dosimetrie', label: 'Dosimétrie', icon: Zap, ...alertCategories.dosimetrie },
@@ -1135,6 +1111,7 @@ export default function Dashboard() {
                 conflits={importConflits.conflits}
                 conflitsDelais={importConflits.delais}
                 conflitsEvaluations={importConflits.evaluations}
+                conflitsFormations={importConflits.formations}
                 loading={importLoading}
                 error={importError}
                 onConfirm={handleConfirmConflits}
@@ -1241,11 +1218,14 @@ export default function Dashboard() {
                   {importSuccess.appareils_added > 0 && (
                     <p>{importSuccess.appareils_added} appareil(s) importé(s)</p>
                   )}
-                  {importSuccess.competences_added > 0 && (
-                    <p>{importSuccess.competences_added} compétence(s) importée(s)</p>
+                  {(importSuccess.formations_added ?? 0) > 0 && (
+                    <p>{importSuccess.formations_added} formation(s) aux appareils importée(s)</p>
                   )}
-                  {importSuccess.competences_type_a_verifier > 0 && (
-                    <p>{importSuccess.competences_type_a_verifier} compétence(s) d'un ancien export importée(s) comme propre(s) aux appareils : vérifiez les appareils concernés dans la page Évaluations.</p>
+                  {(importSuccess.formations_remplacees ?? 0) > 0 && (
+                    <p>{importSuccess.formations_remplacees} date(s) de formation aux appareils remplacée(s) par celle du fichier</p>
+                  )}
+                  {(importSuccess.formations_non_importees ?? 0) > 0 && (
+                    <p>{importSuccess.formations_non_importees} formation(s) aux appareils non importée(s) : date absente, invalide ou future, ou formation en double dans le fichier.</p>
                   )}
                   {(importSuccess.evaluations_added ?? 0) > 0 && (
                     <p>{importSuccess.evaluations_added} évaluation(s) des compétences importée(s)</p>
@@ -1258,9 +1238,6 @@ export default function Dashboard() {
                   )}
                   {(importSuccess.delais_modifies ?? 0) > 0 && (
                     <p>{importSuccess.delais_modifies} délai(s) d'alerte repris du fichier</p>
-                  )}
-                  {(importSuccess.peremptions_recalculees ?? 0) > 0 && (
-                    <p>{importSuccess.peremptions_recalculees} validation(s) de compétence dont la date de péremption a été recalculée avec la durée de validité de ce poste : vérifiez leur statut dans l'onglet Habilitation.</p>
                   )}
                   {importSuccess.habilitations_added > 0 && (
                     <p>{importSuccess.habilitations_added} habilitation(s) importée(s)</p>
@@ -1283,7 +1260,7 @@ export default function Dashboard() {
                     </p>
                     <p>
                       Dans cette base, le même numéro interne désigne un autre appareil, ou un appareil qui n'a pas pu être reconnu comme le même (numéro de série, désignation, marque, modèle, établissement, lieu d'utilisation ou année de mise en service différents, marque et modèle renseignés d'un seul côté, ou, sans numéro de série, ni lieu d'utilisation ni année de mise en service identiques des deux côtés), ou l'appareil du fichier est incomplet.
-                      {' '}{importSuccess.lignes_non_importees} ligne(s) liée(s) (contrôles, vérifications, compétences, affectations) n'ont pas été importées, pour ne pas les rattacher au mauvais appareil.
+                      {' '}{importSuccess.lignes_non_importees} ligne(s) liée(s) (contrôles, vérifications, affectations, formations) n'ont pas été importées, pour ne pas les rattacher au mauvais appareil.
                       {' '}Si c'est le même appareil, saisissez le même numéro de série sur les deux postes (ou, à défaut, la même désignation, marque, modèle, établissement, lieu d'utilisation et année de mise en service ; un établissement renommé est reconnu par son SIRET), puis refaites l'export et l'import.
                     </p>
                   </div>
@@ -1296,7 +1273,7 @@ export default function Dashboard() {
                     </p>
                     <p>
                       Dans cette base, le même numéro interne désigne une autre personne, ou une personne qui n'a pas pu être reconnue comme la même (nom, prénom ou date de naissance différents, numéro de sécurité sociale, ADELI/RPPS, de suivi médical ou de porteur de dosimètre différents, ou nom corrigé sur un poste sans aucun de ces numéros identique des deux côtés), ou le travailleur du fichier est incomplet.
-                      {' '}{importSuccess.lignes_travailleurs_non_importees} ligne(s) liée(s) (habilitations, compétences, affectations) n'ont pas été importées, pour ne pas les rattacher à la mauvaise personne.
+                      {' '}{importSuccess.lignes_travailleurs_non_importees} ligne(s) liée(s) (habilitations, affectations, formations) n'ont pas été importées, pour ne pas les rattacher à la mauvaise personne.
                       {' '}Si c'est la même personne, saisissez le même nom, prénom et date de naissance sur les deux postes (ou, si le nom a été corrigé, le même numéro de sécurité sociale, ADELI/RPPS, de suivi médical ou de porteur de dosimètre), et corrigez un numéro (sécurité sociale, ADELI/RPPS, suivi médical, porteur de dosimètre) qui diffère d'un poste à l'autre — un n° ADELI face à un n° RPPS, ou un n° de sécurité sociale avec ou sans sa clé, ne diffèrent pas : ne les modifiez pas —, puis refaites l'export et l'import ; sinon, saisissez-les depuis la fiche du travailleur.
                     </p>
                   </div>
@@ -1308,7 +1285,7 @@ export default function Dashboard() {
                       {importSuccess.lignes_orphelines} ligne(s) du fichier non importée(s)
                     </p>
                     <p>
-                      Ces lignes (habilitations, compétences, contrôles, vérifications, affectations) se rapportent à un travailleur, un appareil ou une compétence absent du fichier ou incomplet : elles n'ont pas été importées, pour ne pas les rattacher à la mauvaise fiche.
+                      Ces lignes (habilitations, contrôles, vérifications, affectations, formations aux appareils) se rapportent à un travailleur ou un appareil absent du fichier ou incomplet : elles n'ont pas été importées, pour ne pas les rattacher à la mauvaise fiche.
                       {' '}Le fichier est probablement incomplet ou a été modifié : refaites un export complet depuis l'autre poste, puis importez-le.
                     </p>
                   </div>
@@ -1332,7 +1309,7 @@ export default function Dashboard() {
                       Date(s) non reprise(s) pour : {importSuccess.dates_non_reprises.join(', ')}
                     </p>
                     <p>
-                      Le fichier contient pour ce(s) travailleur(s) une date d'habilitation ou de compétence invalide, incohérente, dans le futur alors qu'une autre date est déjà saisie ici, ou une date d'inscription à une dosimétrie future ou différente de celle saisie ici : elle n'a pas été reprise (la date de cette base est gardée, une valeur invalide est laissée vide).
+                      Le fichier contient pour ce(s) travailleur(s) une date d'habilitation invalide, incohérente, dans le futur alors qu'une autre date est déjà saisie ici, ou une date d'inscription à une dosimétrie future ou différente de celle saisie ici : elle n'a pas été reprise (la date de cette base est gardée, une valeur invalide est laissée vide).
                       {' '}Vérifiez-la depuis la fiche du travailleur, sur les deux postes.
                     </p>
                   </div>

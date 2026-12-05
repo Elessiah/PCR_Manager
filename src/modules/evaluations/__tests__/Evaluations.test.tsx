@@ -33,9 +33,8 @@ function mockInvoke(handlers: Record<string, (args: unknown) => unknown> = {}) {
       case 'travailleur_list': return [travailleur];
       case 'evaluation_list_for_travailleur': return [];
       case 'evaluation_dernieres': return [];
-      case 'competence_list':
       case 'appareil_list':
-      case 'appareil_competence_links':
+      case 'formation_a_former':
         return [];
       default: return null;
     }
@@ -274,7 +273,7 @@ describe('EvaluationHistorique', () => {
 describe('EvaluationsPage', () => {
   it('liste_travailleurEvalue_dateEtResultatDeLaDerniereEvaluation', async () => {
     mockInvoke({ evaluation_dernieres: () => [{ travailleur_id: 1, evaluation_id: 3, date_evaluation: '2026-02-10', non_acquis: ['x', 'y'] }] });
-    renderWithProviders(<EvaluationsPage />, { route: '/competences' });
+    renderWithProviders(<EvaluationsPage />, { route: '/evaluations' });
 
     const ligne = (await screen.findByText(/Durand/)).closest('tr')!;
     await waitFor(() => expect(ligne).toHaveTextContent('10/02/2026'));
@@ -283,7 +282,7 @@ describe('EvaluationsPage', () => {
 
   it('liste_travailleurNonEvalue_nonEvalue', async () => {
     mockInvoke();
-    renderWithProviders(<EvaluationsPage />, { route: '/competences' });
+    renderWithProviders(<EvaluationsPage />, { route: '/evaluations' });
 
     const ligne = (await screen.findByText(/Durand/)).closest('tr')!;
     expect(ligne).toHaveTextContent('Non évalué');

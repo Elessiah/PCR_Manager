@@ -64,16 +64,13 @@ const DEMO_TRAVAILLEURS: DemoTravailleur[] = [
   { nom: 'Demo-Durand', prenom: 'Hugo', sexe: 'M', fonction: 'Cardiologue_liberal', categorie: 'A', debut: '2010-05-03', appareils: [1], habilitation: { ...habilitationAJour(), formationRpTravailleursDate: rel(-37) }, competences: 'toutes' },
   // Non inscrite à la dosimétrie opérationnelle (sans échéance, lot E) + formation RP patients bientôt échue.
   { nom: 'Demo-Leroy', prenom: 'Emma', sexe: 'F', fonction: 'MERM', categorie: 'B', debut: '2020-10-12', appareils: [2], habilitation: { ...habilitationAJour(), dosimetriePassiveDate: rel(-25), dosimetrieOperationnelleDate: null, formationRpPatientsDate: rel(-83, -15) }, competences: 'toutes' },
-  // Compétences incomplètes sur un appareil.
+  // Pas encore formé à l'un de ses appareils (« À former ») et évaluation à compléter.
   { nom: 'Demo-Moreau', prenom: 'Nathan', sexe: 'M', fonction: 'Infirmier', categorie: 'B', debut: '2023-02-01', appareils: [0, 1], habilitation: habilitationAJour(), competences: 'partielles' },
   // Nouvel arrivant : rien de renseigné.
   { nom: 'Demo-Simon', prenom: 'Léa', sexe: 'F', fonction: 'Infirmier', categorie: 'B', debut: rel(-1), appareils: [2], habilitation: null, competences: 'aucune' },
   // Visite médicale échue, sans appareil affecté.
   { nom: 'Demo-Laurent', prenom: 'Paul', sexe: 'M', fonction: 'Cardiologue', categorie: 'A', debut: '2008-06-30', appareils: [], habilitation: { ...habilitationAJour(), visiteMedicaleDate: rel(-26), visiteMedicaleDureeMois: 24 }, competences: 'aucune' },
 ];
-
-/** Compétences propres exigées par appareil (ids du référentiel par défaut du mock). */
-const COMPETENCES_PAR_APPAREIL: number[][] = [[1, 2, 3, 4], [1, 2, 3, 4], [1, 2, 4], [1, 2]];
 
 async function seed(): Promise<void> {
   // Établissement par défaut : échéances réglementaires.
@@ -89,9 +86,6 @@ async function seed(): Promise<void> {
   for (const [i, ap] of DEMO_APPAREILS.entries()) {
     const id = await call<number>('appareil_create', { etablissementId: 1, utilisationPartagee: i === 2 ? 1 : 0, ...ap });
     appareilIds.push(id);
-    for (const compId of COMPETENCES_PAR_APPAREIL[i]) {
-      await call('appareil_competence_add', { appareilId: id, competenceRefId: compId });
-    }
   }
 
   // Vérifications techniques : à jour, bientôt dues, en retard.
@@ -176,13 +170,11 @@ async function seed(): Promise<void> {
     for (const i of t.appareils) {
       const aId = appareilIds[i];
       await call('travailleur_appareil_add', { travailleurId: tId, appareilId: aId });
+      // Formation aux appareils (lot G) : « partielles » : le premier appareil reste « À former » ;
+      // « aucune » : tous « À former ».
       if (t.competences === 'aucune') continue;
-      const comps = COMPETENCES_PAR_APPAREIL[i];
-      // « partielles » : la dernière compétence du premier appareil reste à valider.
-      const aValider = t.competences === 'partielles' && i === t.appareils[0] ? comps.slice(0, -1) : comps;
-      for (const compId of aValider) {
-        await call('competence_set', { travailleurId: tId, appareilId: aId, competenceRefId: compId, validated: 1, dateValidation: rel(-8) });
-      }
+      if (t.competences === 'partielles' && i === t.appareils[0]) continue;
+      await call('formation_set', { travailleurIds: [tId], appareilId: aId, dateFormation: rel(-8) });
     }
 
     // Évaluation des compétences (lot F) : terminée et habilitée (« toutes »), un item en cours

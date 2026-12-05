@@ -85,9 +85,11 @@ Décisions (05/12/2026) : les compétences générales sont remplacées par une 
 
 Décision (05/12/2026) : une seule compétence par appareil, permanente.
 
-- [ ] **G1 · « Formé à utiliser l'appareil »** : par couple travailleur ↔ appareil, une date de formation ; permanente, sans péremption ni rappel. Affichée dans l'habilitation du travailleur.
+- [x] **G1 · « Formé à utiliser l'appareil »** : par couple travailleur ↔ appareil, une date de formation ; permanente, sans péremption ni rappel. Affichée dans l'habilitation du travailleur.
   - Décisions (05/12/2026) : appareil assigné sans date → « À former » (Actions, tableau de bord, compteur ; habilitation « Partielle » ; pas dans la cloche) ; libellés « Formé le JJ/MM/AAAA » / « À former », filtre « Formation appareils » ; saisie possible sur un appareil non assigné (l'assigne) ; date conservée si l'appareil est retiré ; date modifiable et « Effacer » avec confirmation, journalisé ; suppression d'un appareil : formations supprimées, nombre indiqué dans la confirmation ; carte « Appareils et formation » dans l'onglet Habilitation + « Travailleurs affectés » avec saisie groupée sur la fiche appareil ; pas de date à l'assignation ; gestion du référentiel de compétences retirée ; import : date différente → étape « conflits ».
-- [ ] **G2 · Anciennes compétences par appareil** (`competence_travailleur`, `appareil_competence_ref`, `competence_ref` et son seed dans `schema.sql`, `CompetencesAppareilSubsheet.tsx`) : supprimées directement par migration (05/12/2026 : aucun poste n'a de données, pas d'export préalable ni de reprise).
+  - Fait : table `formation_appareil` (migration 9), commandes `formation_*` (formation.rs), `formations_ok` dans l'habilitation ; « À former » dans Actions (filtre « Formation appareils », évaluations dans un filtre « Évaluations »), tableau de bord (source « Compétences ») et compteur, jamais dans la cloche ; carte « Appareils et formation » (saisie, modification, « Effacer » avec confirmation) ; carte « Travailleurs affectés » et saisie groupée sur la fiche appareil ; nombre de formations dans la confirmation de suppression d'un appareil ; `formations_appareils` dans la sauvegarde chiffrée avec étape « Valeurs différentes ».
+- [x] **G2 · Anciennes compétences par appareil** (`competence_travailleur`, `appareil_competence_ref`, `competence_ref` et son seed dans `schema.sql`, `CompetencesAppareilSubsheet.tsx`) : supprimées directement par migration (05/12/2026 : aucun poste n'a de données, pas d'export préalable ni de reprise).
+  - Fait : migration 9 (suppression des trois tables, sans conversion), seed retiré de `schema.sql`, page de référentiel, sous-fiche, commandes `competence*` et types retirés ; entrée « Évaluations » seule dans la barre latérale.
 - À faire après le lot F (mêmes tables et écrans).
 
 ## Lot H — Rework de la gestion des appareils (feat)
@@ -119,6 +121,9 @@ Décisions détaillées (05/12/2026, réponses aux questions de pré-implémenta
 ## Hors lot
 
 <!-- Problèmes trouvés en dehors du périmètre d'un lot. -->
+
+- [x] **H13 · Vérification des choix d'import sautée quand rien n'est importé** : `verifier_choix` de `src-tauri/src/commands/evaluation.rs` et de `import_delais.rs` rend `Ok` dès qu'aucune valeur du fichier n'est choisie, sans comparer les différences affichées à celles de la base. Scénario : à l'étape « conflits », l'utilisateur garde la valeur du poste ; entre l'analyse et la confirmation, cette valeur est effacée sur le poste (ou un nouveau conflit apparaît) ; l'import écrit alors la valeur du fichier sans question. Même correction que pour les formations aux appareils (lot G) : toujours comparer les vues, refuser si elles ont changé. Trouvé pendant le lot G (revue de correction).
+  - Fait : `verifier_choix` des évaluations et des délais compare toujours les différences vues à celles de la base, comme les formations (lot G, revue données cycle 1).
 
 - [ ] **H12 · URL distante dormante dans jsPDF** : le bundle contient `https://cdnjs.cloudflare.com/.../pdfobject.min.js`, chargé par jsPDF uniquement pour `doc.output('pdfobjectnewwindow')`. L'application n'utilise que `output('arraybuffer')` (`src/lib/pdf/gridPdf.ts`) et la CSP (`script-src 'self'`) bloquerait ce script : aucun appel réseau aujourd'hui. À garder en tête (ne jamais utiliser ce mode de sortie). Trouvé pendant le correctif des polices embarquées (aucune autre URL distante chargée à l'exécution ; `timestamp.digicert.com` de `tauri.conf.json` ne sert qu'à la signature au moment du build).
 

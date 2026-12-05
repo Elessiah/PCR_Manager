@@ -6,7 +6,7 @@ import TravailleurFiche from '../TravailleurFiche'
 import type {
   Travailleur,
   HabilitationStatus,
-  CompetenceTravailleur,
+  FormationAppareil,
   Appareil,
 } from '../../../types/domain'
 
@@ -46,25 +46,8 @@ const mockHabilitationStatus: HabilitationStatus = {
   },
 }
 
-const mockCompetences: CompetenceTravailleur[] = [
-  {
-    id: 1,
-    travailleur_id: 1,
-    appareil_id: 1,
-    competence_ref_id: 1,
-    date_validation: '2024-01-15',
-    validated: 1,
-    date_peremption: null,
-  },
-  {
-    id: 2,
-    travailleur_id: 1,
-    appareil_id: 1,
-    competence_ref_id: 2,
-    date_validation: null,
-    validated: 0,
-    date_peremption: null,
-  },
+const mockFormations: FormationAppareil[] = [
+  { travailleur_id: 1, appareil_id: 1, date_formation: '2024-01-15' },
 ]
 
 const mockAppareils: Appareil[] = [
@@ -112,18 +95,12 @@ vi.mocked(invoke).mockImplementation(async (cmd: string) => {
         delai_alerte_formation_rp_pat: null,
         delai_alerte_visite_med: null,
       }
-    case 'competence_get_for_travailleur':
-      return mockCompetences
-    case 'competence_general_get_for_travailleur':
-      return []
+    case 'formation_list_for_travailleur':
+      return mockFormations
     case 'appareil_list':
       return mockAppareils
-    case 'competence_list':
-      return []
     case 'travailleur_appareil_list':
       return [1]
-    case 'appareil_competence_list':
-      return [1, 2]
     case 'habilitation_config_get':
       return []
     default:
@@ -185,7 +162,7 @@ describe('TravailleurFiche', () => {
     const habilitationTab = await screen.findByRole('button', { name: /Habilitation/ })
     await user.click(habilitationTab)
 
-    await screen.findByText('Compétences par appareil')
+    await screen.findByText('Appareils et formation')
   })
 
   it('should call travailleur_get with correct id', async () => {
@@ -209,7 +186,7 @@ describe('TravailleurFiche', () => {
     })
   })
 
-  it('should call competence_get_for_travailleur for competences display', async () => {
+  it('should call formation_list_for_travailleur and show the training date', async () => {
     const user = userEvent.setup()
     renderWithProviders(<TravailleurFiche />, { route: '/travailleurs/1' })
 
@@ -218,10 +195,11 @@ describe('TravailleurFiche', () => {
 
     await waitFor(() => {
       expect(vi.mocked(invoke)).toHaveBeenCalledWith(
-        'competence_get_for_travailleur',
+        'formation_list_for_travailleur',
         { travailleurId: 1 }
       )
     })
+    expect(await screen.findByText('Formé le 15/01/2024')).toBeInTheDocument()
   })
 
   describe('Modale de modification', () => {
