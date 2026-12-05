@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { parseFrDate, maskFrDate, isoToFr, formatDateFr, validateDate, isValidIsoDate, addMonthsIso, birthDateRules } from '../dates';
-import { validateNss, normalizeNss, formatNss, validateSiret, normalizePhone, validatePhone, validateEmail, validateAdeliRpps } from '../formats';
+import { mod97, validateNss, normalizeNss, formatNss, validateSiret, normalizePhone, validatePhone, validateEmail, validateAdeliRpps } from '../formats';
 import { getErrorMessage } from '../errors';
 
 describe('dates', () => {
@@ -65,6 +65,14 @@ describe('dates', () => {
   it('ajoute des mois en gérant les fins de mois', () => {
     expect(addMonthsIso('2024-01-31', 1)).toBe('2024-02-29');
     expect(addMonthsIso('2024-03-15', 12)).toBe('2025-03-15');
+  });
+});
+
+describe('mod97 (sans BigInt)', () => {
+  it('donne le même reste que BigInt, y compris sur 13 chiffres et Corse convertie', () => {
+    for (const n of ['0', '96', '97', '98', '1850375123456', '2851919123456', '9999999999999', '1000000000000', '0000000000001']) {
+      expect(mod97(n)).toBe(Number(BigInt(n) % 97n));
+    }
   });
 });
 

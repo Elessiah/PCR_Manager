@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
 import { appVersionPlugin } from './vite-app-version'
+import { BUILD_TARGET } from './build-target'
 
 const { version } = JSON.parse(
   readFileSync(new URL('./package.json', import.meta.url), 'utf-8'),
@@ -12,6 +13,14 @@ const { version } = JSON.parse(
 export default defineConfig(({ mode }) => ({
   plugins: [react(), appVersionPlugin(version)],
   clearScreen: false,
+  build: {
+    // Tauri affiche l'interface dans le WebKit du système (WKWebView), donc avec la version de
+    // Safari installée sur le Mac, pas une version récente. La cible par défaut de Vite (Safari 16)
+    // laisse passer des syntaxes inconnues des Mac plus anciens (ex. champs privés `#x` de
+    // TanStack Query) : le bundle ne se chargeait pas (« SyntaxError: Invalid character: '#' »).
+    // Cible alignée sur le macOS minimal de Tauri (10.13, Safari 13) ; voir build-target.test.ts.
+    target: BUILD_TARGET,
+  },
   server: {
     port: 1420,
     strictPort: true,
