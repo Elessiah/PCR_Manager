@@ -10,7 +10,7 @@
 // éléments (marge avant l'élément, ou après l'élément qui précède un texte nu comme dans
 // « <svg/> Libellé ») ; en cas de passage à la ligne, les lignes suivantes reçoivent l'écart
 // vertical et leur premier élément perd sa marge latérale. Un élément qui a déjà sa propre marge
-// de ce côté (ex. `ml-auto`) est laissé tel quel.
+// de ce côté (ex. `ml-auto`) la garde : l'écart va alors sur l'élément qui le précède.
 
 export type Ecarts = { colonne: number; ligne: number };
 export type LireEcarts = (el: Element, style: CSSStyleDeclaration) => Ecarts;
@@ -161,8 +161,9 @@ export function appliquerEcart(
       const courant = items[i].el;
       const precedent = items[i - 1].el;
       if (courant && !aSaPropreMarge(courant, avant)) poser(courant, avant, valeur);
-      // Texte nu après un élément (« <svg/> Libellé ») : la marge va sur l'élément qui précède.
-      else if (!courant && precedent && !aSaPropreMarge(precedent, apres)) poser(precedent, apres, valeur);
+      // Texte nu après un élément (« <svg/> Libellé ») ou élément qui a déjà sa marge (`ml-auto`) :
+      // la marge va sur l'élément qui précède, l'espace reste réservé comme avec un vrai `gap`.
+      else if (precedent && !aSaPropreMarge(precedent, apres)) poser(precedent, apres, valeur);
     }
   }
 

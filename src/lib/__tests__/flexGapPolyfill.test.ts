@@ -93,7 +93,7 @@ describe('appliquerEcart', () => {
     expect(enfant(div, 3).style.marginLeft).toBe('6px');
   });
 
-  it("garde la marge propre d'un élément, côté par côté (ml-auto, md:ml-auto, marge non nulle)", () => {
+  it("garde la marge propre d'un élément, côté par côté, et reporte l'écart sur le précédent", () => {
     const div = conteneur('display:flex', [
       '<span>a</span>',
       '<span class="ml-auto">b</span>',
@@ -105,6 +105,10 @@ describe('appliquerEcart', () => {
     expect(enfant(div, 1).style.marginLeft).toBe('');
     expect(enfant(div, 2).style.marginLeft).toBe('3px');
     expect(enfant(div, 3).style.marginLeft).toBe('');
+    // L'écart reste réservé : marge droite sur l'élément qui précède.
+    expect(enfant(div, 0).style.marginRight).toBe('8px');
+    expect(enfant(div, 1).style.marginRight).toBe('8px');
+    expect(enfant(div, 2).style.marginRight).toBe('8px');
     // `mt-auto` ne concerne pas la marge gauche.
     expect(enfant(div, 4).style.marginLeft).toBe('8px');
 
