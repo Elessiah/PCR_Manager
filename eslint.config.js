@@ -1,15 +1,16 @@
 import js from '@eslint/js'
+import { defineConfig } from 'eslint/config'
 import globals from 'globals'
 import reactHooks from 'eslint-plugin-react-hooks'
 import tseslint from 'typescript-eslint'
 
 // Configuration « flat » (ESLint ≥ 9) équivalente à l'ancien .eslintrc.cjs :
 // eslint:recommended + typescript-eslint recommended + règles des hooks React.
-export default tseslint.config(
+export default defineConfig(
   { ignores: ['dist'] },
   {
     files: ['**/*.{ts,tsx}'],
-    extends: [js.configs.recommended, ...tseslint.configs.recommended],
+    extends: [js.configs.recommended, tseslint.configs.recommended],
     languageOptions: {
       ecmaVersion: 2020,
       globals: globals.browser,

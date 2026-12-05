@@ -6,7 +6,7 @@
 PCR Manager/
 ├── .git/                          # Dépôt Git
 ├── .gitignore                     # Exclusions Git
-├── .eslintrc.cjs                  # Configuration ESLint
+├── eslint.config.js               # Configuration ESLint (flat config)
 ├── .env.example                   # Variables d'environnement (template)
 ├── index.html                     # Entrypoint HTML (Vite)
 ├── package.json                   # Dépendances NPM
