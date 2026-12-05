@@ -80,6 +80,22 @@ Décision (05/12/2026) : une seule compétence par appareil, permanente.
 - [ ] **G2 · Anciennes compétences par appareil** (`competence_travailleur`, `appareil_competence_ref`, `CompetencesAppareilSubsheet.tsx`) : décision « supprimer après export » → même export de sauvegarde chiffrée préalable que F5, puis suppression par migration. Import d'une ancienne sauvegarde : ces données sont ignorées sans erreur.
 - À faire après le lot F (mêmes tables et écrans).
 
+## Lot H — Rework de la gestion des appareils (feat)
+
+Décisions (05/12/2026), d'après le schéma « Évènements appareil » fourni : un appareil a deux volets, **Contrôles** (contrôles qualité + vérifications techniques) et **Maintenances** (pannes + préventives). À faire après les lots F et G (réutilise l'export PDF de grille du lot F). Données existantes (CQ, vérifications techniques) conservées.
+
+- [ ] **H5 · Maintenances › Pannes** : chaque panne = intervention avec type (texte libre, types déjà saisis proposés en suggestion), date et constat (texte libre). Historique sur la fiche appareil. Pas d'échéance ni de rappel.
+- [ ] **H6 · Maintenances › Préventives** : date de chaque maintenance préventive (+ constat facultatif). Pas d'échéance ni de rappel.
+- [ ] **H7 · Contrôles › Contrôles qualité** : cycle d'un an inchangé (CQE → 3 mois CQIp → 3 mois CQIc → 3 mois CQIp → 3 mois CQE). Chaque contrôle : date de réalisation + rapport PDF joint (comme le K-bis). Rappel des échéances **2 mois avant** (au lieu du seuil fixe actuel de 3 mois), puis « en retard ».
+- [ ] **H8 · Contrôles › Vérification technique externe** : tous les 3 ans, rappel 3 mois avant ; date + rapport PDF joint.
+- [ ] **H9 · Contrôles › Vérification technique interne** : tous les ans, rappel 1 mois avant ; grille à remplir depuis la fiche appareil (modèle « Vérification technique de radioprotection » fourni), export PDF une fois remplie :
+  - En-tête : nom de l'établissement ; date (du jour par défaut, modifiable), intervenant (texte libre), salle (= lieu d'utilisation de l'appareil), appareil contrôlé (désignation, marque, modèle, n° de série) — pré-remplis.
+  - Contrôle des doses ambiantes : détecteur utilisé (marque, type, numéro, date d'étalonnage) et réglages appliqués (distance foyer/diffuseur, haute tension kV, intensité mA, mode) **repris de la dernière vérification interne** (modifiables) ; résultats en µSv/h : à 1 m du diffuseur, + paravent + bas volet, poste de commande, salle de réveil.
+  - Autres contrôles, cotation C (conforme) / NC (non concerné) / AR (à réaliser) : voyants lumineux (mise sous tension et émission RX) ; état et fonctionnement de l'installation (générateur et accessoires), dispositifs de sécurité et d'alarmes, stabilité mécanique ; affichages (consignes d'accès, zonage, signalisation source) ; déclencheur(s) ; état de marche des générateurs ; dispositifs de sécurité (arrêt d'urgence) ; marquage CE sur les générateurs ; possibilité de fermeture de porte adjacente à la salle de soins.
+  - Chaque élément « AR » apparaît comme action à faire dans la page Actions et le tableau de bord jusqu'à la vérification interne suivante.
+  - PDF : bloc « Signatures / Validations » (rédacteur, chef d'établissement, date) laissé vide pour signature manuscrite ; généré localement, enregistré seulement là où l'utilisateur le choisit (aucun fichier temporaire en clair).
+- [ ] **H10 · Alertes et données** : délais de rappel par type (CQ 2 mois, VT interne 1 mois, VT externe 3 mois) dans le tableau de bord, la page Actions, la barre latérale, la cloche et le statut de l'appareil ; migration, commandes Rust, `api.ts`, mock `dev-data.ts`, import/export (anciennes sauvegardes acceptées).
+
 ## Hors lot
 
 <!-- Problèmes trouvés en dehors du périmètre d'un lot. -->
