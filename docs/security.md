@@ -97,10 +97,14 @@ d'accessibilité et même liste de contrôle d'accès que les anciens éléments
   (Trousseau d'accès), sans proposer de base vide (décision du 06/12/2026). Suppression refusée
   (y compris l'ancien TOTP quand aucune clé n'ouvre la base) : au plus 3 essais, puis les anciens éléments
   restent en place (aucune demande à chaque connexion). Un élément combiné illisible n'est jamais
-  reconstruit sans TOTP quand le marqueur `totp_actif` est présent ; ce marqueur (que la 1.5.0 ne
+  reconstruit sans TOTP quand le marqueur `totp_actif` est présent, et un élément combiné absent
+  n'est jamais recréé sans TOTP depuis une ancienne clé restante quand ce marqueur est présent
+  (base fermée, message) ; ce marqueur (que la 1.5.0 ne
   posait pas) est posé avant toute suppression d'un ancien élément TOTP. Quand le secret TOTP change
-  (nouvelle configuration, révocation), un ancien élément TOTP différent est supprimé ; s'il ne peut
-  pas l'être, la migration n'est plus marquée en cours (jamais de retour d'un secret remplacé). Cette migration peut afficher
+  (nouvelle configuration, révocation), un ancien élément TOTP différent est **réécrit avec le
+  nouveau secret** (nouvelle configuration ; créé s'il manque alors que l'ancienne clé de base
+  existe, pour qu'une 1.5.x réinstallée exige toujours un code) ou supprimé (révocation) ; si c'est
+  impossible, la migration n'est plus marquée en cours (jamais de retour d'un secret remplacé). Cette migration peut afficher
   quelques demandes une seule fois (lecture et suppression des anciens éléments).
 - **Retour à la 1.5.0 non pris en charge** : la 1.5.0 ne connaît pas `secrets_v2`. Après la
   migration, réinstaller la 1.5.0 ouvrirait une base vide sans code TOTP (la base réelle serait mise
@@ -111,7 +115,14 @@ d'accessibilité et même liste de contrôle d'accès que les anciens éléments
 - **Signature** : une app non signée change d'identité à chaque version, ce qui efface
   « Toujours autoriser ». Signée avec un certificat auto-signé stable (voir
   [build-deploy.md](./build-deploy.md#signature-de-lapplication)), l'autorisation est conservée
-  d'une version à l'autre.
+  d'une version à l'autre. Le certificat devient alors la clé d'accès aux secrets : jamais de
+  signature pour une PR (le code d'une PR ne voit ni le certificat ni les secrets), clé privée
+  importée non exportable et réservée à `codesign`, `.p12` jamais copié dans le presse-papiers.
+- **Mémoire** : les secrets sont effacés de la mémoire à la déconnexion d'un mode protégé, à une
+  déconnexion dont la vérification du mode échoue, et après trop de codes TOTP faux (blocage).
+  Un secret TOTP en cours de configuration est abandonné au passage au déverrouillage Mac et ne
+  peut jamais ouvrir une session quand un mode de protection existe déjà sans connexion. En mode
+  Mac, configurer le TOTP ne génère jamais de clé de base dans le trousseau.
 
 ## Stockage des fichiers
 

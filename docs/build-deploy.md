@@ -230,26 +230,45 @@ l'autorisation est conservée.
 `PCR Manager Signature` → *Exporter…* → format *Échange d'informations personnelles (.p12)* →
 choisir un mot de passe solide (ce sera `APPLE_CERTIFICATE_PASSWORD`).
 
-**Encoder en base64** (Terminal) :
+**Le .p12 et son mot de passe sont la clé d'accès au trousseau** : toute app signée avec ce
+certificat obtient, sans demande, les secrets de PCR Manager (clé de la base, secret TOTP) sur les
+Mac où « Toujours autoriser » a été cliqué. Ne jamais l'envoyer par e-mail ou messagerie, ne
+jamais le copier dans le presse-papiers (le presse-papiers universel le partage avec vos autres
+appareils, les gestionnaires de presse-papiers le gardent).
+
+**Encoder en base64 dans un fichier** (Terminal) :
 
 ```bash
-base64 -i ~/Desktop/PCR-Manager-Signature.p12 | pbcopy
+base64 -i ~/Desktop/PCR-Manager-Signature.p12 -o ~/Desktop/PCR-Manager-Signature.b64
 ```
+
+Si l'outil `gh` est installé et connecté, le secret s'enregistre sans passer par le
+presse-papiers :
+
+```bash
+gh secret set APPLE_CERTIFICATE --repo <propriétaire>/PCR_Manager < ~/Desktop/PCR-Manager-Signature.b64
+```
+
+Sinon, ouvrir le fichier `.b64` dans TextEdit, copier son contenu et le coller dans le secret
+`APPLE_CERTIFICATE`, puis copier aussitôt un mot quelconque pour remplacer le contenu du
+presse-papiers.
 
 **Ajouter les 3 secrets GitHub** (*Settings → Secrets and variables → Actions → New repository
 secret*) :
 
 | Secret | Valeur |
 |--------|--------|
-| `APPLE_CERTIFICATE` | le texte base64 copié ci-dessus |
+| `APPLE_CERTIFICATE` | le contenu du fichier `.b64` ci-dessus |
 | `APPLE_CERTIFICATE_PASSWORD` | le mot de passe du .p12 |
 | `APPLE_SIGNING_IDENTITY` | le nom exact du certificat (`PCR Manager Signature`) |
 
-Puis supprimer le fichier `.p12` du bureau et le vider de la corbeille ; conserver le certificat
+Puis supprimer les fichiers `.p12` et `.b64` du bureau et vider la corbeille ; conserver le certificat
 dans le trousseau (ou le .p12 dans un coffre chiffré) : le perdre oblige à en créer un nouveau.
 
-**Ce que fait la CI** (`.github/workflows/build-macos.yml`) : avec ces trois secrets, le
-certificat est importé dans un trousseau temporaire (mot de passe aléatoire si
+**Ce que fait la CI** (`.github/workflows/build-macos.yml`) : la signature n'a lieu que pour
+`main` et les publications, **jamais pour une PR** (le `.dmg` d'une PR n'est pas signé et le code
+d'une PR ne voit ni le certificat ni les secrets `APPLE_*`). Avec ces trois secrets, le
+certificat est importé (clé privée non exportable, utilisable par `codesign` seulement) dans un trousseau temporaire (mot de passe aléatoire si
 `KEYCHAIN_PASSWORD` n'existe pas) **après** `npm ci` (les scripts d'installation des dépendances ne
 voient ni secret ni trousseau déverrouillé ; en revanche le code des dépendances exécuté pendant
 le build — vite et ses plugins, `build.rs` des crates — s'exécute avec le trousseau de signature

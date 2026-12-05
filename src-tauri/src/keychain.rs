@@ -331,6 +331,12 @@ impl Keychain {
         if !legacy && creation == Creation::MustExist {
             return Err(LoadError::NotFound);
         }
+        // Jamais de reconstruction sans TOTP quand le marqueur annonce le mode TOTP (même règle
+        // que `migrate_from_legacy_only`) : l'élément combiné supprimé à côté d'une ancienne clé
+        // restante ne doit pas faire disparaître le code.
+        if old_key.is_some() && old_totp.is_none() && self.totp_marker() {
+            return Err(LoadError::Invalid);
+        }
         let secrets = Secrets {
             db_key: match &old_key {
                 Some(k) => k.to_string(),
@@ -452,18 +458,30 @@ impl Keychain {
     }
 
     /// Le secret TOTP vient de changer (nouvelle configuration, révocation) : un ancien élément
-    /// TOTP de la 1.5.0 encore présent et différent est périmé. Il est supprimé pour qu'une
-    /// reconstruction depuis les anciens éléments ne fasse jamais revenir un secret remplacé ou
-    /// révoqué ; s'il ne peut pas l'être, la migration n'est plus marquée en cours (plus aucune
-    /// reconstruction depuis les anciens éléments). Un ancien TOTP identique au nouveau est gardé.
+    /// TOTP de la 1.5.0 encore présent et différent est périmé. Pour qu'une reconstruction depuis
+    /// les anciens éléments ne fasse jamais revenir un secret remplacé ou révoqué :
+    /// - nouvelle configuration : l'ancien élément TOTP est RÉÉCRIT avec le nouveau secret, jamais
+    ///   supprimé (une ancienne clé de base restante sans ancien TOTP laisserait une 1.5.x
+    ///   réinstallée ouvrir la base sans code) ; absent alors que l'ancienne clé de base existe,
+    ///   il est créé pour la même raison ;
+    /// - révocation : l'ancien élément TOTP est supprimé (plus aucun code voulu).
+    ///
+    /// En cas d'échec, la migration n'est plus marquée en cours (plus aucune reconstruction depuis
+    /// les anciens éléments). Un ancien TOTP identique au nouveau est gardé.
     fn drop_stale_legacy_totp(&self, totp: Option<&str>) {
-        let removed = match self.store.get(LEGACY_ACCOUNT_TOTP) {
-            Ok(None) => true,
-            Ok(Some(t)) if Some(t.as_str()) == totp => true,
-            Ok(Some(_)) => self.store.delete(LEGACY_ACCOUNT_TOTP).is_ok(),
-            Err(_) => false,
+        let synced = match (self.store.get(LEGACY_ACCOUNT_TOTP), totp) {
+            (Ok(Some(t)), _) if Some(t.as_str()) == totp => true,
+            (Ok(None), None) => true,
+            (Ok(Some(_)), None) => self.store.delete(LEGACY_ACCOUNT_TOTP).is_ok(),
+            (Ok(Some(_)), Some(new)) => self.store.set(LEGACY_ACCOUNT_TOTP, new).is_ok(),
+            (Ok(None), Some(new)) => match self.store.get(LEGACY_ACCOUNT_DB_KEY) {
+                Ok(None) => true,
+                Ok(Some(_)) => self.store.set(LEGACY_ACCOUNT_TOTP, new).is_ok(),
+                Err(_) => false,
+            },
+            (Err(_), _) => false,
         };
-        if !removed {
+        if !synced {
             let _ = std::fs::remove_file(self.pending_path());
         }
     }
@@ -1306,14 +1324,72 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn nouveau_totp_supprime_l_ancien_totp_perime() {
+    fn nouveau_totp_reecrit_l_ancien_totp_perime() {
         let dir = tempfile::tempdir().unwrap();
         make_db(dir.path(), "k");
         let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", Some("S1"))), (LEGACY_ACCOUNT_TOTP, "S1")]);
         let kc = keychain(&store, dir.path());
         kc.update(|s| s.totp_secret = Some("S2".into())).unwrap();
-        assert!(!store.has(LEGACY_ACCOUNT_TOTP), "un secret remplacé ne peut plus revenir");
+        assert_eq!(
+            store.items.lock().get(LEGACY_ACCOUNT_TOTP).map(String::as_str),
+            Some("S2"),
+            "un secret remplacé ne peut plus revenir"
+        );
         assert_eq!(store.combined().unwrap().totp_secret.as_deref(), Some("S2"));
+    }
+
+    #[test]
+    fn nouveau_totp_ancienne_cle_restante_l_ancien_totp_n_est_jamais_supprime() {
+        // Nettoyage abandonné (anciens éléments restés), puis nouveau secret : l'ancienne clé de
+        // base est toujours là ; l'ancien TOTP est réécrit, jamais supprimé (une 1.5.x réinstallée
+        // ouvrirait sinon la base sans code).
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "k");
+        let store = FakeStore::with(&[
+            (ACCOUNT_SECRETS, &json("k", Some("S1"))),
+            (LEGACY_ACCOUNT_DB_KEY, "k"),
+            (LEGACY_ACCOUNT_TOTP, "S1"),
+        ]);
+        let kc = keychain(&store, dir.path());
+        kc.update(|s| s.totp_secret = Some("S2".into())).unwrap();
+        assert!(store.has(LEGACY_ACCOUNT_DB_KEY));
+        assert_eq!(store.items.lock().get(LEGACY_ACCOUNT_TOTP).map(String::as_str), Some("S2"));
+    }
+
+    #[test]
+    fn premier_totp_avec_ancienne_cle_restante_cree_l_ancien_totp() {
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "k");
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None)), (LEGACY_ACCOUNT_DB_KEY, "k")]);
+        let kc = keychain(&store, dir.path());
+        kc.update(|s| s.totp_secret = Some("S2".into())).unwrap();
+        assert_eq!(store.items.lock().get(LEGACY_ACCOUNT_TOTP).map(String::as_str), Some("S2"));
+    }
+
+    #[test]
+    fn premier_totp_sans_ancienne_cle_ne_cree_aucun_ancien_element() {
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "k");
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None))]);
+        let kc = keychain(&store, dir.path());
+        kc.update(|s| s.totp_secret = Some("S2".into())).unwrap();
+        assert!(!store.has(LEGACY_ACCOUNT_TOTP) && !store.has(LEGACY_ACCOUNT_DB_KEY));
+    }
+
+    #[test]
+    fn element_combine_supprime_ancienne_cle_seule_et_marqueur_jamais_reconstruit_sans_totp() {
+        // Ancienne clé restante, ancien TOTP absent, mode TOTP annoncé par le marqueur : l'élément
+        // combiné supprimé n'est jamais reconstruit sans TOTP (le code ne disparaît pas).
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "k");
+        let store = FakeStore::with(&[(LEGACY_ACCOUNT_DB_KEY, "k")]);
+        let kc = keychain(&store, dir.path());
+        kc.set_totp_marker(true).unwrap();
+        assert_eq!(db_key(&kc, Creation::MustExist), Err(LoadError::Invalid));
+        assert_eq!(db_key(&kc, Creation::CreateIfMissing), Err(LoadError::Invalid));
+        assert!(!store.has(ACCOUNT_SECRETS), "rien n'est écrit");
+        assert!(store.has(LEGACY_ACCOUNT_DB_KEY));
+        assert!(kc.totp_marker());
     }
 
     #[test]
@@ -1340,8 +1416,8 @@ pub(crate) mod tests {
 
     #[test]
     fn ancien_totp_perime_non_supprimable_jamais_reconstruit() {
-        // Migration en cours (suppression de l'ancien TOTP refusée), puis nouveau secret : si
-        // l'ancien élément reste, la migration n'est plus marquée en cours, et un élément combiné
+        // Migration en cours (suppression de l'ancien TOTP refusée), puis nouveau secret dont la
+        // réécriture dans l'ancien élément est refusée : si l'ancien élément reste périmé, la migration n'est plus marquée en cours, et un élément combiné
         // devenu illisible n'est jamais reconstruit avec l'ancien secret.
         let dir = tempfile::tempdir().unwrap();
         make_db(dir.path(), "k");
@@ -1351,6 +1427,7 @@ pub(crate) mod tests {
             (LEGACY_ACCOUNT_TOTP, "S1"),
         ]);
         store.deny_delete.lock().insert(LEGACY_ACCOUNT_TOTP.into());
+        store.deny_set.lock().insert(LEGACY_ACCOUNT_TOTP.into());
         let pending = dir.path().join(MIGRATION_PENDING_FILE);
         std::fs::write(&pending, b"0").unwrap();
         let kc = keychain(&store, dir.path());

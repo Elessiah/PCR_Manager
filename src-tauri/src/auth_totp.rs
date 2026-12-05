@@ -40,7 +40,7 @@ pub fn session_check(session: tauri::State<'_, SessionState>) -> serde_json::Val
 }
 
 /// Exécute `f` sur le trousseau de l'application dans un fil dédié aux opérations bloquantes.
-async fn blocking<R: Send + 'static>(
+pub(crate) async fn blocking<R: Send + 'static>(
     app: &tauri::AppHandle,
     f: impl FnOnce(&Keychain) -> R + Send + 'static,
 ) -> Result<R, String> {
@@ -62,7 +62,9 @@ pub async fn logout(
     *session.authenticated.lock() = false;
     *session.pending_totp.lock() = None;
     let mac = crate::db::has_mac_wrapped_key(&app);
-    let protected = mac || blocking(&app, has_totp).await?;
+    // Vérification impossible (tâche interrompue) : on considère le mode protégé, la base est
+    // fermée et la mémoire vidée (jamais une déconnexion qui laisse la base ouverte).
+    let protected = mac || blocking(&app, has_totp).await.unwrap_or(true);
     if protected {
         *db.conn.lock() = None;
         app.state::<Keychain>().forget();
@@ -106,7 +108,9 @@ pub async fn totp_setup_start(
 
 /// Vérifie que le code saisi correspond au secret en cours de configuration, puis l'enregistre.
 /// Si valide, marque la session comme authentifiée (le premier scan ouvre immédiatement l'app).
-/// Mêmes limites de tentatives que la connexion.
+/// Mêmes limites de tentatives que la connexion. La protection est revérifiée ici : un secret en
+/// attente ne permet jamais d'authentifier une session si un mode de protection a été activé
+/// entre-temps (déverrouillage Mac, par exemple) sans connexion.
 #[tauri::command]
 pub async fn totp_setup_confirm(
     code: String,
@@ -114,6 +118,15 @@ pub async fn totp_setup_confirm(
     session: tauri::State<'_, SessionState>,
 ) -> Result<(), String> {
     check_lockout(&session)?;
+    let mac = crate::db::has_mac_wrapped_key(&app);
+    let already_protected = mac || blocking(&app, has_totp).await?;
+    if setup_refused(already_protected, *session.authenticated.lock()) {
+        *session.pending_totp.lock() = None;
+        return Err("Un mode de protection est déjà configuré : authentification requise pour réinitialiser".to_string());
+    }
+    // Mode Mac : la clé de la base est protégée par le Secure Enclave, jamais une nouvelle clé
+    // générée dans le trousseau (elle n'ouvrirait pas la base).
+    let creation = if mac { Creation::MustExist } else { Creation::CreateIfMissing };
     let pending = session
         .pending_totp
         .lock()
@@ -123,7 +136,7 @@ pub async fn totp_setup_confirm(
         record_failure(&session);
         return Err("Code TOTP invalide".into());
     }
-    blocking(&app, move |kc| enable_totp(kc, &pending)).await??;
+    blocking(&app, move |kc| enable_totp(kc, &pending, creation)).await??;
     reset_failures(&session);
     *session.pending_totp.lock() = None;
     *session.authenticated.lock() = true;
@@ -143,6 +156,11 @@ pub async fn totp_login(
 
     if !blocking(&app, move |kc| check_code(kc, &code)).await?? {
         record_failure(&session);
+        if session.locked_until.lock().is_some() {
+            // Trop d'échecs : les secrets lus pour vérifier le code ne restent pas en mémoire
+            // pendant le blocage (la lecture suivante relira le trousseau).
+            app.state::<Keychain>().forget();
+        }
         return Err("Code TOTP invalide".into());
     }
 
@@ -193,6 +211,11 @@ fn record_failure(session: &SessionState) {
     }
 }
 
+/// Configuration TOTP refusée quand une protection existe et que la session n'est pas ouverte.
+fn setup_refused(already_protected: bool, authenticated: bool) -> bool {
+    already_protected && !authenticated
+}
+
 fn reset_failures(session: &SessionState) {
     *session.failed_totp.lock() = 0;
     *session.locked_until.lock() = None;
@@ -201,9 +224,9 @@ fn reset_failures(session: &SessionState) {
 /// Enregistre le secret confirmé : trousseau d'abord, marqueur ensuite. Si le marqueur ne peut
 /// pas être écrit, le secret précédent est remis (jamais de TOTP enregistré sans confirmation
 /// de bout en bout).
-fn enable_totp(kc: &Keychain, secret: &str) -> Result<(), String> {
+fn enable_totp(kc: &Keychain, secret: &str, creation: Creation) -> Result<(), String> {
     let previous = kc
-        .with_secrets(Creation::CreateIfMissing, |s| s.totp_secret.clone().map(Zeroizing::new))
+        .with_secrets(creation, |s| s.totp_secret.clone().map(Zeroizing::new))
         .map_err(|e| e.message())?;
     kc.update(|s| s.totp_secret = Some(secret.to_string()))?;
     if let Err(e) = kc.set_totp_marker(true) {
@@ -500,7 +523,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None))]);
         let kc = keychain(&store, dir.path());
-        enable_totp(&kc, SECRET).unwrap();
+        enable_totp(&kc, SECRET, Creation::CreateIfMissing).unwrap();
         assert!(kc.totp_marker());
         assert_eq!(store.combined().unwrap().totp_secret.as_deref(), Some(SECRET));
         assert_eq!(store.combined().unwrap().db_key, "k");
@@ -513,9 +536,27 @@ mod tests {
         std::fs::write(&file_as_dir, b"x").unwrap();
         let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None))]);
         let kc = keychain(&store, &file_as_dir);
-        assert!(enable_totp(&kc, SECRET).is_err());
+        assert!(enable_totp(&kc, SECRET, Creation::CreateIfMissing).is_err());
         assert_eq!(store.combined().unwrap().totp_secret, None);
         assert!(!has_totp(&kc), "jamais de code exigé pour un secret non confirmé");
+    }
+
+    #[test]
+    fn enable_totp_mode_mac_ne_genere_jamais_de_cle_de_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FakeStore::with(&[]);
+        let kc = keychain(&store, dir.path());
+        assert!(enable_totp(&kc, SECRET, Creation::MustExist).is_err());
+        assert!(store.items.lock().is_empty(), "aucune clé aléatoire écrite");
+        assert!(!kc.totp_marker());
+    }
+
+    #[test]
+    fn setup_refuse_si_protege_et_session_fermee() {
+        assert!(setup_refused(true, false));
+        assert!(!setup_refused(true, true));
+        assert!(!setup_refused(false, false));
+        assert!(!setup_refused(false, true));
     }
 
     #[test]

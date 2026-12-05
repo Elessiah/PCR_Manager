@@ -58,12 +58,15 @@ pub async fn mac_se_activate(
 	app: AppHandle,
 	session: State<'_, SessionState>,
 	db: State<'_, DbState>,
-	kc: State<'_, crate::keychain::Keychain>,
 ) -> Result<(), String> {
-	let already_protected = crate::db::has_mac_wrapped_key(&app) || crate::auth_totp::has_totp(&kc);
+	let already_protected = crate::db::has_mac_wrapped_key(&app)
+		|| crate::auth_totp::blocking(&app, crate::auth_totp::has_totp).await?;
 	if already_protected {
 		crate::auth_totp::ensure_authenticated(&session)?;
 	}
+	// Une configuration TOTP en attente est abandonnée : elle ne pourra jamais authentifier la
+	// session après le passage au déverrouillage Mac.
+	*session.pending_totp.lock() = None;
 
 	#[cfg(not(target_os = "macos"))]
 	{
