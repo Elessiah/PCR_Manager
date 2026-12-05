@@ -122,8 +122,6 @@ export const api = {
       invoke<HabilitationStatus>('habilitation_compute', { travailleurId }),
     update: (input: {
       travailleurId: number;
-      dosimetriePassiveDate?: string | null;
-      dosimetrieOperationnelleDate?: string | null;
       formationRpTravailleursDate?: string | null;
       formationRpPatientsDate?: string | null;
       visiteMedicaleDate?: string | null;
@@ -135,8 +133,6 @@ export const api = {
     }) =>
       invoke<void>('habilitation_update', {
         travailleurId: input.travailleurId,
-        dosimetriePassiveDate: input.dosimetriePassiveDate,
-        dosimetrieOperationnelleDate: input.dosimetrieOperationnelleDate,
         formationRpTravailleursDate: input.formationRpTravailleursDate,
         formationRpPatientsDate: input.formationRpPatientsDate,
         visiteMedicaleDate: input.visiteMedicaleDate,
@@ -150,18 +146,19 @@ export const api = {
      * Inscription à une dosimétrie (sans échéance) : `dateInscription` null = non inscrit (le
      * numéro est conservé) ; inscrit = date et numéro du travailleur enregistrés ensemble
      * (passive : n° porteur chez le fournisseur ; opérationnelle : n° de l'application).
+     * `numero` absent = numéro inchangé ; chaîne vide = numéro effacé.
      */
     setDosimetrie: (input: {
       travailleurId: number;
       typeDosimetrie: 'passive' | 'operationnelle';
       dateInscription: string | null;
-      numero?: string | null;
+      numero?: string;
     }) =>
       invoke<void>('habilitation_dosimetrie_set', {
         travailleurId: input.travailleurId,
         typeDosimetrie: input.typeDosimetrie,
         dateInscription: input.dateInscription,
-        numero: input.numero ?? null,
+        ...(input.numero === undefined ? {} : { numero: input.numero }),
       }),
     getForTravailleur: (travailleurId: number) =>
       invoke<Habilitation>('habilitation_get_for_travailleur', { travailleurId }),

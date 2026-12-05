@@ -428,8 +428,6 @@ function checkCompetenceRef(a: Record<string, unknown> | undefined, action: stri
 /** commands::habilitation::habilitation_update (contrôles de saisie) */
 function checkHabilitation(a: Record<string, unknown> | undefined) {
   const dates = {
-    dosimetrie_passive_date: optDate('Date de dosimétrie passive', a?.dosimetriePassiveDate),
-    dosimetrie_operationnelle_date: optDate('Date de dosimétrie opérationnelle', a?.dosimetrieOperationnelleDate),
     formation_rp_travailleurs_date: optDate('Date de formation RP travailleurs', a?.formationRpTravailleursDate),
     formation_rp_patients_date: optDate('Date de formation RP patients', a?.formationRpPatientsDate),
     visite_medicale_date: optDate('Date de visite médicale', a?.visiteMedicaleDate),
@@ -1145,6 +1143,9 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       habilitationsMap.set(tId, {
         id: existing?.id ?? newId(),
         travailleur_id: tId,
+        // Dosimétries (lot E) : jamais réécrites ici, seulement par habilitation_dosimetrie_set.
+        dosimetrie_passive_date: existing?.dosimetrie_passive_date ?? null,
+        dosimetrie_operationnelle_date: existing?.dosimetrie_operationnelle_date ?? null,
         ...dates,
         visite_medicale_duree_mois: (a?.visiteMedicaleDureeMois as number | null) ?? null,
         updated_at: new Date().toISOString(),
@@ -1167,7 +1168,9 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         ? "Date d'inscription à la dosimétrie passive"
         : "Date d'inscription à la dosimétrie opérationnelle";
       const date = optDate(label, a?.dateInscription);
-      const brut = typeof a?.numero === 'string' ? a.numero.trim() : '';
+      // Numéro absent = inchangé ; présent = remplacé (vide = effacé).
+      const numeroFourni = typeof a?.numero === 'string';
+      const brut = numeroFourni ? (a?.numero as string).trim() : '';
       const numero = brut === '' ? null : brut;
       const tIdx = travailleurs.findIndex(t => t.id === tId);
       if (tIdx < 0) fail("Impossible d'enregistrer la dosimétrie : le travailleur n'existe plus. Rechargez la page.");
@@ -1188,7 +1191,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         updated_at: new Date().toISOString(),
       });
       // Inscrit : le numéro est enregistré avec la date ; non inscrit : numéro conservé.
-      if (date) {
+      if (date && numeroFourni) {
         travailleurs[tIdx] = {
           ...travailleurs[tIdx],
           ...(type === 'passive' ? { numero_porteur_dosimetrie_passive: numero } : { numero_dosimetrie_operationnelle: numero }),

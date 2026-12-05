@@ -160,6 +160,8 @@ export default function TravailleurFiche() {
           onClose={() => setEditOpen(false)}
           onSaved={() => {
             qc.invalidateQueries({ queryKey: ['travailleur', id] });
+            // L'onglet Habilitation lit le travailleur sous l'id numérique (numéros de dosimétrie).
+            qc.invalidateQueries({ queryKey: ['travailleur', Number(id)] });
             qc.invalidateQueries({ queryKey: ['travailleurs'] });
             setEditOpen(false);
           }}

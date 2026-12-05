@@ -537,13 +537,13 @@ describe('HabilitationTab — inscription aux dosimétries (sans échéance)', (
     })
   })
 
-  it('le numéro est facultatif : un numéro vide est envoyé comme null', async () => {
+  it('le numéro est facultatif : un numéro vidé est envoyé vide (effacé)', async () => {
     const user = await openDosimetrie('Dosimétrie opérationnelle')
     await user.click(screen.getByLabelText('Inscrit'))
     await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
 
     await waitFor(() => expect(appelsDosimetrie()).toHaveLength(1))
-    expect(appelsDosimetrie()[0][1]).toMatchObject({ typeDosimetrie: 'operationnelle', numero: null })
+    expect(appelsDosimetrie()[0][1]).toMatchObject({ typeDosimetrie: 'operationnelle', numero: '' })
     expect((appelsDosimetrie()[0][1] as { dateInscription: string }).dateInscription).toMatch(/^\d{4}-\d{2}-\d{2}$/)
   })
 
@@ -569,18 +569,27 @@ describe('HabilitationTab — inscription aux dosimétries (sans échéance)', (
     expect(appelsDosimetrie()).toHaveLength(0)
   })
 
-  it('« Non inscrit » enregistre une date nulle sans toucher au numéro', async () => {
+  it('« Non inscrit » enregistre une date nulle sans envoyer de numéro (numéro inchangé)', async () => {
     const user = await openDosimetrie('Dosimétrie passive')
     await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
 
-    await waitFor(() => {
-      expect(vi.mocked(invoke)).toHaveBeenCalledWith('habilitation_dosimetrie_set', {
-        travailleurId: 1,
-        typeDosimetrie: 'passive',
-        dateInscription: null,
-        numero: null,
-      })
-    })
+    await waitFor(() => expect(appelsDosimetrie()).toHaveLength(1))
+    expect(appelsDosimetrie()[0][1]).toStrictEqual({ travailleurId: 1, typeDosimetrie: 'passive', dateInscription: null })
+  })
+
+  it("l'enregistrement d'une formation n'envoie plus les dates de dosimétrie", async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<TravailleurFiche />, { route: '/travailleurs/1' })
+    await user.click(await screen.findByRole('button', { name: /Habilitation/ }))
+    await screen.findByText("Items d'habilitation")
+    await user.click(screen.getByText('Formation RP patients'))
+    await user.type(await screen.findByLabelText(/Date de réalisation/), '10/02/2025')
+    await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+
+    await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith('habilitation_update', expect.anything()))
+    const args = vi.mocked(invoke).mock.calls.find(([cmd]) => cmd === 'habilitation_update')![1] as Record<string, unknown>
+    expect(args).not.toHaveProperty('dosimetriePassiveDate')
+    expect(args).not.toHaveProperty('dosimetrieOperationnelleDate')
   })
 
   it("affiche l'erreur du serveur sans fermer la fenêtre", async () => {

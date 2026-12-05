@@ -54,6 +54,7 @@ Décisions (05/12/2026) : la dosimétrie n'a pas d'échéance ; on est inscrit o
   - décision requise : un travailleur non inscrit à une dosimétrie doit-il rester signalé (Actions « Non inscrit », compteurs « non renseigné », habilitation « partielle ») ? Comportement actuel conservé.
   - décision requise : le numéro est-il obligatoire pour marquer « Inscrit » ? Actuellement facultatif.
   - décision requise : passer à « Non inscrit » efface la date mais conserve le numéro du travailleur ; faut-il aussi l'effacer ?
+  - décision requise : badge d'en-tête de la fiche (préexistant) — un travailleur à jour mais non inscrit à une dosimétrie affiche « À jour » alors que le statut calculé est « partielle » ; faut-il afficher « Partielle » ?
   - décision requise : le n° de dosimétrie opérationnelle doit-il servir à reconnaître un travailleur à l'import (comme le n° de porteur passif) ? Actuellement non.
 
 ## Lot F — Évaluation des compétences (feat)

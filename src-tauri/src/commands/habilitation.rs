@@ -126,8 +126,6 @@ pub async fn habilitation_compute(travailleur_id: i64, session: tauri::State<'_,
 #[tauri::command]
 pub async fn habilitation_update(
     travailleur_id: i64,
-    dosimetrie_passive_date: Option<String>,
-    dosimetrie_operationnelle_date: Option<String>,
     formation_rp_travailleurs_date: Option<String>,
     formation_rp_patients_date: Option<String>,
     visite_medicale_date: Option<String>,
@@ -141,8 +139,6 @@ pub async fn habilitation_update(
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
     use crate::validators::opt_date_field;
-    let dosimetrie_passive_date = opt_date_field("Date de dosimétrie passive", dosimetrie_passive_date)?;
-    let dosimetrie_operationnelle_date = opt_date_field("Date de dosimétrie opérationnelle", dosimetrie_operationnelle_date)?;
     let formation_rp_travailleurs_date = opt_date_field("Date de formation RP travailleurs", formation_rp_travailleurs_date)?;
     let formation_rp_patients_date = opt_date_field("Date de formation RP patients", formation_rp_patients_date)?;
     let visite_medicale_date = opt_date_field("Date de visite médicale", visite_medicale_date)?;
@@ -160,11 +156,11 @@ pub async fn habilitation_update(
     let conn = state.get()?;
 
     conn.execute(
-        "INSERT INTO habilitation (travailleur_id, dosimetrie_passive_date, dosimetrie_operationnelle_date, formation_rp_travailleurs_date, formation_rp_patients_date, visite_medicale_date, visite_medicale_duree_mois, visite_medicale_date_peremption, delai_alerte_formation_rp_trav, delai_alerte_formation_rp_pat, delai_alerte_visite_med) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ON CONFLICT(travailleur_id) DO UPDATE SET dosimetrie_passive_date = excluded.dosimetrie_passive_date, dosimetrie_operationnelle_date = excluded.dosimetrie_operationnelle_date, formation_rp_travailleurs_date = excluded.formation_rp_travailleurs_date, formation_rp_patients_date = excluded.formation_rp_patients_date, visite_medicale_date = excluded.visite_medicale_date, visite_medicale_duree_mois = excluded.visite_medicale_duree_mois, visite_medicale_date_peremption = excluded.visite_medicale_date_peremption, delai_alerte_formation_rp_trav = excluded.delai_alerte_formation_rp_trav, delai_alerte_formation_rp_pat = excluded.delai_alerte_formation_rp_pat, delai_alerte_visite_med = excluded.delai_alerte_visite_med",
+        // Dosimétries (lot E) : enregistrées seulement par `habilitation_dosimetrie_set`, jamais
+        // réécrites ici (une valeur en cache côté écran ne peut pas annuler une inscription).
+        "INSERT INTO habilitation (travailleur_id, formation_rp_travailleurs_date, formation_rp_patients_date, visite_medicale_date, visite_medicale_duree_mois, visite_medicale_date_peremption, delai_alerte_formation_rp_trav, delai_alerte_formation_rp_pat, delai_alerte_visite_med) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT(travailleur_id) DO UPDATE SET formation_rp_travailleurs_date = excluded.formation_rp_travailleurs_date, formation_rp_patients_date = excluded.formation_rp_patients_date, visite_medicale_date = excluded.visite_medicale_date, visite_medicale_duree_mois = excluded.visite_medicale_duree_mois, visite_medicale_date_peremption = excluded.visite_medicale_date_peremption, delai_alerte_formation_rp_trav = excluded.delai_alerte_formation_rp_trav, delai_alerte_formation_rp_pat = excluded.delai_alerte_formation_rp_pat, delai_alerte_visite_med = excluded.delai_alerte_visite_med",
         rusqlite::params![
             travailleur_id,
-            dosimetrie_passive_date,
-            dosimetrie_operationnelle_date,
             formation_rp_travailleurs_date,
             formation_rp_patients_date,
             visite_medicale_date,
@@ -336,7 +332,8 @@ pub(crate) fn enregistrer_dosimetrie(
         _ => return Err("Type de dosimétrie inconnu.".to_string()),
     };
     let date_inscription = crate::validators::opt_date_field(label, date_inscription)?;
-    let numero = numero.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+    // Numéro : absent (None) = inchangé ; présent = remplacé (vide = effacé).
+    let numero: Option<Option<String>> = numero.map(|n| Some(n.trim().to_string()).filter(|n| !n.is_empty()));
     let erreur = crate::validators::db_err(
         "Impossible d'enregistrer la dosimétrie",
         "une habilitation existe déjà pour ce travailleur.",
@@ -357,7 +354,8 @@ pub(crate) fn enregistrer_dosimetrie(
         rusqlite::params![travailleur_id, date_inscription],
     )
     .map_err(&erreur)?;
-    if date_inscription.is_some() {
+    crate::db::log_acces(&tx, "MODIFICATION", "habilitation", Some(travailleur_id), false);
+    if let (Some(_), Some(numero)) = (&date_inscription, numero) {
         tx.execute(&format!("UPDATE travailleur SET {col_numero} = ?1 WHERE id = ?2"), rusqlite::params![numero, travailleur_id])
             .map_err(&erreur)?;
         crate::db::log_acces(&tx, "MODIFICATION", "travailleur", Some(travailleur_id), false);
@@ -836,6 +834,35 @@ mod tests {
         enregistrer_dosimetrie(&conn, t, "passive", Some("2025-02-10".into()), Some("   ".into())).unwrap();
 
         assert_eq!(numeros(&conn, t).0, None);
+    }
+
+    #[test]
+    fn enregistrer_dosimetrie_numero_absent_conserve_le_numero_existant() {
+        let conn = setup_db();
+        let t = travailleur_avec_numero_passif(&conn, Some("P-9"));
+
+        enregistrer_dosimetrie(&conn, t, "passive", Some("2025-02-10".into()), None).unwrap();
+
+        assert_eq!(numeros(&conn, t).0.as_deref(), Some("P-9"));
+        assert_eq!(dates_dosimetrie(&conn, t).0.as_deref(), Some("2025-02-10"));
+    }
+
+    #[test]
+    fn enregistrer_dosimetrie_inscription_et_desinscription_journalisees_sans_numero() {
+        let conn = setup_db();
+        let t = travailleur_avec_numero_passif(&conn, None);
+
+        enregistrer_dosimetrie(&conn, t, "passive", Some("2025-02-10".into()), Some("SECRET-9".into())).unwrap();
+        enregistrer_dosimetrie(&conn, t, "passive", None, None).unwrap();
+
+        let habilitation: i64 = conn
+            .query_row("SELECT COUNT(*) FROM journal_acces WHERE entite = 'habilitation' AND entite_id = ?1", [t], |r| r.get(0))
+            .unwrap();
+        assert_eq!(habilitation, 2, "inscription puis désinscription journalisées");
+        let fuite: i64 = conn
+            .query_row("SELECT COUNT(*) FROM journal_acces WHERE operation LIKE '%SECRET%' OR entite LIKE '%SECRET%'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(fuite, 0);
     }
 
     #[test]

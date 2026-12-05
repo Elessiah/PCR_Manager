@@ -13,6 +13,14 @@ async function statut(dates: Record<string, unknown>): Promise<HabilitationStatu
   return devMockInvoke<HabilitationStatus>('habilitation_compute', { travailleurId });
 }
 
+/** Dosimétries (lot E) : inscription par habilitation_dosimetrie_set, pour un travailleur créé. */
+async function statutDosimetries(passive: string | null, operationnelle: string | null): Promise<HabilitationStatus> {
+  const id = await devMockInvoke<number>('travailleur_create', { nom: 'Dosi', prenom: 'Statut' });
+  await devMockInvoke('habilitation_dosimetrie_set', { travailleurId: id, typeDosimetrie: 'passive', dateInscription: passive });
+  await devMockInvoke('habilitation_dosimetrie_set', { travailleurId: id, typeDosimetrie: 'operationnelle', dateInscription: operationnelle });
+  return devMockInvoke<HabilitationStatus>('habilitation_compute', { travailleurId: id });
+}
+
 describe('devMockInvoke habilitation_compute — miroir des contrôles de date Rust', () => {
   afterEach(() => { vi.useRealTimers(); });
 
@@ -36,19 +44,19 @@ describe('devMockInvoke habilitation_compute — miroir des contrôles de date R
 
     // Lot E : dosimétrie sans échéance — inscrit aux deux dosimétries, quelle que soit l'ancienneté.
     it('habilitationCompute_dosimetriesInscritesIlYaPlusDe2Ans_dosimetriesOk', async () => {
-      const s = await statut({ dosimetriePassiveDate: '2020-01-15', dosimetrieOperationnelleDate: '2019-06-01' });
+      const s = await statutDosimetries('2020-01-15', '2019-06-01');
 
       expect(s.details.dosimetries_ok).toBe(true);
     });
 
     it('habilitationCompute_uneSeuleDosimetrieInscrite_dosimetriesKo', async () => {
-      const s = await statut({ dosimetriePassiveDate: '2026-11-01', dosimetrieOperationnelleDate: null });
+      const s = await statutDosimetries('2026-11-01', null);
 
       expect(s.details.dosimetries_ok).toBe(false);
     });
 
     it('habilitationCompute_dosimetriesDuJour_dosimetriesOk', async () => {
-      const s = await statut({ dosimetriePassiveDate: '2026-12-01', dosimetrieOperationnelleDate: '2024-12-01' });
+      const s = await statutDosimetries('2026-12-01', '2024-12-01');
 
       expect(s.details.dosimetries_ok).toBe(true);
     });
@@ -118,6 +126,32 @@ describe('devMockInvoke habilitation_dosimetrie_set — miroir de enregistrer_do
 
     expect((await habilitation(t.id)).dosimetrie_passive_date).toBeNull();
     expect((await relire(t.id)).numero_porteur_dosimetrie_passive).toBe('P-9');
+  });
+
+  it('habilitationDosimetrieSet_numeroAbsent_conserveLeNumero', async () => {
+    const t = await creerTravailleur('P-9');
+
+    await devMockInvoke('habilitation_dosimetrie_set', {
+      travailleurId: t.id, typeDosimetrie: 'passive', dateInscription: '2025-02-10',
+    });
+
+    expect((await habilitation(t.id)).dosimetrie_passive_date).toBe('2025-02-10');
+    expect((await relire(t.id)).numero_porteur_dosimetrie_passive).toBe('P-9');
+  });
+
+  it('habilitationUpdate_formationSeule_neReecritPasLesDosimetries', async () => {
+    const t = await creerTravailleur();
+    await devMockInvoke('habilitation_dosimetrie_set', {
+      travailleurId: t.id, typeDosimetrie: 'passive', dateInscription: '2025-02-10', numero: 'P-1',
+    });
+
+    await devMockInvoke('habilitation_update', {
+      travailleurId: t.id, dosimetriePassiveDate: null, formationRpTravailleursDate: '2025-03-01',
+    });
+
+    const h = await habilitation(t.id);
+    expect(h.dosimetrie_passive_date).toBe('2025-02-10');
+    expect(h.formation_rp_travailleurs_date).toBe('2025-03-01');
   });
 
   it('habilitationDosimetrieSet_typeInconnu_erreur', async () => {

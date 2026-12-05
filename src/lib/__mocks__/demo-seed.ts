@@ -164,7 +164,13 @@ async function seed(): Promise<void> {
       numeroDosimetrieOperationnelle: `DEMO-OP-${String(n + 1).padStart(4, '0')}`,
     });
 
-    if (t.habilitation) await call('habilitation_update', { travailleurId: tId, ...t.habilitation });
+    if (t.habilitation) {
+      const { dosimetriePassiveDate, dosimetrieOperationnelleDate, ...autres } = t.habilitation;
+      await call('habilitation_update', { travailleurId: tId, ...autres });
+      // Dosimétries (lot E) : inscription par habilitation_dosimetrie_set, numéros déjà sur la fiche.
+      await call('habilitation_dosimetrie_set', { travailleurId: tId, typeDosimetrie: 'passive', dateInscription: dosimetriePassiveDate ?? null });
+      await call('habilitation_dosimetrie_set', { travailleurId: tId, typeDosimetrie: 'operationnelle', dateInscription: dosimetrieOperationnelleDate ?? null });
+    }
 
     for (const i of t.appareils) {
       const aId = appareilIds[i];

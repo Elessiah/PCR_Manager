@@ -566,7 +566,7 @@ describe('HabilitationTab — modale de dosimétrie', () => {
     await user.click(within(dialog).getByRole('button', { name: /^Enregistrer$/ }))
     await waitFor(() => {
       expect(vi.mocked(invoke)).toHaveBeenCalledWith('habilitation_dosimetrie_set', {
-        travailleurId: 1, typeDosimetrie: 'passive', dateInscription: null, numero: null,
+        travailleurId: 1, typeDosimetrie: 'passive', dateInscription: null,
       })
     })
   })

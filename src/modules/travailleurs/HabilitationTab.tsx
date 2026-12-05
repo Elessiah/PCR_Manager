@@ -138,8 +138,6 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     try {
       setIsLoadingUpdate(true);
       await api.habilitation.update({
-        dosimetriePassiveDate: habilitation.dosimetrie_passive_date,
-        dosimetrieOperationnelleDate: habilitation.dosimetrie_operationnelle_date,
         formationRpTravailleursDate: habilitation.formation_rp_travailleurs_date,
         formationRpPatientsDate: habilitation.formation_rp_patients_date,
         visiteMedicaleDate: habilitation.visite_medicale_date,
@@ -852,7 +850,8 @@ export function EditModalDosimetrie({
         travailleurId: travailleur.id,
         typeDosimetrie: type,
         dateInscription: inscrit ? date : null,
-        numero: inscrit ? (numero.trim() || null) : undefined,
+        // Inscrit : numéro saisi (vide = effacé) ; non inscrit : numéro inchangé.
+        numero: inscrit ? numero.trim() : undefined,
       });
       queryClient.invalidateQueries({ queryKey: ['habilitation', travailleur.id] });
       queryClient.invalidateQueries({ queryKey: ['habilitationRaw', travailleur.id] });
