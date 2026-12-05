@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.3.0](https://github.com/Elessiah/PCR_Manager/compare/v1.2.0...v1.3.0) (2026-12-05)
+
+
+### Nouveautés
+
+* **evaluation:** grille d'évaluation au poste, export PDF et logo de l'établissement ([#100](https://github.com/Elessiah/PCR_Manager/issues/100)) ([2185c6f](https://github.com/Elessiah/PCR_Manager/commit/2185c6fed8c9c0b8bb14b688f7f3d04f70d12181))
+
+
+### Corrections
+
+* **demarrage:** diagnostiquer un fichier de l'interface qui ne se charge pas ([#96](https://github.com/Elessiah/PCR_Manager/issues/96)) ([9f2afbb](https://github.com/Elessiah/PCR_Manager/commit/9f2afbb8bc526ec384f768eb652f501946024eb6))
+* **macos:** compiler l'interface pour le WebKit des Mac plus anciens ([#98](https://github.com/Elessiah/PCR_Manager/issues/98)) ([399af40](https://github.com/Elessiah/PCR_Manager/commit/399af40f8670812aa15e23ed5f6b65be7d113d98))
+
 ## [1.2.0](https://github.com/Elessiah/PCR_Manager/compare/v1.1.1...v1.2.0) (2026-12-05)
 
 

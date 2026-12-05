@@ -122,6 +122,8 @@ Décisions détaillées (05/12/2026, réponses aux questions de pré-implémenta
 
 <!-- Problèmes trouvés en dehors du périmètre d'un lot. -->
 
+- [ ] **H12 · URL distante dormante dans jsPDF** : le bundle contient `https://cdnjs.cloudflare.com/.../pdfobject.min.js`, chargé par jsPDF uniquement pour `doc.output('pdfobjectnewwindow')`. L'application n'utilise que `output('arraybuffer')` (`src/lib/pdf/gridPdf.ts`) et la CSP (`script-src 'self'`) bloquerait ce script : aucun appel réseau aujourd'hui. À garder en tête (ne jamais utiliser ce mode de sortie). Trouvé pendant le correctif des polices embarquées (aucune autre URL distante chargée à l'exécution ; `timestamp.digicert.com` de `tauri.conf.json` ne sert qu'à la signature au moment du build).
+
 - [x] **H11 · Délais d'alerte dans les sauvegardes** : les réglages de délais d'alerte (`habilitation_config` et délais personnalisés éventuellement non repris) ne sont ni exportés ni importés : ils restent propres au poste. Trouvé pendant le lot E (revue données 1).
   - Décision (05/12/2026) : « Oui, les exporter » → inclure ces réglages dans la sauvegarde chiffrée et les restaurer à l'import (anciennes sauvegardes sans ces réglages acceptées, réglages du poste alors conservés ; en cas de valeur différente, même étape « conflits » que l'établissement). À faire avec le lot F.
   - Décision (05/12/2026) : délais globaux exportés, un délai global différent passe dans l'étape « conflits » ; délais par travailleur repris du fichier seulement si ce poste n'en a pas, sans question ; délais de dosimétrie ignorés.
