@@ -208,7 +208,7 @@
       if (target && target !== window && target.nodeType === 1) {
         var url = target.src || target.href || '';
         // Seuls les fichiers de l'application sont indispensables : une ressource externe
-        // (police en ligne, Mac hors connexion) ne doit pas faire croire à une panne.
+        // (aucune n'est prévue : application hors ligne) ne doit pas faire croire à une panne.
         if (url && url.indexOf(window.location.origin + '/') === 0) {
           var alreadyFailed = failed;
           fail("Impossible de charger un fichier de l'application (" + fileName(url) + ').');

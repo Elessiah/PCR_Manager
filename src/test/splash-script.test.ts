@@ -212,9 +212,9 @@ describe('écran de démarrage (public/splash.js)', () => {
     });
   });
 
-  it('ignore une ressource externe qui ne se charge pas (police en ligne, Mac hors connexion)', () => {
+  it('ignore une ressource externe qui ne se charge pas', () => {
     const link = document.createElement('link');
-    link.href = 'https://fonts.googleapis.com/css2?family=Public+Sans';
+    link.href = 'https://example.invalid/style.css';
     document.body.appendChild(link);
     link.dispatchEvent(new Event('error'));
     expect($('[data-splash-error]').hidden).toBe(true);

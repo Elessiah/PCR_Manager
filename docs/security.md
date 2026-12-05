@@ -60,6 +60,10 @@ L'application expose les commandes Tauri suivantes à la couche frontend :
 
 Les paramètres et réponses de ces commandes sont validés par `webauthn-rs` avant d'être traités. Aucun port réseau n'est ouvert. La communication inter-processus se limite à l'appel de commandes Tauri depuis le webview vers le backend Rust, sans exposition à la surface d'attaque réseau. Pour une documentation complète des commandes, consulter [backend.md](./backend.md).
 
+## Content Security Policy (webview)
+
+La CSP du webview (`app.security.csp` dans `src-tauri/tauri.conf.json`) n'autorise que des ressources locales : `'self'`, les protocoles internes de Tauri (`ipc:`, `asset:` et leurs équivalents `http://ipc.localhost` / `https://asset.localhost`) et `data:` pour les images. Aucune origine distante n'y figure : les polices sont embarquées dans l'application (`src/fonts.css`, paquets `@fontsource`), plus aucun appel à Google Fonts. `src/test/offline-assets.test.ts` échoue si une origine distante (hors `*.localhost`) réapparaît dans la CSP ou dans `index.html`.
+
 ## RGPD
 
 Les données utilisateur (dont numéros de sécurité sociale, données dosimétriques, informations médicales) restent exclusivement sur le poste de travail de l'administrateur radioprotection. Aucun transfert vers un serveur tiers, aucun hébergement déporté. Aucune obligation HDS (Hébergement de Données de Santé) n'est applicable. La conformité RGPD incombe au responsable de traitement (utilisateur de l'application) en tant que contrôleur unique. La suppression des données s'effectue par suppression du fichier `pcr.db` et du dossier `documents/`.

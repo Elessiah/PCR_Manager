@@ -64,7 +64,7 @@ Tailwind CSS 3.4 est configuré dans `tailwind.config.ts` avec des variables CSS
 - Statuts : `--ok`, `--ok-bg`, `--ok-border` ; `--warn`, `--warn-bg`, `--warn-border` ; `--danger`, `--danger-bg`, `--danger-border` ; `--neutral`, `--neutral-bg`, `--neutral-border`
 - Rayon : `--radius: 6px`, `--radius-sm: 4px`
 
-Fonts : Public Sans (sans-serif), JetBrains Mono (monospace).
+Polices : Public Sans (sans-serif, graisses 400/500/600/700), JetBrains Mono (monospace, 400/500), **embarquées** dans l'application : `src/fonts.css` (importé dans `main.tsx`) déclare les `@font-face` sur les fichiers woff2 des paquets `@fontsource/public-sans` et `@fontsource/jetbrains-mono` (licence SIL OFL 1.1, sous-ensembles latin et latin-ext), copiés par Vite dans `dist/assets`. Aucun appel à Google Fonts ni à aucun autre service en ligne (règle hors-ligne) : la CSP de `src-tauri/tauri.conf.json` limite `style-src` et `font-src` à `'self'` (+ `'unsafe-inline'` pour les styles), et `src/test/offline-assets.test.ts` vérifie qu'aucune origine distante n'y revient.
 
 ### Helper cn()
 
