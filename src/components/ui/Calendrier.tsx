@@ -3,8 +3,8 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import { ANNEE_MIN, isValidIsoDate, todayIso } from '../../lib/dates';
 import {
-  JOURS_FR, MOIS_FR, ajouterJours, ajouterMois, allerA, borner, horsBornes, isoParts,
-  rangJourSemaine, semainesDuMois,
+  JOURS_FR, MOIS_FR, ajouterJours, ajouterMois, allerA, borner, bornesEffectives, horsBornes,
+  isoFromParts, isoParts, joursDansMois, rangJourSemaine, semainesDuMois,
 } from '../../lib/calendrier';
 
 export interface CalendrierProps {
@@ -32,9 +32,13 @@ const MARGE = 8;
  */
 export function Calendrier({ valeur, min, max, ancreRef, zoneRef, onSelect, onClose, id }: CalendrierProps) {
   const today = todayIso();
-  const [focus, setFocus] = useState(() =>
-    borner(valeur && isValidIsoDate(valeur) ? valeur : today, min, max),
+  // Navigation bornée à min / max et aux années acceptées (jamais d'année à 3 ou 5 chiffres).
+  const bornes = bornesEffectives(min, max);
+  const [focus, setFocusBrut] = useState(() =>
+    borner(valeur && isValidIsoDate(valeur) ? valeur : today, bornes.min, bornes.max),
   );
+  const setFocus = (calcul: (f: string) => string) =>
+    setFocusBrut(f => borner(calcul(f), bornes.min, bornes.max));
   const popRef = useRef<HTMLDivElement>(null);
   const grilleRef = useRef<HTMLTableElement>(null);
   /** Le focus doit suivre le jour actif (ouverture, navigation au clavier dans la grille). */
@@ -43,11 +47,13 @@ export function Calendrier({ valeur, min, max, ancreRef, zoneRef, onSelect, onCl
 
   const { annee, mois } = isoParts(focus);
   const semaines = semainesDuMois(annee, mois);
+  const precedentImpossible = isoFromParts(annee, mois, 1) <= bornes.min;
+  const suivantImpossible = isoFromParts(annee, mois, joursDansMois(annee, mois)) >= bornes.max;
 
   // Années proposées : de la borne min (ou 120 ans en arrière, dates de naissance) à la borne max (ou +30 ans).
   const anneeCourante = isoParts(today).annee;
-  let anneeDebut = min && isValidIsoDate(min) ? isoParts(min).annee : Math.max(ANNEE_MIN, anneeCourante - 120);
-  let anneeFin = max && isValidIsoDate(max) ? isoParts(max).annee : anneeCourante + 30;
+  let anneeDebut = Math.max(isoParts(bornes.min).annee, min && isValidIsoDate(min) ? ANNEE_MIN : anneeCourante - 120);
+  let anneeFin = Math.min(isoParts(bornes.max).annee, max && isValidIsoDate(max) ? Infinity : anneeCourante + 30);
   anneeDebut = Math.min(anneeDebut, annee);
   anneeFin = Math.max(anneeFin, annee);
   const annees: number[] = [];
@@ -55,11 +61,17 @@ export function Calendrier({ valeur, min, max, ancreRef, zoneRef, onSelect, onCl
 
   // Position : sous le champ (au-dessus s'il manque de place), dans la fenêtre.
   useLayoutEffect(() => {
-    const placer = () => {
+    const placer = (e?: Event) => {
       const pop = popRef.current;
       const ancre = ancreRef.current;
       if (!pop || !ancre) return;
       const a = ancre.getBoundingClientRect();
+      // Champ sorti de la vue (fenêtre ou conteneur défilant) : le calendrier se ferme.
+      const conteneur = e && e.target instanceof Element && e.target.contains(ancre) ? e.target.getBoundingClientRect() : null;
+      if (e && (a.bottom < 0 || a.top > window.innerHeight || (conteneur && (a.bottom < conteneur.top || a.top > conteneur.bottom)))) {
+        onClose(false);
+        return;
+      }
       const w = pop.offsetWidth;
       const h = pop.offsetHeight;
       const vw = window.innerWidth;
@@ -81,20 +93,47 @@ export function Calendrier({ valeur, min, max, ancreRef, zoneRef, onSelect, onCl
       }
     };
     placer();
-    window.addEventListener('resize', placer);
+    const surResize = () => placer();
+    window.addEventListener('resize', surResize);
     window.addEventListener('scroll', placer, true);
     return () => {
-      window.removeEventListener('resize', placer);
+      window.removeEventListener('resize', surResize);
       window.removeEventListener('scroll', placer, true);
     };
   });
 
-  // Le focus suit le jour actif quand il a été déplacé au clavier (ou à l'ouverture).
+  // Le focus suit le jour actif quand il a été déplacé au clavier (ou à l'ouverture), ou quand
+  // il a été perdu : Safari ne donne pas le focus aux boutons cliqués, et le jour qui l'avait
+  // disparaît au changement de mois ; sans cela Échap et les flèches ne répondraient plus.
   useEffect(() => {
-    if (!suivreFocus.current) return;
+    const actif = document.activeElement;
+    const perdu = !actif || actif === document.body;
+    if (!suivreFocus.current && !perdu) return;
     suivreFocus.current = false;
     grilleRef.current?.querySelector<HTMLButtonElement>(`button[data-date="${focus}"]`)?.focus();
   }, [focus]);
+
+  // Date tapée dans le champ pendant l'ouverture : le calendrier affiche son mois.
+  useEffect(() => {
+    if (valeur && isValidIsoDate(valeur)) setFocus(() => valeur);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [valeur]);
+
+  // Échap ferme le calendrier seulement, jamais la modale qui le contient : écouté en capture
+  // sur la fenêtre (avant les écouteurs des modales), où que soit le focus (champ, page).
+  useEffect(() => {
+    const surEchap = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      // Focus rendu au bouton calendrier, sauf si l'utilisateur est revenu dans le champ.
+      const actif = document.activeElement;
+      const ailleurs = !!actif && actif !== document.body && !(popRef.current && popRef.current.contains(actif));
+      onClose(!ailleurs);
+    };
+    window.addEventListener('keydown', surEchap, true);
+    return () => window.removeEventListener('keydown', surEchap, true);
+  }, [onClose]);
 
   // Clic (ou toucher) en dehors : fermeture sans déplacer le focus.
   useEffect(() => {
@@ -111,13 +150,13 @@ export function Calendrier({ valeur, min, max, ancreRef, zoneRef, onSelect, onCl
   }, [zoneRef, onClose]);
 
   const choisir = (iso: string) => {
-    if (horsBornes(iso, min, max)) return;
+    if (horsBornes(iso, bornes.min, bornes.max)) return;
     onSelect(iso);
   };
 
   const deplacer = (iso: string) => {
     suivreFocus.current = true;
-    setFocus(iso);
+    setFocus(() => iso);
   };
 
   const surToucheGrille = (e: React.KeyboardEvent) => {
@@ -139,22 +178,13 @@ export function Calendrier({ valeur, min, max, ancreRef, zoneRef, onSelect, onCl
     deplacer(cible);
   };
 
-  const surTouche = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      // Échap ferme le calendrier seulement, pas la modale qui le contient.
-      e.preventDefault();
-      e.stopPropagation();
-      onClose(true);
-    }
-  };
-
   const surFocusSortant = (e: React.FocusEvent) => {
     const suivant = e.relatedTarget;
     const zone = zoneRef.current;
     if (suivant instanceof Node && zone && !zone.contains(suivant)) onClose(false);
   };
 
-  const aujourdhuiHorsBornes = horsBornes(today, min, max);
+  const aujourdhuiHorsBornes = horsBornes(today, bornes.min, bornes.max);
   const titre = `${MOIS_FR[mois]} ${annee}`;
 
   return (
@@ -164,7 +194,6 @@ export function Calendrier({ valeur, min, max, ancreRef, zoneRef, onSelect, onCl
       role="dialog"
       aria-modal="false"
       aria-label="Calendrier"
-      onKeyDown={surTouche}
       onBlur={surFocusSortant}
       style={{ position: 'fixed', top: 0, left: 0 }}
       className="z-[60] w-72 rounded-lg border border-border bg-surface p-3 text-text shadow-lg"
@@ -173,7 +202,8 @@ export function Calendrier({ valeur, min, max, ancreRef, zoneRef, onSelect, onCl
         <button
           type="button"
           onClick={() => setFocus(f => ajouterMois(f, -1))}
-          className="p-1.5 rounded text-textMuted hover:text-text hover:bg-surfaceHover"
+          disabled={precedentImpossible}
+          className="p-1.5 rounded text-textMuted hover:text-text hover:bg-surfaceHover disabled:opacity-40 disabled:cursor-not-allowed"
           aria-label="Mois précédent"
           title="Mois précédent"
         >
@@ -204,7 +234,8 @@ export function Calendrier({ valeur, min, max, ancreRef, zoneRef, onSelect, onCl
         <button
           type="button"
           onClick={() => setFocus(f => ajouterMois(f, 1))}
-          className="p-1.5 rounded text-textMuted hover:text-text hover:bg-surfaceHover"
+          disabled={suivantImpossible}
+          className="p-1.5 rounded text-textMuted hover:text-text hover:bg-surfaceHover disabled:opacity-40 disabled:cursor-not-allowed"
           aria-label="Mois suivant"
           title="Mois suivant"
         >
@@ -228,7 +259,7 @@ export function Calendrier({ valeur, min, max, ancreRef, zoneRef, onSelect, onCl
               {semaine.map(iso => {
                 const p = isoParts(iso);
                 const autreMois = p.mois !== mois;
-                const desactive = horsBornes(iso, min, max);
+                const desactive = horsBornes(iso, bornes.min, bornes.max);
                 const choisi = iso === valeur;
                 const estAujourdhui = iso === today;
                 return (
@@ -241,7 +272,7 @@ export function Calendrier({ valeur, min, max, ancreRef, zoneRef, onSelect, onCl
                       aria-current={estAujourdhui ? 'date' : undefined}
                       aria-label={`${JOURS_FR[rangJourSemaine(iso)][1]} ${p.jour} ${MOIS_FR[p.mois]} ${p.annee}`}
                       onClick={() => {
-                        setFocus(iso);
+                        setFocus(() => iso);
                         choisir(iso);
                       }}
                       className={cn(

@@ -38,6 +38,12 @@ export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
     const [ouvert, setOuvert] = useState(false);
     const zoneRef = useRef<HTMLDivElement>(null);
     const boutonRef = useRef<HTMLButtonElement>(null);
+    const inputRef = useRef<HTMLInputElement | null>(null);
+    const setRefs = useCallback((el: HTMLInputElement | null) => {
+      inputRef.current = el;
+      if (typeof ref === 'function') ref(el);
+      else if (ref) ref.current = el;
+    }, [ref]);
     const calendrierId = useId();
     // Dernier texte remonté au parent : une saisie en cours (« 2016/11/2 ») n'est pas une valeur héritée.
     const emitted = useRef<string | null>(null);
@@ -105,13 +111,17 @@ export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
     const choisir = (iso: string) => {
       setText(isoToFr(iso));
       onChange(iso);
+      // Choisir une date termine la saisie du champ : les validations « à la sortie du champ »
+      // (onBlur des formulaires) s'appliquent comme après une saisie au clavier.
+      const input = inputRef.current;
+      if (input && onBlur) onBlur({ target: input, currentTarget: input, relatedTarget: null, type: 'blur' } as unknown as React.FocusEvent<HTMLInputElement>);
       fermer(true);
     };
 
     return (
       <div ref={zoneRef} className={cn('relative', className)}>
         <Input
-          ref={ref}
+          ref={setRefs}
           type="text"
           inputMode="numeric"
           autoComplete="off"

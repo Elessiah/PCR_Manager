@@ -2,6 +2,8 @@
 // commençant le lundi, sans fuseau horaire (tout en UTC « calendaire »).
 // Code compatible Safari 13 (WebKit des Mac anciens) : aucune API récente.
 
+import { ANNEE_MAX, ANNEE_MIN } from './dates';
+
 export const MOIS_FR = [
   'janvier', 'février', 'mars', 'avril', 'mai', 'juin',
   'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre',
@@ -19,9 +21,9 @@ function pad(n: number): string {
   return String(n).padStart(2, '0');
 }
 
-/** Date UTC → ISO AAAA-MM-JJ. */
+/** Date UTC → ISO AAAA-MM-JJ (année toujours sur 4 chiffres). */
 function toIso(d: Date): string {
-  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+  return `${String(d.getUTCFullYear()).padStart(4, '0')}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
 }
 
 /** ISO → Date UTC (minuit). */
@@ -39,7 +41,10 @@ export function isoParts(iso: string): { annee: number; mois: number; jour: numb
 
 /** Date ISO depuis année, mois (0 = janvier) et jour. */
 export function isoFromParts(annee: number, mois: number, jour: number): string {
-  return toIso(new Date(Date.UTC(annee, mois, jour)));
+  const d = new Date(Date.UTC(2000, mois, jour));
+  // Date.UTC lit les années 0 à 99 comme 1900 à 1999 : l'année est posée à part.
+  d.setUTCFullYear(annee + d.getUTCFullYear() - 2000);
+  return toIso(d);
 }
 
 export function joursDansMois(annee: number, mois: number): number {
@@ -77,6 +82,18 @@ export function horsBornes(iso: string, min?: string, max?: string): boolean {
   return (!!min && ISO_RE.test(min) && iso < min) || (!!max && ISO_RE.test(max) && iso > max);
 }
 
+/**
+ * Bornes réellement appliquées par le calendrier : min / max du champ, resserrées aux années
+ * acceptées par le backend (ANNEE_MIN à ANNEE_MAX). La navigation ne sort jamais de ces bornes.
+ */
+export function bornesEffectives(min?: string, max?: string): { min: string; max: string } {
+  const plancher = `${ANNEE_MIN}-01-01`;
+  const plafond = `${ANNEE_MAX}-12-31`;
+  const mi = min && ISO_RE.test(min) && min > plancher ? min : plancher;
+  const ma = max && ISO_RE.test(max) && max < plafond ? max : plafond;
+  return { min: mi, max: ma };
+}
+
 /** Ramène une date dans [min, max]. */
 export function borner(iso: string, min?: string, max?: string): string {
   if (min && ISO_RE.test(min) && iso < min) return min;
@@ -93,7 +110,8 @@ export function semainesDuMois(annee: number, mois: number): string[][] {
   const dernier = isoFromParts(annee, mois, joursDansMois(annee, mois));
   let jour = ajouterJours(premier, -rangJourSemaine(premier));
   const semaines: string[][] = [];
-  while (jour <= dernier) {
+  // Au plus 6 semaines : garde-fou contre toute boucle sans fin.
+  while (jour <= dernier && semaines.length < 6) {
     const semaine: string[] = [];
     for (let i = 0; i < 7; i++) {
       semaine.push(jour);

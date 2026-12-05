@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ajouterJours, ajouterMois, allerA, borner, horsBornes, semainesDuMois } from '../calendrier';
+import { ajouterJours, ajouterMois, allerA, borner, bornesEffectives, horsBornes, isoFromParts, semainesDuMois } from '../calendrier';
 
 describe('calendrier — semainesDuMois (lundi en premier)', () => {
   it('semainesDuMois_moisCommencantUnLundi_premiereCaseEstLe1er', () => {
@@ -70,5 +70,27 @@ describe('calendrier — bornes min / max (incluses)', () => {
 
   it('borner_dansLesBornes_inchange', () => {
     expect(borner('2024-01-15', '2024-01-10', '2024-01-20')).toBe('2024-01-15');
+  });
+});
+
+describe('calendrier — années extrêmes (revue lot J)', () => {
+  it('isoFromParts_anneeSur3Chiffres_resteSur4Chiffres', () => {
+    expect(isoFromParts(999, 11, 31)).toBe('0999-12-31');
+  });
+
+  it('isoFromParts_anneeInferieureA100_pasLueCommeAnnees1900', () => {
+    expect(isoFromParts(50, 0, 1)).toBe('0050-01-01');
+  });
+
+  it('bornesEffectives_sansBornes_anneesDuBackend', () => {
+    expect(bornesEffectives()).toEqual({ min: '1900-01-01', max: '2200-12-31' });
+  });
+
+  it('bornesEffectives_bornesDuChampPlusEtroites_gardees', () => {
+    expect(bornesEffectives('2020-01-01', '2026-12-05')).toEqual({ min: '2020-01-01', max: '2026-12-05' });
+  });
+
+  it('bornesEffectives_bornesHorsAnneesBackend_resserrees', () => {
+    expect(bornesEffectives('1000-01-01', '9999-12-31')).toEqual({ min: '1900-01-01', max: '2200-12-31' });
   });
 });

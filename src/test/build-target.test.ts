@@ -48,7 +48,8 @@ describe('cible de compilation du frontend', () => {
 
   it("le code n'appelle pas .showPicker() (Safari 16+ : sans effet sur les Mac anciens, lot J)", () => {
     const fautifs = sourceFiles(resolve(ROOT, 'src')).filter(f =>
-      /\.showPicker\b/.test(readFileSync(f, 'utf-8').replace(/\/\/.*$|\/\*[\s\S]*?\*\//gm, '')),
+      // Sans retirer les commentaires (un « // » dans une chaîne masquerait la suite de la ligne).
+      /\.showPicker\b/.test(readFileSync(f, 'utf-8')),
     );
     expect(fautifs).toEqual([]);
   });

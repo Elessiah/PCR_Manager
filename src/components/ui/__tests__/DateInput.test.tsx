@@ -475,3 +475,111 @@ describe('DateInput — calendrier intégré (lot J : anciens macOS sans showPic
     expect(screen.getByTestId('value')).toHaveTextContent('1985-03-15');
   });
 });
+
+describe('DateInput — calendrier : corrections de la revue (lot J)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-05T10:00:00'));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('navigation_avantLAnnee1900_resteBorneeSansBloquer', async () => {
+    render(<CalHarness initial="1900-01-05" />);
+    await ouvrir();
+    await userEvent.keyboard('{PageUp}');
+    expect(jour('lundi 1 janvier 1900')).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Mois précédent' })).toBeDisabled();
+  });
+
+  it('navigation_moisDuMax_boutonMoisSuivantDesactive', async () => {
+    render(<CalHarness max="2026-12-05" />);
+    await ouvrir();
+    expect(screen.getByRole('button', { name: 'Mois suivant' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Mois précédent' })).toBeEnabled();
+  });
+
+  it('clavier_versUnJourApresLeMax_focusResteSurLeMax', async () => {
+    render(<CalHarness max="2026-12-05" />);
+    await ouvrir();
+    await userEvent.keyboard('{ArrowRight}');
+    expect(jour('samedi 5 décembre 2026')).toHaveFocus();
+  });
+
+  it('focusPerdu_apresChangementDeMois_revientAuJourActif', async () => {
+    render(<CalHarness initial="2024-05-15" />);
+    await ouvrir();
+    (document.activeElement as HTMLElement).blur();
+    // Safari : le bouton cliqué ne prend pas le focus.
+    fireEvent.click(screen.getByRole('button', { name: 'Mois précédent' }));
+    expect(jour('lundi 15 avril 2024')).toHaveFocus();
+  });
+
+  it('echap_focusPerdu_fermeLeCalendrierSansFermerLaModale', async () => {
+    const surFenetre = vi.fn();
+    const surEchap = (e: KeyboardEvent) => { if (e.key === 'Escape') surFenetre(); };
+    window.addEventListener('keydown', surEchap);
+    render(<CalHarness initial="2024-05-15" />);
+    await ouvrir();
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    window.removeEventListener('keydown', surEchap);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(surFenetre).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Choisir dans le calendrier' })).toHaveFocus();
+  });
+
+  it('echap_focusRevenuDansLeChamp_fermeLeCalendrierEtLaisseLeFocusAuChamp', async () => {
+    const surFenetre = vi.fn();
+    const surEchap = (e: KeyboardEvent) => { if (e.key === 'Escape') surFenetre(); };
+    window.addEventListener('keydown', surEchap);
+    render(<CalHarness initial="2024-05-15" />);
+    await ouvrir();
+    await userEvent.click(screen.getByLabelText('date'));
+    await userEvent.keyboard('{Escape}');
+    window.removeEventListener('keydown', surEchap);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(surFenetre).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('date')).toHaveFocus();
+  });
+
+  it('saisiePendantLOuverture_leCalendrierAfficheLeMoisTape', async () => {
+    render(<CalHarness />);
+    await ouvrir();
+    const input = screen.getByLabelText('date');
+    await userEvent.click(input);
+    await userEvent.type(input, '15031985');
+    expect(screen.getByRole('combobox', { name: 'Année' })).toHaveValue('1985');
+    expect(screen.getByRole('combobox', { name: 'Mois' })).toHaveValue('2');
+    expect(screen.getByRole('gridcell', { selected: true })).toHaveTextContent('15');
+    expect(input).toHaveFocus();
+  });
+
+  it('choisir_appelleOnBlurApresOnChange', async () => {
+    const appels: string[] = [];
+    render(<DateInput aria-label="date" value="" onChange={v => appels.push(`change:${v}`)} onBlur={() => appels.push('blur')} />);
+    await ouvrir();
+    await userEvent.click(jour('mardi 1 décembre 2026'));
+    expect(appels).toEqual(['change:2026-12-01', 'blur']);
+  });
+
+  it('defilement_champSortiDeLaVue_fermeLeCalendrier', async () => {
+    render(<CalHarness initial="2024-05-15" />);
+    await ouvrir();
+    const zone = screen.getByLabelText('date').parentElement as HTMLElement;
+    vi.spyOn(zone, 'getBoundingClientRect').mockReturnValue({
+      top: window.innerHeight + 50, bottom: window.innerHeight + 80, left: 0, right: 100, width: 100, height: 30, x: 0, y: 0, toJSON: () => ({}),
+    } as DOMRect);
+    fireEvent.scroll(window);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('defilement_champToujoursVisible_resteOuvert', async () => {
+    render(<CalHarness initial="2024-05-15" />);
+    await ouvrir();
+    fireEvent.scroll(window);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+});
