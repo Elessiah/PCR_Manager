@@ -180,17 +180,6 @@ describe('CompetencesList — appareils concernés', () => {
     expect(calls('competence_ref_update')).toEqual([expect.objectContaining({ id: 99 })]);
   });
 
-  it('modale_proprAppareilDecochePuisRecoche_oublieLaSelection', async () => {
-    setup([{ appareil_id: 11, competence_ref_id: 1 }]);
-    const user = await openEdit('Mise sous tension');
-    await waitFor(() => expect(appareilBox('Arceau')).toBeChecked());
-    await user.click(appareilBox('Arceau'));
-    await user.click(screen.getByLabelText(/Propre à l'appareil/));
-    await user.click(screen.getByLabelText(/Propre à l'appareil/));
-    expect(appareilBox('Arceau')).toBeChecked();
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-  });
-
   it('modale_cacheSansUnLienExistant_neRetireJamaisUnLienNonAffiche', async () => {
     // Le cache ne connaît pas le lien Scanner (ajouté ailleurs) : enregistrer sans rien changer
     // ne doit rien retirer, puisque ce retrait n'a été ni affiché ni confirmé.
@@ -218,16 +207,6 @@ describe('CompetencesList — appareils concernés', () => {
     expect(calls('appareil_competence_remove')).toEqual([]);
   });
 
-  it('modale_proprAppareilDecoche_neModifiePasLesLiens', async () => {
-    setup([{ appareil_id: 11, competence_ref_id: 1 }]);
-    const user = await openEdit('Mise sous tension');
-    await waitFor(() => expect(appareilBox('Arceau')).toBeChecked());
-    await user.click(screen.getByLabelText(/Propre à l'appareil/));
-    expect(screen.queryByText('Appareils concernés')).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
-    await waitFor(() => expect(calls('competence_ref_update')).toHaveLength(1));
-    expect(calls('appareil_competence_update_links')).toEqual([]);
-  });
 });
 
 describe('CompetencesList — focus des dialogues', () => {

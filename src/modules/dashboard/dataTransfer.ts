@@ -80,6 +80,22 @@ export function estEtablissementModifie(err: unknown): boolean {
   return rawMessage(err).includes(ETABLISSEMENT_MODIFIE);
 }
 
+/** Miroir de DELAIS_MODIFIES (Rust, import_delais.rs). */
+export const DELAIS_MODIFIES = "Import interrompu, aucune donnée n'a été modifiée : les délais d'alerte de ce poste ont été modifiés depuis l'analyse du fichier. Relancez l'import pour voir les valeurs à jour.";
+
+/** Miroir de EVALUATIONS_MODIFIEES (Rust, evaluation.rs). */
+export const EVALUATIONS_MODIFIEES = "Import interrompu, aucune donnée n'a été modifiée : les évaluations de ce poste ont été modifiées depuis l'analyse du fichier. Relancez l'import pour voir les valeurs à jour.";
+
+/** Refus de l'import parce que les différences affichées sont périmées : message à afficher
+ *  (retour au formulaire, fichier et code conservés), ou null pour une autre erreur. */
+export function messageAnalysePerimee(err: unknown): string | null {
+  const m = rawMessage(err);
+  for (const msg of [ETABLISSEMENT_MODIFIE, DELAIS_MODIFIES, EVALUATIONS_MODIFIEES]) {
+    if (m.includes(msg)) return msg;
+  }
+  return null;
+}
+
 /** Erreurs renvoyées par `data_import_encrypted`, reformulées avec la marche à suivre. */
 export function importErrorMessage(err: unknown): string {
   const m = rawMessage(err);

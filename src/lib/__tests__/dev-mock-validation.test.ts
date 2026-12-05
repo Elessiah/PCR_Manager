@@ -167,8 +167,8 @@ describe('devMockInvoke — rejets en chaîne (comme Tauri)', () => {
   it("compétence : libellé obligatoire, numéro d'ordre déjà pris", async () => {
     await expect(devMockInvoke('competence_ref_create', { libelle: ' ', ordre: 500, propreAppareil: 1, dureeAlerteMois: 3 }))
       .rejects.toMatch(/libellé .* obligatoire/);
-    await devMockInvoke('competence_ref_create', { libelle: 'Nouvelle', ordre: 501, propreAppareil: 0, dureeAlerteMois: 3 });
-    await expect(devMockInvoke('competence_ref_create', { libelle: 'Autre', ordre: 501, propreAppareil: 0, dureeAlerteMois: 3 }))
+    await devMockInvoke('competence_ref_create', { libelle: 'Nouvelle', ordre: 501, propreAppareil: 1, dureeAlerteMois: 3 });
+    await expect(devMockInvoke('competence_ref_create', { libelle: 'Autre', ordre: 501, propreAppareil: 1, dureeAlerteMois: 3 }))
       .rejects.toMatch(/^Impossible de créer la compétence : une compétence porte déjà ce numéro d'ordre/);
   });
 });

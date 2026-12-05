@@ -186,15 +186,40 @@ export interface EvaluationItem {
   cotation: Cotation;
 }
 
-/** Évaluation des compétences par grille (lot F), jamais modifiée. */
+/** Évaluation des compétences par grille (lot F) : modifiable et supprimable (journalisé). */
 export interface Evaluation {
   id: number;
   travailleur_id: number;
   /** ISO AAAA-MM-JJ. */
   date_evaluation: string;
   grille: string;
+  /** Grille incomplète enregistrée en brouillon : ne compte nulle part, pas de PDF. */
+  brouillon: boolean;
   created_at: string;
+  /** Items cotés (un brouillon peut en avoir moins que la grille). */
   items: EvaluationItem[];
+}
+
+/** Logo de l'établissement (base64), pour l'en-tête des PDF. */
+export interface LogoEtablissement {
+  mime: 'image/png' | 'image/jpeg';
+  base64: string;
+}
+
+/** Évaluation dont les cotations diffèrent entre ce poste et le fichier (même travailleur, même date). */
+export interface ConflitEvaluation {
+  cle: string;
+  travailleur: string;
+  date_evaluation: string;
+  resume_actuel: string;
+  resume_importe: string;
+  empreinte_actuelle: string;
+  empreinte_importee: string;
+}
+
+export interface ChoixEvaluations {
+  evaluationsImportees: string[];
+  evaluationsVues: { cle: string; empreinteActuelle: string; empreinteImportee: string }[];
 }
 
 /** Dernière évaluation d'un travailleur. */
@@ -256,6 +281,8 @@ export interface ImportResultExtended {
   numeros_dosimetrie_non_repris: string[];
   /** Évaluations des compétences ajoutées (lot F). */
   evaluations_added?: number;
+  /** Évaluations de ce poste remplacées par la version du fichier (choisie à l'étape des conflits). */
+  evaluations_remplacees?: number;
   /** Évaluations du fichier invalides ou liées à un travailleur non importé. */
   evaluations_non_importees?: number;
   /** Délais d'alerte repris du fichier (H11). */
@@ -288,8 +315,10 @@ export interface AnalyseImport {
    *  et ses valeurs, rattaché, nouveau ou refusé) : renvoyé tel quel à la confirmation, l'import
    *  est refusé s'il a changé depuis. */
   appariement_etablissements: string[];
-  /** Délais d'alerte différents entre ce poste et le fichier (H11). */
+  /** Délais d'alerte par défaut différents entre ce poste et le fichier (H11). */
   conflits_delais?: ConflitDelai[];
+  /** Évaluations dont les cotations diffèrent (même travailleur, même date). */
+  conflits_evaluations?: ConflitEvaluation[];
 }
 
 /** Délai d'alerte (mois) différent entre ce poste et le fichier. `null` : délai par défaut. */

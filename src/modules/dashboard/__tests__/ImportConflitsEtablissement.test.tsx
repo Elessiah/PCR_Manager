@@ -64,14 +64,14 @@ describe('ImportConflitsEtablissement', () => {
   it('confirmer_parDefaut_gardeToutesLesValeursActuelles', async () => {
     const { onConfirm, user } = renderStep();
     await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
-    expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ etablissementId: 1, champsImportes: [] })]);
+    expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ etablissementId: 1, champsImportes: [] })], expect.anything(), expect.anything());
   });
 
   it('confirmer_valeurImporteeChoisie_envoieLeChamp', async () => {
     const { onConfirm, user } = renderStep();
     await user.click(screen.getByLabelText(/^Dénomination : prendre la valeur importée/));
     await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
-    expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ etablissementId: 1, champsImportes: ['denomination'] })]);
+    expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ etablissementId: 1, champsImportes: ['denomination'] })], expect.anything(), expect.anything());
   });
 
   it('choix_champDeGroupe_basculeToutLeGroupe', async () => {
@@ -82,7 +82,7 @@ describe('ImportConflitsEtablissement', () => {
     expect(screen.getByLabelText(/^Numéro d'enregistrement : garder la valeur actuelle/)).toBeChecked();
     await user.click(screen.getByLabelText(/^Numéro d'enregistrement : prendre la valeur importée/));
     await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
-    expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ etablissementId: 1, champsImportes: ['numero_enregistrement', 'enregistrement_date_echeance'] })]);
+    expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ etablissementId: 1, champsImportes: ['numero_enregistrement', 'enregistrement_date_echeance'] })], expect.anything(), expect.anything());
   });
 
   it('toutImporter_tousLesChamps', async () => {
@@ -92,7 +92,7 @@ describe('ImportConflitsEtablissement', () => {
     expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({
       etablissementId: 1,
       champsImportes: ['denomination', 'numero_enregistrement', 'enregistrement_date_echeance', 'irsn_date_echeance'],
-    })]);
+    })], expect.anything(), expect.anything());
   });
 
   it('toutGarder_apresToutImporter_aucunChamp', async () => {
@@ -100,7 +100,7 @@ describe('ImportConflitsEtablissement', () => {
     await user.click(screen.getByRole('button', { name: 'Tout importer' }));
     await user.click(screen.getByRole('button', { name: 'Tout garder' }));
     await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
-    expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ etablissementId: 1, champsImportes: [] })]);
+    expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ etablissementId: 1, champsImportes: [] })], expect.anything(), expect.anything());
   });
 
   it('annuler_appelleOnCancelSansConfirmer', async () => {
@@ -142,7 +142,7 @@ describe('ImportConflitsEtablissement', () => {
     await user.keyboard('{ArrowDown}');
     expect(screen.getByLabelText(/^Dénomination : prendre la valeur importée/)).toBeChecked();
     await user.click(screen.getByRole('button', { name: "Confirmer l'import" }));
-    expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ champsImportes: ['denomination'] })]);
+    expect(onConfirm).toHaveBeenCalledWith([expect.objectContaining({ champsImportes: ['denomination'] })], expect.anything(), expect.anything());
   });
 
   it('affichage_erreur_messageVisible', () => {

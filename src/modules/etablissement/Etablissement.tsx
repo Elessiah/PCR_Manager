@@ -24,6 +24,7 @@ import {
   type EtablissementFormValues,
 } from './validation';
 import DocumentPdfRow, { ETAB_DOCUMENTS_KEY } from './DocumentPdfRow';
+import LogoSection from './LogoSection';
 import { EnregistrementSection, InventaireIrsnSection } from './EcheancesSections';
 import {
   ECHEANCE_FIELD_ORDER,
@@ -535,6 +536,8 @@ export default function Etablissement() {
             />
           </CardBody>
         </Card>
+
+        <LogoSection etablissementId={etablissement?.id ?? 1} />
 
         {/* Numéro d'enregistrement et inventaire IRSN (rappels : 6 mois / 1 mois avant l'échéance) */}
         <EnregistrementSection

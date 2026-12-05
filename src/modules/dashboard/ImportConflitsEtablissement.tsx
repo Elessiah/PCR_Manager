@@ -2,13 +2,19 @@
 // Pour chaque champ différent, l'utilisateur garde la valeur actuelle (par défaut) ou prend la
 // valeur importée, comme une résolution de conflit git. Rien n'est écrit avant la confirmation.
 // Les valeurs importées invalides (validateurs de la fiche) ne sont jamais proposées par le Rust.
+// Même étape pour les délais d'alerte par défaut (H11) et les évaluations des compétences d'un
+// même travailleur à la même date dont les cotations diffèrent (lot F) — décisions de l'utilisateur.
 import React, { useEffect, useRef, useState } from 'react';
 import { FormError } from '../../components/ui/FormField';
 import { formatDateFr } from '../../lib/dates';
 import type {
   ChampConflitEtablissement,
+  ChoixDelais,
   ChoixEtablissement,
+  ChoixEvaluations,
+  ConflitDelai,
   ConflitEtablissement,
+  ConflitEvaluation,
 } from '../../types/domain';
 
 const cle = (etablissementId: number, champ: string) => `${etablissementId}:${champ}`;
@@ -33,6 +39,98 @@ export function choixEtablissement(
     champsImportes: c.champs.filter(ch => importes.has(cle(c.etablissement_id, ch.champ))).map(ch => ch.champ),
     conflitsVus: c.champs.map(ch => ({ champ: ch.champ, valeurActuelle: ch.valeur_actuelle, valeurImportee: ch.valeur_importee })),
   }));
+}
+
+/** Choix des délais : clés retenues et différences affichées (refus si modifiées depuis). */
+export function choixDelais(conflits: readonly ConflitDelai[], importes: ReadonlySet<string>): ChoixDelais {
+  return {
+    delaisImportes: conflits.filter(c => importes.has(c.cle)).map(c => c.cle),
+    delaisVus: conflits.map(c => ({ cle: c.cle, valeurActuelle: c.valeur_actuelle, valeurImportee: c.valeur_importee })),
+  };
+}
+
+/** Choix des évaluations : clés retenues et différences affichées (refus si modifiées depuis). */
+export function choixEvaluations(conflits: readonly ConflitEvaluation[], importes: ReadonlySet<string>): ChoixEvaluations {
+  return {
+    evaluationsImportees: conflits.filter(c => importes.has(c.cle)).map(c => c.cle),
+    evaluationsVues: conflits.map(c => ({ cle: c.cle, empreinteActuelle: c.empreinte_actuelle, empreinteImportee: c.empreinte_importee })),
+  };
+}
+
+/** Texte d'un délai d'alerte : « n mois » ou « délai par défaut ». */
+export function texteDelai(valeur: number | null): string {
+  return valeur === null ? 'délai par défaut' : `${valeur} mois`;
+}
+
+/** Ligne de conflit simple (délai, évaluation) : libellé et deux textes à choisir. */
+interface LigneSimple {
+  cle: string;
+  libelle: string;
+  actuel: string;
+  importe: string;
+}
+
+function TableSimple({ titre, lignes, importes, loading, choisir }: {
+  titre: string;
+  lignes: LigneSimple[];
+  importes: ReadonlySet<string>;
+  loading: boolean;
+  choisir: (cles: string[], importer: boolean) => void;
+}) {
+  return (
+    <fieldset className="border border-border rounded-md p-3">
+      <legend className="px-1 text-xs font-semibold">{titre}</legend>
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs">
+          <thead>
+            <tr className="text-left text-textMuted">
+              <th scope="col" className="py-1 pr-2 font-semibold">Élément</th>
+              <th scope="col" className="py-1 pr-2 font-semibold">Valeur actuelle</th>
+              <th scope="col" className="py-1 font-semibold">Valeur importée</th>
+            </tr>
+          </thead>
+          <tbody>
+            {lignes.map(l => {
+              const importe = importes.has(l.cle);
+              return (
+                <tr key={l.cle} className="border-t border-border align-top" data-cle={l.cle}>
+                  <th scope="row" className="py-2 pr-2 text-left font-medium">{l.libelle}</th>
+                  <td className="py-2 pr-2">
+                    <label className="flex items-start gap-1.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        name={l.cle}
+                        checked={!importe}
+                        disabled={loading}
+                        onChange={() => choisir([l.cle], false)}
+                        aria-label={`${l.libelle} : garder la valeur actuelle, ${l.actuel}`}
+                        className="mt-0.5"
+                      />
+                      <span className="break-words">{l.actuel}</span>
+                    </label>
+                  </td>
+                  <td className="py-2">
+                    <label className="flex items-start gap-1.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        name={l.cle}
+                        checked={importe}
+                        disabled={loading}
+                        onChange={() => choisir([l.cle], true)}
+                        aria-label={`${l.libelle} : prendre la valeur importée, ${l.importe}`}
+                        className="mt-0.5"
+                      />
+                      <span className="break-words">{l.importe}</span>
+                    </label>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </fieldset>
+  );
 }
 
 /** Texte affiché (et annoncé) d'une valeur. */
@@ -63,13 +161,23 @@ function Valeur({ champ, valeur, avertir }: { champ: ChampConflitEtablissement; 
 
 interface Props {
   conflits: ConflitEtablissement[];
+  conflitsDelais?: ConflitDelai[];
+  conflitsEvaluations?: ConflitEvaluation[];
   loading: boolean;
   error: string;
-  onConfirm: (choix: ChoixEtablissement[]) => void;
+  onConfirm: (choix: ChoixEtablissement[], delais: ChoixDelais, evaluations: ChoixEvaluations) => void;
   onCancel: () => void;
 }
 
-export function ImportConflitsEtablissement({ conflits, loading, error, onConfirm, onCancel }: Props) {
+export function ImportConflitsEtablissement({
+  conflits,
+  conflitsDelais = [],
+  conflitsEvaluations = [],
+  loading,
+  error,
+  onConfirm,
+  onCancel,
+}: Props) {
   // Clés `${id}:${champ}` des champs où la valeur importée est retenue (par défaut : aucun).
   const [importes, setImportes] = useState<Set<string>>(() => new Set());
   // Le focus passe sur le titre de l'étape à son affichage (le bouton précédent a disparu).
@@ -88,29 +196,57 @@ export function ImportConflitsEtablissement({ conflits, loading, error, onConfir
   };
 
   const toutImporter = () => {
-    setImportes(new Set(conflits.flatMap(c => c.champs.map(ch => cle(c.etablissement_id, ch.champ)))));
+    setImportes(new Set([
+      ...conflits.flatMap(c => c.champs.map(ch => cle(c.etablissement_id, ch.champ))),
+      ...conflitsDelais.map(c => c.cle),
+      ...conflitsEvaluations.map(c => c.cle),
+    ]));
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (loading) return;
-    onConfirm(choixEtablissement(conflits, importes));
+    onConfirm(
+      choixEtablissement(conflits, importes),
+      choixDelais(conflitsDelais, importes),
+      choixEvaluations(conflitsEvaluations, importes),
+    );
   };
+
+  const lignesDelais: LigneSimple[] = conflitsDelais.map(c => ({
+    cle: c.cle,
+    libelle: `Délai d'alerte par défaut : ${c.libelle}`,
+    actuel: texteDelai(c.valeur_actuelle),
+    importe: texteDelai(c.valeur_importee),
+  }));
+  const lignesEvaluations: LigneSimple[] = conflitsEvaluations.map(c => ({
+    cle: c.cle,
+    libelle: `${c.travailleur} — ${formatDateFr(c.date_evaluation)}`,
+    actuel: c.resume_actuel,
+    importe: c.resume_importe,
+  }));
 
   const btnSecondaire = 'px-3 py-1.5 text-xs font-semibold border border-border rounded-md hover:bg-surface2 disabled:opacity-50';
 
   return (
     <form noValidate onSubmit={handleSubmit} className="space-y-4" data-testid="import-conflits">
       <h3 ref={titreRef} tabIndex={-1} className="text-sm font-semibold outline-none">
-        Établissement : valeurs différentes
+        {conflits.length > 0 ? 'Établissement : valeurs différentes' : 'Valeurs différentes'}
       </h3>
-      <p className="text-xs text-textSoft">
-        La sauvegarde contient des informations différentes de celles de ce poste. Pour chaque champ, choisissez
-        la valeur à garder (par défaut : la valeur actuelle). Le numéro d'enregistrement et sa date d'échéance,
-        comme les dates de l'inventaire IRSN, se choisissent ensemble. Les champs vides sur ce poste sont complétés
-        automatiquement et les documents joints ne sont pas modifiés. Rien n'est enregistré avant
-        « Confirmer l'import ».
-      </p>
+      {conflits.length > 0 ? (
+        <p className="text-xs text-textSoft">
+          La sauvegarde contient des informations différentes de celles de ce poste. Pour chaque champ, choisissez
+          la valeur à garder (par défaut : la valeur actuelle). Le numéro d'enregistrement et sa date d'échéance,
+          comme les dates de l'inventaire IRSN, se choisissent ensemble. Les champs vides sur ce poste sont complétés
+          automatiquement et les documents joints ne sont pas modifiés. Rien n'est enregistré avant
+          « Confirmer l'import ».
+        </p>
+      ) : (
+        <p className="text-xs text-textSoft">
+          La sauvegarde contient des informations différentes de celles de ce poste. Pour chaque élément, choisissez
+          la valeur à garder (par défaut : la valeur actuelle). Rien n'est enregistré avant « Confirmer l'import ».
+        </p>
+      )}
       <FormError>{error || null}</FormError>
 
       <div className="flex flex-wrap gap-2">
@@ -178,6 +314,13 @@ export function ImportConflitsEtablissement({ conflits, loading, error, onConfir
           </div>
         </fieldset>
       ))}
+
+      {lignesDelais.length > 0 && (
+        <TableSimple titre="Délais d'alerte" lignes={lignesDelais} importes={importes} loading={loading} choisir={choisir} />
+      )}
+      {lignesEvaluations.length > 0 && (
+        <TableSimple titre="Évaluations des compétences" lignes={lignesEvaluations} importes={importes} loading={loading} choisir={choisir} />
+      )}
 
       <button
         type="submit"

@@ -8,7 +8,7 @@ import { within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { invoke } from '@tauri-apps/api/core'
 import HabilitationTab from '../HabilitationTab'
-import type { Habilitation, CompetenceRef, CompetenceTravailleurGeneral, CompetenceTravailleur, Appareil } from '../../../types/domain'
+import type { Habilitation, CompetenceRef, CompetenceTravailleur, Appareil, Evaluation } from '../../../types/domain'
 
 // « Aujourd'hui » déterministe : 01/03/2026 (seule Date est simulée, les timers restent réels).
 const TODAY = new Date('2026-03-01T10:00:00')
@@ -35,7 +35,6 @@ function hab(overrides: Partial<Habilitation> = {}): Habilitation {
 }
 
 const refs: CompetenceRef[] = [
-  { id: 10, libelle: 'Radioprotection générale', ordre: 1, description: null, propre_appareil: 0, duree_validite_mois: 24, duree_alerte_mois: 3 },
   { id: 20, libelle: 'Manipulation du capteur', ordre: 2, description: null, propre_appareil: 1, duree_validite_mois: null, duree_alerte_mois: 3 },
 ]
 
@@ -47,12 +46,12 @@ const appareil: Appareil = {
 
 interface Setup {
   habilitation?: Habilitation
-  general?: CompetenceTravailleurGeneral[]
+  evaluations?: Evaluation[]
   perAppareil?: CompetenceTravailleur[]
   overrides?: Record<string, (args: unknown) => unknown>
 }
 
-function setup({ habilitation = hab(), general = [], perAppareil = [], overrides = {} }: Setup = {}) {
+function setup({ habilitation = hab(), evaluations = [], perAppareil = [], overrides = {} }: Setup = {}) {
   vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
     if (overrides[cmd]) return overrides[cmd](args)
     switch (cmd) {
@@ -63,7 +62,7 @@ function setup({ habilitation = hab(), general = [], perAppareil = [], overrides
       case 'appareil_list': return [appareil]
       case 'travailleur_appareil_list': return [5]
       case 'competence_list': return refs
-      case 'competence_general_get_for_travailleur': return general
+      case 'evaluation_list_for_travailleur': return evaluations
       case 'competence_get_for_travailleur': return perAppareil
       case 'appareil_competence_list': return [20]
       case 'habilitation_config_get': return []
@@ -389,101 +388,28 @@ describe('HabilitationTab — visite médicale', () => {
   })
 })
 
-describe('HabilitationTab — compétences générales', () => {
-  it('valider : préremplit la date du jour et envoie validated=1 avec la date ISO', async () => {
-    const user = setup()
-    await user.click(await screen.findByRole('button', { name: /Radioprotection générale/ }))
-    expect(screen.getByRole('heading', { name: 'Valider la compétence' })).toBeInTheDocument()
-    const date = screen.getByLabelText(/Date de validation/)
-    expect(date).toHaveValue('01/03/2026')
-    await user.clear(date)
-    await user.type(date, '20/02/2026')
-    await user.click(screen.getByRole('button', { name: /^Valider$/ }))
-    await waitFor(() => {
-      expect(vi.mocked(invoke)).toHaveBeenCalledWith('competence_general_set', {
-        travailleurId: 1, competenceRefId: 10, dateValidation: '2026-02-20', validated: 1,
-      })
+describe('HabilitationTab — évaluation des compétences (lot F)', () => {
+  const item = (code: string, cotation: Evaluation['items'][number]['cotation']) =>
+    ({ code, section: 'S', libelle: `Item ${code}`, ordre: 1, cotation })
+
+  it('sans évaluation : « Non évalué » et bouton « Rédiger une évaluation »', async () => {
+    setup()
+    expect(await screen.findByText('Évaluation des compétences')).toBeInTheDocument()
+    expect(await screen.findByText('Aucune évaluation enregistrée.', { exact: false })).toBeInTheDocument()
+    expect(screen.getAllByText('Non évalué').length).toBeGreaterThan(0)
+    expect(screen.getAllByRole('button', { name: /Rédiger une évaluation/ }).length).toBeGreaterThan(0)
+  })
+
+  it('dernière évaluation terminée : résultat et date en JJ/MM/AAAA, le brouillon n’est pas le résultat', async () => {
+    setup({
+      evaluations: [
+        { id: 2, travailleur_id: 1, date_evaluation: '2026-02-20', grille: 'v1', created_at: '', brouillon: true, items: [item('a', 'A')] },
+        { id: 1, travailleur_id: 1, date_evaluation: '2026-02-10', grille: 'v1', created_at: '', brouillon: false, items: [item('a', 'A'), item('b', 'E')] },
+      ],
     })
-  })
-
-  it('refuse une date vide ou future', async () => {
-    const user = setup()
-    await user.click(await screen.findByRole('button', { name: /Radioprotection générale/ }))
-    const date = screen.getByLabelText(/Date de validation/)
-    await user.clear(date)
-    await user.click(screen.getByRole('button', { name: /^Valider$/ }))
-    expect(await screen.findByText(/La date de validation est obligatoire/)).toBeInTheDocument()
-    await user.type(date, '15/03/2026')
-    expect(await screen.findByText(/La date de validation ne peut pas être dans le futur/)).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: /^Valider$/ }))
-    expect(callsOf('competence_general_set')).toHaveLength(0)
-  })
-
-  it('compétence déjà validée : « Mettre à jour » et « Invalider » (validated=0)', async () => {
-    const user = setup({ general: [{ id: 1, travailleur_id: 1, competence_ref_id: 10, date_validation: '2025-12-01', date_peremption: '2027-12-01', validated: 1 }] })
-    await user.click(await screen.findByRole('button', { name: /Radioprotection générale/ }))
-    expect(screen.getByRole('heading', { name: 'Modifier la validation' })).toBeInTheDocument()
-    expect(screen.getByLabelText(/Date de validation/)).toHaveValue('01/12/2025')
-    await user.click(screen.getByRole('button', { name: 'Invalider' }))
-    await waitFor(() => {
-      expect(vi.mocked(invoke)).toHaveBeenCalledWith('competence_general_set', expect.objectContaining({
-        travailleurId: 1, competenceRefId: 10, validated: 0,
-      }))
-    })
-  })
-
-  it('compétence expirée (désactivée à sa péremption) : « Expirée » et « Invalider » disponible', async () => {
-    const user = setup({ general: [{ id: 1, travailleur_id: 1, competence_ref_id: 10, date_validation: '2024-01-10', date_peremption: '2026-01-10', validated: 0 }] })
-    const card = await screen.findByRole('button', { name: /Radioprotection générale/ })
-    expect(card).toHaveTextContent('Expirée le 10/01/2026')
-    await user.click(card)
-    expect(screen.getByRole('heading', { name: 'Valider la compétence' })).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Invalider' }))
-    await waitFor(() => {
-      expect(vi.mocked(invoke)).toHaveBeenCalledWith('competence_general_set', expect.objectContaining({
-        travailleurId: 1, competenceRefId: 10, validated: 0,
-      }))
-    })
-  })
-
-  it('modale de validation générale : dialogue nommé, bouton « Fermer » nommé, focus piégé et rendu', async () => {
-    const user = setup()
-    const carte = await screen.findByRole('button', { name: /Radioprotection générale/ })
-    carte.focus()
-    await user.click(carte)
-    const dialog = screen.getByRole('dialog', { name: 'Validation de la compétence' })
-    expect(dialog).toHaveAttribute('aria-modal', 'true')
-    const fermer = within(dialog).getByRole('button', { name: 'Fermer' })
-    const valider = within(dialog).getByRole('button', { name: /^Valider$/ })
-    valider.focus()
-    await user.tab()
-    expect(within(dialog).getByRole('button', { name: 'Fermer' })).toHaveFocus()
-    await user.tab({ shift: true })
-    expect(valider).toHaveFocus()
-    await user.click(fermer)
-    expect(screen.queryByRole('dialog', { name: 'Validation de la compétence' })).not.toBeInTheDocument()
-    expect(carte).toHaveFocus()
-  })
-
-  it('badge récapitulatif : « Complète » et nombre de compétences à renouveler', async () => {
-    setup({ general: [{ id: 1, travailleur_id: 1, competence_ref_id: 10, date_validation: '2023-06-01', date_peremption: '2026-06-01', validated: 1 }] })
-    await screen.findByRole('button', { name: /Radioprotection générale/ })
-    expect(screen.getByText('Complète')).toBeInTheDocument()
-    expect(screen.getByText('1/1 · 1 à renouveler')).toBeInTheDocument()
-  })
-
-  it('jamais validée : pas de bouton « Invalider »', async () => {
-    const user = setup()
-    await user.click(await screen.findByRole('button', { name: /Radioprotection générale/ }))
-    expect(screen.queryByRole('button', { name: 'Invalider' })).not.toBeInTheDocument()
-  })
-
-  it('erreur backend traduite et modale conservée', async () => {
-    const user = setup({ overrides: { competence_general_set: () => Promise.reject('FOREIGN KEY constraint failed') } })
-    await user.click(await screen.findByRole('button', { name: /Radioprotection générale/ }))
-    await user.click(screen.getByRole('button', { name: /^Valider$/ }))
-    expect(await screen.findByText(/Impossible de valider la compétence : opération impossible/)).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Valider la compétence' })).toBeInTheDocument()
+    expect(await screen.findAllByText('Non habilité au poste : 1 item à acquérir')).not.toHaveLength(0)
+    expect(screen.getAllByText(/10\/02\/2026/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Brouillon/).length).toBeGreaterThan(0)
   })
 })
 

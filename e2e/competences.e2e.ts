@@ -1,10 +1,10 @@
 /**
  * E2E : bibliothèque de compétences.
  *
- *  - fil d'Ariane « Compétences » ;
+ *  - fil d'Ariane « Évaluations » (page des évaluations, compétences des appareils dessous) ;
  *  - doublon de libellé refusé (casse / espaces ignorés) ;
  *  - délai d'alerte > durée de validité refusé ;
- *  - création → badge « Par appareil », validité / alerte affichées ;
+ *  - création (toujours propre à l'appareil, lot F) → validité / alerte affichées ;
  *  - Échap ferme la modale.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -41,12 +41,12 @@ describe('Compétences — bibliothèque (E2E)', { timeout: 180_000 }, () => {
     await s?.close();
   });
 
-  it('affiche le fil d\'Ariane « Compétences » (navigation par la barre latérale)', async () => {
+  it("affiche le fil d'Ariane « Évaluations » (navigation par la barre latérale)", async () => {
     await goto(page, '/');
-    await clickNav(page, 'Compétences');
-    await waitForText(page, 'Bibliothèque de compétences');
+    await clickNav(page, 'Évaluations');
+    await waitForText(page, 'Compétences des appareils');
     await page.waitForFunction(() => location.pathname === '/competences');
-    expect(await breadcrumbCurrent(page)).toBe('Compétences');
+    expect(await breadcrumbCurrent(page)).toBe('Évaluations');
   });
 
   it('Échap ferme la modale d\'ajout', async () => {
@@ -69,7 +69,7 @@ describe('Compétences — bibliothèque (E2E)', { timeout: 180_000 }, () => {
     await waitForText(page, 'Ajouter une compétence');
   });
 
-  it('crée la compétence corrigée → badge « Par appareil »', async () => {
+  it("crée la compétence corrigée → propre à l'appareil, sans appareil lié pour l'instant", async () => {
     await fill(page, 'Libellé', LIBELLE);
     await waitForNoFieldError(page, 'Libellé');
     await fill(page, 'Alerte avant péremption (mois)', '3');
@@ -83,7 +83,7 @@ describe('Compétences — bibliothèque (E2E)', { timeout: 180_000 }, () => {
       return tr ? Array.from(tr.querySelectorAll('td')).map(td => (td as HTMLElement).innerText.replace(/\s+/g, ' ').trim()) : null;
     }, LIBELLE);
     expect(row).not.toBeNull();
-    expect(row![0]).toContain('Par appareil');
+    expect(row![0]).toContain('Aucun appareil');
     expect(row![1]).toBe('12 mois');
     expect(row![2]).toBe('3 mois');
   });

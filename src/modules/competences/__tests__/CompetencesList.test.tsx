@@ -227,29 +227,24 @@ describe('CompetencesList — badges et formulaire', () => {
     })
   })
 
-  it('badge « Par appareil » / « Générale » avec une explication au survol (plus de « Propre »)', async () => {
+  it("lot F : plus de case « Propre à l'appareil » ni de badge « Générale », titre « Compétences des appareils »", async () => {
+    const user = userEvent.setup()
     renderWithProviders(<CompetencesList />, { route: '/competences' })
     await waitFor(() => screen.getByText('Enregistrement patient'))
 
-    const parAppareil = screen.getAllByText('Par appareil')
-    expect(parAppareil).toHaveLength(2)
-    expect(parAppareil[0]).toHaveAttribute('title', 'Validée appareil par appareil pour chaque travailleur')
-    const generale = screen.getByText('Générale')
-    expect(generale.getAttribute('title')).toMatch(/une seule fois par travailleur/)
-    expect(screen.queryByText('Propre')).not.toBeInTheDocument()
-
-    const rowGenerale = screen.getByText('Enregistrement patient').closest('tr')!
-    expect(within(rowGenerale).getByText('Générale')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Compétences des appareils' })).toBeInTheDocument()
+    expect(screen.queryByText('Générale')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /ajouter une compétence/i }))
+    expect(screen.queryByLabelText(/Propre à l'appareil/)).not.toBeInTheDocument()
   })
 
-  it('création : envoie le libellé nettoyé, compétence générale, durée/alerte en nombres et ordre suivant', async () => {
+  it("création : envoie le libellé nettoyé, compétence propre à l'appareil, durée/alerte en nombres et ordre suivant", async () => {
     const user = userEvent.setup()
     renderWithProviders(<CompetencesList />, { route: '/competences' })
     await waitFor(() => screen.getByText('Enregistrement patient'))
 
     await user.click(screen.getByRole('button', { name: /ajouter une compétence/i }))
     await user.type(screen.getByLabelText(/libellé/i), '  Contrôle des protections  ')
-    await user.click(screen.getByLabelText(/Propre à l'appareil/))
     await user.type(screen.getByLabelText(/Durée de validité \(mois\)/), '3a6')
     expect(screen.getByLabelText(/Durée de validité \(mois\)/)).toHaveValue('36')
     await user.click(screen.getByRole('button', { name: /^ajouter$/i }))
@@ -259,7 +254,7 @@ describe('CompetencesList — badges et formulaire', () => {
         libelle: 'Contrôle des protections',
         ordre: 3,
         description: null,
-        propreAppareil: 0,
+        propreAppareil: 1,
         dureeValiditeMois: 36,
         dureeAlerteMois: 3,
       })

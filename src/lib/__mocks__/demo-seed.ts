@@ -8,6 +8,7 @@
 // Les données passent par les commandes du mock (mêmes validations que l'application).
 
 import { devMockInvoke } from './dev-data';
+import { ITEMS_GRILLE } from '../evaluationGrille';
 import { addMonthsIso, todayIso } from '../dates';
 
 const SEEDED_KEY = 'pcr-dev-demo-seeded';
@@ -82,16 +83,6 @@ async function seed(): Promise<void> {
     enregistrementDateEcheance: rel(2),
     irsnDateEnvoi: rel(-11),
     irsnDateEcheance: rel(1),
-  });
-
-  // Compétence générale (validée hors appareil), valable 36 mois.
-  const generale = await call<{ id: number }>('competence_ref_create', {
-    libelle: 'Radioprotection des patients – module e-learning [DEMO]',
-    ordre: 10,
-    description: 'Compétence générale fictive pour la démonstration.',
-    propreAppareil: 0,
-    dureeValiditeMois: 36,
-    dureeAlerteMois: 3,
   });
 
   const appareilIds: number[] = [];
@@ -194,8 +185,17 @@ async function seed(): Promise<void> {
       }
     }
 
+    // Évaluation des compétences (lot F) : terminée et habilitée (« toutes »), un item en cours
+    // (« partielles »), aucune (« aucune » : « Non évalué ») ; un brouillon pour le premier.
     if (t.competences !== 'aucune') {
-      await call('competence_general_set', { travailleurId: tId, competenceRefId: generale.id, validated: 1, dateValidation: rel(-12) });
+      const items = ITEMS_GRILLE.map((i, k) => ({
+        code: i.code,
+        cotation: t.competences === 'partielles' && k === ITEMS_GRILLE.length - 1 ? 'E' : 'A',
+      }));
+      await call('evaluation_create', { travailleurId: tId, dateEvaluation: rel(-12), items, brouillon: false });
+      if (n === 0) {
+        await call('evaluation_create', { travailleurId: tId, dateEvaluation: rel(0, -3), items: items.slice(0, 5), brouillon: true });
+      }
     }
   }
 }
