@@ -88,9 +88,9 @@ Représente un établissement géré par l'utilisateur, avec ses informations de
 | email | TEXT | | Adresse e-mail |
 | telephone | TEXT | | Numéro de téléphone |
 | numero_securite_sociale | TEXT | | Numéro de sécurité sociale (sensible) |
-| numero_porteur_dosimetrie_passive | TEXT | | N° du travailleur chez le fournisseur des dosimètres passifs (sensible) ; saisi sur la fiche ou à l'inscription à la dosimétrie passive |
+| numero_porteur_dosimetrie_passive | TEXT | | N° du travailleur chez le fournisseur des dosimètres passifs (sensible) ; saisi sur la fiche ou à l'inscription à la dosimétrie passive ; au plus 50 caractères (une ancienne valeur plus longue reste enregistrable inchangée) ; travailleur déjà en base à l'import : repris seulement si la base n'en a pas |
 | numero_suivi_medical | TEXT | | Numéro de suivi médical (sensible) |
-| numero_dosimetrie_operationnelle | TEXT | | N° du travailleur dans l'application de dosimétrie opérationnelle (sensible, migration 7) ; saisi sur la fiche ou à l'inscription à la dosimétrie opérationnelle ; exporté / importé (absent d'une ancienne sauvegarde : NULL) |
+| numero_dosimetrie_operationnelle | TEXT | | N° du travailleur dans l'application de dosimétrie opérationnelle (sensible, migration 7) ; saisi sur la fiche ou à l'inscription à la dosimétrie opérationnelle ; au plus 50 caractères ; exporté / importé (absent d'une ancienne sauvegarde : NULL ; travailleur déjà en base : repris seulement si la base n'en a pas) |
 | created_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp de création |
 | updated_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp de mise à jour |
 
@@ -102,8 +102,8 @@ Professionnel rattaché à un établissement. Les colonnes sensibles (SSN, dosim
 |-----|------|-------------|-------------|
 | id | INTEGER | PRIMARY KEY AUTOINCREMENT | Identifiant unique |
 | travailleur_id | INTEGER | NOT NULL UNIQUE REFERENCES travailleur(id) ON DELETE CASCADE | Travailleur (1:1) |
-| dosimetrie_passive_date | TEXT | | Date d'inscription à la dosimétrie passive (NULL = non inscrit ; aucune échéance, lot E) |
-| dosimetrie_operationnelle_date | TEXT | | Date d'inscription à la dosimétrie opérationnelle (NULL = non inscrit ; aucune échéance, lot E) |
+| dosimetrie_passive_date | TEXT | | Date d'inscription à la dosimétrie passive (NULL = non inscrit ; aucune échéance, lot E ; jamais dans le futur ; à l'import, reprise seulement si la base n'en a pas) |
+| dosimetrie_operationnelle_date | TEXT | | Date d'inscription à la dosimétrie opérationnelle (NULL = non inscrit ; aucune échéance, lot E ; jamais dans le futur ; à l'import, reprise seulement si la base n'en a pas) |
 | formation_rp_travailleurs_date | TEXT | | Date de formation (renouvellement 3 ans) |
 | formation_rp_patients_date | TEXT | | Date de formation patients (renouvellement 7 ans) |
 | visite_medicale_date | TEXT | | Date de visite médicale |

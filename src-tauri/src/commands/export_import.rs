@@ -845,6 +845,25 @@ fn importer_payload(
                 travailleurs_non_rattaches.push(if nom.is_empty() { "(sans nom)".to_string() } else { nom });
             } else {
                 travailleurs_rattaches.insert(id);
+                // Même personne : ses numéros de dosimétrie absents de la base sont repris du
+                // fichier (une inscription importée garde son numéro) ; jamais remplacés.
+                for col in ["numero_porteur_dosimetrie_passive", "numero_dosimetrie_operationnelle"] {
+                    let numero = t[col]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|n| !n.is_empty() && n.chars().count() <= crate::validators::NUMERO_DOSIMETRIE_MAX)
+                        .filter(|n| crate::validators::texte_importe_valide(n));
+                    if let Some(numero) = numero {
+                        // Requête SQL constante par colonne (jamais construite à partir du fichier).
+                        let sql = if col == "numero_porteur_dosimetrie_passive" {
+                            "UPDATE travailleur SET numero_porteur_dosimetrie_passive = ?2 WHERE id = ?1                              AND NULLIF(TRIM(numero_porteur_dosimetrie_passive), '') IS NULL"
+                        } else {
+                            "UPDATE travailleur SET numero_dosimetrie_operationnelle = ?2 WHERE id = ?1                              AND NULLIF(TRIM(numero_dosimetrie_operationnelle), '') IS NULL"
+                        };
+                        tx.execute(sql, rusqlite::params![id, numero])
+                            .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
+                    }
+                }
             }
         }
     }
@@ -1129,6 +1148,18 @@ fn importer_payload(
                 )
             };
         }
+        // Dates d'inscription aux dosimétries (lot E) : définitives, reprises du fichier
+        // seulement si la base n'en a pas (une date déjà enregistrée n'est jamais remplacée).
+        macro_rules! si_absente {
+            ($col:literal) => {
+                (
+                    $col,
+                    concat!(
+                        "UPDATE habilitation SET ", $col, " = ?2, updated_at = datetime('now') WHERE travailleur_id = ?1                          AND NULLIF(TRIM(", $col, "), '') IS NULL"
+                    ),
+                )
+            };
+        }
         let mut modifiee = 0;
         // Nouvelle visite : date valide et passée, péremption (date valide, pas avant la
         // visite) et durée (1 à 120 mois, comme la saisie) valides ou absentes ; sinon la
@@ -1153,8 +1184,8 @@ fn importer_payload(
             ).map_err(fail())?;
         }
         for ((col, sql), base) in [
-            plus_recente!("dosimetrie_passive_date"),
-            plus_recente!("dosimetrie_operationnelle_date"),
+            si_absente!("dosimetrie_passive_date"),
+            si_absente!("dosimetrie_operationnelle_date"),
             plus_recente!("formation_rp_travailleurs_date"),
             plus_recente!("formation_rp_patients_date"),
         ]
@@ -9794,5 +9825,108 @@ mod tests {
         normaliser_dates_fichier_au(&mut payload, "2026-12-01");
 
         assert_eq!(payload.competences_travailleur[0]["validated"], 1);
+    }
+
+    // ── Data-integrity cycle 1 (lot E) : numéros et dates d'inscription d'un travailleur reconnu ──
+
+    fn numeros_travailleur_5(conn: &rusqlite::Connection) -> (Option<String>, Option<String>) {
+        conn.query_row(
+            "SELECT numero_porteur_dosimetrie_passive, numero_dosimetrie_operationnelle FROM travailleur WHERE id = 5",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    }
+
+    fn dates_dosimetrie_travailleur_5(conn: &rusqlite::Connection) -> (Option<String>, Option<String>) {
+        conn.query_row(
+            "SELECT dosimetrie_passive_date, dosimetrie_operationnelle_date FROM habilitation WHERE travailleur_id = 5",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn importer_payload_meme_travailleur_numeros_dosimetrie_absents_repris() {
+        let mut dst = base_travailleur_5();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![json!({
+            "id": 5, "etablissement_id": 1, "nom": "Dupont", "prenom": "Jean", "date_naissance": "1980-01-01",
+            "numero_porteur_dosimetrie_passive": " P-7 ", "numero_dosimetrie_operationnelle": "OP-7",
+        })];
+        payload.habilitations = vec![json!({"id": 1, "travailleur_id": 5, "dosimetrie_operationnelle_date": "2025-03-01"})];
+
+        importer_tout(&mut dst, &payload);
+
+        assert_eq!(numeros_travailleur_5(&dst), (Some("P-7".to_string()), Some("OP-7".to_string())));
+        assert_eq!(dates_dosimetrie_travailleur_5(&dst), (None, Some("2025-03-01".to_string())));
+    }
+
+    #[test]
+    fn importer_payload_meme_travailleur_numeros_dosimetrie_existants_gardes() {
+        let mut dst = base_travailleur_5();
+        dst.execute(
+            "UPDATE travailleur SET numero_porteur_dosimetrie_passive = 'P-BASE', numero_dosimetrie_operationnelle = 'OP-BASE' WHERE id = 5",
+            [],
+        )
+        .unwrap();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![json!({
+            "id": 5, "etablissement_id": 1, "nom": "Dupont", "prenom": "Jean", "date_naissance": "1980-01-01",
+            "numero_porteur_dosimetrie_passive": "P-BASE", "numero_dosimetrie_operationnelle": "OP-FICHIER",
+        })];
+
+        importer_tout(&mut dst, &payload);
+
+        assert_eq!(numeros_travailleur_5(&dst), (Some("P-BASE".to_string()), Some("OP-BASE".to_string())));
+    }
+
+    #[test]
+    fn importer_payload_meme_travailleur_numero_dosimetrie_trop_long_non_repris() {
+        let mut dst = base_travailleur_5();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![json!({
+            "id": 5, "etablissement_id": 1, "nom": "Dupont", "prenom": "Jean", "date_naissance": "1980-01-01",
+            "numero_dosimetrie_operationnelle": "O".repeat(51),
+        })];
+
+        importer_tout(&mut dst, &payload);
+
+        assert_eq!(numeros_travailleur_5(&dst), (None, None));
+    }
+
+    #[test]
+    fn importer_payload_dates_inscription_dosimetrie_existantes_jamais_remplacees() {
+        let mut dst = base_travailleur_5();
+        dst.execute(
+            "INSERT INTO habilitation (travailleur_id, dosimetrie_passive_date, dosimetrie_operationnelle_date) VALUES (5, '2020-01-01', '2024-01-01')",
+            [],
+        )
+        .unwrap();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![json!({"id": 5, "etablissement_id": 1, "nom": "Dupont", "prenom": "Jean", "date_naissance": "1980-01-01"})];
+        payload.habilitations = vec![json!({
+            "id": 1, "travailleur_id": 5, "dosimetrie_passive_date": "2025-06-01", "dosimetrie_operationnelle_date": "2023-01-01",
+        })];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert_eq!(dates_dosimetrie_travailleur_5(&dst), (Some("2020-01-01".to_string()), Some("2024-01-01".to_string())));
+        assert_eq!(resultat.habilitations_mises_a_jour, 0);
+    }
+
+    #[test]
+    fn importer_payload_date_inscription_dosimetrie_absente_reprise() {
+        let mut dst = base_travailleur_5();
+        dst.execute("INSERT INTO habilitation (travailleur_id, dosimetrie_passive_date) VALUES (5, '2020-01-01')", []).unwrap();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![json!({"id": 5, "etablissement_id": 1, "nom": "Dupont", "prenom": "Jean", "date_naissance": "1980-01-01"})];
+        payload.habilitations = vec![json!({"id": 1, "travailleur_id": 5, "dosimetrie_operationnelle_date": "2025-03-01"})];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert_eq!(dates_dosimetrie_travailleur_5(&dst), (Some("2020-01-01".to_string()), Some("2025-03-01".to_string())));
+        assert_eq!(resultat.habilitations_mises_a_jour, 1);
     }
 }

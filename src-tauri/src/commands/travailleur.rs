@@ -115,6 +115,7 @@ pub async fn travailleur_create(
     let email = crate::validators::opt_email(email)?;
     let date_naissance = crate::validators::opt_date_field("Date de naissance", date_naissance)?;
     let date_debut_activite = crate::validators::opt_date_field("Date de début d'activité", date_debut_activite)?;
+    numeros_dosimetrie_valides(numero_porteur_dosimetrie_passive.as_deref(), numero_dosimetrie_operationnelle.as_deref(), (None, None))?;
     let conn = state.get()?;
     conn.execute(
         "INSERT INTO travailleur (etablissement_id, nom, prenom, sexe, date_naissance, lieu_naissance, pays_naissance, fonction, date_debut_activite, categorie_reglementaire, numero_adeli_rpps, email, telephone, numero_securite_sociale, numero_porteur_dosimetrie_passive, numero_suivi_medical, numero_dosimetrie_operationnelle)
@@ -185,7 +186,23 @@ pub async fn travailleur_update(
     let date_naissance = crate::validators::opt_date_field("Date de naissance", date_naissance)?;
     let date_debut_activite = crate::validators::opt_date_field("Date de début d'activité", date_debut_activite)?;
     let conn = state.get()?;
+    // Numéros déjà en base : une ancienne valeur plus longue que la limite reste enregistrable.
+    let actuels: (Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT numero_porteur_dosimetrie_passive, numero_dosimetrie_operationnelle FROM travailleur WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok((None, None)) } else { Err(e) })
+        .map_err(|e| e.to_string())?;
+    numeros_dosimetrie_valides(
+        numero_porteur_dosimetrie_passive.as_deref(),
+        numero_dosimetrie_operationnelle.as_deref(),
+        (actuels.0.as_deref(), actuels.1.as_deref()),
+    )?;
     log_acces(&conn, "MODIFICATION", "travailleur", Some(id), numero_securite_sociale.is_some());
+    // Remplacement complet de la fiche (toutes les colonnes) : l'écran envoie toujours chaque
+    // champ, numéros de dosimétrie compris (absent = effacé, comme les autres champs).
     conn.execute(
         "UPDATE travailleur SET etablissement_id = ?1, nom = ?2, prenom = ?3, sexe = ?4, date_naissance = ?5, lieu_naissance = ?6, pays_naissance = ?7, fonction = ?8, date_debut_activite = ?9, categorie_reglementaire = ?10, numero_adeli_rpps = ?11, email = ?12, telephone = ?13, numero_securite_sociale = ?14, numero_porteur_dosimetrie_passive = ?15, numero_suivi_medical = ?16, numero_dosimetrie_operationnelle = ?17 WHERE id = ?18",
         rusqlite::params![
@@ -229,6 +246,18 @@ pub async fn travailleur_delete(id: i64, session: tauri::State<'_, auth_totp::Se
             "conflit de données.",
             "il est encore lié à d'autres données (habilitation, compétences, affectations).",
         ))?;
+    Ok(())
+}
+
+/// Numéros de dosimétrie passive et opérationnelle (au plus 50 caractères, sauf valeur
+/// inchangée par rapport à `actuels`).
+fn numeros_dosimetrie_valides(passive: Option<&str>, operationnelle: Option<&str>, actuels: (Option<&str>, Option<&str>)) -> Result<(), String> {
+    if let Some(n) = passive {
+        crate::validators::numero_dosimetrie_valide("passive", n, actuels.0)?;
+    }
+    if let Some(n) = operationnelle {
+        crate::validators::numero_dosimetrie_valide("operationnelle", n, actuels.1)?;
+    }
     Ok(())
 }
 
@@ -321,5 +350,21 @@ mod tests {
             .expect("Failed to query");
 
         assert_eq!(count, 0);
+    }
+
+    // ── Numéros de dosimétrie (lot E) ──
+
+    #[test]
+    fn numeros_dosimetrie_valides_operationnel_trop_long_refuse() {
+        let erreur = super::numeros_dosimetrie_valides(Some("P-1"), Some(&"O".repeat(51)), (None, None)).unwrap_err();
+
+        assert_eq!(erreur, "Le numéro de dosimétrie opérationnelle ne doit pas dépasser 50 caractères.");
+    }
+
+    #[test]
+    fn numeros_dosimetrie_valides_ancien_numero_long_inchange_accepte() {
+        let ancien = "P".repeat(60);
+
+        assert_eq!(super::numeros_dosimetrie_valides(Some(&ancien), None, (Some(&ancien), None)), Ok(()));
     }
 }

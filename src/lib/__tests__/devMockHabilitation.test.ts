@@ -181,4 +181,43 @@ describe('devMockInvoke habilitation_dosimetrie_set — miroir de enregistrer_do
     expect(err).toContain("le travailleur n'existe plus");
     expect(err).not.toContain('SECRET-9');
   });
+
+  it('habilitationDosimetrieSet_dateFuture_refuseeSansEcriture', async () => {
+    const t = await creerTravailleur();
+    const demain = new Date();
+    demain.setDate(demain.getDate() + 1);
+    const iso = `${demain.getFullYear()}-${String(demain.getMonth() + 1).padStart(2, '0')}-${String(demain.getDate()).padStart(2, '0')}`;
+
+    const err = await devMockInvoke('habilitation_dosimetrie_set', {
+      travailleurId: t.id, typeDosimetrie: 'passive', dateInscription: iso, numero: 'P-1',
+    }).catch((e: unknown) => String(e));
+
+    expect(err).toContain("Date d'inscription à la dosimétrie passive ne peut pas être dans le futur.");
+
+    expect((await habilitation(t.id)).dosimetrie_passive_date).toBeNull();
+    expect((await relire(t.id)).numero_porteur_dosimetrie_passive).toBeNull();
+  });
+
+  it('habilitationDosimetrieSet_numero51Caracteres_refuseSansReprendreLaValeur', async () => {
+    const t = await creerTravailleur('P-1');
+
+    const err = await devMockInvoke('habilitation_dosimetrie_set', {
+      travailleurId: t.id, typeDosimetrie: 'operationnelle', dateInscription: '2025-02-10', numero: `SECRET${'9'.repeat(45)}`,
+    }).catch((e: unknown) => String(e));
+
+    expect(err).toContain('Le numéro de dosimétrie opérationnelle ne doit pas dépasser 50 caractères.');
+    expect(err).not.toContain('SECRET');
+    expect((await habilitation(t.id)).dosimetrie_operationnelle_date).toBeNull();
+  });
+
+  it('travailleurUpdate_numeroOperationnel51Caracteres_refuse', async () => {
+    const t = await creerTravailleur();
+
+    const err = await devMockInvoke('travailleur_update', {
+      id: t.id, nom: 'Dosi', prenom: 'Test', numeroDosimetrieOperationnelle: 'O'.repeat(51),
+    }).catch((e: unknown) => String(e));
+
+    expect(err).toContain('Le numéro de dosimétrie opérationnelle ne doit pas dépasser 50 caractères.');
+    expect((await relire(t.id)).numero_dosimetrie_operationnelle).toBeNull();
+  });
 });

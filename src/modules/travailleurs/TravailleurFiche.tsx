@@ -24,7 +24,12 @@ import type { Travailleur, Habilitation, HabilitationStatus } from '../../types/
  *  competences_ok : résultat du calcul backend (inclut la vérification des compétences).
  *  Si les dates saisies sont à jour mais qu'un item manque (dosimétrie non inscrite, date non
  *  renseignée) ou que les compétences ne sont pas validées → badge "Partielle". */
-function computeHabBadgeFromRaw(hab: Habilitation | undefined, alertConfig: AlertDelayConfig, competences_ok?: boolean) {
+function computeHabBadgeFromRaw(
+  hab: Habilitation | undefined,
+  alertConfig: AlertDelayConfig,
+  competences_ok?: boolean,
+  statut?: HabilitationStatus['statut'],
+) {
   if (!hab) return null;
 
   const items = habilitationItemStatuses(hab, alertConfig);
@@ -39,6 +44,9 @@ function computeHabBadgeFromRaw(hab: Habilitation | undefined, alertConfig: Aler
   // date non renseignée) ou des compétences ne sont pas validées → Partielle,
   // comme le statut backend (TravailleursList, Dashboard).
   if (worst === 'valide' && (statuses.includes('non_applicable') || competences_ok === false)) {
+    // Aucun des cinq critères du backend n'est rempli (ex. seule la dosimétrie passive est
+    // inscrite) : « Non validée », comme la liste des travailleurs.
+    if (statut === 'non_validee') return { label: 'Non validée', variant: 'danger' as const };
     return { label: 'Partielle', variant: statusToBadgeVariant['a_prevoir'] };
   }
 
@@ -98,7 +106,7 @@ export default function TravailleurFiche() {
 
   if (!travailleur) return null;
 
-  const habBadge = computeHabBadgeFromRaw(habRaw, alertConfig, habStatus?.details.competences_ok);
+  const habBadge = computeHabBadgeFromRaw(habRaw, alertConfig, habStatus?.details.competences_ok, habStatus?.statut);
   const anneeDebut = normalizeDateValue(travailleur.date_debut_activite)?.slice(0, 4);
 
   return (

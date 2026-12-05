@@ -425,6 +425,8 @@ export default function Dashboard() {
       const hab = habilitationRawQueries[idx]?.data as Habilitation | undefined;
       const it = hab ? habilitationItemStatuses(hab, alertConfig) : null;
       // Habilitation absente : toutes les rubriques sont « non renseignées ».
+      // HabItemType (et non HabDelaiItemType) : les dosimétries sont comptées volontairement
+      // (« Non inscrit » = non renseigné), comme la page Actions et la barre latérale.
       const st = (k: HabItemType): StatusColor => it?.[k].status ?? 'non_applicable';
       tally(formations, st('formation_rp_travailleur'));
       tally(formations, st('formation_rp_patient'));

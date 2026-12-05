@@ -55,7 +55,7 @@ pub async fn habilitation_compute(
 **Quatre critères d'habilitation** :
 
 1. **Formation RP Travailleurs** (`formation_rp_ok`) : date de formation ≤ 3 ans
-2. **Dosimétrie** (`dosimetries_ok`) : travailleur inscrit aux deux dosimétries, passive et opérationnelle (date d'inscription renseignée ; aucune échéance ni renouvellement, lot E). L'inscription est définitive (décision E3) : `habilitation_dosimetrie_set` exige la date d'inscription, aucun retour à « Non inscrit » ; la date et le numéro (facultatif) restent modifiables. Un travailleur non inscrit reste « partielle » ; le badge d'en-tête de la fiche affiche alors « Partielle »
+2. **Dosimétrie** (`dosimetries_ok`) : travailleur inscrit aux deux dosimétries, passive et opérationnelle (date d'inscription renseignée ; aucune échéance ni renouvellement, lot E). L'inscription est définitive (décision E3) : `habilitation_dosimetrie_set` exige la date d'inscription, aucun retour à « Non inscrit » ; la date et le numéro (facultatif) restent modifiables. Un travailleur non inscrit reste « partielle » ; le badge d'en-tête de la fiche affiche alors « Partielle » (« Non validée » si le statut backend est `non_validee`, ex. seule la dosimétrie passive inscrite, comme la liste des travailleurs). La date d'inscription ne peut pas être dans le futur et le numéro fait au plus 50 caractères (contrôlés aussi par le backend). À l'import, une date d'inscription ou un numéro déjà en base n'est jamais remplacé ; ils ne sont repris du fichier que s'ils manquent.
 3. **Compétences appareils** (`competences_ok`) : au moins un appareil avec 9/9 compétences validées
 4. **Visite médicale** (`visite_med_ok`) : date de visite médicale ≤ 1 an
 

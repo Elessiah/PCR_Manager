@@ -594,4 +594,31 @@ describe('HabilitationTab — modale de dosimétrie', () => {
     expect(await screen.findByText(/Impossible d'enregistrer : dosimétrie passive : la base de données est occupée/)).toBeInTheDocument()
     expect(screen.getByRole('dialog', { name: 'Dosimétrie passive' })).toBeInTheDocument()
   })
+
+  it('ancienne date enregistrée hors ISO : préremplie en JJ/MM/AAAA, enregistrable telle quelle', async () => {
+    const user = setup({ habilitation: hab({ dosimetrie_passive_date: '2016-11-02 00:00:00' }) })
+    await screen.findByText("Items d'habilitation")
+    await user.click(itemRow('Dosimétrie passive'))
+    const dialog = screen.getByRole('dialog', { name: 'Dosimétrie passive' })
+    await waitFor(() => expect(within(dialog).getByLabelText(/Date d'inscription/)).toHaveValue('02/11/2016'))
+
+    await user.click(within(dialog).getByRole('button', { name: /^Enregistrer$/ }))
+
+    await waitFor(() => {
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith('habilitation_dosimetrie_set', expect.objectContaining({ dateInscription: '2016-11-02' }))
+    })
+  })
+
+  it("ancienne date illisible : champ vide (jamais la date du jour à sa place), rien n'est envoyé sans saisie", async () => {
+    const user = setup({ habilitation: hab({ dosimetrie_passive_date: '2016-11-02 2e passage' }) })
+    await screen.findByText("Items d'habilitation")
+    await user.click(itemRow('Dosimétrie passive'))
+    const dialog = screen.getByRole('dialog', { name: 'Dosimétrie passive' })
+    expect(within(dialog).getByLabelText(/Date d'inscription/)).toHaveValue('')
+
+    await user.click(within(dialog).getByRole('button', { name: /^Enregistrer$/ }))
+
+    expect(await within(dialog).findByText(/La date d'inscription est obligatoire/)).toBeInTheDocument()
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('habilitation_dosimetrie_set', expect.anything())
+  })
 })

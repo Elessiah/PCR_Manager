@@ -9,7 +9,7 @@ import { statusFromDate, statusToBadgeVariant, competenceStatus } from '../../li
 import { Card, CardBody, CardHead, CardTitle } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
 import { DateInput, FormError, FormField, Input } from '../../components/ui';
-import { addMonthsIso, formatDateFr, isValidIsoDate, todayIso, validateDate } from '../../lib/dates';
+import { addMonthsIso, formatDateFr, isValidIsoDate, normalizeDateValue, todayIso, validateDate } from '../../lib/dates';
 import { getErrorMessage } from '../../lib/errors';
 import { dosimetrieInscrite, effectiveAlertDelay, useAlertDelayConfig, type HabDelaiItemType } from '../../lib/alertDelays';
 import { Activity, ArrowUpRight, ChevronRight, GraduationCap, X, Monitor, Search, Users, Star } from 'lucide-react';
@@ -822,8 +822,10 @@ export function EditModalDosimetrie({
     const opening = isOpen && !wasOpen.current;
     wasOpen.current = isOpen;
     if (opening) {
-      // Préremplissage : date existante, sinon date du jour (nouvelle inscription).
-      setDate(dosimetrieInscrite(currentDate) ? (currentDate ?? '') : todayIso());
+      // Préremplissage : date existante (ancienne saisie remise en ISO ; illisible → champ vide,
+      // jamais la date du jour à la place de la vraie date d'inscription), sinon date du jour
+      // (nouvelle inscription).
+      setDate(dosimetrieInscrite(currentDate) ? (normalizeDateValue(currentDate) ?? '') : todayIso());
       setNumero(currentNumero);
       setAttempted(false);
       setDateTouched(false);

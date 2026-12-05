@@ -334,6 +334,10 @@ pub(crate) fn enregistrer_dosimetrie(
     };
     // Pas de désinscription : une date absente ou vide est refusée.
     let date_inscription = crate::validators::required_date_field(label, date_inscription.as_deref().unwrap_or(""))?;
+    // Une inscription ne peut pas être datée du futur (jour local, comme l'écran).
+    if date_inscription.as_str() > crate::commands::controle_qualite::aujourd_hui().as_str() {
+        return Err(format!("{label} ne peut pas être dans le futur."));
+    }
     // Numéro : absent (None) = inchangé ; présent = remplacé (vide = effacé).
     let numero: Option<Option<String>> = numero.map(|n| Some(n.trim().to_string()).filter(|n| !n.is_empty()));
     let erreur = crate::validators::db_err(
@@ -347,6 +351,12 @@ pub(crate) fn enregistrer_dosimetrie(
         .map_err(&erreur)?;
     if !existe {
         return Err("Impossible d'enregistrer la dosimétrie : le travailleur n'existe plus. Rechargez la page.".to_string());
+    }
+    if let Some(Some(n)) = &numero {
+        let actuel: Option<String> = tx
+            .query_row(&format!("SELECT {col_numero} FROM travailleur WHERE id = ?1"), [travailleur_id], |r| r.get(0))
+            .map_err(&erreur)?;
+        crate::validators::numero_dosimetrie_valide(type_dosimetrie, n, actuel.as_deref())?;
     }
     tx.execute(
         &format!(
@@ -955,5 +965,43 @@ mod tests {
     #[test]
     fn dosimetries_inscrites_date_blanche_false() {
         assert!(!dosimetries_inscrites(Some("2025-01-01"), Some("  ")));
+    }
+
+    // ── Data-integrity cycle 1 : date future et longueur du numéro ──
+
+    #[test]
+    fn enregistrer_dosimetrie_date_du_jour_acceptee() {
+        let conn = setup_db();
+        let t = travailleur_avec_numero_passif(&conn, None);
+        let aujourd_hui = crate::commands::controle_qualite::aujourd_hui();
+
+        enregistrer_dosimetrie(&conn, t, "passive", Some(aujourd_hui.clone()), None).unwrap();
+
+        assert_eq!(dates_dosimetrie(&conn, t).0, Some(aujourd_hui));
+    }
+
+    #[test]
+    fn enregistrer_dosimetrie_date_future_refusee_sans_ecriture() {
+        let conn = setup_db();
+        let t = travailleur_avec_numero_passif(&conn, None);
+        let demain = (chrono::Local::now().date_naive() + chrono::Duration::days(1)).format("%Y-%m-%d").to_string();
+
+        let erreur = enregistrer_dosimetrie(&conn, t, "operationnelle", Some(demain), Some("OP-1".into())).unwrap_err();
+
+        assert_eq!(erreur, "Date d'inscription à la dosimétrie opérationnelle ne peut pas être dans le futur.");
+        assert_eq!(nb_habilitations(&conn), 0);
+        assert_eq!(numeros(&conn, t), (None, None));
+    }
+
+    #[test]
+    fn enregistrer_dosimetrie_numero_trop_long_refuse_sans_ecriture() {
+        let conn = setup_db();
+        let t = travailleur_avec_numero_passif(&conn, Some("P-1"));
+
+        let erreur = enregistrer_dosimetrie(&conn, t, "passive", Some("2025-02-10".into()), Some("X".repeat(51))).unwrap_err();
+
+        assert_eq!(erreur, "Le numéro de dosimétrie passive ne doit pas dépasser 50 caractères.");
+        assert_eq!(nb_habilitations(&conn), 0);
+        assert_eq!(numeros(&conn, t).0.as_deref(), Some("P-1"));
     }
 }

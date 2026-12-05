@@ -160,20 +160,25 @@ async function seed(): Promise<void> {
       dateDebutActivite: t.debut,
       email: `${t.prenom}.${t.nom}@exemple.invalid`.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, ''),
       paysNaissance: 'France',
-      numeroPorteurDosimetriePassive: `DEMO-${String(n + 1).padStart(4, '0')}`,
-      numeroDosimetrieOperationnelle: `DEMO-OP-${String(n + 1).padStart(4, '0')}`,
     });
 
     if (t.habilitation) {
       const { dosimetriePassiveDate, dosimetrieOperationnelleDate, ...autres } = t.habilitation;
       await call('habilitation_update', { travailleurId: tId, ...autres });
-      // Dosimétries (lot E) : inscription par habilitation_dosimetrie_set, numéros déjà sur la fiche.
-      // Inscription définitive (décision E3) : non inscrit = aucun appel.
+      // Dosimétries (lot E) : inscription par habilitation_dosimetrie_set, avec le numéro du
+      // travailleur (un non-inscrit n'a pas de numéro). Inscription définitive (décision E3) :
+      // non inscrit = aucun appel.
       if (dosimetriePassiveDate) {
-        await call('habilitation_dosimetrie_set', { travailleurId: tId, typeDosimetrie: 'passive', dateInscription: dosimetriePassiveDate });
+        await call('habilitation_dosimetrie_set', {
+          travailleurId: tId, typeDosimetrie: 'passive', dateInscription: dosimetriePassiveDate,
+          numero: `DEMO-${String(n + 1).padStart(4, '0')}`,
+        });
       }
       if (dosimetrieOperationnelleDate) {
-        await call('habilitation_dosimetrie_set', { travailleurId: tId, typeDosimetrie: 'operationnelle', dateInscription: dosimetrieOperationnelleDate });
+        await call('habilitation_dosimetrie_set', {
+          travailleurId: tId, typeDosimetrie: 'operationnelle', dateInscription: dosimetrieOperationnelleDate,
+          numero: `DEMO-OP-${String(n + 1).padStart(4, '0')}`,
+        });
       }
     }
 

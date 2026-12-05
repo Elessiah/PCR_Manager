@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { Appareil, ControleQualite, HabilitationStatus, Travailleur, VerificationTechnique } from '../../types/domain';
+import type { Appareil, ControleQualite, Habilitation, HabilitationStatus, Travailleur, VerificationTechnique } from '../../types/domain';
 
 // Module neuf à chaque test : le store mock et le drapeau « déjà rempli » repartent de zéro.
 async function charger() {
@@ -49,5 +49,19 @@ describe('données de démonstration (npm run dev:demo)', () => {
     const travailleurs = await invoke<Travailleur[]>('travailleur_list');
     expect(travailleurs).toHaveLength(8);
     expect(travailleurs.every(t => t.numero_securite_sociale === null && t.numero_adeli_rpps === null)).toBe(true);
+  }, 30_000);
+
+  it("un travailleur non inscrit à une dosimétrie n'a pas de numéro pour cette dosimétrie", async () => {
+    const { invoke, ensureDemoData } = await charger();
+    await ensureDemoData();
+    const travailleurs = await invoke<Travailleur[]>('travailleur_list');
+    const incoherents: string[] = [];
+    for (const t of travailleurs) {
+      const h = await invoke<Habilitation>('habilitation_get_for_travailleur', { travailleurId: t.id });
+      if (!h.dosimetrie_passive_date && t.numero_porteur_dosimetrie_passive) incoherents.push(`${t.nom} passive`);
+      if (!h.dosimetrie_operationnelle_date && t.numero_dosimetrie_operationnelle) incoherents.push(`${t.nom} opérationnelle`);
+    }
+    expect(incoherents).toEqual([]);
+    expect(travailleurs.some(t => t.numero_dosimetrie_operationnelle)).toBe(true);
   }, 30_000);
 });

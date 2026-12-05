@@ -361,6 +361,19 @@ function requiredDate(label: string, v: unknown): string {
   return s;
 }
 
+/** validators::NUMERO_DOSIMETRIE_MAX */
+const NUMERO_DOSIMETRIE_MAX = 50;
+
+/** validators::numero_dosimetrie_valide : au plus 50 caractères, sauf valeur inchangée
+ *  (ancienne saisie plus longue). Le message ne reprend jamais la valeur. */
+function checkNumeroDosimetrie(type: 'passive' | 'operationnelle', v: unknown, actuel: string | null = null): void {
+  if (typeof v !== 'string') return;
+  const n = v.trim();
+  if ([...n].length <= NUMERO_DOSIMETRIE_MAX || (actuel !== null && actuel.trim() === n)) return;
+  const libelle = type === 'passive' ? 'dosimétrie passive' : 'dosimétrie opérationnelle';
+  fail(`Le numéro de ${libelle} ne doit pas dépasser ${NUMERO_DOSIMETRIE_MAX} caractères.`);
+}
+
 function required(v: unknown, message: string): string {
   const s = nonVide(v);
   if (s === null) fail(message);
@@ -1047,6 +1060,8 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return (travailleurs.find(t => t.id === a?.id) ?? null) as T;
     case 'travailleur_create': {
       const v = checkTravailleur(a);
+      checkNumeroDosimetrie('passive', a?.numeroPorteurDosimetriePassive);
+      checkNumeroDosimetrie('operationnelle', a?.numeroDosimetrieOperationnelle);
       const t: Travailleur = {
         id: newId(),
         etablissement_id: (a?.etablissementId as number) ?? 1,
@@ -1076,6 +1091,8 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'travailleur_update': {
       const v = checkTravailleur(a);
       const idx = travailleurs.findIndex(t => t.id === a?.id);
+      checkNumeroDosimetrie('passive', a?.numeroPorteurDosimetriePassive, travailleurs[idx]?.numero_porteur_dosimetrie_passive ?? null);
+      checkNumeroDosimetrie('operationnelle', a?.numeroDosimetrieOperationnelle, travailleurs[idx]?.numero_dosimetrie_operationnelle ?? null);
       if (idx >= 0) {
         travailleurs[idx] = {
           ...travailleurs[idx],
@@ -1169,12 +1186,16 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         : "Date d'inscription à la dosimétrie opérationnelle";
       // Pas de désinscription (décision E3) : date obligatoire, sinon rien n'est écrit.
       const date = requiredDate(label, a?.dateInscription);
+      if (date > todayIso()) fail(`${label} ne peut pas être dans le futur.`);
       // Numéro absent = inchangé ; présent = remplacé (vide = effacé).
       const numeroFourni = typeof a?.numero === 'string';
       const brut = numeroFourni ? (a?.numero as string).trim() : '';
       const numero = brut === '' ? null : brut;
       const tIdx = travailleurs.findIndex(t => t.id === tId);
       if (tIdx < 0) fail("Impossible d'enregistrer la dosimétrie : le travailleur n'existe plus. Rechargez la page.");
+      checkNumeroDosimetrie(type, a?.numero, type === 'passive'
+        ? travailleurs[tIdx].numero_porteur_dosimetrie_passive
+        : travailleurs[tIdx].numero_dosimetrie_operationnelle);
       const existing = habilitationsMap.get(tId);
       const base: Habilitation = existing ?? {
         id: newId(), travailleur_id: tId,

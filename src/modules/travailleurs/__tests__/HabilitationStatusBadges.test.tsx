@@ -395,6 +395,22 @@ describe('HabilitationTab — statuts des badges par item', () => {
     })
   })
 
+  // ── Scénario 9 ter : seule la dosimétrie passive est inscrite (backend « non_validee ») ──
+  describe('Scénario 9 ter : seule la dosimétrie passive inscrite → en-tête "Non validée" comme la liste', () => {
+    beforeEach(() => {
+      setupMocks({ dosimetrie_passive_date: '2025-01-01' }, {
+        statut: 'non_validee',
+        details: { formation_rp_ok: false, formation_rp_patients_ok: false, dosimetries_ok: false, competences_ok: false, visite_med_ok: false },
+      })
+    })
+
+    it('ficheEnTete_backendNonValidee_afficheNonValideeEnDanger', async () => {
+      await openHabilitationTab()
+      expect(screen.getByText('Non validée').closest('span')).toHaveClass('bg-dangerBg')
+      expect(screen.queryByText('Partielle')).toBeNull()
+    })
+  })
+
   // ── Scénario 8 : visite médicale via date + durée en mois ────────────────
   describe('Scénario 8 : visite médicale calculée par date + durée en mois', () => {
     describe('visite médicale en retard (date + 12 mois dépassée)', () => {
