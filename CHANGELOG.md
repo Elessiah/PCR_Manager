@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.1](https://github.com/Elessiah/PCR_Manager/compare/v1.1.0...v1.1.1) (2026-12-05)
+
+
+### Corrections
+
+* **demarrage:** ne plus bloquer la fenêtre sur l'accès au trousseau macOS ([#91](https://github.com/Elessiah/PCR_Manager/issues/91)) ([0c12d16](https://github.com/Elessiah/PCR_Manager/commit/0c12d16b450c6f000e0226520f7a89ba74a89d11))
+
+
+### Retours en arrière
+
+* retour au développement sous Windows (annule [#86](https://github.com/Elessiah/PCR_Manager/issues/86)) ([#87](https://github.com/Elessiah/PCR_Manager/issues/87)) ([d86169d](https://github.com/Elessiah/PCR_Manager/commit/d86169d407b22111cff1ecf19973b2d43e752d4c))
+
 ## [1.1.0](https://github.com/Elessiah/PCR_Manager/compare/v1.0.2...v1.1.0) (2026-12-01)
 
 
