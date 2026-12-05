@@ -116,16 +116,21 @@ CREATE TABLE IF NOT EXISTS competence_ref (
     duree_alerte_mois   INTEGER NOT NULL DEFAULT 3
 );
 
-INSERT OR IGNORE INTO competence_ref (libelle, ordre) VALUES
-    ('Mise sous tension de l''appareil',               1),
-    ('Mise en marche de l''appareil',                  2),
-    ('Enregistrement patient (vérification identité)', 3),
-    ('Détection patients à risque',                    4),
-    ('Compétence 5',                                   5),
-    ('Compétence 6',                                   6),
-    ('Compétence 7',                                   7),
-    ('Compétence 8',                                   8),
-    ('Compétence 9',                                   9);
+-- Compétences créées à l'installation seulement (base neuve, user_version = 0) : une
+-- compétence supprimée ne revient pas au démarrage suivant (schema.sql est rejoué à chaque
+-- ouverture).
+INSERT OR IGNORE INTO competence_ref (libelle, ordre)
+SELECT libelle, ordre FROM (
+              SELECT 'Mise sous tension de l''appareil' AS libelle, 1 AS ordre
+    UNION ALL SELECT 'Mise en marche de l''appareil',                  2
+    UNION ALL SELECT 'Enregistrement patient (vérification identité)', 3
+    UNION ALL SELECT 'Détection patients à risque',                    4
+    UNION ALL SELECT 'Compétence 5',                                   5
+    UNION ALL SELECT 'Compétence 6',                                   6
+    UNION ALL SELECT 'Compétence 7',                                   7
+    UNION ALL SELECT 'Compétence 8',                                   8
+    UNION ALL SELECT 'Compétence 9',                                   9
+) WHERE (SELECT user_version FROM pragma_user_version) = 0;
 
 -- ------------------------------------------------------------
 -- APPAREILS
@@ -179,19 +184,29 @@ CREATE TABLE IF NOT EXISTS competence_travailleur (
 CREATE INDEX IF NOT EXISTS idx_ct_travailleur ON competence_travailleur(travailleur_id);
 
 -- ------------------------------------------------------------
--- COMPÉTENCES GÉNÉRALES (indépendantes de l'appareil)
+-- ÉVALUATION DES COMPÉTENCES PAR GRILLE (lot F, remplace les compétences générales)
+-- Une évaluation par saisie (historique conservé, jamais modifiée) ; chaque item garde son
+-- code stable et une copie de son libellé et de sa section.
 -- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS competence_travailleur_general (
-    id                INTEGER PRIMARY KEY AUTOINCREMENT,
-    travailleur_id    INTEGER NOT NULL REFERENCES travailleur(id)    ON DELETE CASCADE,
-    competence_ref_id INTEGER NOT NULL REFERENCES competence_ref(id) ON DELETE CASCADE,
-    date_validation   TEXT,
-    date_peremption   TEXT,
-    validated         INTEGER NOT NULL DEFAULT 0 CHECK(validated IN (0, 1)),
-    UNIQUE(travailleur_id, competence_ref_id)
+CREATE TABLE IF NOT EXISTS evaluation (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    travailleur_id  INTEGER NOT NULL REFERENCES travailleur(id) ON DELETE CASCADE,
+    date_evaluation TEXT    NOT NULL,
+    grille          TEXT    NOT NULL,
+    created_at      TEXT    NOT NULL DEFAULT (datetime('now'))
 );
-
-CREATE INDEX IF NOT EXISTS idx_ctg_travailleur ON competence_travailleur_general(travailleur_id);
+CREATE INDEX IF NOT EXISTS idx_evaluation_travailleur ON evaluation(travailleur_id, date_evaluation);
+CREATE TABLE IF NOT EXISTS evaluation_item (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    evaluation_id INTEGER NOT NULL REFERENCES evaluation(id) ON DELETE CASCADE,
+    code          TEXT    NOT NULL,
+    section       TEXT    NOT NULL,
+    libelle       TEXT    NOT NULL,
+    ordre         INTEGER NOT NULL,
+    cotation      TEXT    NOT NULL CHECK(cotation IN ('A', 'E', 'N', 'NV')),
+    UNIQUE(evaluation_id, code)
+);
+CREATE INDEX IF NOT EXISTS idx_evaluation_item_evaluation ON evaluation_item(evaluation_id);
 
 -- ------------------------------------------------------------
 -- ASSIGNATION TRAVAILLEUR ↔ APPAREIL

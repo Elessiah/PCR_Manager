@@ -31,7 +31,7 @@ const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 // Types partagés export / import
 // ────────────────────────────────────────────────────────────────────────────
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ExportPayload {
     pub version: u32,
     pub exported_at: String,
@@ -43,9 +43,16 @@ pub struct ExportPayload {
     pub verifications: Vec<serde_json::Value>,
     pub controles_qualite: Vec<serde_json::Value>,
     pub competences_travailleur: Vec<serde_json::Value>,
-    pub competences_travailleur_general: Vec<serde_json::Value>,
     pub travailleurs_appareils: Vec<serde_json::Value>,
     pub appareils_competences_ref: Vec<serde_json::Value>,
+    /// Évaluations des compétences (lot F) avec leurs items. Absentes d'une sauvegarde
+    /// antérieure : aucune évaluation importée.
+    #[serde(default)]
+    pub evaluations: Vec<serde_json::Value>,
+    /// Délais d'alerte par défaut (`habilitation_config`, H11). Absents d'une sauvegarde
+    /// antérieure : les délais de ce poste sont gardés.
+    #[serde(default)]
+    pub delais_alerte: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -103,6 +110,12 @@ pub struct ImportResultExtended {
     /// caractère de contrôle ; ou différent de celui déjà saisi ici, jamais remplacé) n'a pas
     /// été repris : « Prénom Nom ».
     pub numeros_dosimetrie_non_repris: Vec<String>,
+    /// Évaluations des compétences ajoutées (celles déjà présentes sont ignorées).
+    pub evaluations_added: usize,
+    /// Évaluations du fichier invalides (date, grille ou cotations) : non importées.
+    pub evaluations_non_importees: usize,
+    /// Délais d'alerte repris du fichier (absents de ce poste, ou choisis à l'étape des conflits).
+    pub delais_modifies: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -395,7 +408,8 @@ pub async fn data_export_encrypted(
             "SELECT id, travailleur_id, dosimetrie_passive_date, \
              dosimetrie_operationnelle_date, formation_rp_travailleurs_date, \
              formation_rp_patients_date, visite_medicale_date, \
-             visite_medicale_date_peremption, visite_medicale_duree_mois FROM habilitation",
+             visite_medicale_date_peremption, visite_medicale_duree_mois, \
+             delai_alerte_formation_rp_trav, delai_alerte_formation_rp_pat, delai_alerte_visite_med FROM habilitation",
         )
         .map_err(|e| e.to_string())?;
 
@@ -411,6 +425,9 @@ pub async fn data_export_encrypted(
                 "visite_medicale_date": row.get::<_, Option<String>>(6)?,
                 "visite_medicale_date_peremption": row.get::<_, Option<String>>(7)?,
                 "visite_medicale_duree_mois": row.get::<_, Option<i64>>(8)?,
+                "delai_alerte_formation_rp_trav": row.get::<_, Option<i64>>(9)?,
+                "delai_alerte_formation_rp_pat": row.get::<_, Option<i64>>(10)?,
+                "delai_alerte_visite_med": row.get::<_, Option<i64>>(11)?,
             }))
         })
         .map_err(|e| e.to_string())?
@@ -474,29 +491,6 @@ pub async fn data_export_encrypted(
     // appareil concerné, décision C4)
     let competences_travailleur = exporter_competences_travailleur(&conn)?;
 
-    // Compétences travailleur général
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, travailleur_id, competence_ref_id, date_validation, \
-             date_peremption, validated FROM competence_travailleur_general",
-        )
-        .map_err(|e| e.to_string())?;
-
-    let competences_travailleur_general: Vec<serde_json::Value> = stmt
-        .query_map([], |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "travailleur_id": row.get::<_, i64>(1)?,
-                "competence_ref_id": row.get::<_, i64>(2)?,
-                "date_validation": row.get::<_, Option<String>>(3)?,
-                "date_peremption": row.get::<_, Option<String>>(4)?,
-                "validated": row.get::<_, i64>(5)?,
-            }))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-
     // Travailleurs appareils
     let mut stmt = conn
         .prepare("SELECT id, travailleur_id, appareil_id FROM travailleur_appareil")
@@ -531,6 +525,9 @@ pub async fn data_export_encrypted(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
 
+    let evaluations = crate::commands::evaluation::exporter(&conn).map_err(|e| e.to_string())?;
+    let delais_alerte = crate::commands::import_delais::exporter_config(&conn).map_err(|e| e.to_string())?;
+
     let payload = ExportPayload {
         version: 2,
         exported_at: Utc::now().to_rfc3339(),
@@ -542,9 +539,10 @@ pub async fn data_export_encrypted(
         verifications,
         controles_qualite,
         competences_travailleur,
-        competences_travailleur_general,
         travailleurs_appareils,
         appareils_competences_ref,
+        evaluations,
+        delais_alerte,
     };
 
     // Sérialiser et compresser
@@ -686,9 +684,9 @@ fn normaliser_dates_fichier_au(payload: &mut ExportPayload, aujourd_hui: &str) {
             ],
         ),
         (&mut payload.competences_travailleur, &["date_validation", "date_peremption"]),
-        (&mut payload.competences_travailleur_general, &["date_validation", "date_peremption"]),
         (&mut payload.verifications, &["date_realisation"]),
         (&mut payload.controles_qualite, &["date_realisation", "date_echeance"]),
+        (&mut payload.evaluations, &["date_evaluation"]),
     ];
     for (lignes, champs) in listes {
         for ligne in lignes.iter_mut().filter_map(|l| l.as_object_mut()) {
@@ -720,6 +718,8 @@ pub async fn data_import_encrypted(
     choix_etablissement: Option<Vec<crate::commands::import_etablissement::ChoixEtablissement>>,
     // Obligatoire : l'import passe toujours par `data_import_analyser`.
     appariement_vu: Vec<String>,
+    // Délais d'alerte retenus à l'étape des conflits (H11) ; absent : délais de ce poste gardés.
+    choix_delais: Option<crate::commands::import_delais::ChoixDelais>,
 ) -> Result<ImportResultExtended, String> {
     auth_totp::ensure_authenticated(&session)?;
     // Base ouverte avant de lire le fichier (déchiffrement, décompression).
@@ -728,7 +728,13 @@ pub async fn data_import_encrypted(
 
     let tx = conn.transaction().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
 
-    let resultat = importer_payload(&tx, &payload, choix_etablissement.as_deref().unwrap_or(&[]), Some(&appariement_vu))?;
+    let resultat = importer_payload(
+        &tx,
+        &payload,
+        choix_etablissement.as_deref().unwrap_or(&[]),
+        Some(&appariement_vu),
+        &choix_delais.unwrap_or_default(),
+    )?;
     tx.commit().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     Ok(resultat)
 }
@@ -740,9 +746,14 @@ fn importer_payload(
     payload: &ExportPayload,
     choix: &[crate::commands::import_etablissement::ChoixEtablissement],
     appariement_vu: Option<&[String]>,
+    choix_delais: &crate::commands::import_delais::ChoixDelais,
 ) -> Result<ImportResultExtended, String> {
     // Bornes vérifiées avant toute écriture (établissements compris).
     let bornes = verifier_bornes(payload)?;
+    // Délais d'alerte différents (H11), analysés avant toute écriture comme à l'étape des
+    // conflits : un délai choisi doit avoir été vu tel qu'il est encore.
+    let conflits_delais = crate::commands::import_delais::analyser(tx, payload)?;
+    crate::commands::import_delais::verifier_choix(&conflits_delais, choix_delais)?;
     let mut travailleurs_added = 0;
     let mut appareils_added = 0;
     let mut competences_added = 0;
@@ -827,25 +838,7 @@ fn importer_payload(
             numeros_dosimetrie_non_repris.insert(nom_travailleur_fichier(t));
         }
         if let (0, Some(id)) = (rows, t["id"].as_i64()) {
-            let en_base: Option<serde_json::Value> = tx
-                .query_row(
-                    "SELECT nom, prenom, date_naissance, created_at, numero_securite_sociale, numero_adeli_rpps, numero_suivi_medical, numero_porteur_dosimetrie_passive FROM travailleur WHERE id = ?1",
-                    [id],
-                    |r| {
-                        Ok(json!({
-                            "nom": r.get::<_, Option<String>>(0)?,
-                            "prenom": r.get::<_, Option<String>>(1)?,
-                            "date_naissance": r.get::<_, Option<String>>(2)?,
-                            "created_at": r.get::<_, Option<String>>(3)?,
-                            "numero_securite_sociale": r.get::<_, Option<String>>(4)?,
-                            "numero_adeli_rpps": r.get::<_, Option<String>>(5)?,
-                            "numero_suivi_medical": r.get::<_, Option<String>>(6)?,
-                            "numero_porteur_dosimetrie_passive": r.get::<_, Option<String>>(7)?,
-                        }))
-                    },
-                )
-                .map(Some)
-                .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
+            let en_base = travailleur_en_base(tx, id)
                 .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
             if en_base.is_none_or(|base| !meme_travailleur(t, &base)) {
                 eprintln!("[import] travailleur {} : une autre personne porte cet id (ou travailleur invalide), ses lignes liées ne sont pas importées", id);
@@ -1053,11 +1046,14 @@ fn importer_payload(
             .cloned()
             .collect()
     };
+    // Compétences générales (lot F) : supprimées, remplacées par l'évaluation des compétences ;
+    // une compétence générale du fichier n'est pas importée (ses lignes liées non plus).
+    let competences_appareil: Vec<serde_json::Value> =
+        payload.competences.iter().filter(|c| type_fichier(c) != Some(0)).cloned().collect();
     let competences = importer_competences(
         tx,
-        &payload.competences,
+        &competences_appareil,
         &lignes_retenues(&payload.competences_travailleur, true, true),
-        &lignes_retenues(&payload.competences_travailleur_general, true, false),
         &lignes_retenues(&payload.appareils_competences_ref, false, true),
     )?;
     competences_added += competences.ajoutees;
@@ -1067,7 +1063,7 @@ fn importer_payload(
     // Compétence de la liste du fichier refusée (donnée invalide), ou absente de la liste du
     // fichier (fichier partiel ou modifié : cet id peut désigner une autre compétence en base) :
     // ses lignes liées ne sont pas importées.
-    let competences_du_fichier: std::collections::HashSet<i64> = payload.competences.iter().filter_map(|c| c["id"].as_i64()).collect();
+    let competences_du_fichier: std::collections::HashSet<i64> = competences_appareil.iter().filter_map(|c| c["id"].as_i64()).collect();
     let competence_refusee = |ligne: &serde_json::Value| {
         let id = ligne["competence_ref_id"].as_i64();
         competences.est_ignoree(id) || id.is_some_and(|id| !competences_du_fichier.contains(&id))
@@ -1140,12 +1136,17 @@ fn importer_payload(
                 invalide = true;
             }
         }
+        // Délais d'alerte personnalisés (H11) : repris avec une nouvelle habilitation ; absents
+        // (sauvegarde antérieure) ou invalides : délai par défaut.
+        let delais = crate::commands::import_delais::COLONNES_TRAVAILLEUR
+            .map(|(col, _)| crate::commands::import_delais::delai_fichier(h, col).flatten());
         let rows = tx.execute(
             "INSERT OR IGNORE INTO habilitation \
              (id, travailleur_id, dosimetrie_passive_date, dosimetrie_operationnelle_date, \
               formation_rp_travailleurs_date, formation_rp_patients_date, visite_medicale_date, \
-              visite_medicale_date_peremption, visite_medicale_duree_mois) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+              visite_medicale_date_peremption, visite_medicale_duree_mois, \
+              delai_alerte_formation_rp_trav, delai_alerte_formation_rp_pat, delai_alerte_visite_med) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
             rusqlite::params![
                 id_libre(id_pris!("habilitation"), h["id"].as_i64())?,
                 h["travailleur_id"].as_i64(),
@@ -1156,6 +1157,9 @@ fn importer_payload(
                 dates_nouvelles[4],
                 peremption_nouvelle,
                 duree_nouvelle,
+                delais[0],
+                delais[1],
+                delais[2],
             ],
         ).map_err(fail())?;
         if rows > 0 {
@@ -1681,79 +1685,6 @@ fn importer_payload(
         }
     }
 
-    // Compétences travailleur général (une par travailleur et compétence) : de même.
-    for ctg in &payload.competences_travailleur_general {
-        if travailleur_ignore(ctg) {
-            if travailleur_absent(ctg) {
-                lignes_orphelines += 1;
-            } else {
-                lignes_travailleurs_non_importees += 1;
-            }
-            continue;
-        }
-        if competence_refusee(ctg) {
-            lignes_orphelines += 1;
-            continue;
-        }
-        let (nouvelle, invalide) = competence_nouvelle(ctg);
-        let (peremption_nouvelle, statut_ici, recalculee) = peremption_ici(ctg, nouvelle.2.clone());
-        let rows = tx.execute(
-            "INSERT OR IGNORE INTO competence_travailleur_general \
-             (id, travailleur_id, competence_ref_id, date_validation, \
-              date_peremption, validated) \
-             VALUES (?1,?2,?3,?4,?5,?6)",
-            rusqlite::params![
-                id_libre(id_pris!("competence_travailleur_general"), ctg["id"].as_i64())?,
-                ctg["travailleur_id"].as_i64(),
-                competence_base(ctg),
-                nouvelle.0,
-                peremption_nouvelle,
-                statut_ici.unwrap_or(nouvelle.1),
-            ],
-        ).map_err(fail())?;
-        if rows > 0 && invalide {
-            dates_non_reprises.insert(nom_travailleur(ctg));
-        }
-        if rows > 0 && recalculee && peremption_nouvelle != nouvelle.2 {
-            peremptions_recalculees += 1;
-        }
-        let acceptee = competence_acceptee(ctg);
-        if rows == 0 && acceptee.is_none() {
-            let base: Option<String> = tx
-                .query_row(
-                    "SELECT date_validation FROM competence_travailleur_general WHERE travailleur_id IS ?1 AND competence_ref_id IS ?2",
-                    rusqlite::params![ctg["travailleur_id"].as_i64(), competence_base(ctg)],
-                    |r| r.get(0),
-                )
-                .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })
-                .map_err(fail())?;
-            if date_fichier(&ctg["date_validation"]).is_some_and(|d| Some(d) != crate::commands::controle_qualite::jour_saisi(base.as_deref())) {
-                dates_non_reprises.insert(nom_travailleur(ctg));
-            }
-        }
-        if rows == 0
-            && let Some((validation, validated, peremption)) = acceptee
-        {
-            let peremption_fichier = peremption.clone();
-            let (peremption, statut_ici, recalculee) = peremption_ici(ctg, peremption);
-            let n = tx.execute(
-                "UPDATE competence_travailleur_general SET date_validation = ?3, validated = ?4, \
-                 date_peremption = ?5 WHERE travailleur_id IS ?1 AND competence_ref_id IS ?2 \
-                 AND (NULLIF(TRIM(date_validation), '') IS NULL OR substr(TRIM(date_validation), 1, 10) < ?3)",
-                rusqlite::params![
-                    ctg["travailleur_id"].as_i64(),
-                    competence_base(ctg),
-                    validation,
-                    statut_recalcule(statut_ici, recalculee, validated),
-                    peremption,
-                ],
-            ).map_err(fail())?;
-            if n > 0 && recalculee && peremption != peremption_fichier {
-                peremptions_recalculees += 1;
-            }
-        }
-    }
-
     // Travailleurs appareils (une affectation par travailleur et appareil).
     for ta in &payload.travailleurs_appareils {
         if appareil_ignore(ta) {
@@ -1810,6 +1741,36 @@ fn importer_payload(
         ).map_err(fail())?;
     }
 
+    // Délais d'alerte (H11) : délais par défaut absents de ce poste, puis valeurs choisies à
+    // l'étape des conflits (après les habilitations : un travailleur ajouté a déjà les siens).
+    let delais_modifies = crate::commands::import_delais::appliquer(tx, payload, &conflits_delais, choix_delais)?;
+
+    // Évaluations des compétences (lot F) : historique, jamais modifié ; une évaluation déjà
+    // présente (même saisie) n'est pas dupliquée ; une évaluation invalide n'est pas importée.
+    let mut evaluations_added = 0;
+    let mut evaluations_non_importees = 0;
+    for e in &payload.evaluations {
+        if travailleur_ignore(e) {
+            if travailleur_absent(e) {
+                lignes_orphelines += 1;
+            } else {
+                lignes_travailleurs_non_importees += 1;
+            }
+            continue;
+        }
+        let (Some(travailleur_id), Some((date, grille, items))) =
+            (e["travailleur_id"].as_i64(), crate::commands::evaluation::evaluation_fichier(e, &aujourd_hui_import))
+        else {
+            evaluations_non_importees += 1;
+            continue;
+        };
+        if crate::commands::evaluation::importer_evaluation(tx, travailleur_id, &date, &grille, horodatage(&e["created_at"]).as_deref(), &items)
+            .map_err(fail())?
+        {
+            evaluations_added += 1;
+        }
+    }
+
     Ok(ImportResultExtended {
         travailleurs_added,
         appareils_added,
@@ -1833,7 +1794,40 @@ fn importer_payload(
         appareils_hors_limites,
         dates_non_reprises: dates_non_reprises.into_iter().collect(),
         numeros_dosimetrie_non_repris: numeros_dosimetrie_non_repris.into_iter().collect(),
+        evaluations_added,
+        evaluations_non_importees,
+        delais_modifies,
     })
+}
+
+/// Fiche de la base portant cet id, avec les champs comparés par `meme_travailleur`.
+fn travailleur_en_base(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<Option<serde_json::Value>> {
+    use rusqlite::OptionalExtension;
+    conn.query_row(
+        "SELECT nom, prenom, date_naissance, created_at, numero_securite_sociale, numero_adeli_rpps, numero_suivi_medical, numero_porteur_dosimetrie_passive FROM travailleur WHERE id = ?1",
+        [id],
+        |r| {
+            Ok(json!({
+                "nom": r.get::<_, Option<String>>(0)?,
+                "prenom": r.get::<_, Option<String>>(1)?,
+                "date_naissance": r.get::<_, Option<String>>(2)?,
+                "created_at": r.get::<_, Option<String>>(3)?,
+                "numero_securite_sociale": r.get::<_, Option<String>>(4)?,
+                "numero_adeli_rpps": r.get::<_, Option<String>>(5)?,
+                "numero_suivi_medical": r.get::<_, Option<String>>(6)?,
+                "numero_porteur_dosimetrie_passive": r.get::<_, Option<String>>(7)?,
+            }))
+        },
+    )
+    .optional()
+}
+
+/// Travailleur du fichier déjà en base sous le même id (même personne, `meme_travailleur`) :
+/// ses lignes liées complètent la fiche de la base.
+pub(crate) fn travailleur_reconnu_en_base(conn: &rusqlite::Connection, t: &serde_json::Value) -> Result<bool, String> {
+    let Some(id) = t["id"].as_i64() else { return Ok(false) };
+    let en_base = travailleur_en_base(conn, id).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
+    Ok(en_base.is_some_and(|base| meme_travailleur(t, &base)))
 }
 
 /// Même travailleur du fichier et de la base (id identique) : même fiche (même horodatage de
@@ -2029,6 +2023,8 @@ pub(crate) const MAX_ETABLISSEMENTS: usize = 1000;
 pub(crate) const TROP_D_ETABLISSEMENTS: &str = "Import refusé : le fichier contient plus de 1000 établissements. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
 pub(crate) const MAX_COMPETENCES: usize = 10_000;
 pub(crate) const TROP_DE_COMPETENCES: &str = "Import refusé : le fichier contient plus de 10 000 compétences. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
+pub(crate) const MAX_EVALUATIONS: usize = 100_000;
+pub(crate) const TROP_D_EVALUATIONS: &str = "Import refusé : le fichier contient plus de 100 000 évaluations des compétences. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
 /// Message d'un fichier hors bornes : ne cite aucune donnée du fichier.
 const HORS_BORNES: &str = "Import refusé : le fichier contient des identifiants hors limites (trop grands, ou répétés de nombreuses fois). Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
 
@@ -2057,9 +2053,9 @@ pub(crate) fn verifier_bornes(payload: &ExportPayload) -> Result<Bornes, String>
         &payload.verifications,
         &payload.controles_qualite,
         &payload.competences_travailleur,
-        &payload.competences_travailleur_general,
         &payload.travailleurs_appareils,
         &payload.appareils_competences_ref,
+        &payload.evaluations,
     ];
     // Id (ou id d'une ligne liée) numérique au-delà de ID_MAX (ou hors des entiers signés) : refusé.
     let id_hors_bornes = |ligne: &serde_json::Value| {
@@ -2081,6 +2077,10 @@ pub(crate) fn verifier_bornes(payload: &ExportPayload) -> Result<Bornes, String>
     // (temps d'import borné).
     if payload.competences.len() > MAX_COMPETENCES {
         return Err(TROP_DE_COMPETENCES.to_string());
+    }
+    // Évaluations : quelques-unes par travailleur ; au-delà, fichier modifié (temps borné).
+    if payload.evaluations.len() > MAX_EVALUATIONS || payload.delais_alerte.len() > MAX_COMPETENCES {
+        return Err(TROP_D_EVALUATIONS.to_string());
     }
     for liste in listes {
         let mut par_id: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
@@ -3538,30 +3538,21 @@ fn normaliser_ordres_competences(tx: &rusqlite::Connection) -> rusqlite::Result<
     Ok(())
 }
 
-/// Type d'une compétence d'un ancien export (sans `propre_appareil`), déduit de ses validations :
-/// validations par appareil seules → propre (1), générales seules → générale (0), les deux → le
-/// type de la validation la plus récente. Sans validation : propre si un appareil y est lié.
-/// `None` quand rien ne permet de le savoir.
-/// `avec_liens` faux : seules les validations comptent (un ancien lien d'appareil d'une
-/// compétence devenue générale est ignoré).
+/// Type d'une compétence d'un fichier sans `propre_appareil`, déduit de ses validations : une
+/// validation par appareil → propre (1). Sans validation : propre si un appareil y est lié.
+/// `None` quand rien ne permet de le savoir. `avec_liens` faux : seules les validations
+/// comptent. (Les compétences générales n'existent plus depuis le lot F.)
 fn deduire_type(id: Option<i64>, indices: &IndicesTypes, avec_liens: bool) -> Option<i64> {
     let i = indices.get(&id?)?;
-    match (&i.appareil, &i.generale) {
-        (Some(_), None) => Some(1),
-        (None, Some(_)) => Some(0),
-        (Some(a), Some(g)) => Some(if g > a { 0 } else { 1 }),
-        (None, None) if avec_liens && i.lien => Some(1),
-        (None, None) => None,
-    }
+    if i.appareil.is_some() || (avec_liens && i.lien) { Some(1) } else { None }
 }
 
-/// Par id de compétence du fichier : date de la plus récente validation par appareil et
-/// générale (`Some(None)` : validation sans date), et présence d'un lien d'appareil. Calculé une
-/// fois pour tout le fichier (temps linéaire, quel que soit le nombre de compétences).
+/// Par id de compétence du fichier : date de la plus récente validation par appareil
+/// (`Some(None)` : validation sans date), et présence d'un lien d'appareil. Calculé une fois pour
+/// tout le fichier (temps linéaire, quel que soit le nombre de compétences).
 #[derive(Default)]
 struct IndiceType {
     appareil: Option<Option<String>>,
-    generale: Option<Option<String>>,
     lien: bool,
 }
 
@@ -3569,7 +3560,6 @@ type IndicesTypes = std::collections::HashMap<i64, IndiceType>;
 
 fn indices_types(
     validations_appareil: &[serde_json::Value],
-    validations_generales: &[serde_json::Value],
     liens_appareils: &[serde_json::Value],
 ) -> IndicesTypes {
     let mut indices = IndicesTypes::new();
@@ -3582,11 +3572,6 @@ fn indices_types(
     for v in validations_appareil {
         if let Some(id) = v["competence_ref_id"].as_i64() {
             garder(&mut indices.entry(id).or_default().appareil, v);
-        }
-    }
-    for v in validations_generales {
-        if let Some(id) = v["competence_ref_id"].as_i64() {
-            garder(&mut indices.entry(id).or_default().generale, v);
         }
     }
     for l in liens_appareils {
@@ -3772,13 +3757,12 @@ fn importer_competences(
     tx: &rusqlite::Connection,
     competences: &[serde_json::Value],
     validations_appareil: &[serde_json::Value],
-    validations_generales: &[serde_json::Value],
     liens_appareils: &[serde_json::Value],
 ) -> Result<CompetencesImportees, String> {
     use rusqlite::OptionalExtension;
     let err = || crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL);
     let mut res = CompetencesImportees::default();
-    let indices = indices_types(validations_appareil, validations_generales, liens_appareils);
+    let indices = indices_types(validations_appareil, liens_appareils);
 
     // Tous les libellés de la base : une compétence ajoutée n'en reprend aucun.
     let mut libelles = LibellesPris::default();
@@ -3799,7 +3783,6 @@ fn importer_competences(
              WHERE id BETWEEN 1 AND 9 AND ordre = id AND description IS NULL AND propre_appareil = 1
                AND duree_validite_mois IS NULL AND duree_alerte_mois = 3
                AND NOT EXISTS(SELECT 1 FROM competence_travailleur WHERE competence_ref_id = c.id)
-               AND NOT EXISTS(SELECT 1 FROM competence_travailleur_general WHERE competence_ref_id = c.id)
                AND NOT EXISTS(SELECT 1 FROM appareil_competence_ref WHERE competence_ref_id = c.id)",
         ).map_err(err())?;
         let lignes = stmt
@@ -4172,7 +4155,7 @@ mod tests {
             }
         }
         let competences_citees = cites(
-            &[&payload.competences_travailleur, &payload.competences_travailleur_general, &payload.appareils_competences_ref],
+            &[&payload.competences_travailleur, &payload.appareils_competences_ref],
             "competence_ref_id",
         );
         let base = exporter_competences(conn).unwrap();
@@ -4189,7 +4172,7 @@ mod tests {
 
     /// Import d'un fichier complet (`fichier_complet`).
     fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Result<ImportResultExtended, String> {
-        super::importer_payload(tx, &fichier_complet(tx, payload), &[], None)
+        super::importer_payload(tx, &fichier_complet(tx, payload), &[], None, &Default::default())
     }
 
     #[test]
@@ -4205,9 +4188,10 @@ mod tests {
             verifications: vec![],
             controles_qualite: vec![],
             competences_travailleur: vec![],
-            competences_travailleur_general: vec![],
             travailleurs_appareils: vec![],
             appareils_competences_ref: vec![],
+            evaluations: vec![],
+            delais_alerte: vec![],
         };
 
         let code = "TESTCODE12";
@@ -4241,7 +4225,7 @@ mod tests {
         let mut cible = db_vide();
 
         let tx = cible.transaction().unwrap();
-        let ajoutees = importer_competences(&tx, &exportees, &[], &[], &[]).unwrap().ajoutees;
+        let ajoutees = importer_competences(&tx, &exportees, &[], &[]).unwrap().ajoutees;
         tx.commit().unwrap();
 
         assert_eq!(ajoutees, 2);
@@ -4258,7 +4242,7 @@ mod tests {
         let ancien = vec![json!({"id": 7, "libelle": "Ancienne", "ordre": 7, "description": null})];
 
         let tx = cible.transaction().unwrap();
-        let res = importer_competences(&tx, &ancien, &[], &[], &[]).unwrap();
+        let res = importer_competences(&tx, &ancien, &[], &[]).unwrap();
         tx.commit().unwrap();
         assert_eq!(res.type_a_verifier, 1, "type inconnu signalé à l'utilisateur");
 
@@ -4279,21 +4263,19 @@ mod tests {
     fn importer_comp(
         cible: &mut rusqlite::Connection,
         competences: &[serde_json::Value],
-        generales: &[serde_json::Value],
         liens: &[serde_json::Value],
     ) -> usize {
-        importer_comp_complet(cible, competences, &[], generales, liens).ajoutees
+        importer_comp_complet(cible, competences, &[], liens).ajoutees
     }
 
     fn importer_comp_complet(
         cible: &mut rusqlite::Connection,
         competences: &[serde_json::Value],
         par_appareil: &[serde_json::Value],
-        generales: &[serde_json::Value],
         liens: &[serde_json::Value],
     ) -> CompetencesImportees {
         let tx = cible.transaction().unwrap();
-        let res = importer_competences(&tx, competences, par_appareil, generales, liens).unwrap();
+        let res = importer_competences(&tx, competences, par_appareil, liens).unwrap();
         tx.commit().unwrap();
         res
     }
@@ -4311,7 +4293,7 @@ mod tests {
         let fichier = vec![json!({"id": 1, "libelle": "Radioprotection", "ordre": 1, "description": null,
             "propre_appareil": 0, "duree_validite_mois": 24, "duree_alerte_mois": 2})];
 
-        let ajoutees = importer_comp(&mut cible, &fichier, &[], &[]);
+        let ajoutees = importer_comp(&mut cible, &fichier, &[]);
 
         assert_eq!(ajoutees, 1, "la définition appliquée est comptée dans le résumé");
         assert_eq!(definition(&cible, 1), ("Radioprotection".to_string(), 1, 0, Some(24), 2));
@@ -4328,7 +4310,7 @@ mod tests {
         let avant = definition(&cible, 1);
         let fichier = vec![json!({"id": 1, "libelle": "Autre", "ordre": 1, "propre_appareil": 0, "duree_validite_mois": 24, "duree_alerte_mois": 2})];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(definition(&cible, 1), avant);
         // Compétence différente sous le même id : créée sous un nouvel id, ses données la suivent.
@@ -4348,7 +4330,7 @@ mod tests {
         ).unwrap();
         let fichier = vec![json!({"id": 10, "libelle": "Nouvelle", "ordre": 9, "propre_appareil": 1, "duree_validite_mois": null, "duree_alerte_mois": 3})];
 
-        let ajoutees = importer_comp(&mut cible, &fichier, &[], &[]);
+        let ajoutees = importer_comp(&mut cible, &fichier, &[]);
 
         assert_eq!(ajoutees, 1);
         assert_eq!(definition(&cible, 10), ("Nouvelle".to_string(), 10, 1, None, 3));
@@ -4360,34 +4342,10 @@ mod tests {
         let mut cible = db_neuve();
         let fichier = vec![json!({"id": 10, "libelle": "Nouvelle", "ordre": 9, "propre_appareil": 1, "duree_validite_mois": null, "duree_alerte_mois": 3})];
 
-        importer_comp(&mut cible, &fichier, &[], &[]);
+        importer_comp(&mut cible, &fichier, &[]);
 
         assert_eq!(definition(&cible, 10).1, 9);
         assert_eq!(definition(&cible, 9).1, 10, "la compétence initiale intacte passe après");
-    }
-
-    #[test]
-    fn importer_competences_ancien_export_avec_validations_generales_sans_lien_devient_generale() {
-        let mut cible = db_vide();
-        let ancien = vec![json!({"id": 12, "libelle": "Générale", "ordre": 12, "description": null})];
-        let generales = vec![json!({"id": 1, "travailleur_id": 1, "competence_ref_id": 12})];
-
-        importer_comp(&mut cible, &ancien, &generales, &[]);
-
-        assert_eq!(definition(&cible, 12).2, 0);
-    }
-
-    #[test]
-    fn importer_competences_ancien_export_generale_avec_ancien_lien_appareil_reste_generale() {
-        // Lien laissé par l'ancienne fiche appareil : les validations générales décident.
-        let mut cible = db_vide();
-        let ancien = vec![json!({"id": 12, "libelle": "Mixte", "ordre": 12, "description": null})];
-        let generales = vec![json!({"id": 1, "travailleur_id": 1, "competence_ref_id": 12})];
-        let liens = vec![json!({"id": 1, "appareil_id": 1, "competence_ref_id": 12})];
-
-        importer_comp(&mut cible, &ancien, &generales, &liens);
-
-        assert_eq!(definition(&cible, 12).2, 0);
     }
 
     #[test]
@@ -4396,7 +4354,7 @@ mod tests {
         let ancien = vec![json!({"id": 12, "libelle": "Liée", "ordre": 12, "description": null})];
         let liens = vec![json!({"id": 1, "appareil_id": 1, "competence_ref_id": 12})];
 
-        let res = importer_comp_complet(&mut cible, &ancien, &[], &[], &liens);
+        let res = importer_comp_complet(&mut cible, &ancien, &[], &liens);
 
         assert_eq!(definition(&cible, 12).2, 1);
         assert_eq!(res.type_a_verifier, 0);
@@ -4418,25 +4376,12 @@ mod tests {
     }
 
     #[test]
-    fn importer_competences_ancien_export_validation_generale_plus_recente_devient_generale() {
-        let mut cible = db_vide();
-        let ancien = vec![json!({"id": 12, "libelle": "Changée", "ordre": 12, "description": null})];
-        let par_appareil = vec![json!({"id": 1, "competence_ref_id": 12, "date_validation": "2024-01-01"})];
-        let generales = vec![json!({"id": 1, "competence_ref_id": 12, "date_validation": "2025-06-01"})];
-
-        importer_comp_complet(&mut cible, &ancien, &par_appareil, &generales, &[]);
-
-        assert_eq!(definition(&cible, 12).2, 0);
-    }
-
-    #[test]
     fn importer_competences_ancien_export_validation_appareil_plus_recente_reste_propre() {
         let mut cible = db_vide();
         let ancien = vec![json!({"id": 12, "libelle": "Changée", "ordre": 12, "description": null})];
         let par_appareil = vec![json!({"id": 1, "competence_ref_id": 12, "date_validation": "2025-06-01"})];
-        let generales = vec![json!({"id": 1, "competence_ref_id": 12, "date_validation": "2024-01-01"})];
 
-        importer_comp_complet(&mut cible, &ancien, &par_appareil, &generales, &[]);
+        importer_comp_complet(&mut cible, &ancien, &par_appareil, &[]);
 
         assert_eq!(definition(&cible, 12).2, 1);
     }
@@ -4447,7 +4392,7 @@ mod tests {
         lier_competence(&cible, 1);
         let fichier = vec![json!({"id": 1, "libelle": "  MISE SOUS TENSION DE L'APPAREIL ", "ordre": 1, "propre_appareil": 1})];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.ajoutees, 0);
         assert_eq!(res.id_en_base(Some(1)), Some(1));
@@ -4461,7 +4406,7 @@ mod tests {
         let avant = definition(&cible, 1);
         let fichier = vec![json!({"id": 1, "libelle": "Mise sous tension de l'appareil", "ordre": 1, "propre_appareil": 0})];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.id_en_base(Some(1)), Some(10));
         assert_eq!(definition(&cible, 10).2, 0);
@@ -4474,9 +4419,9 @@ mod tests {
         let mut cible = db_neuve();
         lier_competence(&cible, 1);
         let fichier = vec![json!({"id": 1, "libelle": "Mise sous tension de l'appareil", "ordre": 1, "propre_appareil": 0})];
-        importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.ajoutees, 0);
         assert_eq!(res.id_en_base(Some(1)), Some(10));
@@ -4489,7 +4434,7 @@ mod tests {
         cible.execute("INSERT INTO competence_ref (id, libelle, ordre, propre_appareil) VALUES (10, 'Étalonnage', 10, 1)", []).unwrap();
         let fichier = vec![json!({"id": 20, "libelle": "Etalonnage", "ordre": 20, "propre_appareil": 1})];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.id_en_base(Some(20)), Some(10));
         assert_eq!(nb_competences(&cible), 10);
@@ -4500,7 +4445,7 @@ mod tests {
         let mut cible = db_neuve();
         let fichier = vec![json!({"id": 20, "libelle": "   ", "ordre": 20, "propre_appareil": 0})];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.ajoutees, 0);
         assert!(res.est_ignoree(Some(20)));
@@ -4516,7 +4461,7 @@ mod tests {
         ).unwrap();
         let ancien = vec![json!({"id": 1, "libelle": "Mise sous tension de l'appareil", "ordre": 1, "description": null})];
 
-        let res = importer_comp_complet(&mut cible, &ancien, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &ancien, &[], &[]);
 
         assert_eq!(definition(&cible, 1), ("X".to_string(), 1, 0, Some(24), 3));
         assert_eq!(res.id_en_base(Some(1)), Some(10));
@@ -4528,7 +4473,7 @@ mod tests {
         let mut cible = db_neuve();
         let ancien = vec![json!({"id": 1, "libelle": "Radioprotection", "ordre": 1})];
 
-        let res = importer_comp_complet(&mut cible, &ancien, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &ancien, &[], &[]);
 
         assert_eq!(definition(&cible, 1), ("Radioprotection".to_string(), 1, 1, None, 3));
         assert_eq!(res.type_a_verifier, 1);
@@ -4545,7 +4490,7 @@ mod tests {
             json!({"id": 9, "libelle": "Neuf", "ordre": 1, "propre_appareil": 0, "duree_validite_mois": 12, "duree_alerte_mois": 2}),
         ];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.ajoutees, 5);
         let ordres: Vec<(i64, i64)> = cible
@@ -4564,7 +4509,7 @@ mod tests {
             json!({"id": 10, "libelle": "Dix", "ordre": 10, "propre_appareil": 1}),
         ];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.id_en_base(Some(1)), Some(11));
         assert_eq!(res.id_en_base(Some(10)), Some(10));
@@ -4577,9 +4522,9 @@ mod tests {
         let mut cible = db_neuve();
         lier_competence(&cible, 1);
         let fichier = vec![json!({"id": 1, "libelle": "Autre", "ordre": 1, "propre_appareil": 0, "duree_validite_mois": 24, "duree_alerte_mois": 2})];
-        importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.ajoutees, 0);
         assert_eq!(res.id_en_base(Some(1)), Some(10));
@@ -4592,7 +4537,7 @@ mod tests {
         cible.execute("INSERT INTO competence_ref (id, libelle, ordre, propre_appareil) VALUES (12, 'Radioprotection', 12, 0)", []).unwrap();
         let fichier = vec![json!({"id": 15, "libelle": "radioprotection ", "ordre": 15, "propre_appareil": 0})];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.ajoutees, 0);
         assert_eq!(res.id_en_base(Some(15)), Some(12));
@@ -4606,9 +4551,8 @@ mod tests {
             "INSERT INTO etablissement (id, denomination) VALUES (1, 'E');
              INSERT INTO appareil (id, etablissement_id, designation) VALUES (1, 1, 'App');
              INSERT INTO travailleur (id, etablissement_id, nom, prenom) VALUES (1, 1, 'A', 'B');
-             UPDATE competence_ref SET propre_appareil = 0 WHERE id = 2;
              INSERT INTO competence_travailleur (id, travailleur_id, appareil_id, competence_ref_id, validated) VALUES (1, 1, 1, 1, 1);
-             INSERT INTO competence_travailleur_general (id, travailleur_id, competence_ref_id, validated) VALUES (1, 1, 2, 1);
+             INSERT INTO competence_travailleur (id, travailleur_id, appareil_id, competence_ref_id, validated) VALUES (2, 1, 1, 2, 1);
              INSERT INTO appareil_competence_ref (id, appareil_id, competence_ref_id) VALUES (1, 1, 1);",
         ).unwrap();
         conn
@@ -4628,7 +4572,6 @@ mod tests {
         cible: &mut rusqlite::Connection,
         competences: &[serde_json::Value],
         par_appareil: &[serde_json::Value],
-        generales: &[serde_json::Value],
         liens: &[serde_json::Value],
     ) -> ImportResultExtended {
         let payload = ExportPayload {
@@ -4642,9 +4585,10 @@ mod tests {
             verifications: vec![],
             controles_qualite: vec![],
             competences_travailleur: par_appareil.to_vec(),
-            competences_travailleur_general: generales.to_vec(),
             travailleurs_appareils: vec![],
             appareils_competences_ref: liens.to_vec(),
+            evaluations: vec![],
+            delais_alerte: vec![],
         };
         let tx = cible.transaction().unwrap();
         let res = importer_payload(&tx, &payload).unwrap();
@@ -4658,7 +4602,7 @@ mod tests {
         cible.execute("INSERT INTO competence_ref (id, libelle, ordre) VALUES (10, 'Radio pro', 10)", []).unwrap();
         let fichier = vec![json!({"id": 20, "libelle": "Radio   pro", "ordre": 20, "propre_appareil": 1})];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.id_en_base(Some(20)), Some(10));
         assert_eq!(nb_competences(&cible), 10);
@@ -4673,7 +4617,7 @@ mod tests {
         ];
         let par_appareil = vec![json!({"id": 7, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 12, "date_validation": "2025-01-01", "validated": 1})];
 
-        let res = importer_comp_tout(&mut cible, &fichier, &par_appareil, &[], &[]);
+        let res = importer_comp_tout(&mut cible, &fichier, &par_appareil, &[]);
 
         assert_eq!(compter_comp(&cible, "competence_travailleur", 12), 1);
         assert_eq!(res.lignes_orphelines, 0);
@@ -4684,7 +4628,7 @@ mod tests {
         let mut cible = db_neuve();
         let fichier = vec![json!({"id": 20, "libelle": "Grande", "ordre": i64::MAX, "propre_appareil": 1})];
 
-        importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(definition(&cible, 20).1, 10, "en fin de liste");
         assert_eq!(definition(&cible, 5).1, 5);
@@ -4696,11 +4640,11 @@ mod tests {
         let ancien = vec![json!({"id": 15, "libelle": "Ancienne", "ordre": 15})];
         // Validation par appareil (plus récente) d'un travailleur absent du fichier : non importée.
         let par_appareil = vec![json!({"id": 8, "travailleur_id": 99, "appareil_id": 1, "competence_ref_id": 15, "date_validation": "2026-01-01", "validated": 1})];
-        let generales = vec![json!({"id": 8, "travailleur_id": 1, "competence_ref_id": 15, "date_validation": "2025-01-01", "validated": 1})];
 
-        importer_comp_tout(&mut cible, &ancien, &par_appareil, &generales, &[]);
+        let res = importer_comp_tout(&mut cible, &ancien, &par_appareil, &[]);
 
-        assert_eq!(definition(&cible, 15).2, 0, "générale : seule la validation générale est importée");
+        assert_eq!(definition(&cible, 15).2, 1, "aucune ligne importée : type par défaut");
+        assert_eq!(res.competences_type_a_verifier, 1, "type à vérifier");
     }
 
     /// Décision C4 : une validation conservée après le retrait de l'appareil concerné (aucun
@@ -4717,7 +4661,7 @@ mod tests {
         let mut cible = db_avec_validations();
         cible.execute_batch("DELETE FROM competence_travailleur; DELETE FROM appareil_competence_ref;").unwrap();
 
-        importer_comp_tout(&mut cible, &competences, &par_appareil, &[], &[]);
+        importer_comp_tout(&mut cible, &competences, &par_appareil, &[]);
 
         let ligne: (i64, i64, Option<String>, i64, Option<String>) = cible.query_row(
             "SELECT appareil_id, competence_ref_id, date_validation, validated, date_peremption FROM competence_travailleur",
@@ -4732,47 +4676,23 @@ mod tests {
         let mut cible = db_avec_validations();
         let fichier = vec![
             json!({"id": 1, "libelle": "Autre", "ordre": 1, "propre_appareil": 1}),
-            json!({"id": 2, "libelle": "Générale", "ordre": 2, "propre_appareil": 0}),
+            json!({"id": 2, "libelle": "Seconde", "ordre": 2, "propre_appareil": 1}),
         ];
-        let par_appareil = vec![json!({"id": 1, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 1, "date_validation": "2025-01-01", "validated": 1})];
-        let generales = vec![json!({"id": 1, "travailleur_id": 1, "competence_ref_id": 2, "date_validation": "2025-01-01", "validated": 1})];
+        let par_appareil = vec![
+            json!({"id": 1, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 1, "date_validation": "2025-01-01", "validated": 1}),
+            json!({"id": 2, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 2, "date_validation": "2025-01-01", "validated": 1}),
+        ];
         let liens = vec![json!({"id": 1, "appareil_id": 1, "competence_ref_id": 1})];
 
-        importer_comp_tout(&mut cible, &fichier, &par_appareil, &generales, &liens);
-        importer_comp_tout(&mut cible, &fichier, &par_appareil, &generales, &liens);
+        importer_comp_tout(&mut cible, &fichier, &par_appareil, &liens);
+        importer_comp_tout(&mut cible, &fichier, &par_appareil, &liens);
 
         assert_eq!(compter_comp(&cible, "competence_travailleur", 10), 1);
         assert_eq!(compter_comp(&cible, "appareil_competence_ref", 10), 1);
-        assert_eq!(compter_comp(&cible, "competence_travailleur_general", 11), 1);
+        assert_eq!(compter_comp(&cible, "competence_travailleur", 11), 1);
         assert_eq!(compter_comp(&cible, "competence_travailleur", 1), 1, "les lignes de la base restent en place");
-        assert_eq!(compter_comp(&cible, "competence_travailleur_general", 2), 1);
+        assert_eq!(compter_comp(&cible, "competence_travailleur", 2), 1);
         assert_eq!(compter_comp(&cible, "appareil_competence_ref", 1), 1);
-    }
-
-    #[test]
-    fn importer_competences_ancien_export_type_des_validations_different_de_la_base_signale() {
-        let mut cible = db_neuve();
-        lier_competence(&cible, 2);
-        let ancien = vec![json!({"id": 2, "libelle": "Mise en marche de l'appareil", "ordre": 2, "description": null})];
-        let generales = vec![json!({"id": 1, "travailleur_id": 1, "competence_ref_id": 2, "date_validation": "2025-01-01"})];
-
-        let res = importer_comp_complet(&mut cible, &ancien, &[], &generales, &[]);
-
-        assert_eq!(res.id_en_base(Some(2)), Some(2));
-        assert_eq!(definition(&cible, 2).2, 1, "le type de la base est conservé");
-        assert_eq!(res.type_a_verifier, 1);
-    }
-
-    #[test]
-    fn importer_competences_generale_avec_ancien_lien_appareil_non_signalee() {
-        let mut cible = db_neuve();
-        cible.execute("UPDATE competence_ref SET propre_appareil = 0 WHERE id = 2", []).unwrap();
-        let ancien = vec![json!({"id": 2, "libelle": "Mise en marche de l'appareil", "ordre": 2, "description": null})];
-        let liens = vec![json!({"id": 1, "appareil_id": 1, "competence_ref_id": 2})];
-
-        let res = importer_comp_complet(&mut cible, &ancien, &[], &[], &liens);
-
-        assert_eq!(res.type_a_verifier, 0);
     }
 
     #[test]
@@ -4780,7 +4700,7 @@ mod tests {
         let mut cible = db_neuve();
         let ancien = vec![json!({"id": 5, "libelle": "Compétence 5", "ordre": 5, "description": null})];
 
-        let res = importer_comp_complet(&mut cible, &ancien, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &ancien, &[], &[]);
 
         assert_eq!(res.type_a_verifier, 1);
     }
@@ -4791,7 +4711,7 @@ mod tests {
         let fichier = vec![json!({"id": 5, "libelle": "Compétence 5", "ordre": 5, "description": null,
             "propre_appareil": 1, "duree_validite_mois": null, "duree_alerte_mois": 3})];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.ajoutees, 0);
         assert_eq!(definition(&cible, 5), ("Compétence 5".to_string(), 5, 1, None, 3));
@@ -4803,36 +4723,36 @@ mod tests {
         cible.execute("INSERT INTO competence_ref (id, libelle, ordre) VALUES (10, 'Grande', 1000005)", []).unwrap();
         let fichier = vec![json!({"id": 11, "libelle": "Nouvelle", "ordre": 11, "propre_appareil": 1})];
 
-        importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(definition(&cible, 10).1, 1000005);
         assert_eq!(definition(&cible, 5).1, 5);
         assert_eq!(definition(&cible, 11).1, 11);
     }
 
-    /// Base : « Radio pro » générale valable `duree_base` mois (id 20) ; fichier : la même sous
+    /// Base : « Radio pro » propre à l'appareil valable `duree_base` mois (id 20) ; fichier : la même sous
     /// l'id 30, valable 12 mois, validée le 15/01/2025 (péremption du fichier 15/01/2026).
     fn importer_radio_pro(duree_base: i64, validation_en_base: bool) -> rusqlite::Connection {
         let mut cible = db_avec_validations();
         cible.execute(
-            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil, duree_validite_mois) VALUES (20, 'Radio pro', 20, 0, ?1)",
+            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil, duree_validite_mois) VALUES (20, 'Radio pro', 20, 1, ?1)",
             [duree_base],
         ).unwrap();
         if validation_en_base {
             cible.execute(
-                "INSERT INTO competence_travailleur_general (travailleur_id, competence_ref_id, date_validation, validated, date_peremption) VALUES (1, 20, '2024-01-15', 1, '2027-01-15')",
+                "INSERT INTO competence_travailleur (travailleur_id, appareil_id, competence_ref_id, date_validation, validated, date_peremption) VALUES (1, 1, 20, '2024-01-15', 1, '2027-01-15')",
                 [],
             ).unwrap();
         }
-        let fichier = vec![json!({"id": 30, "libelle": "Radio pro", "ordre": 30, "propre_appareil": 0, "duree_validite_mois": 12, "duree_alerte_mois": 3})];
-        let generales = vec![json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 1, "date_peremption": "2026-01-15"})];
-        importer_comp_tout(&mut cible, &fichier, &[], &generales, &[]);
+        let fichier = vec![json!({"id": 30, "libelle": "Radio pro", "ordre": 30, "propre_appareil": 1, "duree_validite_mois": 12, "duree_alerte_mois": 3})];
+        let validations = vec![json!({"id": 9, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 1, "date_peremption": "2026-01-15"})];
+        importer_comp_tout(&mut cible, &fichier, &validations, &[]);
         cible
     }
 
     fn peremption_radio_pro(conn: &rusqlite::Connection) -> Option<String> {
         conn.query_row(
-            "SELECT date_peremption FROM competence_travailleur_general WHERE travailleur_id = 1 AND competence_ref_id = 20",
+            "SELECT date_peremption FROM competence_travailleur WHERE travailleur_id = 1 AND competence_ref_id = 20",
             [], |r| r.get(0),
         ).unwrap()
     }
@@ -4855,13 +4775,13 @@ mod tests {
     fn importer_payload_competence_duree_differente_invalidee_a_la_main_reste_sans_peremption() {
         let mut cible = db_avec_validations();
         cible.execute(
-            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil, duree_validite_mois) VALUES (20, 'Radio pro', 20, 0, 36)",
+            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil, duree_validite_mois) VALUES (20, 'Radio pro', 20, 1, 36)",
             [],
         ).unwrap();
-        let fichier = vec![json!({"id": 30, "libelle": "Radio pro", "ordre": 30, "propre_appareil": 0, "duree_validite_mois": 12})];
-        let generales = vec![json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 0, "date_peremption": null})];
+        let fichier = vec![json!({"id": 30, "libelle": "Radio pro", "ordre": 30, "propre_appareil": 1, "duree_validite_mois": 12})];
+        let validations = vec![json!({"id": 9, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 0, "date_peremption": null})];
 
-        importer_comp_tout(&mut cible, &fichier, &[], &generales, &[]);
+        importer_comp_tout(&mut cible, &fichier, &validations, &[]);
 
         assert_eq!(peremption_radio_pro(&cible), None);
     }
@@ -4921,45 +4841,10 @@ mod tests {
         cible.execute("INSERT INTO competence_ref (id, libelle, ordre, propre_appareil) VALUES (20, 'Radio pro', 20, 0)", []).unwrap();
         let fichier = vec![json!({"id": 10, "libelle": "Radio pro (générale)", "ordre": 10, "propre_appareil": 0})];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.id_en_base(Some(10)), Some(20));
         assert_eq!(nb_competences(&cible), 10);
-    }
-
-    #[test]
-    fn importer_competences_libelle_numerote_reimport_ne_duplique_pas() {
-        let mut cible = db_neuve();
-        cible.execute_batch(
-            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil) VALUES (20, 'Radio pro', 20, 1);
-             INSERT INTO competence_ref (id, libelle, ordre, propre_appareil) VALUES (21, 'Radio pro (générale)', 21, 1);",
-        ).unwrap();
-        let fichier = vec![json!({"id": 30, "libelle": "Radio pro", "ordre": 30, "propre_appareil": 0})];
-        let premier = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
-        let cree = premier.id_en_base(Some(30)).unwrap();
-
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
-
-        assert_eq!(definition(&cible, cree).0, "Radio pro (générale) 2");
-        assert_eq!(res.id_en_base(Some(30)), Some(cree));
-        assert_eq!(nb_competences(&cible), 12);
-    }
-
-    #[test]
-    fn importer_competences_copie_suffixee_type_change_retrouvee_ancien_export() {
-        let mut cible = db_neuve();
-        cible.execute_batch(
-            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil) VALUES (20, 'Radio pro', 20, 1);
-             INSERT INTO competence_ref (id, libelle, ordre, propre_appareil) VALUES (21, 'Radio pro (propre à l''appareil)', 21, 0);",
-        ).unwrap();
-        let ancien = vec![json!({"id": 21, "libelle": "Radio pro", "ordre": 21})];
-        let generales = vec![json!({"id": 1, "competence_ref_id": 21, "date_validation": "2025-01-01"})];
-
-        let res = importer_comp_complet(&mut cible, &ancien, &[], &generales, &[]);
-
-        assert_eq!(res.id_en_base(Some(21)), Some(21));
-        assert_eq!(res.ajoutees, 0);
-        assert_eq!(nb_competences(&cible), 11);
     }
 
     #[test]
@@ -4971,13 +4856,13 @@ mod tests {
         ).unwrap();
         let fichier = vec![json!({"id": 40, "libelle": "Étalonnage", "ordre": 40, "propre_appareil": 1})];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.id_en_base(Some(40)), Some(18));
     }
 
-    /// Base : « Radio pro » générale de durée `duree_base` (id 20) ; fichier : la même sous l'id
-    /// 30, de durée `duree_fichier`, avec une validation générale du travailleur 1.
+    /// Base : « Radio pro » propre à l'appareil de durée `duree_base` (id 20) ; fichier : la même sous l'id
+    /// 30, de durée `duree_fichier`, avec une validation du travailleur 1 sur l'appareil 1.
     fn importer_validation_radio_pro(
         duree_base: Option<i64>,
         duree_fichier: i64,
@@ -4985,24 +4870,24 @@ mod tests {
     ) -> (rusqlite::Connection, ImportResultExtended) {
         let mut cible = db_avec_validations();
         cible.execute(
-            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil, duree_validite_mois) VALUES (20, 'Radio pro', 20, 0, ?1)",
+            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil, duree_validite_mois) VALUES (20, 'Radio pro', 20, 1, ?1)",
             [duree_base],
         ).unwrap();
-        let fichier = vec![json!({"id": 30, "libelle": "Radio pro", "ordre": 30, "propre_appareil": 0, "duree_validite_mois": duree_fichier})];
-        let res = importer_comp_tout(&mut cible, &fichier, &[], &[validation], &[]);
+        let fichier = vec![json!({"id": 30, "libelle": "Radio pro", "ordre": 30, "propre_appareil": 1, "duree_validite_mois": duree_fichier})];
+        let res = importer_comp_tout(&mut cible, &fichier, &[validation], &[]);
         (cible, res)
     }
 
     fn validation_radio_pro(conn: &rusqlite::Connection) -> (i64, Option<String>) {
         conn.query_row(
-            "SELECT validated, date_peremption FROM competence_travailleur_general WHERE travailleur_id = 1 AND competence_ref_id = 20",
+            "SELECT validated, date_peremption FROM competence_travailleur WHERE travailleur_id = 1 AND competence_ref_id = 20",
             [], |r| Ok((r.get(0)?, r.get(1)?)),
         ).unwrap()
     }
 
     #[test]
     fn importer_payload_competence_duree_differente_desactivee_a_peremption_redevient_valide() {
-        let desactivee = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 0, "date_peremption": "2026-01-15"});
+        let desactivee = json!({"id": 9, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 0, "date_peremption": "2026-01-15"});
 
         let (cible, _) = importer_validation_radio_pro(Some(36), 12, desactivee);
 
@@ -5011,7 +4896,7 @@ mod tests {
 
     #[test]
     fn importer_payload_competence_duree_base_permanente_desactivee_redevient_valide_sans_peremption() {
-        let desactivee = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 0, "date_peremption": "2026-01-15"});
+        let desactivee = json!({"id": 9, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 0, "date_peremption": "2026-01-15"});
 
         let (cible, _) = importer_validation_radio_pro(None, 12, desactivee);
 
@@ -5020,7 +4905,7 @@ mod tests {
 
     #[test]
     fn importer_payload_competence_duree_differente_peremption_recalculee_passee_desactivee() {
-        let valide = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2020-01-15", "validated": 1, "date_peremption": "2030-01-15"});
+        let valide = json!({"id": 9, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 30, "date_validation": "2020-01-15", "validated": 1, "date_peremption": "2030-01-15"});
 
         let (cible, _) = importer_validation_radio_pro(Some(12), 120, valide);
 
@@ -5029,7 +4914,7 @@ mod tests {
 
     #[test]
     fn importer_payload_competence_duree_differente_peremptions_recalculees_comptees() {
-        let valide = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 1, "date_peremption": "2026-01-15"});
+        let valide = json!({"id": 9, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 1, "date_peremption": "2026-01-15"});
 
         let (_, res) = importer_validation_radio_pro(Some(36), 12, valide);
 
@@ -5038,7 +4923,7 @@ mod tests {
 
     #[test]
     fn importer_payload_competence_meme_duree_aucune_peremption_recalculee() {
-        let valide = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 1, "date_peremption": "2026-01-15"});
+        let valide = json!({"id": 9, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 1, "date_peremption": "2026-01-15"});
 
         let (cible, res) = importer_validation_radio_pro(Some(12), 12, valide);
 
@@ -5067,7 +4952,7 @@ mod tests {
             json!({"id": 11, "libelle": "Radioprotection (générale)", "ordre": 11, "propre_appareil": 0}),
         ];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.id_en_base(Some(10)), Some(10));
         assert_eq!(libelle_competence(&cible, res.id_en_base(Some(11)).unwrap()), "Radioprotection (générale)");
@@ -5081,7 +4966,7 @@ mod tests {
             json!({"id": 10, "libelle": "Radioprotection", "ordre": 10, "propre_appareil": 0}),
         ];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.id_en_base(Some(10)), Some(10));
         assert_eq!(libelle_competence(&cible, res.id_en_base(Some(11)).unwrap()), "Radioprotection (générale)");
@@ -5099,7 +4984,7 @@ mod tests {
             json!({"id": 11, "libelle": "X", "ordre": 11, "propre_appareil": 0}),
         ];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.id_en_base(Some(10)), Some(11));
         assert_eq!(res.id_en_base(Some(11)), Some(10));
@@ -5114,7 +4999,7 @@ mod tests {
         ).unwrap();
         let fichier = vec![json!({"id": 30, "libelle": "Radio pro (générale)", "ordre": 30, "propre_appareil": 0})];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(libelle_competence(&cible, res.id_en_base(Some(30)).unwrap()), "Radio pro (générale) 2");
     }
@@ -5127,10 +5012,10 @@ mod tests {
              INSERT INTO competence_ref (id, libelle, ordre, propre_appareil) VALUES (21, 'Radio pro (générale)', 21, 1);",
         ).unwrap();
         let fichier = vec![json!({"id": 21, "libelle": "Radio pro (générale)", "ordre": 30, "propre_appareil": 0})];
-        importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        importer_comp_complet(&mut cible, &fichier, &[], &[]);
         let apres_premier = nb_competences(&cible);
 
-        importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(nb_competences(&cible), apres_premier);
     }
@@ -5140,7 +5025,7 @@ mod tests {
         let mut cible = db_neuve();
         let fichier = vec![json!({"id": 30, "libelle": "·", "ordre": 30, "propre_appareil": 0})];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert!(!res.est_ignoree(Some(30)));
         assert_eq!(libelle_competence(&cible, 30), "·");
@@ -5151,10 +5036,10 @@ mod tests {
         let mut cible = db_neuve();
         cible.execute("INSERT INTO competence_ref (id, libelle, ordre, propre_appareil) VALUES (10, '·', 10, 1)", []).unwrap();
         let fichier = vec![json!({"id": 30, "libelle": "·", "ordre": 30, "propre_appareil": 0})];
-        let premier = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let premier = importer_comp_complet(&mut cible, &fichier, &[], &[]);
         let apres_premier = nb_competences(&cible);
 
-        let second = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let second = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(libelle_competence(&cible, premier.id_en_base(Some(30)).unwrap()), "· (générale)");
         assert_eq!(nb_competences(&cible), apres_premier);
@@ -5173,7 +5058,7 @@ mod tests {
             json!({"id": 16, "libelle": "X (générale)", "ordre": 16, "propre_appareil": 0}),
         ];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.id_en_base(Some(15)), Some(15));
         assert_ne!(res.id_en_base(Some(16)), Some(15));
@@ -5181,7 +5066,7 @@ mod tests {
 
     #[test]
     fn importer_payload_competence_statut_absent_peremption_recalculee_reste_non_validee() {
-        let sans_statut = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "date_peremption": "2026-01-15"});
+        let sans_statut = json!({"id": 9, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "date_peremption": "2026-01-15"});
 
         let (cible, _) = importer_validation_radio_pro(Some(36), 12, sans_statut);
 
@@ -5190,7 +5075,7 @@ mod tests {
 
     #[test]
     fn importer_payload_competence_statut_invalide_peremption_recalculee_comptee() {
-        let statut_invalide = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": "1", "date_peremption": "2026-01-15"});
+        let statut_invalide = json!({"id": 9, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": "1", "date_peremption": "2026-01-15"});
 
         let (_, res) = importer_validation_radio_pro(Some(36), 12, statut_invalide);
 
@@ -5208,21 +5093,21 @@ mod tests {
     ) -> rusqlite::Connection {
         let mut cible = db_avec_validations();
         cible.execute(
-            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil, duree_validite_mois) VALUES (20, 'Radio pro', 20, 0, ?1)",
+            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil, duree_validite_mois) VALUES (20, 'Radio pro', 20, 1, ?1)",
             [duree_base],
         ).unwrap();
         cible.execute(
-            "INSERT INTO competence_travailleur_general (id, travailleur_id, competence_ref_id, date_validation, date_peremption, validated)              VALUES (2, 1, 20, '2024-01-01', '2027-01-01', ?1)",
+            "INSERT INTO competence_travailleur (id, travailleur_id, appareil_id, competence_ref_id, date_validation, date_peremption, validated)              VALUES (3, 1, 1, 20, '2024-01-01', '2027-01-01', ?1)",
             [statut_base],
         ).unwrap();
-        let fichier = vec![json!({"id": 30, "libelle": "Radio pro", "ordre": 30, "propre_appareil": 0, "duree_validite_mois": duree_fichier})];
-        importer_comp_tout(&mut cible, &fichier, &[], &[validation], &[]);
+        let fichier = vec![json!({"id": 30, "libelle": "Radio pro", "ordre": 30, "propre_appareil": 1, "duree_validite_mois": duree_fichier})];
+        importer_comp_tout(&mut cible, &fichier, &[validation], &[]);
         cible
     }
 
     #[test]
     fn importer_payload_competence_maj_sans_statut_ni_peremption_duree_differente_sans_recalcul_non_validee() {
-        let sans_statut = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15"});
+        let sans_statut = json!({"id": 9, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15"});
 
         let cible = remplacer_validation_radio_pro(36, 1, 12, sans_statut);
 
@@ -5231,7 +5116,7 @@ mod tests {
 
     #[test]
     fn importer_payload_competence_maj_meme_duree_sans_statut_non_validee() {
-        let sans_statut = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "date_peremption": "2099-01-15"});
+        let sans_statut = json!({"id": 9, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "date_peremption": "2099-01-15"});
 
         let cible = remplacer_validation_radio_pro(36, 1, 36, sans_statut);
 
@@ -5240,7 +5125,7 @@ mod tests {
 
     #[test]
     fn importer_payload_competence_maj_meme_duree_statut_valide_repris() {
-        let validee = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 1, "date_peremption": "2099-01-15"});
+        let validee = json!({"id": 9, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 1, "date_peremption": "2099-01-15"});
 
         let cible = remplacer_validation_radio_pro(36, 0, 36, validee);
 
@@ -5253,7 +5138,7 @@ mod tests {
         cible.execute_batch(
             "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil) VALUES (40, 'Radio app', 40, 1);
              INSERT INTO competence_travailleur (id, travailleur_id, appareil_id, competence_ref_id, date_validation, validated)
-                 VALUES (2, 1, 1, 40, '2024-01-01', 1);",
+                 VALUES (3, 1, 1, 40, '2024-01-01', 1);",
         ).unwrap();
         let cree_le: String = cible.query_row("SELECT created_at FROM appareil WHERE id = 1", [], |r| r.get(0)).unwrap();
         let payload = ExportPayload {
@@ -5279,11 +5164,11 @@ mod tests {
         let mut cible = db_avec_validations();
         let avant = nb_competences(&cible);
         let fichier = vec![
-            json!({"id": 30, "libelle": "Radio", "ordre": 30, "propre_appareil": 0}),
-            json!({"id": 30, "libelle": "Scanner", "ordre": 31, "propre_appareil": 0}),
+            json!({"id": 30, "libelle": "Radio", "ordre": 30, "propre_appareil": 1}),
+            json!({"id": 30, "libelle": "Scanner", "ordre": 31, "propre_appareil": 1}),
         ];
 
-        let res = importer_comp_tout(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_tout(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.lignes_orphelines, 1);
         assert_eq!(res.lignes_non_importees, 0);
@@ -5292,7 +5177,7 @@ mod tests {
 
     #[test]
     fn importer_payload_competence_maj_sans_statut_peremption_recalculee_non_validee() {
-        let sans_statut = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "date_peremption": "2026-01-15"});
+        let sans_statut = json!({"id": 9, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "date_peremption": "2026-01-15"});
 
         let cible = remplacer_validation_radio_pro(36, 1, 12, sans_statut);
 
@@ -5303,14 +5188,14 @@ mod tests {
     fn importer_payload_competence_maj_statut_invalide_validation_base_gardee_signalee() {
         let mut cible = db_avec_validations();
         cible.execute_batch(
-            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil, duree_validite_mois) VALUES (20, 'Radio pro', 20, 0, 36);
-             INSERT INTO competence_travailleur_general (id, travailleur_id, competence_ref_id, date_validation, date_peremption, validated)
-                 VALUES (2, 1, 20, '2024-01-01', '2027-01-01', 1);",
+            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil, duree_validite_mois) VALUES (20, 'Radio pro', 20, 1, 36);
+             INSERT INTO competence_travailleur (id, travailleur_id, appareil_id, competence_ref_id, date_validation, date_peremption, validated)
+                 VALUES (3, 1, 1, 20, '2024-01-01', '2027-01-01', 1);",
         ).unwrap();
-        let fichier = vec![json!({"id": 30, "libelle": "Radio pro", "ordre": 30, "propre_appareil": 0, "duree_validite_mois": 36})];
-        let statut_invalide = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 2, "date_peremption": "2028-01-15"});
+        let fichier = vec![json!({"id": 30, "libelle": "Radio pro", "ordre": 30, "propre_appareil": 1, "duree_validite_mois": 36})];
+        let statut_invalide = json!({"id": 9, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 2, "date_peremption": "2028-01-15"});
 
-        let res = importer_comp_tout(&mut cible, &fichier, &[], &[statut_invalide], &[]);
+        let res = importer_comp_tout(&mut cible, &fichier, &[statut_invalide], &[]);
 
         assert_eq!(validation_radio_pro(&cible), (1, Some("2027-01-01".to_string())));
         assert_eq!(res.dates_non_reprises.len(), 1);
@@ -5321,14 +5206,14 @@ mod tests {
         let mut cible = db_avec_validations();
         let fichier = vec![
             json!({"id": 30, "libelle": "Radio", "ordre": 30, "propre_appareil": 5}),
-            json!({"id": 30, "libelle": "Radio", "ordre": 30, "propre_appareil": 0}),
+            json!({"id": 30, "libelle": "Radio", "ordre": 30, "propre_appareil": 1}),
         ];
-        let validation = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 1});
+        let validation = json!({"id": 9, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": 1});
 
-        let res = importer_comp_tout(&mut cible, &fichier, &[], &[validation], &[]);
+        let res = importer_comp_tout(&mut cible, &fichier, &[validation], &[]);
 
         let validations: i64 = cible.query_row(
-            "SELECT COUNT(*) FROM competence_travailleur_general g JOIN competence_ref c ON c.id = g.competence_ref_id              WHERE g.travailleur_id = 1 AND c.libelle = 'Radio'",
+            "SELECT COUNT(*) FROM competence_travailleur g JOIN competence_ref c ON c.id = g.competence_ref_id              WHERE g.travailleur_id = 1 AND c.libelle = 'Radio'",
             [], |r| r.get(0),
         ).unwrap();
         assert_eq!(validations, 1);
@@ -5339,11 +5224,11 @@ mod tests {
     fn importer_competences_meme_id_ligne_sans_libelle_pas_comptee_en_doublon() {
         let mut cible = base_a_et_b();
         let fichier = vec![
-            json!({"id": 30, "libelle": "Radio", "ordre": 30, "propre_appareil": 0}),
+            json!({"id": 30, "libelle": "Radio", "ordre": 30, "propre_appareil": 1}),
             json!({"id": 30, "ordre": 31, "propre_appareil": 0}),
         ];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.doublons, 0);
     }
@@ -5366,7 +5251,7 @@ mod tests {
             json!({"id": 7, "libelle": "A", "ordre": 7, "propre_appareil": 0}),
         ];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.id_en_base(Some(5)), Some(11), "la première ligne de l'id décide");
         assert_eq!(res.id_en_base(Some(7)), Some(10), "la compétence A reste libre pour un autre id");
@@ -5381,7 +5266,7 @@ mod tests {
             json!({"id": 5, "libelle": "A", "ordre": 5, "propre_appareil": 0}),
         ];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.id_en_base(Some(5)), Some(11));
         assert_eq!(res.id_en_base(Some(7)), Some(10));
@@ -5389,7 +5274,7 @@ mod tests {
 
     fn importer_seed_renomme(fichier: &[serde_json::Value]) -> String {
         let mut cible = db_neuve();
-        importer_comp_complet(&mut cible, fichier, &[], &[], &[]);
+        importer_comp_complet(&mut cible, fichier, &[], &[]);
         libelle_competence(&cible, 12)
     }
 
@@ -5415,7 +5300,7 @@ mod tests {
             json!({"id": 7, "libelle": "A", "ordre": 7, "propre_appareil": 0}),
         ];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.id_en_base(Some(5)), Some(11), "la première ligne de l'id décide, par sa racine");
         assert_eq!(res.id_en_base(Some(7)), Some(10));
@@ -5431,7 +5316,7 @@ mod tests {
             json!({"id": 20, "libelle": "X", "ordre": 20, "propre_appareil": 0}),
         ];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.id_en_base(Some(20)), Some(15));
         let copie = res.id_en_base(Some(15)).unwrap();
@@ -5449,7 +5334,7 @@ mod tests {
             json!({"id": 12, "libelle": "Q", "ordre": 41, "propre_appareil": 1}),
         ];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         let q = res.id_en_base(Some(12)).unwrap();
         assert_ne!(q, 12);
@@ -5467,7 +5352,7 @@ mod tests {
         ).unwrap();
         let fichier = vec![json!({"id": 30, "libelle": "·", "ordre": 30, "propre_appareil": 0})];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(libelle_competence(&cible, res.id_en_base(Some(30)).unwrap()), "· (générale) 2");
     }
@@ -5476,14 +5361,14 @@ mod tests {
     fn importer_payload_competence_maj_statut_absent_peremption_recalculee_non_validee() {
         let mut cible = db_avec_validations();
         cible.execute_batch(
-            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil, duree_validite_mois) VALUES (20, 'Radio pro', 20, 0, 36);
-             INSERT INTO competence_travailleur_general (id, travailleur_id, competence_ref_id, date_validation, date_peremption, validated)
-                 VALUES (2, 1, 20, '2024-01-01', '2027-01-01', 1);",
+            "INSERT INTO competence_ref (id, libelle, ordre, propre_appareil, duree_validite_mois) VALUES (20, 'Radio pro', 20, 1, 36);
+             INSERT INTO competence_travailleur (id, travailleur_id, appareil_id, competence_ref_id, date_validation, date_peremption, validated)
+                 VALUES (3, 1, 1, 20, '2024-01-01', '2027-01-01', 1);",
         ).unwrap();
-        let fichier = vec![json!({"id": 30, "libelle": "Radio pro", "ordre": 30, "propre_appareil": 0, "duree_validite_mois": 12})];
-        let sans_statut = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "date_peremption": "2026-01-15"});
+        let fichier = vec![json!({"id": 30, "libelle": "Radio pro", "ordre": 30, "propre_appareil": 1, "duree_validite_mois": 12})];
+        let sans_statut = json!({"id": 9, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "date_peremption": "2026-01-15"});
 
-        importer_comp_tout(&mut cible, &fichier, &[], &[sans_statut], &[]);
+        importer_comp_tout(&mut cible, &fichier, &[sans_statut], &[]);
 
         assert_eq!(validation_radio_pro(&cible), (0, Some("2028-01-15".to_string())));
     }
@@ -5496,7 +5381,7 @@ mod tests {
             json!({"id": 2, "libelle": "Foo", "ordre": 2, "propre_appareil": 1}),
         ];
 
-        importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(libelle_competence(&cible, 1), COMPETENCES_INITIALES[1]);
         assert_eq!(libelle_competence(&cible, 2), "Foo");
@@ -5508,11 +5393,11 @@ mod tests {
         let fichier: Vec<serde_json::Value> = (100..10_100)
             .map(|i| json!({"id": i, "libelle": format!("X (générale) {i}"), "ordre": i, "propre_appareil": 0}))
             .collect();
-        importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        importer_comp_complet(&mut cible, &fichier, &[], &[]);
         let apres_premier = nb_competences(&cible);
         let debut = std::time::Instant::now();
 
-        importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert!(debut.elapsed() < std::time::Duration::from_secs(20), "{:?}", debut.elapsed());
         assert_eq!(nb_competences(&cible), apres_premier);
@@ -5520,7 +5405,7 @@ mod tests {
 
     #[test]
     fn importer_payload_competence_statut_invalide_peremption_recalculee_reste_non_validee() {
-        let statut_invalide = json!({"id": 9, "travailleur_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": "1", "date_peremption": "2026-01-15"});
+        let statut_invalide = json!({"id": 9, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 30, "date_validation": "2025-01-15", "validated": "1", "date_peremption": "2026-01-15"});
 
         let (cible, _) = importer_validation_radio_pro(Some(36), 12, statut_invalide);
 
@@ -5549,7 +5434,7 @@ mod tests {
         let fichier = vec![json!({"id": 3, "libelle": null, "ordre": 3, "propre_appareil": 1})];
         let par_appareil = vec![json!({"id": 7, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 3, "validated": 1})];
 
-        let res = importer_comp_tout(&mut cible, &fichier, &par_appareil, &[], &[]);
+        let res = importer_comp_tout(&mut cible, &fichier, &par_appareil, &[]);
 
         assert_eq!(res.competences_added, 0);
         assert_eq!(nb_competences(&cible), 9);
@@ -5569,9 +5454,10 @@ mod tests {
             verifications: vec![],
             controles_qualite: vec![],
             competences_travailleur: vec![],
-            competences_travailleur_general: vec![],
             travailleurs_appareils: vec![],
             appareils_competences_ref: vec![],
+            evaluations: vec![],
+            delais_alerte: vec![],
         };
 
         let (file_b64, _) = encrypt_payload(&payload, "CORRECT12").unwrap();
@@ -6170,9 +6056,10 @@ mod tests {
             verifications: vec![],
             controles_qualite: vec![],
             competences_travailleur: vec![],
-            competences_travailleur_general: vec![],
             travailleurs_appareils: vec![],
             appareils_competences_ref: vec![],
+            evaluations: vec![],
+            delais_alerte: vec![],
         }
     }
 
@@ -7369,7 +7256,7 @@ mod tests {
         let mut payload = payload_vide();
         payload.travailleurs = vec![json!({"id": 5, "etablissement_id": 1, "nom": "Martin", "prenom": "Paul"})];
         payload.habilitations = vec![json!({"id": 1, "travailleur_id": 5, "visite_medicale_date": "2026-01-10"})];
-        payload.competences_travailleur_general = vec![json!({"id": 1, "travailleur_id": 5, "competence_ref_id": 1, "validated": 1})];
+        payload.competences_travailleur = vec![json!({"id": 1, "travailleur_id": 5, "appareil_id": 1, "competence_ref_id": 1, "validated": 1})];
 
         let resultat = importer_tout(&mut dst, &payload);
 
@@ -7490,7 +7377,7 @@ mod tests {
         payload.etablissements = vec![json!({"id": 1, "irsn_date_envoi": "02/11/2016"})];
         payload.habilitations = vec![json!({"travailleur_id": 1, "visite_medicale_date_peremption": "2016/11/02"})];
         payload.competences_travailleur = vec![json!({"id": 1, "date_validation": "02/11/2016"})];
-        payload.competences_travailleur_general = vec![json!({"id": 1, "date_peremption": "02/11/2016"})];
+        payload.evaluations = vec![json!({"id": 1, "date_evaluation": "02/11/2016"})];
         payload.verifications = vec![json!({"id": 1, "date_realisation": "2016-11-02 00:00:00"})];
         payload.controles_qualite = vec![json!({"id": 1, "date_echeance": "02/11/2016", "date_realisation": "2016/11/02"})];
 
@@ -7499,7 +7386,7 @@ mod tests {
         assert_eq!(payload.etablissements[0]["irsn_date_envoi"], "2016-11-02");
         assert_eq!(payload.habilitations[0]["visite_medicale_date_peremption"], "2016-11-02");
         assert_eq!(payload.competences_travailleur[0]["date_validation"], "2016-11-02");
-        assert_eq!(payload.competences_travailleur_general[0]["date_peremption"], "2016-11-02");
+        assert_eq!(payload.evaluations[0]["date_evaluation"], "2016-11-02");
         assert_eq!(payload.verifications[0]["date_realisation"], "2016-11-02");
         assert_eq!(payload.controles_qualite[0]["date_echeance"], "2016-11-02");
         assert_eq!(payload.controles_qualite[0]["date_realisation"], "2016-11-02");
@@ -7521,13 +7408,10 @@ mod tests {
         let mut payload = payload_vide();
         payload.competences_travailleur =
             vec![json!({"id": 1, "date_validation": "15/03/2025", "date_peremption": "15/03/2027", "validated": 0})];
-        payload.competences_travailleur_general =
-            vec![json!({"id": 1, "date_validation": "15/03/2025", "date_peremption": "15/03/2027", "validated": 0})];
 
         normaliser_dates_fichier_au(&mut payload, "2026-12-01");
 
         assert_eq!(payload.competences_travailleur[0]["validated"], 1);
-        assert_eq!(payload.competences_travailleur_general[0]["validated"], 1);
     }
 
     #[test]
@@ -7749,12 +7633,12 @@ mod tests {
         dst.execute("UPDATE travailleur SET created_at = '2026-02-01 10:00:00', date_naissance = NULL WHERE id = 5", []).unwrap();
         let mut payload = payload_vide();
         payload.travailleurs = vec![json!({"id": 5, "etablissement_id": 1, "nom": "Dupond", "prenom": "Jean-Pierre", "created_at": "2026-02-01 10:00:00"})];
-        payload.competences_travailleur_general = vec![json!({"id": 1, "travailleur_id": 5, "competence_ref_id": 1, "validated": 1, "date_validation": "2026-03-01"})];
+        payload.competences_travailleur = vec![json!({"id": 1, "travailleur_id": 5, "appareil_id": 1, "competence_ref_id": 1, "validated": 1, "date_validation": "2026-03-01"})];
 
         let resultat = importer_tout(&mut dst, &payload);
 
         assert!(resultat.travailleurs_non_rattaches.is_empty());
-        assert_eq!(compter(&dst, "competence_travailleur_general"), 1);
+        assert_eq!(compter(&dst, "competence_travailleur"), 1);
     }
 
     #[test]
@@ -7810,13 +7694,13 @@ mod tests {
         let mut payload = payload_vide();
         payload.travailleurs = vec![json!({"id": 5, "etablissement_id": 1, "nom": "Dupont", "prenom": "Jean"})];
         payload.competences = vec![json!({"id": 10, "libelle": "Scanner", "ordre": 10})];
-        payload.competences_travailleur_general = vec![json!({"id": 1, "travailleur_id": 5, "competence_ref_id": 10, "validated": 1})];
+        payload.competences_travailleur = vec![json!({"id": 1, "travailleur_id": 5, "appareil_id": 1, "competence_ref_id": 10, "validated": 1})];
 
         let resultat = importer_tout(&mut dst, &payload);
 
         let libelle: String = dst
             .query_row(
-                "SELECT r.libelle FROM competence_travailleur_general g JOIN competence_ref r ON r.id = g.competence_ref_id WHERE g.travailleur_id = 5",
+                "SELECT r.libelle FROM competence_travailleur g JOIN competence_ref r ON r.id = g.competence_ref_id WHERE g.travailleur_id = 5",
                 [],
                 |r| r.get(0),
             )
@@ -7832,11 +7716,11 @@ mod tests {
         let mut payload = payload_vide();
         payload.travailleurs = vec![json!({"id": 5, "etablissement_id": 1, "nom": "Dupont", "prenom": "Jean"})];
         payload.competences = vec![json!({"id": 12, "libelle": " scanner ", "ordre": 12})];
-        payload.competences_travailleur_general = vec![json!({"id": 1, "travailleur_id": 5, "competence_ref_id": 12, "validated": 1})];
+        payload.competences_travailleur = vec![json!({"id": 1, "travailleur_id": 5, "appareil_id": 1, "competence_ref_id": 12, "validated": 1})];
 
         let resultat = importer_tout(&mut dst, &payload);
 
-        let competence: i64 = dst.query_row("SELECT competence_ref_id FROM competence_travailleur_general WHERE travailleur_id = 5", [], |r| r.get(0)).unwrap();
+        let competence: i64 = dst.query_row("SELECT competence_ref_id FROM competence_travailleur WHERE travailleur_id = 5", [], |r| r.get(0)).unwrap();
         assert_eq!(resultat.competences_added, 0);
         assert_eq!(competence, 10);
     }
@@ -7984,11 +7868,27 @@ mod tests {
     fn importer_payload_competence_ajoutee_portee_et_durees_reprises() {
         let mut dst = db_avec_appareil();
         let mut payload = payload_vide();
-        payload.competences = vec![json!({"id": 50, "libelle": "Radioprotection générale", "ordre": 50, "propre_appareil": 0, "duree_validite_mois": 24, "duree_alerte_mois": 2})];
+        payload.competences = vec![json!({"id": 50, "libelle": "Radioprotection générale", "ordre": 50, "propre_appareil": 1, "duree_validite_mois": 24, "duree_alerte_mois": 2})];
 
         importer_tout(&mut dst, &payload);
 
-        assert_eq!(competence_ref_ajoutee(&dst), (0, Some(24), 2));
+        assert_eq!(competence_ref_ajoutee(&dst), (1, Some(24), 2));
+    }
+
+    #[test]
+    fn importer_payload_competence_generale_du_fichier_ignoree_avec_ses_validations() {
+        let mut cible = db_avec_validations();
+        let avant = nb_competences(&cible);
+        let fichier = vec![json!({"id": 50, "libelle": "Générale", "ordre": 50, "propre_appareil": 0})];
+        let validation = json!({"id": 9, "travailleur_id": 1, "appareil_id": 1, "competence_ref_id": 50, "date_validation": "2025-01-15", "validated": 1});
+
+        importer_comp_tout(&mut cible, &fichier, &[validation], &[]);
+
+        assert_eq!(nb_competences(&cible), avant);
+        let generales: i64 = cible.query_row("SELECT COUNT(*) FROM competence_ref WHERE propre_appareil = 0", [], |r| r.get(0)).unwrap();
+        assert_eq!(generales, 0);
+        let validations: i64 = cible.query_row("SELECT COUNT(*) FROM competence_travailleur", [], |r| r.get(0)).unwrap();
+        assert_eq!(validations, 2, "validation de la compétence générale non importée");
     }
 
     #[test]
@@ -8241,36 +8141,6 @@ mod tests {
         let organisme: Option<String> = dst.query_row("SELECT organisme FROM verification_technique WHERE id = 12", [], |r| r.get(0)).unwrap();
         assert_eq!(organisme, None);
         assert_eq!(compter(&dst, "verification_technique"), 2);
-    }
-
-    #[test]
-    fn importer_payload_competence_ancien_fichier_validee_comme_generale_generale() {
-        let mut dst = base_travailleur_5();
-        let mut payload = payload_vide();
-        payload.travailleurs = vec![json!({"id": 5, "etablissement_id": 1, "nom": "Dupont", "prenom": "Jean", "date_naissance": "1980-01-01"})];
-        payload.competences = vec![json!({"id": 50, "libelle": "Radioprotection générale", "ordre": 50})];
-        payload.competences_travailleur_general = vec![json!({"id": 1, "travailleur_id": 5, "competence_ref_id": 50, "date_validation": "2026-01-01", "validated": 1})];
-
-        importer_tout(&mut dst, &payload);
-
-        assert_eq!(competence_ref_ajoutee(&dst), (0, None, 3));
-    }
-
-    /// Fusion lot A / lot C : le type d'un ancien export se déduit d'abord des validations
-    /// (`deduire_type`) ; un ancien lien d'appareil (fiche appareil) ne rend plus propre à un
-    /// appareil une compétence validée comme générale (ses validations ne compteraient plus).
-    #[test]
-    fn importer_payload_competence_ancien_fichier_validee_generale_et_liee_a_un_appareil_generale() {
-        let mut dst = base_travailleur_5();
-        let mut payload = payload_vide();
-        payload.travailleurs = vec![json!({"id": 5, "etablissement_id": 1, "nom": "Dupont", "prenom": "Jean", "date_naissance": "1980-01-01"})];
-        payload.competences = vec![json!({"id": 50, "libelle": "Radioprotection générale", "ordre": 50})];
-        payload.competences_travailleur_general = vec![json!({"id": 1, "travailleur_id": 5, "competence_ref_id": 50, "date_validation": "2026-01-01", "validated": 1})];
-        payload.appareils_competences_ref = vec![json!({"id": 1, "appareil_id": 1, "competence_ref_id": 50})];
-
-        importer_tout(&mut dst, &payload);
-
-        assert_eq!(competence_ref_ajoutee(&dst).0, 0);
     }
 
     #[test]
@@ -9360,38 +9230,19 @@ mod tests {
     }
 
     #[test]
-    fn importer_payload_competence_generale_validated_invalide_gardee() {
-        let mut dst = base_travailleur_5();
-        dst.execute(
-            "INSERT INTO competence_travailleur_general (id, travailleur_id, competence_ref_id, date_validation, validated) VALUES (7, 5, 1, '2024-01-01', 1)",
-            [],
-        ).unwrap();
-        let mut payload = payload_vide();
-        payload.travailleurs = vec![json!({"id": 5, "etablissement_id": 1, "nom": "Dupont", "prenom": "Jean"})];
-        payload.competences_travailleur_general = vec![json!({"id": 2, "travailleur_id": 5, "competence_ref_id": 1, "date_validation": "2026-01-01", "validated": 5})];
-
-        importer_tout(&mut dst, &payload);
-
-        let ligne: (String, i64) = dst
-            .query_row("SELECT date_validation, validated FROM competence_travailleur_general WHERE id = 7", [], |r| Ok((r.get(0)?, r.get(1)?)))
-            .unwrap();
-        assert_eq!(ligne, ("2024-01-01".to_string(), 1));
-    }
-
-    #[test]
     fn importer_payload_competence_refusee_lignes_liees_non_importees() {
         let mut dst = base_travailleur_5();
         dst.execute("INSERT INTO competence_ref (id, libelle, ordre) VALUES (900, 'Autre formation', 900)", []).unwrap();
         let mut payload = payload_vide();
         payload.travailleurs = vec![json!({"id": 5, "etablissement_id": 1, "nom": "Dupont", "prenom": "Jean"})];
         payload.competences = vec![json!({"id": 900, "libelle": null})];
-        payload.competences_travailleur_general =
-            vec![json!({"id": 2, "travailleur_id": 5, "competence_ref_id": 900, "date_validation": "2026-01-01", "validated": 1})];
+        payload.competences_travailleur =
+            vec![json!({"id": 2, "travailleur_id": 5, "appareil_id": 1, "competence_ref_id": 900, "date_validation": "2026-01-01", "validated": 1})];
 
         let resultat = importer_tout(&mut dst, &payload);
 
         let rattachees: i64 =
-            dst.query_row("SELECT COUNT(*) FROM competence_travailleur_general WHERE competence_ref_id = 900", [], |r| r.get(0)).unwrap();
+            dst.query_row("SELECT COUNT(*) FROM competence_travailleur WHERE competence_ref_id = 900", [], |r| r.get(0)).unwrap();
         assert_eq!(rattachees, 0);
         assert_eq!(resultat.competences_added, 0);
     }
@@ -9400,7 +9251,7 @@ mod tests {
 
     fn importer_brut(conn: &mut rusqlite::Connection, payload: &ExportPayload) -> ImportResultExtended {
         let tx = conn.transaction().unwrap();
-        let resultat = super::importer_payload(&tx, payload, &[], None).unwrap();
+        let resultat = super::importer_payload(&tx, payload, &[], None, &Default::default()).unwrap();
         tx.commit().unwrap();
         resultat
     }
@@ -9439,12 +9290,12 @@ mod tests {
         let mut dst = base_travailleur_5();
         let mut payload = payload_vide();
         payload.travailleurs = vec![jean_dupont()];
-        payload.competences_travailleur_general =
-            vec![json!({"id": 2, "travailleur_id": 5, "competence_ref_id": 1, "date_validation": "2026-01-01", "validated": 1})];
+        payload.competences_travailleur =
+            vec![json!({"id": 2, "travailleur_id": 5, "appareil_id": 1, "competence_ref_id": 1, "date_validation": "2026-01-01", "validated": 1})];
 
         let resultat = importer_brut(&mut dst, &payload);
 
-        assert_eq!(compter(&dst, "competence_travailleur_general"), 0);
+        assert_eq!(compter(&dst, "competence_travailleur"), 0);
         assert_eq!(resultat.lignes_orphelines, 1);
     }
 
@@ -9454,8 +9305,8 @@ mod tests {
         let mut payload = payload_vide();
         payload.travailleurs = vec![jean_dupont()];
         payload.competences = vec![json!({"id": 900, "libelle": null})];
-        payload.competences_travailleur_general =
-            vec![json!({"id": 2, "travailleur_id": 5, "competence_ref_id": 900, "date_validation": "2026-01-01", "validated": 1})];
+        payload.competences_travailleur =
+            vec![json!({"id": 2, "travailleur_id": 5, "appareil_id": 1, "competence_ref_id": 900, "date_validation": "2026-01-01", "validated": 1})];
 
         let resultat = importer_brut(&mut dst, &payload);
 
@@ -9579,22 +9430,6 @@ mod tests {
     }
 
     #[test]
-    fn importer_payload_nouvelle_competence_generale_validated_invalide_non_validee_signalee() {
-        let mut dst = base_travailleur_5();
-        let mut payload = payload_vide();
-        payload.travailleurs = vec![jean_dupont()];
-        payload.competences_travailleur_general =
-            vec![json!({"id": 2, "travailleur_id": 5, "competence_ref_id": 1, "date_validation": "2026-01-01", "validated": 5})];
-
-        let resultat = importer_tout(&mut dst, &payload);
-
-        let validated: i64 =
-            dst.query_row("SELECT validated FROM competence_travailleur_general WHERE travailleur_id = 5", [], |r| r.get(0)).unwrap();
-        assert_eq!(validated, 0);
-        assert_eq!(resultat.dates_non_reprises, vec!["Jean Dupont".to_string()]);
-    }
-
-    #[test]
     fn importer_payload_cq_date_realisation_texte_listee_a_verifier() {
         let mut dst = db_avec_appareil();
         let mut ligne = cq_json(7, "externe", "2025-03-15", None, "planifie");
@@ -9659,7 +9494,7 @@ mod tests {
         let mut cible = db_neuve();
         let fichier = vec![json!({"id": 20, "libelle": "x".repeat(501), "ordre": 20, "propre_appareil": 1})];
 
-        let res = importer_comp_complet(&mut cible, &fichier, &[], &[], &[]);
+        let res = importer_comp_complet(&mut cible, &fichier, &[], &[]);
 
         assert_eq!(res.ajoutees, 0);
         assert!(res.ignorees.contains(&20));
@@ -9673,7 +9508,7 @@ mod tests {
         let fichier = vec![json!({"id": 20, "libelle": "Nouvelle", "ordre": 20, "propre_appareil": 1,
             "description": "ligne 1\u{7}ligne 2"})];
 
-        importer_comp(&mut cible, &fichier, &[], &[]);
+        importer_comp(&mut cible, &fichier, &[]);
 
         let actual: Option<String> = cible.query_row("SELECT description FROM competence_ref WHERE id = 20", [], |r| r.get(0)).unwrap();
         assert_eq!(actual, None);
@@ -9685,7 +9520,7 @@ mod tests {
         let fichier = vec![json!({"id": 1, "libelle": "Radioprotection", "ordre": 1, "propre_appareil": 1,
             "description": "d".repeat(501)})];
 
-        importer_comp(&mut cible, &fichier, &[], &[]);
+        importer_comp(&mut cible, &fichier, &[]);
 
         let actual: (String, Option<String>) = cible
             .query_row("SELECT libelle, description FROM competence_ref WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -9752,7 +9587,7 @@ mod tests {
         ];
 
         let tx = cible.transaction().unwrap();
-        let actual = importer_competences(&tx, &fichier, &[], &[], &[]);
+        let actual = importer_competences(&tx, &fichier, &[], &[]);
         tx.commit().unwrap();
 
         assert!(actual.is_ok(), "{:?}", actual.err());

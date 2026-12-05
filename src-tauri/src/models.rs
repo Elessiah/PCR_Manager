@@ -178,6 +178,8 @@ pub struct HabilitationDetails {
     pub dosimetries_ok: bool,
     pub competences_ok: bool,
     pub visite_med_ok: bool,
+    /// Dernière évaluation des compétences entièrement « A », ou aucune évaluation (lot F).
+    pub evaluation_ok: bool,
 }
 
 #[allow(dead_code)]
@@ -186,17 +188,4 @@ pub struct TravailleurAppareil {
     pub id: i64,
     pub travailleur_id: i64,
     pub appareil_id: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CompetenceTravailleurGeneral {
-    pub id: i64,
-    pub travailleur_id: i64,
-    pub competence_ref_id: i64,
-    pub date_validation: Option<String>,
-    pub date_peremption: Option<String>,
-    pub validated: i64,
-    /// Compétence encore générale et travailleur affecté à au moins un appareil (calculé).
-    #[serde(default)]
-    pub requis: bool,
 }
