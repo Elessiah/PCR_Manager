@@ -181,3 +181,30 @@ describe('dev mock — suppressions en cascade et statut', () => {
     expect(statut.details.formations_ok).toBe(true);
   });
 });
+
+describe('dev mock — revue sécurité cycle 1 (parité Rust)', () => {
+  it('formationSet_idsNonPositifs_refuse', async () => {
+    const t = await creerTravailleur('IdsNonPositifs');
+    const a = await creerAppareil('Arceau ids');
+
+    await expect(devMockInvoke('formation_set', { travailleurIds: [0], appareilId: a, dateFormation: DATE }))
+      .rejects.toMatch(/un travailleur sélectionné n'existe plus/);
+    await expect(devMockInvoke('formation_set', { travailleurIds: [t], appareilId: -1, dateFormation: DATE }))
+      .rejects.toMatch(/l'appareil n'existe plus/);
+    expect(await formationsDe(t)).toEqual([]);
+  });
+
+  it('appareilDelete_dejaSupprime_refuse', async () => {
+    const a = await creerAppareil('Arceau supprimé deux fois');
+    await devMockInvoke('appareil_delete', { id: a });
+
+    await expect(devMockInvoke('appareil_delete', { id: a })).rejects.toMatch(/il n'existe plus/);
+  });
+
+  it('travailleurDelete_dejaSupprime_refuse', async () => {
+    const t = await creerTravailleur('SupprimeDeuxFois');
+    await devMockInvoke('travailleur_delete', { id: t });
+
+    await expect(devMockInvoke('travailleur_delete', { id: t })).rejects.toMatch(/il n'existe plus/);
+  });
+});

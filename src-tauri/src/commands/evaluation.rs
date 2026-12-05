@@ -710,6 +710,8 @@ pub(crate) fn analyser(
     );
     let mut conflits: Vec<ConflitEvaluation> = Vec::new();
     let mut reconnus: std::collections::HashMap<i64, Option<String>> = std::collections::HashMap::new();
+    // Index par id construit une fois (jamais de recherche linéaire par évaluation).
+    let travailleurs_fichier = crate::commands::export_import::par_id(&payload.travailleurs);
     // Une évaluation par travailleur et par date : la première valide du fichier, comme
     // l'import (`cles_traitees`), qu'elle soit en conflit ou non.
     let mut cles_vues: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -722,8 +724,7 @@ pub(crate) fn analyser(
         let nom = match reconnus.entry(tid) {
             std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
             std::collections::hash_map::Entry::Vacant(v) => {
-                let t = payload.travailleurs.iter().find(|t| t["id"].as_i64() == Some(tid));
-                v.insert(match t {
+                v.insert(match travailleurs_fichier.get(&tid).copied() {
                     Some(t) if crate::commands::export_import::travailleur_reconnu_en_base(conn, t)? => {
                         Some(crate::commands::import_delais::nom(t))
                     }

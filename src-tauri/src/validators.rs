@@ -315,6 +315,25 @@ pub fn required_date_field(label: &str, v: &str) -> Result<String, String> {
     Ok(s.to_string())
 }
 
+/// Saisie (groupée) d'une formation à un appareil : au moins un travailleur, au plus `max`,
+/// identifiants strictement positifs (jamais une ligne inexistante cherchée en base).
+pub fn valider_saisie_formation(travailleur_ids: &[i64], appareil_id: i64, max: usize) -> Result<(), String> {
+    const ACTION: &str = "Impossible d'enregistrer la formation";
+    if travailleur_ids.is_empty() {
+        return Err(format!("{ACTION} : cochez au moins un travailleur."));
+    }
+    if travailleur_ids.len() > max {
+        return Err(format!("{ACTION} : trop de travailleurs sélectionnés."));
+    }
+    if appareil_id < 1 {
+        return Err(format!("{ACTION} : l'appareil n'existe plus. Rechargez la page."));
+    }
+    if travailleur_ids.iter().any(|&id| id < 1) {
+        return Err(format!("{ACTION} : un travailleur sélectionné n'existe plus. Rechargez la page."));
+    }
+    Ok(())
+}
+
 // ── Erreurs SQLite → messages lisibles ──────────────────────────────────────
 
 /// Traduit une erreur SQLite en message compréhensible. Le détail technique est
@@ -1208,5 +1227,17 @@ mod tests {
     #[test]
     fn numero_dosimetrie_nettoye_absent_reste_none() {
         assert_eq!(numero_dosimetrie_nettoye(None), None);
+    }
+
+    #[test]
+    fn valider_saisie_formation_bornes_et_ids_positifs() {
+        assert!(valider_saisie_formation(&[1, 2], 7, 3).is_ok());
+        assert!(valider_saisie_formation(&[], 7, 3).unwrap_err().contains("au moins un travailleur"));
+        assert!(valider_saisie_formation(&[1, 2, 3, 4], 7, 3).unwrap_err().contains("trop de travailleurs"));
+        assert!(valider_saisie_formation(&[1, 2, 3], 7, 3).is_ok(), "exactement le maximum : accepté");
+        assert!(valider_saisie_formation(&[1], 0, 3).unwrap_err().contains("l'appareil n'existe plus"));
+        assert!(valider_saisie_formation(&[1], -1, 3).unwrap_err().contains("l'appareil n'existe plus"));
+        assert!(valider_saisie_formation(&[1, 0], 7, 3).unwrap_err().contains("un travailleur sélectionné n'existe plus"));
+        assert!(valider_saisie_formation(&[-5], 7, 3).unwrap_err().contains("un travailleur sélectionné n'existe plus"));
     }
 }

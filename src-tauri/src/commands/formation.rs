@@ -90,12 +90,7 @@ pub(crate) fn enregistrer_formations(
     aujourd_hui: &str,
 ) -> Result<(), String> {
     let date = valider_date(date_formation, aujourd_hui)?;
-    if travailleur_ids.is_empty() {
-        return Err(format!("{ENREGISTRER} : cochez au moins un travailleur."));
-    }
-    if travailleur_ids.len() > MAX_SAISIE_GROUPEE {
-        return Err(format!("{ENREGISTRER} : trop de travailleurs sélectionnés."));
-    }
+    crate::validators::valider_saisie_formation(travailleur_ids, appareil_id, MAX_SAISIE_GROUPEE)?;
     let err = || {
         crate::validators::db_err(ENREGISTRER, "conflit de données.", "le travailleur ou l'appareil n'existe plus. Rechargez la page.")
     };
@@ -117,11 +112,16 @@ pub(crate) fn enregistrer_formations(
         if !existe {
             return Err(format!("{ENREGISTRER} : un travailleur sélectionné n'existe plus. Rechargez la page."));
         }
-        tx.execute(
-            "INSERT OR IGNORE INTO travailleur_appareil (travailleur_id, appareil_id) VALUES (?1, ?2)",
-            rusqlite::params![tid, appareil_id],
-        )
-        .map_err(err())?;
+        let assigne = tx
+            .execute(
+                "INSERT OR IGNORE INTO travailleur_appareil (travailleur_id, appareil_id) VALUES (?1, ?2)",
+                rusqlite::params![tid, appareil_id],
+            )
+            .map_err(err())?;
+        if assigne == 1 {
+            // Affectation créée par la saisie : tracée comme la formation (identifiants seulement).
+            crate::db::journaliser(&tx, "CREATION", "travailleur_appareil", Some(tx.last_insert_rowid()), false).map_err(err())?;
+        }
         ecrire_formation(&tx, tid, appareil_id, &date).map_err(err())?;
     }
     tx.commit().map_err(err())
@@ -142,7 +142,7 @@ fn ecrire_formation(tx: &rusqlite::Connection, travailleur_id: i64, appareil_id:
         Some((_, actuelle)) if actuelle == date => Ok(false),
         Some((id, _)) => {
             tx.execute("UPDATE formation_appareil SET date_formation = ?2 WHERE id = ?1", rusqlite::params![id, date])?;
-            crate::db::log_acces(tx, "MODIFICATION", "formation_appareil", Some(id), false);
+            crate::db::journaliser(tx, "MODIFICATION", "formation_appareil", Some(id), false)?;
             Ok(true)
         }
         None => {
@@ -150,7 +150,7 @@ fn ecrire_formation(tx: &rusqlite::Connection, travailleur_id: i64, appareil_id:
                 "INSERT INTO formation_appareil (travailleur_id, appareil_id, date_formation) VALUES (?1, ?2, ?3)",
                 rusqlite::params![travailleur_id, appareil_id, date],
             )?;
-            crate::db::log_acces(tx, "CREATION", "formation_appareil", Some(tx.last_insert_rowid()), false);
+            crate::db::journaliser(tx, "CREATION", "formation_appareil", Some(tx.last_insert_rowid()), false)?;
             Ok(true)
         }
     }
@@ -173,7 +173,7 @@ pub(crate) fn effacer_formation(conn: &mut rusqlite::Connection, travailleur_id:
         return Err(format!("{EFFACER} : cette formation n'existe plus. Rechargez la page."));
     };
     tx.execute("DELETE FROM formation_appareil WHERE id = ?1", [id]).map_err(err())?;
-    crate::db::log_acces(&tx, "SUPPRESSION", "formation_appareil", Some(id), false);
+    crate::db::journaliser(&tx, "SUPPRESSION", "formation_appareil", Some(id), false).map_err(err())?;
     tx.commit().map_err(err())
 }
 
@@ -244,7 +244,7 @@ pub(crate) fn journaliser_cascade(conn: &rusqlite::Connection, cote: Cascade, id
     };
     let ids = conn.prepare(sql)?.query_map([id], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for &f in &ids {
-        crate::db::log_acces(conn, "SUPPRESSION", "formation_appareil", Some(f), false);
+        crate::db::journaliser(conn, "SUPPRESSION", "formation_appareil", Some(f), false)?;
     }
     Ok(ids.len())
 }
@@ -397,12 +397,11 @@ pub(crate) fn cle(travailleur_id: i64, appareil_id: i64) -> String {
     format!("formation:{travailleur_id}:{appareil_id}")
 }
 
-/// Désignation d'un appareil du fichier (étape des conflits).
-fn designation_fichier(payload: &crate::commands::export_import::ExportPayload, appareil_id: i64) -> String {
-    payload
-        .appareils
-        .iter()
-        .find(|a| a["id"].as_i64() == Some(appareil_id))
+/// Désignation d'un appareil du fichier (étape des conflits), d'après l'index des appareils du
+/// fichier par id (`export_import::par_id`).
+fn designation_fichier(appareils: &std::collections::HashMap<i64, &serde_json::Value>, appareil_id: i64) -> String {
+    appareils
+        .get(&appareil_id)
         .and_then(|a| a["designation"].as_str())
         .map(str::trim)
         .filter(|d| !d.is_empty())
@@ -428,6 +427,10 @@ pub(crate) fn analyser(
         return Ok(Vec::new());
     }
     let appareils_reconnus = crate::commands::export_import::appareils_reconnus_en_base(conn, payload)?;
+    // Index par id construits une fois : un fichier modifié (beaucoup de travailleurs et de
+    // formations) ne fait jamais de recherche linéaire par formation.
+    let travailleurs_fichier = crate::commands::export_import::par_id(&payload.travailleurs);
+    let appareils_fichier = crate::commands::export_import::par_id(&payload.appareils);
     let mut conflits = Vec::new();
     let mut travailleurs: std::collections::HashMap<i64, Option<String>> = std::collections::HashMap::new();
     let mut vus = std::collections::HashSet::new();
@@ -442,8 +445,7 @@ pub(crate) fn analyser(
         let nom = match travailleurs.entry(f.travailleur_id) {
             std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
             std::collections::hash_map::Entry::Vacant(v) => {
-                let t = payload.travailleurs.iter().find(|t| t["id"].as_i64() == Some(f.travailleur_id));
-                v.insert(match t {
+                v.insert(match travailleurs_fichier.get(&f.travailleur_id).copied() {
                     Some(t) if crate::commands::export_import::travailleur_reconnu_en_base(conn, t)? => {
                         Some(crate::commands::import_delais::nom(t))
                     }
@@ -457,7 +459,7 @@ pub(crate) fn analyser(
             conflits.push(ConflitFormation {
                 cle: cle(f.travailleur_id, f.appareil_id),
                 travailleur: nom,
-                appareil: designation_fichier(payload, f.appareil_id),
+                appareil: designation_fichier(&appareils_fichier, f.appareil_id),
                 date_actuelle: actuelle,
                 date_importee: f.date_formation,
             });
@@ -503,7 +505,7 @@ pub(crate) fn importer_formation(tx: &rusqlite::Connection, f: &FormationApparei
                 "INSERT INTO formation_appareil (travailleur_id, appareil_id, date_formation) VALUES (?1, ?2, ?3)",
                 rusqlite::params![f.travailleur_id, f.appareil_id, f.date_formation],
             )?;
-            crate::db::log_acces(tx, "CREATION", "formation_appareil", Some(tx.last_insert_rowid()), false);
+            crate::db::journaliser(tx, "CREATION", "formation_appareil", Some(tx.last_insert_rowid()), false)?;
             Ok(ImportFormation::Ajoutee)
         }
         Some(d) if d == f.date_formation => Ok(ImportFormation::Identique),
@@ -729,5 +731,119 @@ mod tests {
         assert_eq!(compte(&conn, SUPPRESSIONS_FORMATION), 2);
         assert_eq!(compte(&conn, "SELECT COUNT(*) FROM journal_acces WHERE entite = 'travailleur' AND operation = 'SUPPRESSION' AND entite_id = 1"), 1);
         assert_eq!(compte(&conn, "SELECT COUNT(*) FROM formation_appareil"), 1);
+    }
+
+    /// Fait échouer toute écriture dans `journal_acces` (journal plein, verrouillé…).
+    fn journal_en_echec(conn: &rusqlite::Connection) {
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER journal_refuse BEFORE INSERT ON journal_acces BEGIN SELECT RAISE(ABORT, 'journal'); END;",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn journaliser_insertion_refusee_renvoie_l_erreur() {
+        let conn = base();
+        journal_en_echec(&conn);
+
+        assert!(crate::db::journaliser(&conn, "CREATION", "formation_appareil", Some(1), false).is_err());
+    }
+
+    #[test]
+    fn supprimer_appareil_trace_la_suppression_de_l_appareil() {
+        let mut conn = base();
+
+        crate::commands::appareil::supprimer_appareil(&mut conn, 51).unwrap();
+
+        assert_eq!(compte(&conn, "SELECT COUNT(*) FROM journal_acces WHERE entite = 'appareil' AND operation = 'SUPPRESSION' AND entite_id = 51"), 1);
+    }
+
+    #[test]
+    fn supprimer_appareil_inexistant_refuse_sans_trace() {
+        let mut conn = base();
+
+        let err = crate::commands::appareil::supprimer_appareil(&mut conn, 99).unwrap_err();
+
+        assert!(err.contains("n'existe plus"), "{err}");
+        assert_eq!(compte(&conn, "SELECT COUNT(*) FROM journal_acces"), 0);
+    }
+
+    #[test]
+    fn supprimer_appareil_journal_en_echec_rien_n_est_supprime() {
+        let mut conn = base();
+        enregistrer_formations(&mut conn, &[1], 50, "2026-03-01", AUJ).unwrap();
+        journal_en_echec(&conn);
+
+        assert!(crate::commands::appareil::supprimer_appareil(&mut conn, 50).is_err());
+
+        assert_eq!(compte(&conn, "SELECT COUNT(*) FROM appareil WHERE id = 50"), 1);
+        assert_eq!(compte(&conn, "SELECT COUNT(*) FROM formation_appareil"), 1);
+    }
+
+    #[test]
+    fn supprimer_travailleur_inexistant_refuse_sans_trace() {
+        let mut conn = base();
+
+        let err = crate::commands::travailleur::supprimer_travailleur(&mut conn, 99).unwrap_err();
+
+        assert!(err.contains("n'existe plus"), "{err}");
+        assert_eq!(compte(&conn, "SELECT COUNT(*) FROM journal_acces"), 0);
+    }
+
+    #[test]
+    fn supprimer_travailleur_journal_en_echec_rien_n_est_supprime() {
+        let mut conn = base();
+        enregistrer_formations(&mut conn, &[1], 50, "2026-03-01", AUJ).unwrap();
+        journal_en_echec(&conn);
+
+        assert!(crate::commands::travailleur::supprimer_travailleur(&mut conn, 1).is_err());
+
+        assert_eq!(compte(&conn, "SELECT COUNT(*) FROM travailleur WHERE id = 1"), 1);
+        assert_eq!(compte(&conn, "SELECT COUNT(*) FROM formation_appareil"), 1);
+    }
+
+    #[test]
+    fn enregistrer_formations_affectation_creee_tracee_seulement_si_nouvelle() {
+        let mut conn = base();
+        conn.execute("INSERT INTO travailleur_appareil (travailleur_id, appareil_id) VALUES (1, 50)", []).unwrap();
+
+        enregistrer_formations(&mut conn, &[1, 2], 50, "2026-03-01", AUJ).unwrap();
+
+        assert_eq!(
+            compte(&conn, "SELECT COUNT(*) FROM journal_acces WHERE entite = 'travailleur_appareil' AND operation = 'CREATION'"),
+            1,
+            "seul le travailleur 2, assigné par la saisie"
+        );
+    }
+
+    #[test]
+    fn enregistrer_formations_journal_en_echec_rien_n_est_ecrit() {
+        let mut conn = base();
+        journal_en_echec(&conn);
+
+        assert!(enregistrer_formations(&mut conn, &[1], 50, "2026-03-01", AUJ).is_err());
+
+        assert_eq!(compte(&conn, "SELECT COUNT(*) FROM formation_appareil"), 0);
+        assert_eq!(compte(&conn, "SELECT COUNT(*) FROM travailleur_appareil"), 0);
+    }
+
+    #[test]
+    fn enregistrer_formations_ids_non_positifs_refuses() {
+        let mut conn = base();
+
+        assert!(enregistrer_formations(&mut conn, &[0], 50, "2026-03-01", AUJ).unwrap_err().contains("n'existe plus"));
+        assert!(enregistrer_formations(&mut conn, &[1], -1, "2026-03-01", AUJ).unwrap_err().contains("l'appareil n'existe plus"));
+        assert_eq!(compte(&conn, "SELECT COUNT(*) FROM formation_appareil"), 0);
+    }
+
+    #[test]
+    fn effacer_formation_journal_en_echec_date_gardee() {
+        let mut conn = base();
+        enregistrer_formations(&mut conn, &[1], 50, "2026-03-01", AUJ).unwrap();
+        journal_en_echec(&conn);
+
+        assert!(effacer_formation(&mut conn, 1, 50).is_err());
+
+        assert_eq!(date(&conn, 1, 50).as_deref(), Some("2026-03-01"));
     }
 }

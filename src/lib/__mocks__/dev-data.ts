@@ -1091,7 +1091,9 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'travailleur_delete': {
       const id = a?.id as number;
       const idx = travailleurs.findIndex(t => t.id === id);
-      if (idx >= 0) travailleurs.splice(idx, 1);
+      // Comme travailleur::supprimer_travailleur : un travailleur déjà supprimé est refusé.
+      if (idx < 0) fail("Impossible de supprimer le travailleur : il n'existe plus. Rechargez la page.");
+      travailleurs.splice(idx, 1);
       habilitationsMap.delete(id);
       travailleurAppareils.delete(id);
       // Comme SQLite (ON DELETE CASCADE) : formations aux appareils et évaluations du travailleur.
@@ -1279,7 +1281,9 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'appareil_delete': {
       const id = a?.id as number;
       const idx = appareils.findIndex(ap => ap.id === id);
-      if (idx >= 0) appareils.splice(idx, 1);
+      // Comme appareil::supprimer_appareil : un appareil déjà supprimé est refusé.
+      if (idx < 0) fail("Impossible de supprimer l'appareil : il n'existe plus. Rechargez la page.");
+      appareils.splice(idx, 1);
       // Comme SQLite (ON DELETE CASCADE) : formations et affectations de l'appareil.
       for (const [key, f] of Array.from(formations.entries())) {
         if (f.appareil_id === id) formations.delete(key);
@@ -1299,6 +1303,9 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       if (ids.length === 0) fail(`${action} : cochez au moins un travailleur.`);
       if (ids.length > 10_000) fail(`${action} : trop de travailleurs sélectionnés.`);
       const aId = a?.appareilId as number;
+      // Comme validators::valider_saisie_formation : identifiants strictement positifs.
+      if (!(aId >= 1)) fail(`${action} : l'appareil n'existe plus. Rechargez la page.`);
+      if (ids.some(tId => !(tId >= 1))) fail(`${action} : un travailleur sélectionné n'existe plus. Rechargez la page.`);
       if (!appareils.some(ap => ap.id === aId)) fail(`${action} : l'appareil n'existe plus. Rechargez la page.`);
       if (!ids.every(tId => travailleurs.some(t => t.id === tId))) fail(`${action} : un travailleur sélectionné n'existe plus. Rechargez la page.`);
       for (const tId of new Set(ids)) {

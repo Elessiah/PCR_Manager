@@ -181,12 +181,14 @@ pub(crate) fn appliquer(
         modifies += n;
     }
     let mut vus = std::collections::HashSet::new();
+    // Index par id construit une fois (jamais de recherche linéaire par habilitation).
+    let travailleurs_fichier = crate::commands::export_import::par_id(&payload.travailleurs);
     for h in &payload.habilitations {
         let Some(tid) = h["travailleur_id"].as_i64() else { continue };
         if !vus.insert(tid) {
             continue; // Une habilitation par travailleur : la première du fichier.
         }
-        let Some(t) = payload.travailleurs.iter().find(|t| t["id"].as_i64() == Some(tid)) else { continue };
+        let Some(&t) = travailleurs_fichier.get(&tid) else { continue };
         if !crate::commands::export_import::travailleur_reconnu_en_base(tx, t)? {
             continue;
         }

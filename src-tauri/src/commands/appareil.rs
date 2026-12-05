@@ -163,14 +163,15 @@ pub async fn appareil_update(
 
 #[tauri::command]
 pub async fn appareil_delete(id: i64, session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<(), String> {
-    eprintln!("[AUDIT] appareil_delete id={}", id);
     auth_totp::ensure_authenticated(&session)?;
+    eprintln!("[AUDIT] appareil_delete id={}", id);
     let mut conn = state.get()?;
     supprimer_appareil(&mut conn, id)
 }
 
-/// Supprime un appareil en une transaction ; ses formations (`ON DELETE CASCADE`) sont tracées
-/// une à une dans `journal_acces` avant la suppression.
+/// Supprime un appareil en une transaction, tracée dans `journal_acces` (identifiants
+/// seulement) : l'appareil, puis chacune de ses formations (`ON DELETE CASCADE`). Un appareil
+/// déjà supprimé est refusé (rien n'est tracé).
 pub(crate) fn supprimer_appareil(conn: &mut rusqlite::Connection, id: i64) -> Result<(), String> {
     let err = || {
         crate::validators::db_err(
@@ -180,8 +181,11 @@ pub(crate) fn supprimer_appareil(conn: &mut rusqlite::Connection, id: i64) -> Re
         )
     };
     let tx = conn.transaction().map_err(err())?;
+    crate::db::journaliser(&tx, "SUPPRESSION", "appareil", Some(id), false).map_err(err())?;
     crate::commands::formation::journaliser_cascade(&tx, crate::commands::formation::Cascade::Appareil, id).map_err(err())?;
-    tx.execute("DELETE FROM appareil WHERE id = ?1", [id]).map_err(err())?;
+    if tx.execute("DELETE FROM appareil WHERE id = ?1", [id]).map_err(err())? != 1 {
+        return Err("Impossible de supprimer l'appareil : il n'existe plus. Rechargez la page.".to_string());
+    }
     tx.commit().map_err(err())
 }
 

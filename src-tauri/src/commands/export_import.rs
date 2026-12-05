@@ -1684,6 +1684,19 @@ fn travailleur_en_base(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result
 
 /// Travailleur du fichier déjà en base sous le même id (même personne, `meme_travailleur`) :
 /// ses lignes liées complètent la fiche de la base.
+/// Index des lignes d'un fichier par id (`"id"` numérique) : la première ligne d'un id gagne,
+/// comme une recherche linéaire. Construit une fois par analyse ou import pour que le temps de
+/// traitement d'un fichier modifié reste linéaire.
+pub(crate) fn par_id(lignes: &[serde_json::Value]) -> std::collections::HashMap<i64, &serde_json::Value> {
+    let mut index = std::collections::HashMap::with_capacity(lignes.len());
+    for l in lignes {
+        if let Some(id) = l["id"].as_i64() {
+            index.entry(id).or_insert(l);
+        }
+    }
+    index
+}
+
 pub(crate) fn travailleur_reconnu_en_base(conn: &rusqlite::Connection, t: &serde_json::Value) -> Result<bool, String> {
     let Some(id) = t["id"].as_i64() else { return Ok(false) };
     let en_base = travailleur_en_base(conn, id).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
@@ -7836,6 +7849,31 @@ mod tests {
         let conflits = crate::commands::formation::analyser(&dst, &fichier, AUJ_FORMATION).unwrap();
 
         assert!(conflits.is_empty());
+    }
+
+    #[test]
+    fn par_id_id_en_double_premiere_ligne_gagne_lignes_sans_id_ignorees() {
+        let lignes = vec![json!({"id": 5, "nom": "A"}), json!({"nom": "sans id"}), json!({"id": 5, "nom": "B"}), json!({"id": "7"})];
+
+        let index = par_id(&lignes);
+
+        assert_eq!(index.len(), 1);
+        assert_eq!(index[&5]["nom"], "A");
+    }
+
+    #[test]
+    fn analyser_formation_travailleur_et_appareil_en_double_dans_le_fichier_premiere_ligne_gagne() {
+        let dst = base_formation_5_1();
+        let mut fichier = fichier_formations(&dst, vec![json!({"travailleur_id": 5, "appareil_id": 1, "date_formation": "2026-03-01"})]);
+        fichier.travailleurs.push(json!({"id": 5, "etablissement_id": 1, "nom": "Martin", "prenom": "Paul"}));
+        let premier_appareil = fichier.appareils[0].clone();
+        fichier.appareils.push(json!({"id": 1, "etablissement_id": premier_appareil["etablissement_id"], "designation": "Autre"}));
+
+        let conflits = crate::commands::formation::analyser(&dst, &fichier, AUJ_FORMATION).unwrap();
+
+        assert_eq!(conflits.len(), 1);
+        assert_eq!(conflits[0].travailleur, "Jean Dupont");
+        assert_eq!(conflits[0].appareil, "App");
     }
 
     #[test]

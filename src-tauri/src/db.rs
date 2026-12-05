@@ -578,10 +578,18 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
 }
 
 pub fn log_acces(conn: &Connection, operation: &str, entite: &str, entite_id: Option<i64>, champ_nir: bool) {
-    let _ = conn.execute(
+    let _ = journaliser(conn, operation, entite, entite_id, champ_nir);
+}
+
+/// Comme `log_acces`, mais l'échec de l'écriture du journal est renvoyé : à utiliser dans la
+/// transaction d'une écriture qui ne doit jamais être validée sans sa trace (identifiants
+/// seulement).
+pub fn journaliser(conn: &Connection, operation: &str, entite: &str, entite_id: Option<i64>, champ_nir: bool) -> rusqlite::Result<()> {
+    conn.execute(
         "INSERT INTO journal_acces (operation, entite, entite_id, champ_nir) VALUES (?1, ?2, ?3, ?4)",
         rusqlite::params![operation, entite, entite_id, if champ_nir { 1i64 } else { 0i64 }],
-    );
+    )
+    .map(|_| ())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

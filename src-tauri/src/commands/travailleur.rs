@@ -261,9 +261,12 @@ pub(crate) fn supprimer_travailleur(conn: &mut rusqlite::Connection, id: i64) ->
         )
     };
     let tx = conn.transaction().map_err(err())?;
-    log_acces(&tx, "SUPPRESSION", "travailleur", Some(id), false);
+    crate::db::journaliser(&tx, "SUPPRESSION", "travailleur", Some(id), false).map_err(err())?;
     crate::commands::formation::journaliser_cascade(&tx, crate::commands::formation::Cascade::Travailleur, id).map_err(err())?;
-    tx.execute("DELETE FROM travailleur WHERE id = ?1", [id]).map_err(err())?;
+    // Travailleur déjà supprimé (autre fenêtre, page périmée) : refusé, rien n'est tracé.
+    if tx.execute("DELETE FROM travailleur WHERE id = ?1", [id]).map_err(err())? != 1 {
+        return Err("Impossible de supprimer le travailleur : il n'existe plus. Rechargez la page.".to_string());
+    }
     tx.commit().map_err(err())
 }
 
