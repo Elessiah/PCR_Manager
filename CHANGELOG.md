@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.1](https://github.com/Elessiah/PCR_Manager/compare/v1.5.0...v1.5.1) (2026-12-05)
+
+
+### Corrections
+
+* **dates:** calendrier intégré, fonctionne sur les anciens macOS ([#106](https://github.com/Elessiah/PCR_Manager/issues/106)) ([f884802](https://github.com/Elessiah/PCR_Manager/commit/f8848022994c8bfde09aea5d5964ffcac2ccd8a0))
+
 ## [1.5.0](https://github.com/Elessiah/PCR_Manager/compare/v1.4.0...v1.5.0) (2026-12-05)
 
 
