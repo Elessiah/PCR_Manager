@@ -837,7 +837,10 @@ export function EditModalDosimetrie({
 
   if (!isOpen) return null;
 
-  const dateError = validateDate(date, { label: 'La date d\'inscription', required: true, notFuture: true });
+  // Une date future est refusée, sauf la date déjà enregistrée laissée inchangée (ancienne
+  // saisie ou import) : le numéro peut être complété sans réécrire l'inscription.
+  const dateInchangee = dejaInscrit && date === normalizeDateValue(currentDate);
+  const dateError = validateDate(date, { label: 'La date d\'inscription', required: true, notFuture: !dateInchangee });
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -88,9 +88,9 @@ Représente un établissement géré par l'utilisateur, avec ses informations de
 | email | TEXT | | Adresse e-mail |
 | telephone | TEXT | | Numéro de téléphone |
 | numero_securite_sociale | TEXT | | Numéro de sécurité sociale (sensible) |
-| numero_porteur_dosimetrie_passive | TEXT | | N° du travailleur chez le fournisseur des dosimètres passifs (sensible) ; saisi sur la fiche ou à l'inscription à la dosimétrie passive ; au plus 50 caractères (une ancienne valeur plus longue reste enregistrable inchangée) ; travailleur déjà en base à l'import : repris seulement si la base n'en a pas |
+| numero_porteur_dosimetrie_passive | TEXT | | N° du travailleur chez le fournisseur des dosimètres passifs (sensible) ; saisi sur la fiche ou à l'inscription à la dosimétrie passive ; au plus 50 caractères (une ancienne valeur plus longue reste enregistrable inchangée) ; à l'import, valeur invalide jamais reprise (laissée vide) ; travailleur déjà en base : repris seulement si la base n'en a pas (différent : signalé) |
 | numero_suivi_medical | TEXT | | Numéro de suivi médical (sensible) |
-| numero_dosimetrie_operationnelle | TEXT | | N° du travailleur dans l'application de dosimétrie opérationnelle (sensible, migration 7) ; saisi sur la fiche ou à l'inscription à la dosimétrie opérationnelle ; au plus 50 caractères ; exporté / importé (absent d'une ancienne sauvegarde : NULL ; travailleur déjà en base : repris seulement si la base n'en a pas) |
+| numero_dosimetrie_operationnelle | TEXT | | N° du travailleur dans l'application de dosimétrie opérationnelle (sensible, migration 7) ; saisi sur la fiche ou à l'inscription à la dosimétrie opérationnelle ; au plus 50 caractères ; exporté / importé (absent d'une ancienne sauvegarde : NULL ; valeur invalide jamais reprise ; travailleur déjà en base : repris seulement si la base n'en a pas, différent : signalé) |
 | created_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp de création |
 | updated_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp de mise à jour |
 

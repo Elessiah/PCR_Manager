@@ -110,9 +110,11 @@ export const api = {
       email?: string | null;
       telephone?: string | null;
       numeroSecuriteSociale?: string | null;
-      numeroPorteurDosimetriePassive?: string | null;
+      // Mise à jour complète : les numéros de dosimétrie sont toujours envoyés (null = effacé),
+      // jamais omis par oubli (un appelant partiel effacerait ceux saisis dans l'habilitation).
+      numeroPorteurDosimetriePassive: string | null;
       numeroSuiviMedical?: string | null;
-      numeroDosimetrieOperationnelle?: string | null;
+      numeroDosimetrieOperationnelle: string | null;
     }) => invoke<void>('travailleur_update', input),
     delete: (id: number) => invoke<void>('travailleur_delete', { id }),
   },

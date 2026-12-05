@@ -388,6 +388,13 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     expect(alerte).toHaveTextContent('Vérifiez-la depuis la fiche du travailleur, sur les deux postes.');
   });
 
+  it("import_numerosDosimetrieNonRepris_afficheAlerte", async () => {
+    const alerte = await importerAvec({ numeros_dosimetrie_non_repris: ['Jean Dupont'] });
+
+    expect(alerte).toHaveTextContent('Numéro(s) de dosimétrie non repris pour : Jean Dupont');
+    expect(alerte).toHaveTextContent('Vérifiez-le depuis la fiche du travailleur, sur les deux postes.');
+  });
+
   it("n'affiche aucune alerte sans ligne orpheline ni date non reprise", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {
@@ -395,7 +402,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
           travailleurs_added: 1, appareils_added: 0, competences_added: 0, habilitations_added: 0, habilitations_mises_a_jour: 0,
           etablissements_added: 0, verifications_added: 0, controles_added: 0,
           appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [],
-          lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [],
+          lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [], numeros_dosimetrie_non_repris: [],
         };
       }
       return [];

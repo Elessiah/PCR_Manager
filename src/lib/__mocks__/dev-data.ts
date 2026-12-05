@@ -1186,13 +1186,18 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         : "Date d'inscription à la dosimétrie opérationnelle";
       // Pas de désinscription (décision E3) : date obligatoire, sinon rien n'est écrit.
       const date = requiredDate(label, a?.dateInscription);
-      if (date > todayIso()) fail(`${label} ne peut pas être dans le futur.`);
       // Numéro absent = inchangé ; présent = remplacé (vide = effacé).
       const numeroFourni = typeof a?.numero === 'string';
       const brut = numeroFourni ? (a?.numero as string).trim() : '';
       const numero = brut === '' ? null : brut;
       const tIdx = travailleurs.findIndex(t => t.id === tId);
       if (tIdx < 0) fail("Impossible d'enregistrer la dosimétrie : le travailleur n'existe plus. Rechargez la page.");
+      // Date future refusée, sauf la date déjà enregistrée renvoyée inchangée (ancienne saisie).
+      if (date > todayIso()) {
+        const hab = habilitationsMap.get(tId);
+        const actuelle = type === 'passive' ? hab?.dosimetrie_passive_date : hab?.dosimetrie_operationnelle_date;
+        if ((actuelle ?? '').trim().slice(0, 10) !== date) fail(`${label} ne peut pas être dans le futur.`);
+      }
       checkNumeroDosimetrie(type, a?.numero, type === 'passive'
         ? travailleurs[tIdx].numero_porteur_dosimetrie_passive
         : travailleurs[tIdx].numero_dosimetrie_operationnelle);
@@ -1762,7 +1767,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
         etablissements_added: bilan.ajoutes, etablissement_champs_modifies: bilan.champsModifies,
         verifications_added: 0, controles_added: 0, competences_type_a_verifier: 0, peremptions_recalculees: 0,
-        habilitations_mises_a_jour: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [],
+        habilitations_mises_a_jour: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [], numeros_dosimetrie_non_repris: [],
       } as T;
     }
 

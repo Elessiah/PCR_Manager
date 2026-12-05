@@ -104,6 +104,13 @@ function setupMocks(habOverrides: Partial<Habilitation>, habStatus: Habilitation
   })
 }
 
+// Statut backend réaliste quand au moins un critère est rempli (item à jour ou à prévoir,
+// dosimétries inscrites) : l'en-tête montre alors l'item le plus urgent.
+const PARTIELLE: HabilitationStatus = {
+  statut: 'partielle',
+  details: { formation_rp_ok: false, formation_rp_patients_ok: false, dosimetries_ok: true, competences_ok: false, visite_med_ok: false },
+}
+
 async function openHabilitationTab() {
   const user = userEvent.setup()
   renderWithProviders(<TravailleurFiche />, { route: '/travailleurs/1' })
@@ -139,7 +146,7 @@ describe('HabilitationTab — statuts des badges par item', () => {
         formation_rp_patients_date: '2018-04-01',
         // visite médicale : péremption directe passée → en_retard
         visite_medicale_date_peremption: '2026-04-01',
-      })
+      }, PARTIELLE)
     })
 
     it("3 badges \"En retard\" (+ 1 récapitulatif dans l'en-tête) et 2 badges \"Inscrit\"", async () => {
@@ -175,7 +182,7 @@ describe('HabilitationTab — statuts des badges par item', () => {
         formation_rp_patients_date: '2019-06-01',
         // péremption 2026-07-01 ≤ 2026-08-27 (today + 3 mois) → a_prevoir
         visite_medicale_date_peremption: '2026-07-01',
-      })
+      }, PARTIELLE)
     })
 
     it("3 badges \"À prévoir\" (+ 1 récapitulatif dans l'en-tête) et 2 badges \"Inscrit\"", async () => {
@@ -258,9 +265,11 @@ describe('HabilitationTab — statuts des badges par item', () => {
       })
     })
 
-    it('affiche 1 badge "En retard" (+ en-tête), 2 "Non renseigné" et 2 "Non inscrit"', async () => {
+    // Aucun critère rempli (backend « non_validee ») : l'en-tête suit la liste des travailleurs.
+    it("affiche 1 badge 'En retard', l'en-tête 'Non validée', 2 'Non renseigné' et 2 'Non inscrit'", async () => {
       await openHabilitationTab()
-      expect(screen.getAllByText('En retard')).toHaveLength(2)
+      expect(screen.getAllByText('En retard')).toHaveLength(1)
+      expect(screen.getByText('Non validée').closest('span')).toHaveClass('bg-dangerBg')
       expect(screen.getAllByText('Non renseigné')).toHaveLength(2)
       expect(screen.getAllByText('Non inscrit')).toHaveLength(2)
     })
@@ -270,7 +279,7 @@ describe('HabilitationTab — statuts des badges par item', () => {
     beforeEach(() => {
       setupMocks({
         formation_rp_travailleurs_date: '2023-06-01', // deadline 2026-06-01 → a_prevoir
-      })
+      }, PARTIELLE)
     })
 
     it('affiche 1 badge "À prévoir" (+ en-tête), 2 "Non renseigné" et 2 "Non inscrit"', async () => {
@@ -289,7 +298,7 @@ describe('HabilitationTab — statuts des badges par item', () => {
         formation_rp_travailleurs_date: '2022-04-01', // deadline 2025-04-01 → en_retard
         formation_rp_patients_date: '2019-06-01',     // deadline 2026-06-01 → a_prevoir
         // dosimétrie opérationnelle et visite médicale restent null
-      })
+      }, PARTIELLE)
     })
 
     it('affiche 1 "En retard" (+ en-tête), 1 "À prévoir", 1 "Non renseigné", 1 "Inscrit", 1 "Non inscrit"', async () => {
@@ -411,6 +420,27 @@ describe('HabilitationTab — statuts des badges par item', () => {
     })
   })
 
+  // ── Data-integrity cycle 2 : « Non validée » quel que soit l'item le plus urgent ──
+  describe('Scénario 9 quater : dosimétrie passive inscrite et formation périmée, backend "non_validee"', () => {
+    it('ficheEnTete_backendNonValideeAvecItemEnRetard_afficheNonValidee', async () => {
+      setupMocks({ dosimetrie_passive_date: '2025-01-01', formation_rp_travailleurs_date: '2022-04-01' })
+
+      await openHabilitationTab()
+
+      expect(screen.getByText('Non validée').closest('span')).toHaveClass('bg-dangerBg')
+      expect(screen.getAllByText('En retard')).toHaveLength(1)
+    })
+
+    it('ficheEnTete_backendPartielleAvecItemEnRetard_afficheEnRetard', async () => {
+      setupMocks({ dosimetrie_passive_date: '2025-01-01', formation_rp_travailleurs_date: '2022-04-01' }, PARTIELLE)
+
+      await openHabilitationTab()
+
+      expect(screen.getAllByText('En retard')).toHaveLength(2)
+      expect(screen.queryByText('Non validée')).toBeNull()
+    })
+  })
+
   // ── Scénario 8 : visite médicale via date + durée en mois ────────────────
   describe('Scénario 8 : visite médicale calculée par date + durée en mois', () => {
     describe('visite médicale en retard (date + 12 mois dépassée)', () => {
@@ -422,10 +452,10 @@ describe('HabilitationTab — statuts des badges par item', () => {
         })
       })
 
-      it('la visite médicale affiche "En retard"', async () => {
+      it("la visite médicale affiche 'En retard', l'en-tête 'Non validée' (aucun critère rempli)", async () => {
         await openHabilitationTab()
-        // 1 badge visite + 1 badge récapitulatif en-tête (worst = en_retard) = 2 "En retard"
-        expect(screen.getAllByText('En retard')).toHaveLength(2)
+        expect(screen.getAllByText('En retard')).toHaveLength(1)
+        expect(screen.getByText('Non validée')).toBeInTheDocument()
       })
     })
 
@@ -436,7 +466,7 @@ describe('HabilitationTab — statuts des badges par item', () => {
           visite_medicale_date: '2025-07-15',
           visite_medicale_duree_mois: 12,
           // deadline = 2026-07-15 ≤ 2026-08-27 (today + 3 mois) → a_prevoir
-        })
+        }, PARTIELLE)
       })
 
       it('la visite médicale affiche "À prévoir"', async () => {

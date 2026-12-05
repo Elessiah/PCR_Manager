@@ -40,13 +40,15 @@ function computeHabBadgeFromRaw(
   else if (statuses.includes('a_prevoir')) worst = 'a_prevoir';
   else if (statuses.includes('valide')) worst = 'valide';
 
+  // Au moins une date saisie mais aucun des cinq critères du backend rempli (ex. seule la
+  // dosimétrie passive est inscrite, avec ou sans formation périmée) : « Non validée », comme
+  // la liste des travailleurs, quel que soit l'item le plus urgent.
+  if (worst !== 'non_applicable' && statut === 'non_validee') return { label: 'Non validée', variant: 'danger' as const };
+
   // Toutes les dates saisies sont à jour mais un item manque (dosimétrie « Non inscrit »,
   // date non renseignée) ou des compétences ne sont pas validées → Partielle,
   // comme le statut backend (TravailleursList, Dashboard).
   if (worst === 'valide' && (statuses.includes('non_applicable') || competences_ok === false)) {
-    // Aucun des cinq critères du backend n'est rempli (ex. seule la dosimétrie passive est
-    // inscrite) : « Non validée », comme la liste des travailleurs.
-    if (statut === 'non_validee') return { label: 'Non validée', variant: 'danger' as const };
     return { label: 'Partielle', variant: statusToBadgeVariant['a_prevoir'] };
   }
 

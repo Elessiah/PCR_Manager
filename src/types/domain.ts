@@ -221,6 +221,8 @@ export interface ImportResultExtended {
   appareils_hors_limites: string[];
   /** Travailleurs dont une date d'habilitation ou de compétence du fichier (invalide, future pour une mise à jour, incohérente) n'a pas été reprise : « Prénom Nom ». */
   dates_non_reprises: string[];
+  /** Travailleurs dont un numéro de dosimétrie du fichier (invalide, ou différent de celui déjà saisi ici) n'a pas été repris : « Prénom Nom ». */
+  numeros_dosimetrie_non_repris: string[];
 }
 
 /** Champ dont la valeur importée diffère de la valeur actuelle (commands::import_etablissement). */

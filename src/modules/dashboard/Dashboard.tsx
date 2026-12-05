@@ -1308,8 +1308,20 @@ export default function Dashboard() {
                       Date(s) non reprise(s) pour : {importSuccess.dates_non_reprises.join(', ')}
                     </p>
                     <p>
-                      Le fichier contient pour ce(s) travailleur(s) une date d'habilitation ou de compétence invalide, incohérente, ou dans le futur alors qu'une autre date est déjà saisie ici : elle n'a pas été reprise (la date de cette base est gardée, une valeur invalide est laissée vide).
+                      Le fichier contient pour ce(s) travailleur(s) une date d'habilitation ou de compétence invalide, incohérente, dans le futur alors qu'une autre date est déjà saisie ici, ou une date d'inscription à une dosimétrie future ou différente de celle saisie ici : elle n'a pas été reprise (la date de cette base est gardée, une valeur invalide est laissée vide).
                       {' '}Vérifiez-la depuis la fiche du travailleur, sur les deux postes.
+                    </p>
+                  </div>
+                )}
+
+                {(importSuccess.numeros_dosimetrie_non_repris?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
+                    <p className="font-semibold">
+                      Numéro(s) de dosimétrie non repris pour : {importSuccess.numeros_dosimetrie_non_repris.join(', ')}
+                    </p>
+                    <p>
+                      Le fichier contient pour ce(s) travailleur(s) un numéro de dosimétrie invalide (plus de 50 caractères ou caractère spécial), ou différent de celui déjà saisi ici : il n'a pas été repris (le numéro de cette base est gardé, une valeur invalide est laissée vide).
+                      {' '}Vérifiez-le depuis la fiche du travailleur, sur les deux postes.
                     </p>
                   </div>
                 )}

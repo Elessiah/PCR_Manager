@@ -621,4 +621,38 @@ describe('HabilitationTab — modale de dosimétrie', () => {
     expect(await within(dialog).findByText(/La date d'inscription est obligatoire/)).toBeInTheDocument()
     expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('habilitation_dosimetrie_set', expect.anything())
   })
+  // Data-integrity cycle 2 : date future déjà enregistrée (ancienne saisie, import).
+  it("setDosimetrie_dateFutureEnregistreeInchangee_numeroEnregistre", async () => {
+    const user = setup({ habilitation: hab({ dosimetrie_passive_date: '2026-06-01' }) })
+    await screen.findByText("Items d'habilitation")
+    await user.click(itemRow('Dosimétrie passive'))
+    const dialog = screen.getByRole('dialog', { name: 'Dosimétrie passive' })
+    await waitFor(() => expect(within(dialog).getByLabelText(/Date d'inscription/)).toHaveValue('01/06/2026'))
+
+    await user.type(within(dialog).getByLabelText(/fournisseur/i), 'FOUR-3')
+    await user.click(within(dialog).getByRole('button', { name: /^Enregistrer$/ }))
+
+    await waitFor(() => {
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith('habilitation_dosimetrie_set', expect.objectContaining({
+        dateInscription: '2026-06-01', numero: 'FOUR-3',
+      }))
+    })
+    expect(within(dialog).queryByText(/ne peut pas être dans le futur/)).toBeNull()
+  })
+
+  it("setDosimetrie_autreDateFuture_refuseeSansEnvoi", async () => {
+    const user = setup({ habilitation: hab({ dosimetrie_passive_date: '2026-06-01' }) })
+    await screen.findByText("Items d'habilitation")
+    await user.click(itemRow('Dosimétrie passive'))
+    const dialog = screen.getByRole('dialog', { name: 'Dosimétrie passive' })
+    const date = within(dialog).getByLabelText(/Date d'inscription/)
+    await waitFor(() => expect(date).toHaveValue('01/06/2026'))
+
+    await user.clear(date)
+    await user.type(date, '02/06/2026')
+    await user.click(within(dialog).getByRole('button', { name: /^Enregistrer$/ }))
+
+    expect(await within(dialog).findByText(/La date d'inscription ne peut pas être dans le futur/)).toBeInTheDocument()
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('habilitation_dosimetrie_set', expect.anything())
+  })
 })

@@ -220,4 +220,52 @@ describe('devMockInvoke habilitation_dosimetrie_set — miroir de enregistrer_do
     expect(err).toContain('Le numéro de dosimétrie opérationnelle ne doit pas dépasser 50 caractères.');
     expect((await relire(t.id)).numero_dosimetrie_operationnelle).toBeNull();
   });
+  // Data-integrity cycle 2 : date d'inscription enregistrée devenue « future » (ancienne saisie,
+  // import) — simulée en inscrivant le 01/06/2027 puis en revenant au 01/01/2026.
+  describe('date future déjà enregistrée', () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    async function inscritLe01062027(): Promise<{ id: number }> {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date(2027, 5, 1, 12, 0, 0));
+      const t = await creerTravailleur();
+      await devMockInvoke('habilitation_dosimetrie_set', { travailleurId: t.id, typeDosimetrie: 'passive', dateInscription: '2027-06-01' });
+      vi.setSystemTime(new Date(2026, 0, 1, 12, 0, 0));
+      return t;
+    }
+
+    it('habilitationDosimetrieSet_dateFutureEnregistreeInchangee_numeroEnregistre', async () => {
+      const t = await inscritLe01062027();
+
+      await devMockInvoke('habilitation_dosimetrie_set', {
+        travailleurId: t.id, typeDosimetrie: 'passive', dateInscription: '2027-06-01', numero: 'FOUR-3',
+      });
+
+      expect((await habilitation(t.id)).dosimetrie_passive_date).toBe('2027-06-01');
+      expect((await relire(t.id)).numero_porteur_dosimetrie_passive).toBe('FOUR-3');
+    });
+
+    it('habilitationDosimetrieSet_autreDateFuture_refusee', async () => {
+      const t = await inscritLe01062027();
+
+      const err = await devMockInvoke('habilitation_dosimetrie_set', {
+        travailleurId: t.id, typeDosimetrie: 'passive', dateInscription: '2027-06-02', numero: 'FOUR-3',
+      }).catch((e: unknown) => String(e));
+
+      expect(err).toContain('ne peut pas être dans le futur.');
+      expect((await habilitation(t.id)).dosimetrie_passive_date).toBe('2027-06-01');
+      expect((await relire(t.id)).numero_porteur_dosimetrie_passive).toBeNull();
+    });
+
+    it('habilitationDosimetrieSet_dateFutureDeLAutreDosimetrie_refusee', async () => {
+      const t = await inscritLe01062027();
+
+      const err = await devMockInvoke('habilitation_dosimetrie_set', {
+        travailleurId: t.id, typeDosimetrie: 'operationnelle', dateInscription: '2027-06-01',
+      }).catch((e: unknown) => String(e));
+
+      expect(err).toContain("Date d'inscription à la dosimétrie opérationnelle ne peut pas être dans le futur.");
+      expect((await habilitation(t.id)).dosimetrie_operationnelle_date).toBeNull();
+    });
+  });
 });
