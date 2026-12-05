@@ -47,10 +47,13 @@ const callsOf = (cmd: string) => vi.mocked(invoke).mock.calls.filter(([c]) => c 
 const radio = (libelle: string, cotation: string) =>
   screen.getByRole('radio', { name: cotation, description: libelle });
 
+// Une seule requête de rôle (14 requêtes `getByRole` avec nom accessible sur ~56 boutons radio
+// dépassaient le délai de 15 s sous charge ; le test expiré continuait alors à cliquer et
+// enregistrait dans le test suivant).
 const coterTout = async (user: ReturnType<typeof userEvent.setup>, sauf = 0) => {
-  for (const i of ITEMS_GRILLE.slice(sauf)) {
-    await user.click(radio(i.libelle, 'Acquis'));
-  }
+  const radios = screen.getAllByRole('radio', { name: 'Acquis' });
+  expect(radios).toHaveLength(ITEMS_GRILLE.length);
+  for (const r of radios.slice(sauf)) await user.click(r);
 };
 
 beforeEach(() => {
@@ -321,5 +324,15 @@ describe('lot F — revue UI/UX cycle 1', () => {
     renderWithProviders(<EvaluationsPage />);
     expect(await screen.findByText(/ne sont pas fiables/)).toBeInTheDocument();
     expect(screen.queryByText('Non évalué')).not.toBeInTheDocument();
+  });
+
+  it('enregistrer_sansTravailleur_neSurlignePasLesItems', async () => {
+    mockInvoke();
+    const user = userEvent.setup();
+    const { container } = renderWithProviders(<EvaluationForm />, { route: '/evaluations/nouvelle', path: '/evaluations/nouvelle' });
+    await screen.findByRole('heading', { name: 'Rédiger une évaluation' });
+    await user.click(screen.getByRole('button', { name: "Enregistrer l'évaluation" }));
+    expect(await screen.findByText('Choisissez le travailleur évalué.')).toBeInTheDocument();
+    expect(container.querySelectorAll('tr[data-item].bg-warnBg')).toHaveLength(0);
   });
 });

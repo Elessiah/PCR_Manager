@@ -50,6 +50,7 @@ export default function EvaluationForm() {
   const [date, setDate] = useState(todayIso());
   const [cotations, setCotations] = useState<Record<string, Cotation | undefined>>({});
   const [tente, setTente] = useState(false);
+  const [grilleTentee, setGrilleTentee] = useState(false);
   const [erreur, setErreur] = useState<string | null>(null);
   const [envoi, setEnvoi] = useState(false);
   const [chargee, setChargee] = useState(evaluationId === null);
@@ -104,6 +105,7 @@ export default function EvaluationForm() {
       return;
     }
     if (!brouillon && manquants.length > 0) {
+      setGrilleTentee(true);
       setErreur(messageIncomplet(manquants.length));
       document.querySelector<HTMLInputElement>(`input[name="cotation-${manquants[0]}"]`)?.focus();
       return;
@@ -202,7 +204,7 @@ export default function EvaluationForm() {
                     </th>
                   </tr>
                   {ITEMS_GRILLE.filter((i) => i.section === section).map((i) => {
-                    const manque = tente && !cotations[i.code];
+                    const manque = grilleTentee && !cotations[i.code];
                     return (
                       <tr key={i.code} className={`border-b border-border ${manque ? 'bg-warnBg' : ''}`} data-item={i.code}>
                         <th scope="row" className="py-2 pr-2 text-left font-normal" id={`item-${i.code}`}>{i.libelle}</th>
