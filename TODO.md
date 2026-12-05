@@ -42,6 +42,35 @@ La fiche établissement comporte trois sections (« fenêtres ») sur le modèle
 - [x] **D2 · Inventaire IRSN** : date d'envoi + date d'échéance (saisie manuelle, par défaut date d'envoi + 1 an, modifiable) + document joint comme le K-bis. Rappel 1 mois avant l'échéance, puis « échu » après la date.
 - [x] **D3 · Alertes et données** : alertes D1/D2 dans le tableau de bord et la page Actions (cohérentes avec `src/lib/alertDelays*`), import/export, migration, mock `dev-data.ts`.
 
+## Lot E — Dosimétrie sans échéance (feat)
+
+Décisions (05/12/2026) : la dosimétrie n'a pas d'échéance ; on est inscrit ou non, avec une date d'inscription.
+
+- [ ] **E1 · Dosimétrie passive et opérationnelle : inscrit / non inscrit + date d'inscription**, sans échéance, sans rappel, sans statut « à renouveler » ni « expiré ». Retirer le calcul « date + 2 ans » (`HabilitationTab.tsx`), les alertes de dosimétrie du tableau de bord, de la page Actions, de la barre latérale et de la cloche, ainsi que les délais d'alerte de dosimétrie (`habilitation_config`, `delai_alerte_dosimetrie_*`). Les dates existantes deviennent la date d'inscription (aucune perte).
+- [ ] **E2 · Numéro du travailleur demandé à l'inscription** : dosimétrie passive → numéro du travailleur chez le fournisseur des dosimètres (champ existant `numero_porteur_dosimetrie_passive`, saisi/modifié depuis l'habilitation) ; dosimétrie opérationnelle → numéro attribué par l'application de dosimétrie (nouveau champ, migration). Les deux sont des données personnelles : base chiffrée, import/export, mock `dev-data.ts`, jamais en clair hors de la base.
+
+## Lot F — Évaluation des compétences (feat)
+
+Décisions (05/12/2026) : les compétences générales sont remplacées par une grille d'évaluation fixe (modèle « Certificat d'habilitation au poste de travail — Manipulateur en cardiologie interventionnelle », ICV Caen), commune à tous les appareils (aucun lien avec un appareil). Le travailleur est « habilité » si tous les items de sa dernière évaluation sont « A ». Pas d'échéance, pas de rappel.
+
+- [ ] **F1 · Bouton « Rédiger une évaluation »** dans le menu principal et sur la page d'un travailleur. Depuis le menu : choisir le travailleur ; depuis sa page : déjà sélectionné. Date de l'évaluation = date du jour par défaut, modifiable (JJ/MM/AAAA).
+- [ ] **F2 · Grille fixe**, cotation par item : A (acquis), E (en cours), N (non acquis), NV (non vu). Items, toujours les mêmes :
+  - Suivis dosimétriques : porter son dosimètre passif ; porter son dosimètre opérationnel ; porter les EPI.
+  - En salle d'intervention : mise sous tension et hors tension de l'appareil ; mise en marche de l'appareil ; enregistrer le patient à la console après vérification de son identité ; détecter les patients à risques (femme enceinte, examens RX itératifs, patient en surpoids, radiosensibilité spécifique) ; vérifier que le protocole d'acquisition de l'appareil est adapté pendant toute la durée de l'examen ; tracer la dose patient dans HM Bloc per-opératoire et Atout cœur ; détecter les dépassements de dose patients et les tracer dans le tableau de suivi ; connaître les emplacements des arrêts d'urgence.
+  - Démarche qualité : savoir identifier un évènement significatif en radioprotection et le signaler en utilisant le protocole ESR ; savoir chercher les protocoles d'actes courants en cardiologie interventionnelle ; savoir tracer les dépassements de dose dans le tableau de suivi.
+- [ ] **F3 · Enregistrement et données du travailleur** : l'évaluation est sauvegardée (historique conservé) ; l'habilitation du travailleur affiche la date et le résultat de la dernière évaluation (« habilité » si tout est A, sinon la liste des items non acquis). Nouvelle migration, commandes Rust, `api.ts`, mock, import/export.
+- [ ] **F4 · Export PDF** de l'évaluation sur le modèle de la grille jointe, rempli : en-tête avec le nom et l'adresse de l'établissement (fiche établissement), travailleur (nom, prénom, date de naissance, n° de sécurité sociale, fonction), date de l'évaluation, cotations cochées, bloc « Validations » (travailleur / formateur / cardiologue référent) laissé vide pour signature manuscrite. Sans numéro de page « 3/5 » ni titre d'appareil. PDF généré localement, enregistré uniquement là où l'utilisateur le choisit (données personnelles : aucun fichier temporaire laissé en clair).
+- [ ] **F5 · Anciennes compétences générales** (`competence_ref` non propres à un appareil, `competence_travailleur_general`, page Compétences) : décision « supprimer après export » → avant la migration de suppression, proposer/forcer un export de sauvegarde chiffrée ; puis retirer ces données et l'ancienne gestion des compétences générales (tableau de bord, Actions, compteurs, `verify_competences_ok`).
+
+## Lot G — Formation aux appareils (feat)
+
+Décision (05/12/2026) : une seule compétence par appareil, permanente.
+
+- [ ] **G1 · « Formé à utiliser l'appareil »** : par couple travailleur ↔ appareil, une date de formation ; permanente, sans péremption ni rappel. Affichée dans l'habilitation du travailleur.
+  - décision requise : un appareil assigné sans date de formation doit-il apparaître « à former » dans Actions / tableau de bord ?
+- [ ] **G2 · Anciennes compétences par appareil** (`competence_travailleur`, `appareil_competence_ref`, `CompetencesAppareilSubsheet.tsx`) : décision « supprimer après export » → même export de sauvegarde chiffrée préalable que F5, puis suppression par migration. Import d'une ancienne sauvegarde : ces données sont ignorées sans erreur.
+- À faire après le lot F (mêmes tables et écrans).
+
 ## Hors lot
 
 <!-- Problèmes trouvés en dehors du périmètre d'un lot. -->
