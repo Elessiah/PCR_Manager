@@ -244,15 +244,25 @@ pub async fn travailleur_update(
 }
 
 #[tauri::command]
-pub async fn travailleur_delete(id: i64, session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<(), String> {
+pub async fn travailleur_delete(
+    app_handle: tauri::AppHandle,
+    id: i64,
+    session: tauri::State<'_, auth_totp::SessionState>,
+    state: tauri::State<'_, DbState>,
+) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
     let mut conn = state.get()?;
-    supprimer_travailleur(&mut conn, id)
+    let fichiers = supprimer_travailleur(&mut conn, id)?;
+    drop(conn);
+    crate::commands::document::supprimer_fichiers_documents(&app_handle, &fichiers);
+    Ok(())
 }
 
 /// Supprime un travailleur en une transaction, tracé dans `journal_acces` avec chacune de ses
-/// formations aux appareils (`ON DELETE CASCADE`).
-pub(crate) fn supprimer_travailleur(conn: &mut rusqlite::Connection, id: i64) -> Result<(), String> {
+/// formations aux appareils (`ON DELETE CASCADE`) et ses documents joints (lignes supprimées,
+/// chemins des fichiers renvoyés pour suppression après validation : un travailleur importé
+/// plus tard sous le même id n'en hérite jamais).
+pub(crate) fn supprimer_travailleur(conn: &mut rusqlite::Connection, id: i64) -> Result<Vec<String>, String> {
     let err = || {
         crate::validators::db_err(
             "Impossible de supprimer le travailleur",
@@ -267,7 +277,9 @@ pub(crate) fn supprimer_travailleur(conn: &mut rusqlite::Connection, id: i64) ->
     if tx.execute("DELETE FROM travailleur WHERE id = ?1", [id]).map_err(err())? != 1 {
         return Err("Impossible de supprimer le travailleur : il n'existe plus. Rechargez la page.".to_string());
     }
-    tx.commit().map_err(err())
+    let fichiers = crate::commands::document::purger_documents_orphelins(&tx).map_err(err())?;
+    tx.commit().map_err(err())?;
+    Ok(fichiers)
 }
 
 /// Numéros de dosimétrie passive et opérationnelle (au plus 50 caractères, sauf valeur

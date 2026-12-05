@@ -563,6 +563,9 @@ pub async fn data_export_encrypted(
 
     // Sérialiser et compresser
     let json_str = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+    if json_str.len() as u64 > MAX_JSON_DEC {
+        return Err(EXPORT_TROP_VOLUMINEUX.to_string());
+    }
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(json_str.as_bytes()).map_err(|e| e.to_string())?;
     let plaintext = encoder.finish().map_err(|e| e.to_string())?;
@@ -593,9 +596,14 @@ pub async fn data_export_encrypted(
     file_bytes.extend_from_slice(&nonce_bytes);
     file_bytes.extend_from_slice(&ciphertext);
 
+    let file_b64 = general_purpose::STANDARD.encode(&file_bytes);
+    if file_b64.len() > MAX_B64 {
+        return Err(EXPORT_TROP_VOLUMINEUX.to_string());
+    }
+
     Ok(ExportEncryptedResult {
         code: format_short_code(&code),
-        file_b64: general_purpose::STANDARD.encode(&file_bytes),
+        file_b64,
         documents_manquants: documents.manquants,
         documents_trop_volumineux: documents.trop_volumineux.len(),
         documents_exclus: documents.trop_volumineux,
@@ -606,14 +614,20 @@ pub async fn data_export_encrypted(
 // Import chiffré v2 uniquement
 // ────────────────────────────────────────────────────────────────────────────
 
+/// Taille maximale d'un fichier importé, encodé en base64. Lot H : la sauvegarde contient les
+/// documents joints (150 Mo au plus à l'export).
+pub(crate) const MAX_B64: usize = 300 * 1024 * 1024;
+/// Taille maximale du contenu décompressé d'un fichier importé (anti-zip-bomb).
+pub(crate) const MAX_JSON_DEC: u64 = 260 * 1024 * 1024;
+/// Export dont l'import serait refusé (mêmes bornes) : jamais présenté comme réussi.
+pub(crate) const EXPORT_TROP_VOLUMINEUX: &str = "Export impossible : la sauvegarde dépasserait la taille maximale acceptée à l'import. Retirez des documents joints volumineux puis recommencez.";
+
 pub(crate) const IMPORT_FAIL: &str = "Import interrompu, aucune donnée n'a été modifiée";
 pub(crate) const IMPORT_FAIL_DETAIL: &str = "le fichier contient des données incohérentes avec la base actuelle (doublon ou élément lié manquant). Vérifiez que le fichier provient bien d'un export PCR Manager v2 non modifié.";
 
 /// Déchiffre et lit un fichier d'export (sans rien écrire) : utilisé par l'analyse
 /// (`data_import_analyser`) puis par l'import lui-même.
 pub(crate) fn lire_fichier_import(file_b64: &str, code: &str) -> Result<ExportPayload, String> {
-    // Lot H : la sauvegarde contient les documents joints (150 Mo au plus à l'export).
-    const MAX_B64: usize = 300 * 1024 * 1024;
     if file_b64.len() > MAX_B64 {
         return Err("Le fichier d'import est trop volumineux (300 Mo maximum). Vérifiez que vous avez choisi le bon fichier .pcrexp.".to_string());
     }
@@ -655,7 +669,6 @@ pub(crate) fn lire_fichier_import(file_b64: &str, code: &str) -> Result<ExportPa
         .map_err(|_| "Code incorrect ou fichier modifié. Vérifiez le code à 10 caractères affiché lors de l'export (format XXXXX-XXXXX, les tirets et la casse sont ignorés) et que le fichier .pcrexp est bien celui correspondant à ce code.".to_string())?;
 
     // Décompresser (borne anti-zip-bomb: on ne lit jamais plus que la limite + 1 octet)
-    const MAX_JSON_DEC: u64 = 260 * 1024 * 1024;
     let mut decoder = GzDecoder::new(&plaintext[..]).take(MAX_JSON_DEC + 1);
     let mut json_str = String::new();
     decoder.read_to_string(&mut json_str)
@@ -760,11 +773,30 @@ pub async fn data_import_encrypted(
     )?;
     // Fichiers des documents écrits avant la validation : en cas d'échec, rien n'est validé et
     // les fichiers déjà écrits sont supprimés (aucun fichier orphelin).
-    let ecrits = crate::commands::import_maintenance::ecrire_documents(&dossier, &payload, &resultat.documents_a_ecrire)?;
-    if let Err(e) = tx.commit() {
+    // Arrêt brutal avant la validation : fichiers notés supprimés à l'ouverture suivante
+    // (`nettoyer_ecritures_interrompues`), jamais laissés en clair hors de la base.
+    let chemins: Vec<String> = resultat.documents_a_ecrire.iter().map(|d| d.chemin_relatif.clone()).collect();
+    let ecritures = if chemins.is_empty() {
+        None
+    } else {
+        Some(crate::commands::document::EcrituresEnCours::commencer(&dossier, &chemins).map_err(|e| {
+            eprintln!("[import] marqueur des documents: {}", e);
+            crate::commands::import_maintenance::ECHEC_ECRITURE_DOCUMENTS.to_string()
+        })?)
+    };
+    let ecrits = match crate::commands::import_maintenance::ecrire_documents(&dossier, &payload, &resultat.documents_a_ecrire) {
+        Ok(ecrits) => ecrits,
+        Err(e) => {
+            ecritures.into_iter().for_each(|m| m.terminer());
+            return Err(e);
+        }
+    };
+    let validation = tx.commit();
+    if validation.is_err() {
         crate::commands::document::supprimer_fichiers_dans(&dossier, &ecrits);
-        return Err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL)(e));
     }
+    ecritures.into_iter().for_each(|m| m.terminer());
+    validation.map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     Ok(resultat)
 }
 
@@ -1656,6 +1688,22 @@ fn importer_payload_complet(
             }
             continue;
         }
+        // Nouvelle vérification : mêmes règles qu'à la saisie (type connu, date existante et
+        // jamais dans le futur, textes bornés). Sinon non importée, comptée : une date fabriquée
+        // dans le futur fausserait l'échéance et clôturerait les éléments « À réaliser ».
+        // Notes d'import de l'autre poste jamais recopiées (propres à chaque poste).
+        let observations_saisies = separer_notes(v["observations"].as_str()).0;
+        let Ok(saisie) = crate::commands::verification::verifier_saisie(
+            v["type_"].as_str().unwrap_or(""),
+            v["date_realisation"].as_str().unwrap_or(""),
+            v["realise_par"].as_str(),
+            v["organisme"].as_str(),
+            observations_saisies.as_deref(),
+            &aujourd_hui_verifications,
+        ) else {
+            lignes_non_importees += 1;
+            continue;
+        };
         let rows = tx.execute(
             "INSERT OR IGNORE INTO verification_technique \
              (id, appareil_id, type, date_realisation, realise_par, organisme, observations, created_at) \
@@ -1664,11 +1712,10 @@ fn importer_payload_complet(
                 id_libre(id_pris!("verification_technique"), v["id"].as_i64())?,
                 v["appareil_id"].as_i64(),
                 v["type_"].as_str(),
-                v["date_realisation"].as_str(),
-                v["realise_par"].as_str(),
-                v["organisme"].as_str(),
-                // Notes d'import de l'autre poste jamais recopiées (propres à chaque poste).
-                separer_notes(v["observations"].as_str()).0,
+                saisie.date_realisation,
+                saisie.realise_par,
+                saisie.organisme,
+                saisie.observations,
                 horodatage(&v["created_at"]),
             ],
         ).map_err(fail())?;
@@ -9451,4 +9498,44 @@ au joint"));
         assert!(r.verifications_a_verifier.is_empty());
     }
 
+    #[test]
+    fn importer_payload_verification_future_non_importee() {
+        let mut dst = db_avec_appareil();
+        let demain = (chrono::Local::now().date_naive() + chrono::Days::new(1)).format("%Y-%m-%d").to_string();
+        let mut payload = payload_vide();
+        payload.verifications = vec![json!({"id": 1, "appareil_id": 1, "type_": "annuelle_interne", "date_realisation": demain})];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert_eq!(resultat.verifications_added, 0);
+        assert_eq!(resultat.lignes_non_importees, 1);
+        assert_eq!(compter(&dst, "verification_technique"), 0);
+    }
+
+    #[test]
+    fn importer_payload_verification_observations_trop_longues_non_importee() {
+        let mut dst = db_avec_appareil();
+        let mut payload = payload_vide();
+        payload.verifications =
+            vec![json!({"id": 1, "appareil_id": 1, "type_": "triennale_externe", "date_realisation": "2026-01-01", "observations": "x".repeat(2001)})];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert_eq!(resultat.verifications_added, 0);
+        assert_eq!(resultat.lignes_non_importees, 1);
+    }
+
+    #[test]
+    fn importer_payload_verification_valide_textes_normalises() {
+        let mut dst = db_avec_appareil();
+        let mut payload = payload_vide();
+        payload.verifications =
+            vec![json!({"id": 1, "appareil_id": 1, "type_": "triennale_externe", "date_realisation": "2026-01-01", "realise_par": "  Dupont ", "observations": "x".repeat(2000)})];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert_eq!(resultat.verifications_added, 1);
+        let realise_par: Option<String> = dst.query_row("SELECT realise_par FROM verification_technique", [], |r| r.get(0)).unwrap();
+        assert_eq!(realise_par.as_deref(), Some("Dupont"));
+    }
 }

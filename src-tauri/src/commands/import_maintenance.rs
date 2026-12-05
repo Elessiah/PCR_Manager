@@ -33,8 +33,6 @@ pub(crate) const DOCUMENTS_TOTAL_MAX: usize = 150 * 1024 * 1024;
 pub(crate) const TROP_DE_LIGNES: &str = "Import refusé : le fichier contient trop de pannes, de maintenances ou de vérifications. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
 pub(crate) const TROP_DE_DOCUMENTS: &str = "Import refusé : le fichier contient trop de documents. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
 pub const MAINTENANCES_MODIFIEES: &str = "Import interrompu, aucune donnée n'a été modifiée : les pannes, maintenances ou vérifications techniques internes de ce poste ont été modifiées depuis l'analyse du fichier. Relancez l'import pour voir les valeurs à jour.";
-/// Extensions acceptées pour un document importé (comme à l'ajout).
-const EXTENSIONS: [&str; 6] = ["pdf", "jpg", "jpeg", "png", "doc", "docx"];
 
 fn fail() -> impl Fn(rusqlite::Error) -> String {
     crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL)
@@ -42,7 +40,10 @@ fn fail() -> impl Fn(rusqlite::Error) -> String {
 
 /// Mêmes bornes à l'analyse et à l'import, avant toute écriture.
 pub(crate) fn verifier_bornes(payload: &ExportPayload) -> Result<(), String> {
-    if [payload.pannes.len(), payload.maintenances_preventives.len(), payload.grilles_vt_interne.len()].iter().any(|n| *n > MAX_LIGNES) {
+    if [payload.pannes.len(), payload.maintenances_preventives.len(), payload.grilles_vt_interne.len(), payload.verifications.len()]
+        .iter()
+        .any(|n| *n > MAX_LIGNES)
+    {
         return Err(TROP_DE_LIGNES.to_string());
     }
     if payload.documents.len() > MAX_DOCUMENTS {
@@ -331,29 +332,45 @@ fn preventives_base(conn: &rusqlite::Connection, appareil_id: i64, date: &str, i
     .collect()
 }
 
+/// Index des vérifications du fichier, construit une fois par analyse ou import : horodatage de
+/// création par id (première ligne de cet id, comme une recherche linéaire) et nombre de
+/// vérifications par appareil et horodatage. Recherche en temps constant par grille (un
+/// fichier fabriqué ne peut pas rendre l'appariement quadratique).
+struct IndexVerifications {
+    horodatage_par_id: HashMap<i64, Option<String>>,
+    par_appareil_horodatage: HashMap<(i64, String), usize>,
+}
+
+impl IndexVerifications {
+    fn nouveau(payload: &ExportPayload) -> Self {
+        let mut horodatage_par_id = HashMap::new();
+        let mut par_appareil_horodatage = HashMap::new();
+        for v in &payload.verifications {
+            let h = crate::commands::export_import::horodatage(&v["created_at"]);
+            if let Some(id) = v["id"].as_i64() {
+                horodatage_par_id.entry(id).or_insert_with(|| h.clone());
+            }
+            if let (Some(a), Some(h)) = (v["appareil_id"].as_i64(), h) {
+                *par_appareil_horodatage.entry((a, h)).or_insert(0) += 1;
+            }
+        }
+        Self { horodatage_par_id, par_appareil_horodatage }
+    }
+}
+
 /// Vérification de ce poste qui est celle de la grille du fichier : même appareil et même
 /// horodatage de création (fiche copiée d'un poste à l'autre, comme à l'import des
 /// vérifications), une seule de chaque côté. Sa date a pu être corrigée sur un poste : la
 /// grille lui appartient quand même, jamais à une autre vérification du même jour.
-fn verification_meme_horodatage(conn: &rusqlite::Connection, payload: &ExportPayload, f: &GrilleFichier) -> rusqlite::Result<Option<i64>> {
-    let horodatage_de = |v: &serde_json::Value| crate::commands::export_import::horodatage(&v["created_at"]);
-    let Some(creee) = f
-        .verification_id
-        .and_then(|id| payload.verifications.iter().find(|v| v["id"].as_i64() == Some(id)))
-        .and_then(horodatage_de)
-    else {
+fn verification_meme_horodatage(conn: &rusqlite::Connection, index: &IndexVerifications, f: &GrilleFichier) -> rusqlite::Result<Option<i64>> {
+    let Some(creee) = f.verification_id.and_then(|id| index.horodatage_par_id.get(&id).cloned().flatten()) else {
         return Ok(None);
     };
-    let dans_le_fichier = payload
-        .verifications
-        .iter()
-        .filter(|v| v["appareil_id"].as_i64() == Some(f.appareil_id) && horodatage_de(v).as_deref() == Some(creee.as_str()))
-        .count();
-    if dans_le_fichier != 1 {
+    if index.par_appareil_horodatage.get(&(f.appareil_id, creee.clone())).copied().unwrap_or(0) != 1 {
         return Ok(None);
     }
     let ids: Vec<i64> = conn
-        .prepare("SELECT id FROM verification_technique WHERE appareil_id = ?1 AND created_at = ?2 ORDER BY id LIMIT 2")?
+        .prepare_cached("SELECT id FROM verification_technique WHERE appareil_id = ?1 AND created_at = ?2 ORDER BY id LIMIT 2")?
         .query_map(rusqlite::params![f.appareil_id, creee], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     Ok(match ids.as_slice() {
@@ -366,10 +383,10 @@ fn verification_meme_horodatage(conn: &rusqlite::Connection, payload: &ExportPay
 /// horodatage) si elle est reconnue, sinon celle de la vérification interne de cet appareil à
 /// ce jour (une par jour). Recherche ciblée puis lecture de cette seule grille (jamais toute la
 /// base par ligne du fichier).
-fn grille_base(conn: &rusqlite::Connection, payload: &ExportPayload, f: &GrilleFichier, id_max: i64) -> rusqlite::Result<Option<(i64, GrilleFichier)>> {
+fn grille_base(conn: &rusqlite::Connection, index: &IndexVerifications, f: &GrilleFichier, id_max: i64) -> rusqlite::Result<Option<(i64, GrilleFichier)>> {
     use rusqlite::OptionalExtension;
     let (appareil_id, jour) = (f.appareil_id, f.grille.date_realisation.as_str());
-    let id: Option<i64> = match verification_meme_horodatage(conn, payload, f)? {
+    let id: Option<i64> = match verification_meme_horodatage(conn, index, f)? {
         Some(v) => conn
             .query_row(
                 "SELECT g.verification_id FROM vt_interne_grille g JOIN verification_technique v ON v.id = g.verification_id \
@@ -596,13 +613,14 @@ fn conflits(
             });
         }
     }
+    let index = IndexVerifications::nouveau(payload);
     let mut vues = HashSet::new();
     for v in &payload.grilles_vt_interne {
         let Some(f) = grille_fichier(v, jour) else { continue };
         if !reconnus.contains(&f.appareil_id) || !vues.insert((f.appareil_id, f.grille.date_realisation.clone())) {
             continue;
         }
-        let Some((_, b)) = grille_base(conn, payload, &f, id_max.2).map_err(fail())? else { continue };
+        let Some((_, b)) = grille_base(conn, &index, &f, id_max.2).map_err(fail())? else { continue };
         if !memes_grilles(&b, &f) {
             out.push(ConflitMaintenance {
                 cle: format!("vt_interne:{}:{}", f.appareil_id, f.grille.date_realisation),
@@ -769,6 +787,7 @@ pub(crate) fn importer(
 
     // Grilles de vérification technique interne
     let max = id_max("grille")?;
+    let index = IndexVerifications::nouveau(payload);
     let mut vues = HashSet::new();
     let mut ecrites = HashSet::new();
     for v in &payload.grilles_vt_interne {
@@ -779,7 +798,7 @@ pub(crate) fn importer(
         if !vues.insert((f.appareil_id, f.grille.date_realisation.clone())) {
             continue;
         }
-        if let Some((id_base, b)) = grille_base(tx, payload, &f, max).map_err(fail())? {
+        if let Some((id_base, b)) = grille_base(tx, &index, &f, max).map_err(fail())? {
             // Grille déjà écrite par cet import (deux grilles du fichier pour la même
             // vérification de ce poste) : la première est gardée.
             if ecrites.contains(&id_base) {
@@ -799,7 +818,7 @@ pub(crate) fn importer(
         // vérification (même horodatage) dont la date a été gardée sur ce poste (signalée à
         // vérifier par l'import des vérifications).
         let cible = f.verification_id.and_then(|id| verifications.get(&id).copied());
-        let meme = verification_meme_horodatage(tx, payload, &f).map_err(fail())?;
+        let meme = verification_meme_horodatage(tx, &index, &f).map_err(fail())?;
         let valide = match cible {
             Some(id) => tx
                 .query_row(
@@ -915,7 +934,7 @@ fn ecrire_grille_importee(tx: &rusqlite::Connection, id: i64, f: &GrilleFichier,
 /// Correspondances id du fichier → id de ce poste, par type d'élément.
 pub(crate) struct Correspondances<'a> {
     pub etablissements: &'a HashMap<i64, i64>,
-    /// Établissements du fichier (un id absent de la liste garde son id, comme les travailleurs).
+    /// Établissements du fichier : seuls ceux appariés (`etablissements`) reçoivent un document.
     pub etablissements_fichier: &'a HashSet<i64>,
     pub travailleurs: &'a HashSet<i64>,
     pub appareil_ok: &'a dyn Fn(i64) -> bool,
@@ -964,8 +983,11 @@ pub(crate) fn importer_documents(
             continue;
         };
         let cible = match entity_type {
+            // Documents : format 4, qui liste toujours ses établissements. Seul un établissement
+            // du fichier apparié à ce poste reçoit un document (jamais un établissement local
+            // de même id absent du fichier).
             "etablissement" => {
-                if c.etablissements_fichier.contains(&entity_id) { c.etablissements.get(&entity_id).copied() } else { Some(entity_id) }
+                if c.etablissements_fichier.contains(&entity_id) { c.etablissements.get(&entity_id).copied() } else { None }
             }
             "travailleur" => c.travailleurs.contains(&entity_id).then_some(entity_id),
             "appareil" => (c.appareil_ok)(entity_id).then_some(entity_id),
@@ -996,7 +1018,10 @@ pub(crate) fn importer_documents(
         }
         let nom = crate::commands::document::nom_fichier_sur(d["nom_fichier"].as_str().unwrap_or(""), "document.pdf");
         let ext = Path::new(&nom).extension().and_then(|e| e.to_str()).map(str::to_lowercase).unwrap_or_default();
-        if !EXTENSIONS.contains(&ext.as_str()) || contenu_document(d).is_none() {
+        // Extension acceptée, contenu décodable et conforme à son format (rapport : PDF).
+        let conforme = contenu_document(d)
+            .is_some_and(|octets| crate::validators::valider_contenu_document(entity_type, &ext, &octets).is_ok());
+        if !conforme {
             non_importes += 1;
             continue;
         }
@@ -1012,11 +1037,13 @@ pub(crate) fn importer_documents(
     Ok((a_ecrire, non_importes, deja))
 }
 
+pub(crate) const ECHEC_ECRITURE_DOCUMENTS: &str = "Import interrompu, aucune donnée n'a été modifiée : impossible d'enregistrer les documents joints dans l'application. Vérifiez l'espace disque disponible puis recommencez.";
+
 /// Écrit les fichiers des documents importés dans `base` (dossier de l'application). En cas
 /// d'échec, les fichiers déjà écrits sont supprimés et l'erreur est renvoyée (l'appelant
 /// annule la transaction).
 pub(crate) fn ecrire_documents(base: &Path, payload: &ExportPayload, a_ecrire: &[DocumentAEcrire]) -> Result<Vec<String>, String> {
-    const ECHEC: &str = "Import interrompu, aucune donnée n'a été modifiée : impossible d'enregistrer les documents joints dans l'application. Vérifiez l'espace disque disponible puis recommencez.";
+    const ECHEC: &str = ECHEC_ECRITURE_DOCUMENTS;
     let mut ecrits: Vec<String> = Vec::new();
     if a_ecrire.is_empty() {
         return Ok(ecrits);
@@ -1389,5 +1416,72 @@ mod tests {
         assert!(contenu_document(&json!({})).is_none());
         assert!(contenu_document(&json!({"contenu": "A".repeat(DOCUMENT_MAX.div_ceil(3) * 4 + 4)})).is_none());
         assert_eq!(contenu_document(&json!({"contenu": "YWJj"})).unwrap(), b"abc");
+    }
+
+    fn correspondances_vides<'a>(
+        etabs: &'a HashMap<i64, i64>,
+        etabs_fichier: &'a HashSet<i64>,
+        vide: &'a HashMap<i64, i64>,
+        verifications: &'a HashMap<i64, i64>,
+        travailleurs: &'a HashSet<i64>,
+        ok: &'a dyn Fn(i64) -> bool,
+    ) -> Correspondances<'a> {
+        Correspondances {
+            etablissements: etabs,
+            etablissements_fichier: etabs_fichier,
+            travailleurs,
+            appareil_ok: ok,
+            controles: vide,
+            verifications,
+            pannes: vide,
+            preventives: vide,
+        }
+    }
+
+    #[test]
+    fn importer_documents_rapport_non_pdf_non_importe() {
+        let conn = db();
+        conn.execute("INSERT INTO verification_technique (id, appareil_id, type, date_realisation) VALUES (5, 10, 'triennale_externe', '2026-01-01')", []).unwrap();
+        let mut p = payload();
+        p.documents = vec![
+            json!({"entity_type": "verification", "entity_id": 7, "type_document": "rapport", "nom_fichier": "r.docx", "contenu": general_purpose::STANDARD.encode(b"PK\x03\x04")}),
+            json!({"entity_type": "verification", "entity_id": 7, "type_document": "rapport", "nom_fichier": "r.pdf", "contenu": general_purpose::STANDARD.encode(b"PK\x03\x04")}),
+        ];
+        let (etabs, etabs_fichier, vide, travailleurs) = (HashMap::new(), HashSet::new(), HashMap::new(), HashSet::new());
+        let verifications = HashMap::from([(7, 5)]);
+        let ok = |_: i64| true;
+        let c = correspondances_vides(&etabs, &etabs_fichier, &vide, &verifications, &travailleurs, &ok);
+
+        let (a_ecrire, non_importes, _) = importer_documents(&conn, &p, &c).unwrap();
+
+        assert!(a_ecrire.is_empty());
+        assert_eq!(non_importes, 2);
+        assert_eq!(compter(&conn, "document"), 0);
+    }
+
+    #[test]
+    fn importer_documents_etablissement_absent_du_fichier_non_importe() {
+        let conn = db();
+        let mut p = payload();
+        p.etablissements = vec![];
+        p.documents = vec![json!({"entity_type": "etablissement", "entity_id": 1, "type_document": "kbis", "nom_fichier": "k.pdf", "contenu": general_purpose::STANDARD.encode(b"%PDF-1.4")})];
+        let (etabs, etabs_fichier, vide, travailleurs) = (HashMap::new(), HashSet::new(), HashMap::new(), HashSet::new());
+        let ok = |_: i64| true;
+        let c = correspondances_vides(&etabs, &etabs_fichier, &vide, &vide, &travailleurs, &ok);
+
+        let (a_ecrire, non_importes, _) = importer_documents(&conn, &p, &c).unwrap();
+
+        assert!(a_ecrire.is_empty());
+        assert_eq!(non_importes, 1);
+        assert_eq!(compter(&conn, "document"), 0, "le K-bis local de même id n'est jamais pris");
+    }
+
+    #[test]
+    fn verifier_bornes_trop_de_verifications_refuse() {
+        let mut p = payload();
+        p.verifications = vec![json!({}); MAX_LIGNES + 1];
+        assert_eq!(verifier_bornes(&p).unwrap_err(), TROP_DE_LIGNES);
+        p.verifications.truncate(MAX_LIGNES);
+        assert!(verifier_bornes(&p).is_ok());
     }
 }

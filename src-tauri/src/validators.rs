@@ -156,6 +156,40 @@ pub fn type_document_rapport(entity_type: &str) -> &'static str {
     if entity_type == "panne" { "bon_intervention" } else { "rapport" }
 }
 
+/// Extensions acceptées pour un document joint (ajout ou import d'une sauvegarde).
+pub const EXTENSIONS_DOCUMENT: [&str; 6] = ["pdf", "jpg", "jpeg", "png", "doc", "docx"];
+
+/// Rapport d'un contrôle ou d'une maintenance (lot H) : PDF uniquement.
+pub fn document_pdf_seulement(entity_type: &str) -> bool {
+    matches!(entity_type, "controle_qualite" | "verification" | "panne" | "preventive")
+}
+
+/// Vérifie l'extension et le début du contenu d'un document joint (ajout ou import) : un
+/// rapport de contrôle ou de maintenance est un PDF ; tout fichier commence par la signature
+/// de son format (un fichier renommé n'est jamais ouvert par une autre application).
+pub fn valider_contenu_document(entity_type: &str, extension: &str, debut: &[u8]) -> Result<(), String> {
+    const ERR_PDF: &str = "Le rapport doit être un fichier PDF valide. Choisissez un fichier PDF.";
+    const ERR_TYPE: &str = "Type de fichier non accepté : choisissez un PDF, une image (JPG, PNG) ou un document Word (DOC, DOCX).";
+    const ERR_CONTENU: &str = "Le contenu du fichier ne correspond pas à son type. Choisissez un fichier PDF, JPG, PNG, DOC ou DOCX valide.";
+    let ext = extension.to_ascii_lowercase();
+    let pdf_seulement = document_pdf_seulement(entity_type);
+    if pdf_seulement && ext != "pdf" {
+        return Err(ERR_PDF.to_string());
+    }
+    let signature: &[u8] = match ext.as_str() {
+        "pdf" => b"%PDF-",
+        "jpg" | "jpeg" => &[0xFF, 0xD8, 0xFF],
+        "png" => &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A],
+        "doc" => &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1],
+        "docx" => &[b'P', b'K', 0x03, 0x04],
+        _ => return Err(ERR_TYPE.to_string()),
+    };
+    if !debut.starts_with(signature) {
+        return Err(if pdf_seulement { ERR_PDF } else { ERR_CONTENU }.to_string());
+    }
+    Ok(())
+}
+
 /// Vérifie la cible d'un document joint : entité connue et existante, type de document
 /// court en `[a-z0-9_]` (et, pour l'établissement, l'un de ses trois types).
 pub fn valider_cible_document(
@@ -1286,5 +1320,53 @@ mod tests {
         assert!(valider_saisie_formation(&[1], -1, 3).unwrap_err().contains("l'appareil n'existe plus"));
         assert!(valider_saisie_formation(&[1, 0], 7, 3).unwrap_err().contains("un travailleur sélectionné n'existe plus"));
         assert!(valider_saisie_formation(&[-5], 7, 3).unwrap_err().contains("un travailleur sélectionné n'existe plus"));
+    }
+
+    // ── valider_contenu_document (lot H, revue sécurité 1) ──────────────────
+
+    #[test]
+    fn valider_contenu_document_rapport_pdf_valide_accepte() {
+        for entite in ["controle_qualite", "verification", "panne", "preventive"] {
+            assert!(valider_contenu_document(entite, "PDF", b"%PDF-1.7").is_ok(), "{entite}");
+        }
+    }
+
+    #[test]
+    fn valider_contenu_document_rapport_docx_refuse() {
+        let err = valider_contenu_document("verification", "docx", b"PK\x03\x04").unwrap_err();
+        assert!(err.contains("PDF"));
+    }
+
+    #[test]
+    fn valider_contenu_document_rapport_pdf_sans_signature_refuse() {
+        let err = valider_contenu_document("controle_qualite", "pdf", b"PK\x03\x04").unwrap_err();
+        assert!(err.contains("PDF"));
+    }
+
+    #[test]
+    fn valider_contenu_document_etablissement_formats_acceptes() {
+        assert!(valider_contenu_document("etablissement", "pdf", b"%PDF-1.4").is_ok());
+        assert!(valider_contenu_document("etablissement", "jpg", &[0xFF, 0xD8, 0xFF, 0xE0]).is_ok());
+        assert!(valider_contenu_document("etablissement", "jpeg", &[0xFF, 0xD8, 0xFF, 0xE0]).is_ok());
+        assert!(valider_contenu_document("travailleur", "png", &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]).is_ok());
+        assert!(valider_contenu_document("appareil", "doc", &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]).is_ok());
+        assert!(valider_contenu_document("appareil", "docx", b"PK\x03\x04").is_ok());
+    }
+
+    #[test]
+    fn valider_contenu_document_signature_ne_correspond_pas_refuse() {
+        let err = valider_contenu_document("etablissement", "png", b"%PDF-1.4").unwrap_err();
+        assert!(err.contains("ne correspond pas"));
+    }
+
+    #[test]
+    fn valider_contenu_document_extension_inconnue_refusee() {
+        let err = valider_contenu_document("etablissement", "exe", b"MZ").unwrap_err();
+        assert!(err.contains("Type de fichier"));
+    }
+
+    #[test]
+    fn valider_contenu_document_contenu_vide_refuse() {
+        assert!(valider_contenu_document("etablissement", "pdf", b"").is_err());
     }
 }

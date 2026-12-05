@@ -6,34 +6,26 @@ use uuid::Uuid;
 use chrono;
 use tauri::Manager;
 
+/// Chemin absolu d'un document à partir de son chemin relatif enregistré : exactement
+/// `documents/<nom de fichier>` (jamais de sous-dossier, de `..`, de chemin absolu), et jamais
+/// un lien symbolique (un lien planté dans `documents/` n'est ni lu, ni copié, ni ouvert).
 pub(crate) fn resolve_safe_document_path(base: &Path, chemin_relatif: &str) -> Result<PathBuf, String> {
-    if chemin_relatif.is_empty() {
-        return Err("Chemin de document invalide".to_string());
+    const INVALIDE: &str = "Chemin de document invalide";
+    if chemin_relatif.is_empty() || chemin_relatif.contains('\0') || chemin_relatif.contains('\\') {
+        return Err(INVALIDE.to_string());
     }
-    if chemin_relatif.contains('\0') {
-        return Err("Chemin de document invalide".to_string());
+    let path = Path::new(chemin_relatif);
+    let composants: Vec<std::path::Component> = path.components().collect();
+    let nom_valide = |c: &std::path::Component| matches!(c, std::path::Component::Normal(n) if !n.to_string_lossy().starts_with('.'));
+    match composants.as_slice() {
+        [std::path::Component::Normal(dossier), fichier] if dossier.to_string_lossy() == "documents" && nom_valide(fichier) => {}
+        _ => return Err(INVALIDE.to_string()),
     }
-    let path = PathBuf::from(chemin_relatif);
-    if path.is_absolute() {
-        return Err("Chemin de document invalide".to_string());
+    let abs = base.join(path);
+    if std::fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(INVALIDE.to_string());
     }
-    for component in path.components() {
-        if matches!(component, std::path::Component::ParentDir) {
-            return Err("Chemin de document invalide".to_string());
-        }
-    }
-    let mut found_documents = false;
-    for component in path.components() {
-        if let std::path::Component::Normal(name) = component
-            && name.to_string_lossy() == "documents" {
-                found_documents = true;
-                break;
-            }
-    }
-    if !found_documents {
-        return Err("Chemin de document invalide".to_string());
-    }
-    Ok(base.join(chemin_relatif))
+    Ok(abs)
 }
 
 fn validate_source_path(p: &str) -> Result<PathBuf, String> {
@@ -54,9 +46,8 @@ fn validate_source_path(p: &str) -> Result<PathBuf, String> {
     if std::fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0) > 50 * 1024 * 1024 {
         return Err("Le fichier dépasse la taille maximale de 50 Mo. Réduisez-le (ex. PDF compressé ou scan en plus basse résolution) avant de l'ajouter.".to_string());
     }
-    const ALLOWED_EXT: &[&str] = &["pdf", "jpg", "jpeg", "png", "doc", "docx"];
     let ext_low = canonical.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-    if !ALLOWED_EXT.contains(&ext_low.as_str()) {
+    if !crate::validators::EXTENSIONS_DOCUMENT.contains(&ext_low.as_str()) {
         return Err("Type de fichier non accepté : choisissez un PDF, une image (JPG, PNG) ou un document Word (DOC, DOCX).".to_string());
     }
     if !canonical.exists() {
@@ -158,6 +149,16 @@ fn enregistrer_document(
     ))
 }
 
+/// Premiers octets d'un fichier (signature du format), vide si illisible.
+fn debut_fichier(chemin: &Path) -> Vec<u8> {
+    use std::io::Read;
+    let mut debut = Vec::with_capacity(8);
+    if let Ok(f) = std::fs::File::open(chemin) {
+        let _ = f.take(8).read_to_end(&mut debut);
+    }
+    debut
+}
+
 /// Copie le fichier source (déjà validé) dans `documents/` sous un nom aléatoire, enregistre
 /// le document et, en cas de remplacement, supprime l'ancien fichier (chemin vérifié).
 /// En cas d'échec, la copie est supprimée : aucun fichier orphelin.
@@ -177,10 +178,42 @@ fn importer_fichier_document(
     let ext = source.extension().and_then(|s| s.to_str()).unwrap_or("bin").to_lowercase();
     let uuid_name = format!("{}.{}", Uuid::new_v4(), ext);
     let dest_path = docs_dir.join(&uuid_name);
-    std::fs::copy(source, &dest_path).map_err(|e| { eprintln!("[ERR] copie document: {}", e); "Impossible de copier le fichier dans l'application. Vérifiez qu'il n'est pas ouvert dans un autre logiciel et qu'il reste de l'espace disque.".to_string() })?;
     let chemin_relatif = format!("documents/{}", uuid_name);
+    let ecritures = EcrituresEnCours::commencer(app_data_dir, std::slice::from_ref(&chemin_relatif)).map_err(|e| { eprintln!("[ERR] marqueur documents: {}", e); "Impossible de copier le fichier dans l'application. Vérifiez qu'il reste de l'espace disque.".to_string() })?;
+    let resultat = copier_et_enregistrer(app_data_dir, conn, source, &dest_path, &chemin_relatif, (entity_type, entity_id, type_document), nom_fichier, remplace, &ext);
+    ecritures.terminer();
+    resultat
+}
 
-    let doc = NouveauDocument { entity_type, entity_id, type_document, nom_fichier, chemin_relatif: &chemin_relatif };
+/// Suite de `importer_fichier_document` (copie, contrôle du contenu, enregistrement) ; en cas
+/// d'échec, la copie est supprimée.
+#[allow(clippy::too_many_arguments)]
+fn copier_et_enregistrer(
+    app_data_dir: &Path,
+    conn: &mut rusqlite::Connection,
+    source: &Path,
+    dest_path: &Path,
+    chemin_relatif: &str,
+    cible: (&str, i64, &str),
+    nom_fichier: &str,
+    remplace: Option<i64>,
+    ext: &str,
+) -> Result<Document, String> {
+    let (entity_type, entity_id, type_document) = cible;
+    if let Err(e) = std::fs::copy(source, dest_path) {
+        eprintln!("[ERR] copie document: {}", e);
+        // Fichier peut-être partiellement copié.
+        let _ = std::fs::remove_file(dest_path);
+        return Err("Impossible de copier le fichier dans l'application. Vérifiez qu'il n'est pas ouvert dans un autre logiciel et qu'il reste de l'espace disque.".to_string());
+    }
+    // Contenu vérifié sur la copie (celle qui sera ouverte), jamais sur la source qui peut
+    // encore changer : rapport PDF uniquement, signature du format pour tout fichier.
+    if let Err(e) = crate::validators::valider_contenu_document(entity_type, ext, &debut_fichier(dest_path)) {
+        let _ = std::fs::remove_file(dest_path);
+        return Err(e);
+    }
+
+    let doc = NouveauDocument { entity_type, entity_id, type_document, nom_fichier, chemin_relatif };
     match enregistrer_document(conn, &doc, remplace) {
         Ok((document, ancien_chemin)) => {
             if let Some(ancien) = ancien_chemin
@@ -191,8 +224,63 @@ fn importer_fichier_document(
             Ok(document)
         }
         Err(e) => {
-            let _ = std::fs::remove_file(&dest_path);
+            let _ = std::fs::remove_file(dest_path);
             Err(e)
+        }
+    }
+}
+
+/// Préfixe des marqueurs d'écriture de documents non encore validée en base.
+const PREFIXE_MARQUEUR: &str = ".ecritures-en-cours-";
+
+/// Fichiers de documents écrits avant la validation de la transaction qui les enregistre
+/// (import d'une sauvegarde, ajout d'un document) : leurs chemins relatifs (noms aléatoires,
+/// aucune donnée personnelle) sont notés dans un marqueur de `documents/` avant l'écriture et
+/// le marqueur est retiré une fois la transaction validée ou annulée. Arrêt brutal entre les
+/// deux : `nettoyer_ecritures_interrompues` supprime à l'ouverture suivante de la base les
+/// fichiers notés qu'aucun document ne référence (jamais de fichier en clair laissé hors base).
+pub(crate) struct EcrituresEnCours {
+    marqueur: PathBuf,
+}
+
+impl EcrituresEnCours {
+    pub(crate) fn commencer(base: &Path, chemins: &[String]) -> std::io::Result<Self> {
+        let dossier = base.join("documents");
+        std::fs::create_dir_all(&dossier)?;
+        let marqueur = dossier.join(format!("{PREFIXE_MARQUEUR}{}", Uuid::new_v4()));
+        std::fs::write(&marqueur, chemins.join("\n"))?;
+        Ok(Self { marqueur })
+    }
+
+    /// Transaction validée ou annulée (fichiers déjà supprimés) : marqueur retiré.
+    pub(crate) fn terminer(self) {
+        let _ = std::fs::remove_file(&self.marqueur);
+    }
+}
+
+/// À l'ouverture de la base : supprime les fichiers notés par un marqueur d'écriture
+/// interrompue (`EcrituresEnCours`) qu'aucun document ne référence, puis le marqueur. Seuls des
+/// chemins de `documents/` sont supprimés, jamais en suivant un lien ; marqueur gardé si la
+/// base ne peut pas être lue (nouvel essai à l'ouverture suivante).
+pub(crate) fn nettoyer_ecritures_interrompues(base: &Path, conn: &rusqlite::Connection) {
+    let Ok(entrees) = std::fs::read_dir(base.join("documents")) else { return };
+    for entree in entrees.flatten() {
+        let nom = entree.file_name();
+        if !nom.to_string_lossy().starts_with(PREFIXE_MARQUEUR) || !entree.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let marqueur = entree.path();
+        let Ok(contenu) = std::fs::read_to_string(&marqueur) else { continue };
+        let mut lisible = true;
+        for chemin in contenu.lines().filter(|l| !l.is_empty()) {
+            match conn.query_row("SELECT EXISTS(SELECT 1 FROM document WHERE chemin_relatif = ?1)", [chemin], |r| r.get::<_, bool>(0)) {
+                Ok(true) => {}
+                Ok(false) => supprimer_fichiers_dans(base, &[chemin.to_string()]),
+                Err(_) => lisible = false,
+            }
+        }
+        if lisible {
+            let _ = std::fs::remove_file(&marqueur);
         }
     }
 }
@@ -640,7 +728,7 @@ mod tests {
         std::fs::create_dir_all(base.path().join("documents")).unwrap();
         std::fs::write(base.path().join("documents/ancien.pdf"), b"a").unwrap();
         let source = base.path().join("source.pdf");
-        std::fs::write(&source, b"b").unwrap();
+        std::fs::write(&source, b"%PDF-1.4 b").unwrap();
         let mut conn = db_documents();
         let ancien = inserer(&conn, "etablissement", 1, "enregistrement", "documents/ancien.pdf");
         let doc = importer_fichier_document(base.path(), &mut conn, &source, ("etablissement", 1, "enregistrement"), "source.pdf", Some(ancien)).unwrap();
@@ -655,7 +743,7 @@ mod tests {
         std::fs::create_dir_all(base.path().join("documents")).unwrap();
         std::fs::write(base.path().join("documents/k.pdf"), b"k").unwrap();
         let source = base.path().join("source.pdf");
-        std::fs::write(&source, b"b").unwrap();
+        std::fs::write(&source, b"%PDF-1.4 b").unwrap();
         let mut conn = db_documents();
         let kbis = inserer(&conn, "etablissement", 1, "kbis", "documents/k.pdf");
         assert!(importer_fichier_document(base.path(), &mut conn, &source, ("etablissement", 1, "enregistrement"), "source.pdf", Some(kbis)).is_err());
@@ -671,7 +759,7 @@ mod tests {
         let dehors = base.path().join("dehors.pdf");
         std::fs::write(&dehors, b"x").unwrap();
         let source = base.path().join("source.pdf");
-        std::fs::write(&source, b"b").unwrap();
+        std::fs::write(&source, b"%PDF-1.4 b").unwrap();
         let mut conn = db_documents();
         let ancien = inserer(&conn, "etablissement", 1, "kbis", "documents/../dehors.pdf");
         importer_fichier_document(base.path(), &mut conn, &source, ("etablissement", 1, "kbis"), "source.pdf", Some(ancien)).unwrap();
@@ -877,5 +965,96 @@ mod tests {
         let result = resolve_safe_document_path(&base, "documents/file\0.pdf");
         assert!(result.is_err());
         assert_eq!(result.unwrap_err(), "Chemin de document invalide");
+    }
+
+    #[test]
+    fn test_resolve_safe_document_path_refuse_sous_dossier_et_documents_non_premier() {
+        let base = PathBuf::from("/app/data");
+        assert!(resolve_safe_document_path(&base, "documents/a/b.pdf").is_err());
+        assert!(resolve_safe_document_path(&base, "x/documents/b.pdf").is_err());
+        assert!(resolve_safe_document_path(&base, "documents").is_err());
+    }
+
+    #[test]
+    fn test_resolve_safe_document_path_refuse_fichier_cache_et_antislash() {
+        let base = PathBuf::from("/app/data");
+        assert!(resolve_safe_document_path(&base, "documents/.ecritures-en-cours-x").is_err());
+        assert!(resolve_safe_document_path(&base, "documents\\a.pdf").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_resolve_safe_document_path_refuse_lien_symbolique() {
+        let base = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(base.path().join("documents")).unwrap();
+        std::fs::write(base.path().join("secret"), b"x").unwrap();
+        std::os::unix::fs::symlink(base.path().join("secret"), base.path().join("documents/l.pdf")).unwrap();
+        std::fs::write(base.path().join("documents/r.pdf"), b"%PDF-").unwrap();
+        assert!(resolve_safe_document_path(base.path(), "documents/l.pdf").is_err());
+        assert!(resolve_safe_document_path(base.path(), "documents/r.pdf").is_ok());
+    }
+
+    fn marqueurs(base: &Path) -> usize {
+        std::fs::read_dir(base.join("documents"))
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with(PREFIXE_MARQUEUR))
+            .count()
+    }
+
+    #[test]
+    fn test_nettoyer_ecritures_interrompues_supprime_les_fichiers_non_references() {
+        let base = tempfile::tempdir().unwrap();
+        let conn = db_documents();
+        let chemins = vec!["documents/garde.pdf".to_string(), "documents/orphelin.pdf".to_string()];
+        let _interrompue = EcrituresEnCours::commencer(base.path(), &chemins).unwrap();
+        std::fs::write(base.path().join("documents/garde.pdf"), b"%PDF-").unwrap();
+        std::fs::write(base.path().join("documents/orphelin.pdf"), b"%PDF-").unwrap();
+        inserer(&conn, "etablissement", 1, "kbis", "documents/garde.pdf");
+
+        nettoyer_ecritures_interrompues(base.path(), &conn);
+
+        assert!(base.path().join("documents/garde.pdf").exists());
+        assert!(!base.path().join("documents/orphelin.pdf").exists());
+        assert_eq!(marqueurs(base.path()), 0);
+    }
+
+    #[test]
+    fn test_ecritures_en_cours_terminer_retire_le_marqueur() {
+        let base = tempfile::tempdir().unwrap();
+        let ecritures = EcrituresEnCours::commencer(base.path(), &["documents/a.pdf".to_string()]).unwrap();
+        assert_eq!(marqueurs(base.path()), 1);
+        ecritures.terminer();
+        assert_eq!(marqueurs(base.path()), 0);
+    }
+
+    #[test]
+    fn test_nettoyer_ecritures_interrompues_ignore_un_chemin_hors_du_dossier() {
+        let base = tempfile::tempdir().unwrap();
+        let conn = db_documents();
+        std::fs::write(base.path().join("dehors.pdf"), b"x").unwrap();
+        let _interrompue = EcrituresEnCours::commencer(base.path(), &["documents/../dehors.pdf".to_string()]).unwrap();
+
+        nettoyer_ecritures_interrompues(base.path(), &conn);
+
+        assert!(base.path().join("dehors.pdf").exists());
+    }
+
+    #[test]
+    fn test_importer_fichier_document_rapport_non_pdf_refuse_sans_fichier() {
+        let base = tempfile::tempdir().unwrap();
+        let source = base.path().join("source.pdf");
+        std::fs::write(&source, b"PK\x03\x04 macro").unwrap();
+        let mut conn = db_documents();
+        conn.execute_batch(
+            "INSERT INTO appareil (id, etablissement_id, designation) VALUES (10, 1, 'Arceau');
+             INSERT INTO verification_technique (id, appareil_id, type, date_realisation) VALUES (5, 10, 'triennale_externe', '2026-01-01');",
+        )
+        .unwrap();
+
+        let err = importer_fichier_document(base.path(), &mut conn, &source, ("verification", 5, "rapport"), "source.pdf", None).unwrap_err();
+
+        assert!(err.contains("PDF"));
+        assert_eq!(std::fs::read_dir(base.path().join("documents")).unwrap().count(), 0, "ni copie ni marqueur");
+        assert_eq!(nb_documents(&conn), 0);
     }
 }
