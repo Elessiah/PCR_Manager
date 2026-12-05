@@ -38,6 +38,8 @@ if (!host) {
 }
 
 const server = await createServer({
+  // `--demo` (npm run dev:remote:demo) : aperçu prérempli de données fictives.
+  ...(process.argv.includes('--demo') ? { mode: 'demo' } : {}),
   server: {
     host,
     // Noms MagicDNS Tailscale (ex. mon-pc.tailnet.ts.net) ; l'IP est toujours acceptée.
