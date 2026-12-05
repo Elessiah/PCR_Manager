@@ -120,5 +120,19 @@ describe('AppareilFiche — suppression', () => {
       const message = await ouvrirConfirmation();
       await waitFor(() => expect(message).toHaveTextContent('Les formations des travailleurs à cet appareil seront aussi supprimées.'));
     });
+
+    it('suppression_reouverture_nAffichePasLAncienComptage', async () => {
+      let appels = 0;
+      mockCompte(() => (++appels === 1 ? Promise.resolve(3) : new Promise(() => {})));
+      const user = userEvent.setup();
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: /Supprimer/ }));
+      await waitFor(() => expect(screen.getByTestId('suppression-formations')).toHaveTextContent('3 formations'));
+      await user.keyboard('{Escape}');
+      await user.click(screen.getByRole('button', { name: /Supprimer/ }));
+
+      expect(screen.getByTestId('suppression-formations')).toHaveTextContent('Calcul des formations concernées…');
+      expect(boutonConfirmer()).toBeDisabled();
+    });
   });
 });

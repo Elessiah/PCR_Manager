@@ -120,8 +120,8 @@ describe('Topbar', () => {
     });
   });
 
-  it('affiche « Évaluations » (et non « PCR Manager ») sur /competences', async () => {
-    renderWithProviders(<Topbar />, { route: '/competences' });
+  it('affiche « Évaluations » (et non « PCR Manager ») sur /evaluations', async () => {
+    renderWithProviders(<Topbar />, { route: '/evaluations' });
 
     // Attendre l'établissement : avant son chargement, le 1er segment affiche « PCR Manager ».
     await screen.findByText('Centre Hospitalier Universitaire');

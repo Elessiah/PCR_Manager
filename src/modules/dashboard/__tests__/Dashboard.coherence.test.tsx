@@ -222,10 +222,10 @@ describe('Dashboard — cohérence avec la page Actions et la fiche appareil', (
       expect(within(sourceRow('Formations')).getByText('2 non renseignés')).toBeInTheDocument()
       expect(within(sourceRow('Visites médicales')).getByText('1 non renseigné')).toBeInTheDocument()
       expect(within(sourceRow('Dosimétrie')).getByText('2 non renseignés')).toBeInTheDocument()
-      expect(within(sourceRow('Compétences')).getByText('1 non renseigné')).toBeInTheDocument()
+      expect(within(sourceRow('Formation appareils et évaluations')).getByText('1 non renseigné')).toBeInTheDocument()
       expect(within(sourceRow('Vérifications')).getByText('1 retard')).toBeInTheDocument()
       expect(within(sourceRow('Contrôles qualité')).getByText('1 à prévoir')).toBeInTheDocument()
-      for (const label of ['Formations', 'Visites médicales', 'Dosimétrie', 'Compétences', 'Vérifications', 'Contrôles qualité']) {
+      for (const label of ['Formations', 'Visites médicales', 'Dosimétrie', 'Formation appareils et évaluations', 'Vérifications', 'Contrôles qualité']) {
         expect(within(sourceRow(label)).queryByText('À jour')).toBeNull()
       }
     })
@@ -247,7 +247,7 @@ describe('Dashboard — cohérence avec la page Actions et la fiche appareil', (
       renderWithProviders(<Dashboard />, { route: '/' })
       await screen.findByText('Sources des alertes')
 
-      for (const label of ['Formations', 'Visites médicales', 'Dosimétrie', 'Compétences']) {
+      for (const label of ['Formations', 'Visites médicales', 'Dosimétrie', 'Formation appareils et évaluations']) {
         expect(within(sourceRow(label)).getByText('À jour')).toBeInTheDocument()
       }
       // Aucun appareil → pas « À jour » mais « Aucune donnée ».
@@ -259,7 +259,7 @@ describe('Dashboard — cohérence avec la page Actions et la fiche appareil', (
       setup({})
       renderWithProviders(<Dashboard />, { route: '/' })
       await screen.findByText('Sources des alertes')
-      for (const label of ['Formations', 'Visites médicales', 'Dosimétrie', 'Compétences', 'Vérifications', 'Contrôles qualité']) {
+      for (const label of ['Formations', 'Visites médicales', 'Dosimétrie', 'Formation appareils et évaluations', 'Vérifications', 'Contrôles qualité']) {
         expect(within(sourceRow(label)).getByText('Aucune donnée')).toBeInTheDocument()
       }
     })

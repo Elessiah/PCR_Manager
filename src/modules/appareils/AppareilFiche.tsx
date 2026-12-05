@@ -89,10 +89,15 @@ export default function AppareilFiche() {
   });
 
   // Formations supprimées avec l'appareil (lot G) : nombre annoncé dans la confirmation.
-  const { data: nombreFormations, isError: nombreFormationsInconnu } = useQuery({
+  const { data: nombreFormations, isError: nombreFormationsInconnu, isFetching: nombreFormationsEnCours } = useQuery({
     queryKey: ['formations', 'count', Number(id!)],
     queryFn: () => api.formation.countForAppareil(Number(id!)),
     enabled: !!id && showDeleteModal,
+    // Nombre relu à chaque ouverture (jamais un chiffre périmé) et sans nouvelles tentatives : une
+    // erreur débloque tout de suite la confirmation.
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
   });
 
   const deleteAppareilMutation = useMutation({
@@ -381,9 +386,9 @@ export default function AppareilFiche() {
               Êtes-vous sûr de vouloir supprimer <strong>{appareil.designation}</strong> ? Cette action est irréversible.
             </p>
             <p className="text-sm text-textMuted mb-6" data-testid="suppression-formations">
-              {nombreFormationsInconnu
+              {nombreFormationsInconnu && !nombreFormationsEnCours
                 ? 'Les formations des travailleurs à cet appareil seront aussi supprimées.'
-                : nombreFormations === undefined
+                : nombreFormationsEnCours || nombreFormations === undefined
                 ? 'Calcul des formations concernées…'
                 : nombreFormations === 0
                 ? "Aucune formation de travailleur à cet appareil n'est enregistrée."
@@ -401,7 +406,7 @@ export default function AppareilFiche() {
                 className="bg-danger hover:bg-danger/90"
                 onClick={() => deleteAppareilMutation.mutate()}
                 // Attend le nombre de formations supprimées (ou son échec) : la confirmation l'annonce.
-                disabled={deleteAppareilMutation.isPending || (nombreFormations === undefined && !nombreFormationsInconnu)}
+                disabled={deleteAppareilMutation.isPending || (nombreFormationsEnCours || (nombreFormations === undefined && !nombreFormationsInconnu))}
               >
                 {deleteAppareilMutation.isPending ? 'Suppression...' : 'Supprimer'}
               </Button>

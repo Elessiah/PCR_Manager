@@ -2,7 +2,7 @@
 // obligatoire, jamais dans le futur (décisions de l'utilisateur). Le backend refait les mêmes
 // contrôles.
 
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Button } from '../../components/ui/Button';
 import { DateInput, FormError, FormField } from '../../components/ui';
 import { todayIso, validateDate } from '../../lib/dates';
@@ -22,16 +22,32 @@ interface Props {
   contexte?: string;
   /** Message d'erreur supplémentaire avant l'envoi (ex. aucun travailleur coché), ou null. */
   verifier?: () => string | null;
+  /** Place le focus dans le champ date à l'ouverture (défaut : oui). */
+  autoFocus?: boolean;
   onSubmit: (dateIso: string) => Promise<void>;
   onCancel: () => void;
 }
 
-export default function SaisieDateFormation({ initiale, libelleBouton = 'Enregistrer', contexte, verifier, onSubmit, onCancel }: Props) {
+export default function SaisieDateFormation({ initiale, libelleBouton = 'Enregistrer', contexte, verifier, autoFocus = true, onSubmit, onCancel }: Props) {
   const [date, setDate] = useState(() => initiale || todayIso());
   const [erreurDate, setErreurDate] = useState<string | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [enCours, setEnCours] = useState(false);
   const id = useId();
+  const dateRef = useRef<HTMLInputElement>(null);
+
+  // Ouverture au clavier : le focus arrive dans le champ date (sinon il reste sur un bouton disparu).
+  useEffect(() => {
+    if (autoFocus) dateRef.current?.focus();
+  }, [autoFocus]);
+
+  // Échap annule la saisie (sauf pendant l'enregistrement).
+  const surTouche = (e: KeyboardEvent<HTMLFormElement>) => {
+    if (e.key === 'Escape' && !enCours) {
+      e.stopPropagation();
+      onCancel();
+    }
+  };
 
   const enregistrer = async (e: FormEvent) => {
     e.preventDefault();
@@ -56,9 +72,10 @@ export default function SaisieDateFormation({ initiale, libelleBouton = 'Enregis
   };
 
   return (
-    <form noValidate onSubmit={enregistrer} className="space-y-3" data-testid="saisie-formation">
+    <form noValidate onSubmit={enregistrer} onKeyDown={surTouche} className="space-y-3" data-testid="saisie-formation">
       <FormField label="Date de formation" required hint="JJ/MM/AAAA, ex. 15/03/2025" error={erreurDate}>
         <DateInput
+          ref={dateRef}
           id={`${id}-date`}
           value={date}
           max={todayIso()}

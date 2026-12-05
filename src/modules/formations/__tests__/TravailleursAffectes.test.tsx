@@ -129,4 +129,41 @@ describe('TravailleursAffectes', () => {
 
     expect(await screen.findByText(/l'appareil n'existe plus/)).toBeInTheDocument();
   });
+
+  it('saisieGroupee_ouverture_focusPremiereCaseEtGroupeNomme', async () => {
+    const user = setup([{ travailleur_id: 2, date_formation: null, affecte: true }]);
+    await user.click(await screen.findByRole('button', { name: /Saisir une formation/ }));
+
+    expect(screen.getAllByRole('group', { name: 'Formation à Arceau bloc' })).toHaveLength(2);
+    expect(caseDe('Bernard')).toHaveFocus();
+  });
+
+  it('saisieGroupee_echap_fermeEtRendLeFocusAuBouton', async () => {
+    const user = setup([{ travailleur_id: 2, date_formation: null, affecte: true }]);
+    await user.click(await screen.findByRole('button', { name: /Saisir une formation/ }));
+
+    await user.keyboard('{Escape}');
+
+    expect(screen.queryByTestId('saisie-groupee-formation')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Saisir une formation/ })).toHaveFocus();
+  });
+
+  it('saisieGroupee_annuler_rendLeFocusAuBouton', async () => {
+    const user = setup([{ travailleur_id: 2, date_formation: null, affecte: true }]);
+    await user.click(await screen.findByRole('button', { name: /Saisir une formation/ }));
+
+    await user.click(screen.getByRole('button', { name: 'Annuler' }));
+
+    expect(screen.getByRole('button', { name: /Saisir une formation/ })).toHaveFocus();
+  });
+
+  it('travailleursEnErreur_afficheErreurSansDireAucunAffecte', async () => {
+    setup([{ travailleur_id: 2, date_formation: null, affecte: true }], {
+      travailleur_list: () => { throw new Error('liste indisponible'); },
+    });
+
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByText(/Aucun travailleur affecté à cet appareil/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Saisir une formation/ })).not.toBeInTheDocument();
+  });
 });

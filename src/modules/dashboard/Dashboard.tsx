@@ -707,7 +707,7 @@ export default function Dashboard() {
   const sources = [
     { key: 'formations', label: 'Formations', icon: FileCheck, ...alertCategories.formations },
     { key: 'visites', label: 'Visites médicales', icon: CheckCircle, ...alertCategories.visites },
-    { key: 'competences', label: 'Compétences', icon: GraduationCap, ...alertCategories.competences },
+    { key: 'competences', label: 'Formation appareils et évaluations', icon: GraduationCap, ...alertCategories.competences },
     { key: 'verifications', label: 'Vérifications', icon: ShieldCheck, ...alertCategories.verifications },
     { key: 'controles', label: 'Contrôles qualité', icon: Activity, ...alertCategories.controles },
     { key: 'dosimetrie', label: 'Dosimétrie', icon: Zap, ...alertCategories.dosimetrie },

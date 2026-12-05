@@ -120,7 +120,7 @@ describe('Habilitation — cycle complet du badge (E2E)', { timeout: 180_000 }, 
     await (checkbox.asElement() as ElementHandle<Element>).click();
     await clickButton(page, 'Ajouter (1 sélectionné');
     await page.waitForFunction(() =>
-      Array.from(document.querySelectorAll('button')).some(b => b.title === 'Retirer cet appareil'),
+      Array.from(document.querySelectorAll('button')).some(b => b.getAttribute('aria-label')?.startsWith('Retirer ') === true),
     );
 
     await inscrireDosimetrie(page, 'Dosimétrie passive', VALID_DATE);

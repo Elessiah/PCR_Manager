@@ -475,6 +475,28 @@ describe('HabilitationTab — formation aux appareils (lot G)', () => {
     })
   })
 
+  it('ouverture de la saisie : le focus est dans le champ date ; Échap annule et rend le focus au bouton', async () => {
+    const user = setup()
+    await user.click(await screen.findByRole('button', { name: 'Saisir la formation : Panoramique Salle 2' }))
+    expect(screen.getByLabelText(/Date de formation/)).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByTestId('saisie-formation')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Saisir la formation : Panoramique Salle 2' })).toHaveFocus()
+    expect(callsOf('formation_set')).toHaveLength(0)
+  })
+
+  it("confirmation d'effacement : focus sur « Annuler », Échap ferme et rend le focus ; « Retirer » désactivé pendant ce temps", async () => {
+    const user = setup({ formations: [{ travailleur_id: 1, appareil_id: 5, date_formation: '2025-06-01' }] })
+    await user.click(await screen.findByRole('button', { name: 'Effacer la date de formation : Panoramique Salle 2' }))
+    expect(screen.getByRole('button', { name: 'Annuler' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Retirer Panoramique Salle 2' })).toBeDisabled()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByText(/L'appareil repassera/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Modifier la date de formation : Panoramique Salle 2' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Retirer Panoramique Salle 2' })).toBeEnabled()
+    expect(callsOf('formation_delete')).toHaveLength(0)
+  })
+
   it('« Effacer » puis « Annuler » : rien n\'est effacé', async () => {
     const user = setup({ formations: [{ travailleur_id: 1, appareil_id: 5, date_formation: '2025-06-01' }] })
     await user.click(await screen.findByRole('button', { name: 'Effacer la date de formation : Panoramique Salle 2' }))

@@ -43,7 +43,9 @@ function App() {
         <Route path="travailleurs/:id" element={<TravailleurFiche />} />
         <Route path="appareils" element={<AppareilsList />} />
         <Route path="appareils/:id" element={<AppareilFiche />} />
-        <Route path="competences" element={<EvaluationsPage />} />
+        <Route path="evaluations" element={<EvaluationsPage />} />
+        {/* Ancienne adresse de la page des évaluations (page « Compétences » retirée au lot G). */}
+        <Route path="competences" element={<Navigate to="/evaluations" replace />} />
         <Route path="evaluations/nouvelle" element={<EvaluationForm />} />
         <Route path="evaluations/:id/modifier" element={<EvaluationForm />} />
         <Route path="actions" element={<Actions />} />

@@ -273,7 +273,7 @@ describe('EvaluationHistorique', () => {
 describe('EvaluationsPage', () => {
   it('liste_travailleurEvalue_dateEtResultatDeLaDerniereEvaluation', async () => {
     mockInvoke({ evaluation_dernieres: () => [{ travailleur_id: 1, evaluation_id: 3, date_evaluation: '2026-02-10', non_acquis: ['x', 'y'] }] });
-    renderWithProviders(<EvaluationsPage />, { route: '/competences' });
+    renderWithProviders(<EvaluationsPage />, { route: '/evaluations' });
 
     const ligne = (await screen.findByText(/Durand/)).closest('tr')!;
     await waitFor(() => expect(ligne).toHaveTextContent('10/02/2026'));
@@ -282,7 +282,7 @@ describe('EvaluationsPage', () => {
 
   it('liste_travailleurNonEvalue_nonEvalue', async () => {
     mockInvoke();
-    renderWithProviders(<EvaluationsPage />, { route: '/competences' });
+    renderWithProviders(<EvaluationsPage />, { route: '/evaluations' });
 
     const ligne = (await screen.findByText(/Durand/)).closest('tr')!;
     expect(ligne).toHaveTextContent('Non évalué');

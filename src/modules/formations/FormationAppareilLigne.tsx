@@ -2,7 +2,7 @@
 // (lot G) : « Formé le JJ/MM/AAAA » ou « À former », saisie / modification de la date, effacement
 // avec confirmation sur place (l'appareil repasse « À former »), retrait de l'appareil.
 
-import { useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowUpRight, Monitor, X } from 'lucide-react';
 import { api } from '../../lib/api';
@@ -34,11 +34,36 @@ export default function FormationAppareilLigne({ travailleurId, appareil, dateFo
   const [erreur, setErreur] = useState<string | null>(null);
   const [effacement, setEffacement] = useState(false);
   const designation = appareil.designation;
+  const ligneRef = useRef<HTMLLIElement>(null);
+  const effacerAnnulerRef = useRef<HTMLButtonElement>(null);
+  // Le bouton qui avait le focus disparaît à la fermeture de la saisie / confirmation : le focus
+  // revient sur l'action principale de la ligne (clavier et lecteur d'écran).
+  const retourFocus = useRef(false);
+
+  const fermer = () => {
+    retourFocus.current = true;
+    setMode('affichage');
+  };
+
+  useEffect(() => {
+    if (mode === 'effacer') effacerAnnulerRef.current?.focus();
+    else if (mode === 'affichage' && retourFocus.current) {
+      retourFocus.current = false;
+      ligneRef.current?.querySelector<HTMLElement>('[data-action-principale]')?.focus();
+    }
+  }, [mode]);
+
+  const surToucheEffacer = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape' && !effacement) {
+      e.stopPropagation();
+      fermer();
+    }
+  };
 
   const enregistrer = async (date: string) => {
     await api.formation.set({ travailleurIds: [travailleurId], appareilId: appareil.id, dateFormation: date });
     invalidateFormations(queryClient);
-    setMode('affichage');
+    fermer();
   };
 
   const effacer = async () => {
@@ -48,7 +73,7 @@ export default function FormationAppareilLigne({ travailleurId, appareil, dateFo
     try {
       await api.formation.delete(travailleurId, appareil.id);
       invalidateFormations(queryClient);
-      setMode('affichage');
+      fermer();
     } catch (err) {
       setErreur(getErrorMessage(err, "Impossible d'effacer la formation"));
     } finally {
@@ -57,7 +82,7 @@ export default function FormationAppareilLigne({ travailleurId, appareil, dateFo
   };
 
   return (
-    <li className="py-3 space-y-2" data-testid={`formation-appareil-${appareil.id}`}>
+    <li ref={ligneRef} className="py-3 space-y-2" data-testid={`formation-appareil-${appareil.id}`}>
       <div className="flex items-center gap-3 flex-wrap">
         <Monitor size={14} className="text-textMuted flex-shrink-0" aria-hidden="true" />
         <button
@@ -75,6 +100,7 @@ export default function FormationAppareilLigne({ travailleurId, appareil, dateFo
               <Button
                 size="sm"
                 variant={dateFormation ? 'ghost' : 'default'}
+                data-action-principale=""
                 onClick={() => { setErreur(null); setMode('saisie'); }}
                 aria-label={`${dateFormation ? 'Modifier la date de formation' : 'Saisir la formation'} : ${designation}`}
               >
@@ -95,11 +121,12 @@ export default function FormationAppareilLigne({ travailleurId, appareil, dateFo
           <button
             type="button"
             onClick={onRetirer}
+            disabled={mode !== 'affichage'}
             aria-label={`Retirer ${designation}`}
-            title="Retirer cet appareil"
-            className="inline-flex items-center justify-center w-6 h-6 rounded-full text-textMuted hover:text-danger hover:bg-dangerBg transition-colors"
+            title="Retirer cet appareil (la date de formation est conservée)"
+            className="inline-flex items-center justify-center w-8 h-8 rounded-full text-textMuted hover:text-danger hover:bg-dangerBg transition-colors disabled:opacity-40 disabled:pointer-events-none"
           >
-            <X size={12} />
+            <X size={14} aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -110,19 +137,19 @@ export default function FormationAppareilLigne({ travailleurId, appareil, dateFo
             initiale={dateFormation}
             contexte={designation}
             onSubmit={enregistrer}
-            onCancel={() => setMode('affichage')}
+            onCancel={fermer}
           />
         </div>
       )}
 
       {mode === 'effacer' && (
-        <div role="alert" className="pl-6 text-[13px] space-y-2">
+        <div role="alert" className="pl-6 text-[13px] space-y-2" onKeyDown={surToucheEffacer}>
           <p>
             Effacer la date de formation à <strong>{designation}</strong> ? L'appareil repassera « À former ».
           </p>
           <FormError>{erreur}</FormError>
           <div className="flex gap-2 justify-end">
-            <Button size="sm" variant="ghost" onClick={() => setMode('affichage')} disabled={effacement}>
+            <Button ref={effacerAnnulerRef} size="sm" variant="ghost" onClick={fermer} disabled={effacement}>
               Annuler
             </Button>
             <Button size="sm" variant="primary" className="bg-danger hover:bg-danger/90" onClick={effacer} disabled={effacement}>

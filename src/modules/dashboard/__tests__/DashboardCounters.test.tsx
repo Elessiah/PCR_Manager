@@ -249,8 +249,8 @@ describe('Dashboard — compteurs KPI basés sur les habilitations', () => {
     })
   })
 
-  describe('Évaluation (lot F) et formation aux appareils (lot G) → non renseigné dans Compétences', () => {
-    const ligneCompetences = () => screen.getByText('Compétences', { selector: 'div' }).parentElement as HTMLElement
+  describe('Évaluation (lot F) et formation aux appareils (lot G) → non renseigné dans « Formation appareils et évaluations »', () => {
+    const ligneCompetences = () => screen.getByText('Formation appareils et évaluations', { selector: 'div' }).parentElement as HTMLElement
 
     it('competencesCounters_evaluationManquante_compteNonRenseigne', async () => {
       setupMocks([makeTravailleur(1, 'Dupont')], {}, {}, [],
@@ -280,7 +280,7 @@ describe('Dashboard — compteurs KPI basés sur les habilitations', () => {
         { details: { evaluation_ok: true, formations_ok: true } })
       renderWithProviders(<Dashboard />, { route: '/' })
       await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith('formation_a_former'))
-      await screen.findAllByText('Compétences')
+      await screen.findAllByText('Formation appareils et évaluations')
       expect(within(ligneCompetences()).queryByText(/non renseigné/)).not.toBeInTheDocument()
     })
 
@@ -289,7 +289,7 @@ describe('Dashboard — compteurs KPI basés sur les habilitations', () => {
         { details: { evaluation_ok: true, formations_ok: true } })
       renderWithProviders(<Dashboard />, { route: '/' })
       await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith('habilitation_compute', { travailleurId: 1 }))
-      await screen.findAllByText('Compétences')
+      await screen.findAllByText('Formation appareils et évaluations')
       expect(within(ligneCompetences()).queryByText(/non renseigné/)).not.toBeInTheDocument()
     })
   })

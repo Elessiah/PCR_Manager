@@ -86,7 +86,7 @@ describe('Sidebar — compteur Actions et compétences', () => {
   it('libelle_entreeCompetences_estEvaluations', async () => {
     setup([]);
     renderWithProviders(<Sidebar />, { route: '/' });
-    expect(await screen.findByRole('link', { name: /Évaluations/ })).toHaveAttribute('href', '/competences');
+    expect(await screen.findByRole('link', { name: /Évaluations/ })).toHaveAttribute('href', '/evaluations');
   });
 
   it('compteur_toutFormeSansEvaluationLue_nAjouteRien', async () => {

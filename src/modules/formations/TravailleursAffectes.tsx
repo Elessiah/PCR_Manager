@@ -3,7 +3,7 @@
 // travailleurs cochés, une seule date). Cocher un travailleur non affecté lui assigne l'appareil
 // (décision de l'utilisateur).
 
-import { useState } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { useNavigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { GraduationCap } from 'lucide-react';
@@ -27,14 +27,24 @@ export default function TravailleursAffectes({ appareilId, designation }: { appa
   const [saisie, setSaisie] = useState(false);
   const [coches, setCoches] = useState<Set<number>>(() => new Set());
 
-  const { data: travailleursBruts } = useQuery({
+  const legendId = useId();
+  const declencheurRef = useRef<HTMLButtonElement>(null);
+  const premiereCaseRef = useRef<HTMLDivElement>(null);
+  // Le bouton « Saisir une formation » disparaît pendant la saisie : à la fermeture, le focus y revient.
+  const retourFocus = useRef(false);
+
+  const { data: travailleursBruts, error: erreurTravailleurs, isLoading: chargementTravailleurs } = useQuery({
     queryKey: ['travailleurs'],
     queryFn: () => api.travailleur.list(),
   });
-  const { data: affectationsBrutes, error, isLoading } = useQuery({
+  const { data: affectationsBrutes, error: erreurAffectations, isLoading: chargementAffectations } = useQuery({
     queryKey: formationsAppareilKey(appareilId),
     queryFn: () => api.formation.listForAppareil(appareilId),
   });
+  // Sans la liste des travailleurs, « aucun travailleur affecté » serait faux : chargement et erreur
+  // des deux requêtes sont traités ensemble.
+  const isLoading = chargementTravailleurs || chargementAffectations;
+  const error = erreurAffectations ?? erreurTravailleurs;
   // Réponse absente ou mal formée tolérée (liste vide) plutôt qu'un écran blanc.
   const travailleurs: Travailleur[] = Array.isArray(travailleursBruts) ? travailleursBruts : [];
   const affectations = Array.isArray(affectationsBrutes) ? affectationsBrutes : [];
@@ -56,8 +66,24 @@ export default function TravailleursAffectes({ appareilId, designation }: { appa
   };
 
   const fermer = () => {
+    retourFocus.current = true;
     setSaisie(false);
     setCoches(new Set());
+  };
+
+  useEffect(() => {
+    if (saisie) premiereCaseRef.current?.querySelector<HTMLInputElement>('input[type="checkbox"]')?.focus();
+    else if (retourFocus.current) {
+      retourFocus.current = false;
+      declencheurRef.current?.focus();
+    }
+  }, [saisie]);
+
+  const surTouche = (e: KeyboardEvent<HTMLFieldSetElement>) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      fermer();
+    }
   };
 
   const enregistrer = async (date: string) => {
@@ -77,7 +103,7 @@ export default function TravailleursAffectes({ appareilId, designation }: { appa
       <CardHead>
         <CardTitle>Travailleurs affectés</CardTitle>
         {!saisie && !isLoading && !error && travailleurs.length > 0 && (
-          <Button size="sm" className="inline-flex items-center gap-1.5" onClick={() => setSaisie(true)}>
+          <Button ref={declencheurRef} size="sm" className="inline-flex items-center gap-1.5" onClick={() => setSaisie(true)}>
             <GraduationCap size={14} /> Saisir une formation
           </Button>
         )}
@@ -108,8 +134,8 @@ export default function TravailleursAffectes({ appareilId, designation }: { appa
         )}
 
         {saisie && (
-          <fieldset className="border border-border rounded-md p-3 space-y-3" data-testid="saisie-groupee-formation">
-            <legend className="px-1 text-[13px] font-semibold">Formation à {designation}</legend>
+          <fieldset className="border border-border rounded-md p-3 space-y-3" data-testid="saisie-groupee-formation" onKeyDown={surTouche}>
+            <legend id={legendId} className="px-1 text-[13px] font-semibold">Formation à {designation}</legend>
             <p className="text-[12.5px] text-textSoft">
               Cochez les travailleurs formés, puis saisissez la date de la formation. Une date déjà saisie est remplacée ;
               un travailleur non affecté se voit affecter l'appareil.
@@ -124,7 +150,7 @@ export default function TravailleursAffectes({ appareilId, designation }: { appa
                 Cocher les travailleurs à former ({aFormer.length})
               </Button>
             )}
-            <div className="max-h-64 overflow-y-auto border border-border rounded bg-bg divide-y divide-border">
+            <div ref={premiereCaseRef} role="group" aria-labelledby={legendId} className="max-h-64 overflow-y-auto border border-border rounded bg-bg divide-y divide-border">
               {tous.map((t) => (
                 <label key={t.id} className="flex items-center gap-3 px-3 py-2 cursor-pointer hover:bg-surface">
                   <input
@@ -141,6 +167,7 @@ export default function TravailleursAffectes({ appareilId, designation }: { appa
             <SaisieDateFormation
               libelleBouton={coches.size > 1 ? `Enregistrer (${coches.size} travailleurs)` : 'Enregistrer'}
               contexte={designation}
+              autoFocus={false}
               verifier={() => (coches.size === 0 ? 'Cochez au moins un travailleur formé.' : null)}
               onSubmit={enregistrer}
               onCancel={fermer}

@@ -263,10 +263,10 @@ describe('HabilitationTab — appareils du travailleur', () => {
   }
 
   it('relit le statut d\'habilitation après le retrait d\'un appareil', async () => {
-    const user = await ouvrirHabilitation(() => screen.findByTitle('Retirer cet appareil'))
+    const user = await ouvrirHabilitation(() => screen.findByTitle('Retirer cet appareil (la date de formation est conservée)'))
     const avant = appelsCompetencesGenerales()
 
-    await user.click(screen.getByTitle('Retirer cet appareil'))
+    await user.click(screen.getByTitle('Retirer cet appareil (la date de formation est conservée)'))
 
     await waitFor(() => expect(appelsCompetencesGenerales()).toBeGreaterThan(avant))
   })
@@ -341,8 +341,8 @@ describe('HabilitationTab — appareils du travailleur', () => {
   })
 
   it('avec un appareil : bouton de retrait nommé par sa désignation', async () => {
-    await ouvrirHabilitation(() => screen.findByTitle('Retirer cet appareil'))
-    const retrait = screen.getByTitle('Retirer cet appareil')
+    await ouvrirHabilitation(() => screen.findByTitle('Retirer cet appareil (la date de formation est conservée)'))
+    const retrait = screen.getByTitle('Retirer cet appareil (la date de formation est conservée)')
     expect(retrait).toHaveAttribute('type', 'button')
     expect(retrait).toHaveAccessibleName(`Retirer ${mockAppareils[0].designation}`)
   })

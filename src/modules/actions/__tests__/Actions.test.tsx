@@ -453,7 +453,7 @@ describe('Actions', () => {
     });
 
     // Check that Formation badge (span) appears in table rows — span elements carry bg-neutralBg
-    const formationElements = screen.getAllByText('Formation');
+    const formationElements = screen.getAllByText('Formation RP');
     // At least one span (badge in table) should have bg-neutralBg
     const formationBadgeSpans = formationElements.filter(el => el.tagName === 'SPAN');
     expect(formationBadgeSpans.length).toBeGreaterThan(0);

@@ -85,7 +85,7 @@ export default function EvaluationForm() {
   const travailleurErreur = travailleurId === null ? 'Choisissez le travailleur évalué.' : null;
 
   const retour = (tid: number | null) =>
-    navigate(tid ? `/travailleurs/${tid}?tab=hab` : '/competences');
+    navigate(tid ? `/travailleurs/${tid}?tab=hab` : '/evaluations');
 
   const annuler = () => {
     if (modifie && !confirmerAnnuler) {

@@ -161,7 +161,7 @@ export default function Topbar() {
       return appareil.designation;
     }
     if (pathname === '/actions') return 'Actions';
-    if (pathname === '/competences') return 'Évaluations';
+    if (pathname === '/evaluations') return 'Évaluations';
     if (pathname.startsWith('/evaluations/')) return 'Évaluation des compétences';
 
     return 'PCR Manager';

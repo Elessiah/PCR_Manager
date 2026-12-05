@@ -1,6 +1,6 @@
 import { LayoutDashboard, Building2, Users, Wrench, ListChecks, BookOpen, LogOut } from 'lucide-react';
 import { filterCurrentCycles, isRealise } from '../../lib/cqCycles';
-import { NavLink, useLocation, useNavigate } from 'react-router';
+import { NavLink, useNavigate } from 'react-router';
 import { useQuery, useQueries } from '@tanstack/react-query';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../lib/api';
@@ -33,15 +33,9 @@ function getInitials(denomination: string | null | undefined): string {
     .slice(0, 3);
 }
 
-/** L'entrée « Évaluations » reste active sur les pages de rédaction / modification. */
-function estEvaluation(to: string, pathname: string): boolean {
-  return to === '/competences' && pathname.startsWith('/evaluations/');
-}
-
 export default function Sidebar() {
   const { logout } = useAuth();
   const navigate = useNavigate();
-  const { pathname } = useLocation();
 
   const handleLogout = () => {
     logout();
@@ -183,7 +177,7 @@ export default function Sidebar() {
     { to: '/etablissement', icon: <Building2 size={16} strokeWidth={1.75} />, label: 'Établissement' },
     { to: '/travailleurs', icon: <Users size={16} strokeWidth={1.75} />, label: 'Travailleurs', count: travailleurs.length, countVariant: 'accent' },
     { to: '/appareils', icon: <Wrench size={16} strokeWidth={1.75} />, label: 'Appareils', count: appareils.length, countVariant: 'accent' },
-    { to: '/competences', icon: <BookOpen size={16} strokeWidth={1.75} />, label: 'Évaluations' },
+    { to: '/evaluations', icon: <BookOpen size={16} strokeWidth={1.75} />, label: 'Évaluations' },
     { to: '/actions', icon: <ListChecks size={16} strokeWidth={1.75} />, label: 'Actions', count: actionsCounter.count, countVariant: actionsCounter.variant },
   ];
 
@@ -213,14 +207,14 @@ export default function Sidebar() {
             key={item.to}
             to={item.to}
             className={({ isActive }) => `flex items-center gap-2.5 px-2.5 py-[7px] rounded text-[13.5px] font-medium ${
-              isActive || estEvaluation(item.to, pathname)
+              isActive
                 ? 'bg-accentSoft text-accent'
                 : 'text-textMuted hover:bg-surfaceHover hover:text-text'
             }`}
             end={item.to === '/'}
           >
             {({ isActive: actifRoute }) => {
-              const isActive = actifRoute || estEvaluation(item.to, pathname);
+              const isActive = actifRoute;
               return (
               <>
                 <span className="flex-shrink-0">{item.icon}</span>

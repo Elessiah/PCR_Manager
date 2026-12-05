@@ -284,7 +284,7 @@ export default function Actions() {
     const labels: Record<ActionCategory, string> = {
       verification: 'Vérification',
       controle: 'Contrôle',
-      formation: 'Formation',
+      formation: 'Formation RP',
       visite_med: 'Visite médicale',
       dosimetrie: 'Dosimétrie',
       formation_appareil: 'Formation appareil',
@@ -318,7 +318,7 @@ export default function Actions() {
     { value: 'en_retard' as FilterValue, label: 'En retard', count: countByStatus('en_retard') },
     { value: 'a_venir' as FilterValue, label: 'À venir', count: countByStatus('a_prevoir') },
     { value: 'non_renseigne' as FilterValue, label: 'Non renseigné', count: countNonRenseigne() },
-    { value: 'formation' as FilterValue, label: 'Formation', count: countByCategorie('formation') },
+    { value: 'formation' as FilterValue, label: 'Formation RP', count: countByCategorie('formation') },
     { value: 'controle' as FilterValue, label: 'Contrôle', count: countByCategorie('controle') },
     { value: 'visite_med' as FilterValue, label: 'Visite méd.', count: countByCategorie('visite_med') },
     { value: 'dosimetrie' as FilterValue, label: 'Dosimétrie', count: countByCategorie('dosimetrie') },
