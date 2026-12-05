@@ -782,7 +782,8 @@ fn importer_payload(
     // jamais la fiche de la personne qui porte cet id en base.
     let mut travailleurs_rattaches = std::collections::HashSet::new();
     let mut travailleurs_non_rattaches = Vec::new();
-    let mut numeros_dosimetrie_non_repris = Vec::new();
+    // Ensemble : un même nom n'est affiché qu'une fois dans la fenêtre d'import.
+    let mut numeros_dosimetrie_non_repris = std::collections::BTreeSet::new();
     for t in &payload.travailleurs {
         // Numéros de dosimétrie du fichier, filtrés comme pour un travailleur déjà en base
         // (invalide : non repris, laissé vide, travailleur signalé).
@@ -823,7 +824,7 @@ fn importer_payload(
             travailleurs_rattaches.insert(id);
         }
         if rows > 0 && numeros_dosimetrie.iter().any(Result::is_err) {
-            numeros_dosimetrie_non_repris.push(nom_travailleur_fichier(t));
+            numeros_dosimetrie_non_repris.insert(nom_travailleur_fichier(t));
         }
         if let (0, Some(id)) = (rows, t["id"].as_i64()) {
             let en_base: Option<serde_json::Value> = tx
@@ -887,14 +888,19 @@ fn importer_payload(
                         .query_row(lecture, [id], |r| r.get(0))
                         .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
                     // Même numéro aux séparateurs et à la casse près : rien à signaler.
-                    if meme_identifiant(col, &json!(numero), &json!(actuel)) == Some(false) {
+                    if numeros_dosimetrie_differents(col, numero, actuel.as_deref()) {
                         non_repris = true;
                     }
-                    tx.execute(sql, rusqlite::params![id, numero])
+                    let complete = tx
+                        .execute(sql, rusqlite::params![id, numero])
                         .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
+                    if complete > 0 {
+                        // Donnée personnelle ajoutée à une fiche existante : tracée comme une saisie.
+                        crate::db::log_acces(tx, "MODIFICATION", "travailleur", Some(id), false);
+                    }
                 }
                 if non_repris {
-                    numeros_dosimetrie_non_repris.push(nom_travailleur_fichier(t));
+                    numeros_dosimetrie_non_repris.insert(nom_travailleur_fichier(t));
                 }
             }
         }
@@ -1195,7 +1201,8 @@ fn importer_payload(
                 (
                     $col,
                     concat!(
-                        "UPDATE habilitation SET ", $col, " = ?2, updated_at = datetime('now') WHERE travailleur_id = ?1                          AND NULLIF(TRIM(", $col, "), '') IS NULL"
+                        "UPDATE habilitation SET ", $col, " = ?2, updated_at = datetime('now') WHERE travailleur_id = ?1 \
+                         AND NULLIF(TRIM(", $col, "), '') IS NULL"
                     ),
                 )
             };
@@ -1825,7 +1832,7 @@ fn importer_payload(
         lignes_orphelines,
         appareils_hors_limites,
         dates_non_reprises: dates_non_reprises.into_iter().collect(),
-        numeros_dosimetrie_non_repris,
+        numeros_dosimetrie_non_repris: numeros_dosimetrie_non_repris.into_iter().collect(),
     })
 }
 
@@ -2280,6 +2287,17 @@ fn numero_dosimetrie_fichier(v: &serde_json::Value) -> Result<Option<String>, ()
             Ok(Some(n.to_string()))
         }
         Some(_) => Err(()),
+    }
+}
+
+/// Numéro de dosimétrie du fichier différent de celui de la base (non vide) : comparé aux
+/// séparateurs et à la casse près ; si l'un des deux n'a ni lettre ni chiffre (ex. « - »),
+/// comparé tel quel (blancs de bord retirés). Base vide : rien à signaler.
+fn numeros_dosimetrie_differents(col: &str, fichier: &str, base: Option<&str>) -> bool {
+    let Some(base) = base.map(str::trim).filter(|b| !b.is_empty()) else { return false };
+    match meme_identifiant(col, &json!(fichier), &json!(base)) {
+        Some(egal) => !egal,
+        None => fichier.trim() != base,
     }
 }
 
@@ -10180,5 +10198,95 @@ mod tests {
         assert_eq!(numero_dosimetrie_fichier(&json!("é".repeat(50))), Ok(Some("é".repeat(50))));
         assert_eq!(numero_dosimetrie_fichier(&json!("é".repeat(51))), Err(()));
         assert_eq!(numero_dosimetrie_fichier(&json!("N\t1")), Err(()));
+    }
+
+    #[test]
+    fn numeros_dosimetrie_differents_base_vide_rien_a_signaler() {
+        assert!(!numeros_dosimetrie_differents("numero_porteur_dosimetrie_passive", "P-1234", Some("  ")));
+    }
+
+    #[test]
+    fn numeros_dosimetrie_differents_base_sans_alphanumerique_signale() {
+        assert!(numeros_dosimetrie_differents("numero_porteur_dosimetrie_passive", "P-1234", Some("-")));
+    }
+
+    #[test]
+    fn numeros_dosimetrie_differents_meme_marque_sans_alphanumerique_egal() {
+        assert!(!numeros_dosimetrie_differents("numero_porteur_dosimetrie_passive", "-", Some(" - ")));
+    }
+
+    #[test]
+    fn numeros_dosimetrie_differents_separateurs_et_casse_egal() {
+        assert!(!numeros_dosimetrie_differents("numero_dosimetrie_operationnelle", "op 12", Some("OP-12")));
+    }
+
+    #[test]
+    fn numeros_dosimetrie_differents_autre_numero_signale() {
+        assert!(numeros_dosimetrie_differents("numero_dosimetrie_operationnelle", "OP12", Some("OP13")));
+    }
+
+    fn modifications_journal_travailleur_5(conn: &rusqlite::Connection) -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM journal_acces WHERE operation = 'MODIFICATION' AND entite = 'travailleur' AND entite_id = 5",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn importer_payload_meme_travailleur_numero_complete_trace_au_journal() {
+        let mut dst = base_travailleur_5();
+        let mut payload = payload_vide();
+        let mut travailleur = jean_dupont_5();
+        travailleur["numero_dosimetrie_operationnelle"] = json!("OP-7");
+        payload.travailleurs = vec![travailleur];
+
+        importer_tout(&mut dst, &payload);
+
+        assert_eq!(modifications_journal_travailleur_5(&dst), 1);
+    }
+
+    #[test]
+    fn importer_payload_meme_travailleur_numero_deja_en_base_pas_de_trace() {
+        let mut dst = base_travailleur_5();
+        dst.execute("UPDATE travailleur SET numero_dosimetrie_operationnelle = 'OP-7' WHERE id = 5", []).unwrap();
+        let mut payload = payload_vide();
+        let mut travailleur = jean_dupont_5();
+        travailleur["numero_dosimetrie_operationnelle"] = json!("OP-7");
+        payload.travailleurs = vec![travailleur];
+
+        importer_tout(&mut dst, &payload);
+
+        assert_eq!(modifications_journal_travailleur_5(&dst), 0);
+    }
+
+    #[test]
+    fn importer_payload_meme_travailleur_numero_fictif_en_base_different_signale() {
+        let mut dst = base_travailleur_5();
+        dst.execute("UPDATE travailleur SET numero_porteur_dosimetrie_passive = '-' WHERE id = 5", []).unwrap();
+        let mut payload = payload_vide();
+        let mut travailleur = jean_dupont_5();
+        travailleur["numero_porteur_dosimetrie_passive"] = json!("P-1234");
+        payload.travailleurs = vec![travailleur];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert_eq!(numeros_travailleur_5(&dst), (Some("-".to_string()), None));
+        assert_eq!(resultat.numeros_dosimetrie_non_repris, vec!["Jean Dupont".to_string()]);
+    }
+
+    #[test]
+    fn importer_payload_deux_travailleurs_meme_nom_numeros_invalides_nom_affiche_une_fois() {
+        let mut dst = db_avec_appareil();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![
+            json!({"id": 5, "etablissement_id": 1, "nom": "Dupont", "prenom": "Jean", "numero_porteur_dosimetrie_passive": "P".repeat(51)}),
+            json!({"id": 6, "etablissement_id": 1, "nom": "Dupont", "prenom": "Jean", "numero_dosimetrie_operationnelle": "O".repeat(51)}),
+        ];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert_eq!(resultat.numeros_dosimetrie_non_repris, vec!["Jean Dupont".to_string()]);
     }
 }

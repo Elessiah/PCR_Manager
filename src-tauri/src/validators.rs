@@ -277,23 +277,35 @@ pub fn opt_date_field(label: &str, v: Option<String>) -> Result<Option<String>, 
         .transpose()
 }
 
-/// Date obligatoire : message explicite si vide, sinon valeur nettoyée et validée.
 /// Longueur maximale d'un numéro de dosimétrie (passive ou opérationnelle), comme la saisie.
 pub const NUMERO_DOSIMETRIE_MAX: usize = 50;
 
 /// Numéro de dosimétrie (`type_dosimetrie` : « passive » ou « operationnelle ») au plus
-/// `NUMERO_DOSIMETRIE_MAX` caractères. Une valeur identique à celle déjà en base (`actuel`,
-/// ancienne saisie plus longue) reste acceptée : la fiche peut toujours être enregistrée.
+/// `NUMERO_DOSIMETRIE_MAX` caractères, sans caractère de contrôle (tabulation, retour à la
+/// ligne…). Une valeur identique à celle déjà en base (`actuel`, ancienne saisie) reste
+/// acceptée : la fiche peut toujours être enregistrée.
 /// Le message ne reprend jamais la valeur saisie (donnée personnelle).
 pub fn numero_dosimetrie_valide(type_dosimetrie: &str, numero: &str, actuel: Option<&str>) -> Result<(), String> {
     let numero = numero.trim();
-    if numero.chars().count() <= NUMERO_DOSIMETRIE_MAX || actuel.is_some_and(|a| a.trim() == numero) {
+    if actuel.is_some_and(|a| a.trim() == numero) {
         return Ok(());
     }
     let libelle = if type_dosimetrie == "passive" { "dosimétrie passive" } else { "dosimétrie opérationnelle" };
-    Err(format!("Le numéro de {libelle} ne doit pas dépasser {NUMERO_DOSIMETRIE_MAX} caractères."))
+    if numero.chars().any(char::is_control) {
+        return Err(format!("Le numéro de {libelle} contient un caractère non autorisé (tabulation ou retour à la ligne)."));
+    }
+    if numero.chars().count() > NUMERO_DOSIMETRIE_MAX {
+        return Err(format!("Le numéro de {libelle} ne doit pas dépasser {NUMERO_DOSIMETRIE_MAX} caractères."));
+    }
+    Ok(())
 }
 
+/// Numéro de dosimétrie optionnel à enregistrer : espaces de bord retirés, vide → `None`.
+pub fn numero_dosimetrie_nettoye(v: Option<String>) -> Option<String> {
+    v.map(|n| n.trim().to_string()).filter(|n| !n.is_empty())
+}
+
+/// Date obligatoire : message explicite si vide, sinon valeur nettoyée et validée.
 pub fn required_date_field(label: &str, v: &str) -> Result<String, String> {
     let s = v.trim();
     if s.is_empty() {
@@ -1236,5 +1248,39 @@ mod tests {
         let erreur = numero_dosimetrie_valide("passive", &"C".repeat(51), Some(&"B".repeat(51))).unwrap_err();
 
         assert_eq!(erreur, "Le numéro de dosimétrie passive ne doit pas dépasser 50 caractères.");
+    }
+
+    #[test]
+    fn numero_dosimetrie_valide_tabulation_refusee_sans_reprendre_la_valeur() {
+        let erreur = numero_dosimetrie_valide("passive", "SECRET\t42", None).unwrap_err();
+
+        assert_eq!(erreur, "Le numéro de dosimétrie passive contient un caractère non autorisé (tabulation ou retour à la ligne).");
+    }
+
+    #[test]
+    fn numero_dosimetrie_valide_retour_a_la_ligne_refuse() {
+        let erreur = numero_dosimetrie_valide("operationnelle", "OP\n1", None).unwrap_err();
+
+        assert!(erreur.contains("caractère non autorisé"));
+    }
+
+    #[test]
+    fn numero_dosimetrie_valide_tabulation_identique_a_la_base_acceptee() {
+        assert_eq!(numero_dosimetrie_valide("passive", "AB\t12", Some("AB\t12")), Ok(()));
+    }
+
+    #[test]
+    fn numero_dosimetrie_nettoye_blancs_retires() {
+        assert_eq!(numero_dosimetrie_nettoye(Some(" N-1 ".to_string())), Some("N-1".to_string()));
+    }
+
+    #[test]
+    fn numero_dosimetrie_nettoye_blanc_seul_devient_none() {
+        assert_eq!(numero_dosimetrie_nettoye(Some("   ".to_string())), None);
+    }
+
+    #[test]
+    fn numero_dosimetrie_nettoye_absent_reste_none() {
+        assert_eq!(numero_dosimetrie_nettoye(None), None);
     }
 }

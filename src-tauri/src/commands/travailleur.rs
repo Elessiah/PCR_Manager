@@ -116,6 +116,8 @@ pub async fn travailleur_create(
     let date_naissance = crate::validators::opt_date_field("Date de naissance", date_naissance)?;
     let date_debut_activite = crate::validators::opt_date_field("Date de début d'activité", date_debut_activite)?;
     numeros_dosimetrie_valides(numero_porteur_dosimetrie_passive.as_deref(), numero_dosimetrie_operationnelle.as_deref(), (None, None))?;
+    let numero_porteur_dosimetrie_passive = crate::validators::numero_dosimetrie_nettoye(numero_porteur_dosimetrie_passive);
+    let numero_dosimetrie_operationnelle = crate::validators::numero_dosimetrie_nettoye(numero_dosimetrie_operationnelle);
     let conn = state.get()?;
     conn.execute(
         "INSERT INTO travailleur (etablissement_id, nom, prenom, sexe, date_naissance, lieu_naissance, pays_naissance, fonction, date_debut_activite, categorie_reglementaire, numero_adeli_rpps, email, telephone, numero_securite_sociale, numero_porteur_dosimetrie_passive, numero_suivi_medical, numero_dosimetrie_operationnelle)
@@ -194,12 +196,18 @@ pub async fn travailleur_update(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok((None, None)) } else { Err(e) })
-        .map_err(|e| e.to_string())?;
+        .map_err(crate::validators::db_err(
+            "Impossible d'enregistrer le travailleur",
+            "conflit de données.",
+            "conflit de données.",
+        ))?;
     numeros_dosimetrie_valides(
         numero_porteur_dosimetrie_passive.as_deref(),
         numero_dosimetrie_operationnelle.as_deref(),
         (actuels.0.as_deref(), actuels.1.as_deref()),
     )?;
+    let numero_porteur_dosimetrie_passive = crate::validators::numero_dosimetrie_nettoye(numero_porteur_dosimetrie_passive);
+    let numero_dosimetrie_operationnelle = crate::validators::numero_dosimetrie_nettoye(numero_dosimetrie_operationnelle);
     log_acces(&conn, "MODIFICATION", "travailleur", Some(id), numero_securite_sociale.is_some());
     // Remplacement complet de la fiche (toutes les colonnes) : l'écran envoie toujours chaque
     // champ, numéros de dosimétrie compris (absent = effacé, comme les autres champs).

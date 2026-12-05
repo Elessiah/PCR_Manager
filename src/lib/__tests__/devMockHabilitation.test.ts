@@ -210,6 +210,28 @@ describe('devMockInvoke habilitation_dosimetrie_set — miroir de enregistrer_do
     expect((await habilitation(t.id)).dosimetrie_operationnelle_date).toBeNull();
   });
 
+  it('habilitationDosimetrieSet_numeroAvecTabulation_refuseSansReprendreLaValeur', async () => {
+    const t = await creerTravailleur('P-1');
+
+    const err = await devMockInvoke('habilitation_dosimetrie_set', {
+      travailleurId: t.id, typeDosimetrie: 'passive', dateInscription: '2025-02-10', numero: 'SECRET\t42',
+    }).catch((e: unknown) => String(e));
+
+    expect(err).toContain('Le numéro de dosimétrie passive contient un caractère non autorisé (tabulation ou retour à la ligne).');
+    expect(err).not.toContain('SECRET');
+  });
+
+  it('travailleurCreate_numerosAvecEspacesDeBord_enregistresNettoyes', async () => {
+    const id = await devMockInvoke<number>('travailleur_create', {
+      nom: 'Dosi', prenom: 'Test', numeroPorteurDosimetriePassive: '  P-9  ', numeroDosimetrieOperationnelle: '   ',
+    });
+
+    const t = await relire(id);
+
+    expect(t.numero_porteur_dosimetrie_passive).toBe('P-9');
+    expect(t.numero_dosimetrie_operationnelle).toBeNull();
+  });
+
   it('travailleurUpdate_numeroOperationnel51Caracteres_refuse', async () => {
     const t = await creerTravailleur();
 

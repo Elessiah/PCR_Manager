@@ -364,14 +364,25 @@ function requiredDate(label: string, v: unknown): string {
 /** validators::NUMERO_DOSIMETRIE_MAX */
 const NUMERO_DOSIMETRIE_MAX = 50;
 
-/** validators::numero_dosimetrie_valide : au plus 50 caractères, sauf valeur inchangée
- *  (ancienne saisie plus longue). Le message ne reprend jamais la valeur. */
+/** validators::numero_dosimetrie_nettoye : espaces de bord retirés, vide → null. */
+function numeroDosimetrieNettoye(v: unknown): string | null {
+  return typeof v === 'string' && v.trim() !== '' ? v.trim() : null;
+}
+
+/** validators::numero_dosimetrie_valide : au plus 50 caractères, sans caractère de contrôle,
+ *  sauf valeur inchangée (ancienne saisie). Le message ne reprend jamais la valeur. */
 function checkNumeroDosimetrie(type: 'passive' | 'operationnelle', v: unknown, actuel: string | null = null): void {
   if (typeof v !== 'string') return;
   const n = v.trim();
-  if ([...n].length <= NUMERO_DOSIMETRIE_MAX || (actuel !== null && actuel.trim() === n)) return;
+  if (actuel !== null && actuel.trim() === n) return;
   const libelle = type === 'passive' ? 'dosimétrie passive' : 'dosimétrie opérationnelle';
-  fail(`Le numéro de ${libelle} ne doit pas dépasser ${NUMERO_DOSIMETRIE_MAX} caractères.`);
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(n)) {
+    fail(`Le numéro de ${libelle} contient un caractère non autorisé (tabulation ou retour à la ligne).`);
+  }
+  if ([...n].length > NUMERO_DOSIMETRIE_MAX) {
+    fail(`Le numéro de ${libelle} ne doit pas dépasser ${NUMERO_DOSIMETRIE_MAX} caractères.`);
+  }
 }
 
 function required(v: unknown, message: string): string {
@@ -526,6 +537,32 @@ type ApportChamp = [number, string | null];
  * `{ "etablissements": [...] }` (champs comme l'export Rust). Autre contenu → null
  * (l'import se comporte alors comme avant : rien n'est importé).
  */
+/** Comme `numero_dosimetrie_fichier` (Rust) : « Prénom Nom » des travailleurs du fichier dont un
+ *  numéro de dosimétrie est invalide (plus de 50 caractères ou caractère de contrôle), une fois
+ *  chacun, triés. Le mock n'importe pas les travailleurs : seul le signalement est simulé. */
+export function numerosDosimetrieNonReprisMock(fileB64: unknown): string[] {
+  let travailleurs: unknown;
+  try {
+    const bin = atob(String(fileB64 ?? ''));
+    travailleurs = (JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0)))) as { travailleurs?: unknown })?.travailleurs;
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(travailleurs)) return [];
+  const invalide = (v: unknown) => {
+    if (typeof v !== 'string' || v.trim() === '') return false;
+    // eslint-disable-next-line no-control-regex
+    return [...v.trim()].length > NUMERO_DOSIMETRIE_MAX || /[\u0000-\u001f\u007f-\u009f]/.test(v.trim());
+  };
+  const noms = new Set<string>();
+  for (const t of travailleurs as Record<string, unknown>[]) {
+    if (!invalide(t?.numero_porteur_dosimetrie_passive) && !invalide(t?.numero_dosimetrie_operationnelle)) continue;
+    const nom = [t?.prenom, t?.nom].filter((x): x is string => typeof x === 'string' && x.trim() !== '').map(x => x.trim()).join(' ');
+    noms.add(nom || '(sans nom)');
+  }
+  return [...noms].sort();
+}
+
 export function lireFichierImportMock(fileB64: unknown): EtabFichier[] | null {
   let fichier: EtabFichier[] | null;
   try {
@@ -1078,9 +1115,9 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         email: v.email,
         telephone: (a?.telephone as string | null) ?? null,
         numero_securite_sociale: v.numero_securite_sociale,
-        numero_porteur_dosimetrie_passive: (a?.numeroPorteurDosimetriePassive as string | null) ?? null,
+        numero_porteur_dosimetrie_passive: numeroDosimetrieNettoye(a?.numeroPorteurDosimetriePassive),
         numero_suivi_medical: (a?.numeroSuiviMedical as string | null) ?? null,
-        numero_dosimetrie_operationnelle: (a?.numeroDosimetrieOperationnelle as string | null) ?? null,
+        numero_dosimetrie_operationnelle: numeroDosimetrieNettoye(a?.numeroDosimetrieOperationnelle),
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       };
@@ -1109,9 +1146,9 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
           email: v.email,
           telephone: (a?.telephone as string | null) ?? null,
           numero_securite_sociale: v.numero_securite_sociale,
-          numero_porteur_dosimetrie_passive: (a?.numeroPorteurDosimetriePassive as string | null) ?? null,
+          numero_porteur_dosimetrie_passive: numeroDosimetrieNettoye(a?.numeroPorteurDosimetriePassive),
           numero_suivi_medical: (a?.numeroSuiviMedical as string | null) ?? null,
-          numero_dosimetrie_operationnelle: (a?.numeroDosimetrieOperationnelle as string | null) ?? null,
+          numero_dosimetrie_operationnelle: numeroDosimetrieNettoye(a?.numeroDosimetrieOperationnelle),
           updated_at: new Date().toISOString(),
         };
         saveStore();
@@ -1767,7 +1804,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         travailleurs_added: 0, appareils_added: 0, competences_added: 0, habilitations_added: 0,
         etablissements_added: bilan.ajoutes, etablissement_champs_modifies: bilan.champsModifies,
         verifications_added: 0, controles_added: 0, competences_type_a_verifier: 0, peremptions_recalculees: 0,
-        habilitations_mises_a_jour: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [], numeros_dosimetrie_non_repris: [],
+        habilitations_mises_a_jour: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [], numeros_dosimetrie_non_repris: numerosDosimetrieNonReprisMock(a?.fileB64),
       } as T;
     }
 
