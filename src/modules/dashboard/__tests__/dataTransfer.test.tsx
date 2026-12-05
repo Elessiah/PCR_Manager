@@ -487,6 +487,26 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     expect(alerte).toHaveTextContent("vérifiez-la depuis la fiche de l'appareil, sur les deux postes.");
   });
 
+  it("import_miseEnServiceInvalide_alerteMentionneLaDateInvalide", async () => {
+    const alerte = await importerAvec({ mises_en_service_non_reprises: ['Arceau (Bloc 1)', 'Arceau (Bloc 2)'] });
+
+    expect(alerte).toHaveTextContent('Date(s) de mise en service non reprise(s) pour : Arceau (Bloc 1), Arceau (Bloc 2)');
+    expect(alerte).toHaveTextContent('ou invalide (dans le futur ou avant 1950)');
+  });
+
+  it("import_grilleNonRattachee_afficheAlerteAvecLesGrilles", async () => {
+    const alerte = await importerAvec({ grilles_non_rattachees: ['Arceau (Bloc A) — VT interne du 02/11/2026'] });
+
+    expect(alerte).toHaveTextContent('Grille(s) de vérification technique interne non importée(s) : Arceau (Bloc A) — VT interne du 02/11/2026');
+    expect(alerte).toHaveTextContent("n'a été écrite sur aucune autre vérification");
+  });
+
+  it("import_verificationAVerifier_expliqueQueLesTextesDeLAutrePosteSontAjoutesAuxObservations", async () => {
+    const alerte = await importerAvec({ verifications_a_verifier: ['Arceau — vérification annuelle interne — 02/11/2026'] });
+
+    expect(alerte).toHaveTextContent("ceux de l'autre poste ajoutés à la suite des observations");
+  });
+
   it("n'affiche aucune alerte sans ligne orpheline ni date non reprise", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {
@@ -592,7 +612,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     expect(alerte).toHaveTextContent('Cette vérification a été modifiée');
     expect(alerte).toHaveTextContent('La plus ancienne date valide a été retenue');
     expect(alerte).toHaveTextContent("l'import ne change jamais le type");
-    expect(alerte).toHaveTextContent('les textes absents ont été complétés, sauf si un texte est contradictoire');
+    expect(alerte).toHaveTextContent("les textes absents ont été complétés. Si un texte est contradictoire, ceux de cette base sont gardés et ceux de l'autre poste ajoutés");
     expect(alerte).toHaveTextContent('sur les deux postes');
   });
 

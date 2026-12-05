@@ -1349,7 +1349,7 @@ export default function Dashboard() {
                       Date(s) de mise en service non reprise(s) pour : {importSuccess.mises_en_service_non_reprises?.join(', ')}
                     </p>
                     <p>
-                      Le fichier contient pour ce(s) appareil(s) une date de mise en service différente de celle saisie ici, ou qui contredit l'année de mise en service saisie ici : elle n'a pas été reprise (la valeur de cette base est gardée).
+                      Le fichier contient pour ce(s) appareil(s) une date de mise en service qui n'a pas été reprise : différente de celle saisie ici, contradictoire avec l'année de mise en service saisie ici, ou invalide (dans le futur ou avant 1950). La valeur de cette base est gardée.
                       {' '}Sans date de mise en service, les premières échéances des contrôles ne peuvent pas être calculées : vérifiez-la depuis la fiche de l'appareil, sur les deux postes.
                     </p>
                   </div>
@@ -1379,6 +1379,18 @@ export default function Dashboard() {
                   </div>
                 )}
 
+                {(importSuccess.grilles_non_rattachees?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1" data-testid="import-grilles-non-rattachees">
+                    <p className="font-semibold">
+                      Grille(s) de vérification technique interne non importée(s) : {importSuccess.grilles_non_rattachees?.join(', ')}
+                    </p>
+                    <p>
+                      La vérification correspondante de cette base n'est plus une vérification technique interne, ou a déjà sa grille : la grille du fichier n'a été écrite sur aucune autre vérification.
+                      {' '}Vérifiez-la depuis la fiche de l'appareil, sur les deux postes.
+                    </p>
+                  </div>
+                )}
+
                 {(importSuccess.verifications_a_verifier?.length ?? 0) > 0 && (
                   <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">
@@ -1386,8 +1398,8 @@ export default function Dashboard() {
                     </p>
                     <p>
                       {importSuccess.verifications_a_verifier.length > 1
-                        ? "Ces vérifications ont été modifiées sur l'autre poste (date, type, réalisé par, organisme ou observations différents). La plus ancienne date valide a été retenue (l'échéance suivante n'est jamais repoussée) et le type de cette base est gardé (l'import ne change jamais le type) ; les textes absents ont été complétés, sauf si un texte est contradictoire : ceux de cette base sont alors gardés tels quels. Vérifiez-les et corrigez-les au besoin depuis la fiche de l'appareil, sur les deux postes."
-                        : "Cette vérification a été modifiée sur l'autre poste (date, type, réalisé par, organisme ou observations différents). La plus ancienne date valide a été retenue (l'échéance suivante n'est jamais repoussée) et le type de cette base est gardé (l'import ne change jamais le type) ; les textes absents ont été complétés, sauf si un texte est contradictoire : ceux de cette base sont alors gardés tels quels. Vérifiez-la et corrigez-la au besoin depuis la fiche de l'appareil, sur les deux postes."}
+                        ? "Ces vérifications ont été modifiées sur l'autre poste (date, type, réalisé par, organisme ou observations différents). La plus ancienne date valide a été retenue (l'échéance suivante n'est jamais repoussée) et le type de cette base est gardé (l'import ne change jamais le type) ; les textes absents ont été complétés. Si un texte est contradictoire, ceux de cette base sont gardés et ceux de l'autre poste ajoutés à la suite des observations (« Autre saisie de cette vérification », raccourcis si les observations sont trop longues). Vérifiez-les et corrigez-les au besoin depuis la fiche de l'appareil, sur les deux postes."
+                        : "Cette vérification a été modifiée sur l'autre poste (date, type, réalisé par, organisme ou observations différents). La plus ancienne date valide a été retenue (l'échéance suivante n'est jamais repoussée) et le type de cette base est gardé (l'import ne change jamais le type) ; les textes absents ont été complétés. Si un texte est contradictoire, ceux de cette base sont gardés et ceux de l'autre poste ajoutés à la suite des observations (« Autre saisie de cette vérification », raccourcis si les observations sont trop longues). Vérifiez-la et corrigez-la au besoin depuis la fiche de l'appareil, sur les deux postes."}
                     </p>
                   </div>
                 )}

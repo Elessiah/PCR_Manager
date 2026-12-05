@@ -90,6 +90,24 @@ describe('VerificationTechniqueCard — historique', () => {
     expect(lignes[1]).not.toHaveTextContent('non marqué fait');
   });
 
+  it('historique_VTAGrilleAvecObservations_observationsAffichees', () => {
+    const v = { ...verif(1, '2025-01-10'), observations: "Réalisé par (saisi sur ce poste avant l'import de la grille) : M. Martin" };
+    renderWithProviders(
+      <VerificationTechniqueCard appareil={appareil} type="annuelle_interne" echeances={[]} verifications={[v]} grilles={[grilleAr(1, 11)]} documents={[]} />,
+    );
+
+    expect(screen.getByTestId('vt-observations')).toHaveTextContent("Observations : Réalisé par (saisi sur ce poste avant l'import de la grille) : M. Martin");
+  });
+
+  it('historique_saisieSimpleAvecObservations_pasDeLigneObservations', () => {
+    const v = { ...verif(1, '2025-01-10'), observations: 'RAS' };
+    renderWithProviders(
+      <VerificationTechniqueCard appareil={appareil} type="annuelle_interne" echeances={[]} verifications={[v]} grilles={[]} documents={[]} />,
+    );
+
+    expect(screen.queryByTestId('vt-observations')).toBeNull();
+  });
+
   it('carte_regionNommee_parLeTitreDeLaVerification', () => {
     renderWithProviders(
       <VerificationTechniqueCard appareil={appareil} type="triennale_externe" echeances={[]} verifications={[]} grilles={[]} documents={[]} />,

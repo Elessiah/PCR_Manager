@@ -328,7 +328,7 @@ export interface ExportEncryptedResult {
   documents_manquants?: number;
   /** Documents trop volumineux (plus de 50 Mo, ou au-delà de 150 Mo au total) : non exportés. */
   documents_trop_volumineux?: number;
-  /** Ces documents, un par ligne : « nom du fichier — élément (taille) ». */
+  /** Ces documents, un par ligne : « nom du fichier — élément (taille, raison) ». */
   documents_exclus?: string[];
 }
 
@@ -351,7 +351,7 @@ export interface ImportResultExtended {
   externes_planifies_en_double: string[];
   /** Contrôles de la base dont la réalisation contenue dans le fichier n'a pas pu être reportée (date absente, future ou incohérente avec le cycle) : « désignation — type — JJ/MM/AAAA ». */
   controles_a_verifier: string[];
-  /** Vérifications de la base reconnues par leur horodatage de création, dont la date ou les textes ont été modifiés sur l'autre poste : base gardée telle quelle, « désignation — type — JJ/MM/AAAA ». */
+  /** Vérifications de la base reconnues (même horodatage de création, ou VT interne du même jour) dont la date ou les textes ont été modifiés sur l'autre poste (textes contradictoires : ceux de la base gardés, ceux du fichier ajoutés aux observations), ou dont une note n'a pas pu être ajoutée en entier : « désignation — type — JJ/MM/AAAA ». */
   verifications_a_verifier: string[];
   /** Travailleurs du fichier dont le numéro est pris en base par une autre personne (nom, prénom, date de naissance ou identifiant personnel différents, nom corrigé sans identifiant commun), ou refusés : « Prénom Nom ». */
   travailleurs_non_rattaches: string[];
@@ -365,7 +365,7 @@ export interface ImportResultExtended {
   dates_non_reprises: string[];
   /** Travailleurs dont un numéro de dosimétrie du fichier (invalide, ou différent de celui déjà saisi ici) n'a pas été repris : « Prénom Nom ». */
   numeros_dosimetrie_non_repris: string[];
-  /** Appareils reconnus dont la date de mise en service du fichier n'a pas été reprise (date ou année différente ici) : désignation. */
+  /** Appareils dont la date de mise en service du fichier n'a pas été reprise (date ou année différente ici, ou date du fichier invalide) : libellé de l'appareil, un par appareil. */
   mises_en_service_non_reprises?: string[];
   /** Évaluations des compétences ajoutées (lot F). */
   evaluations_added?: number;
@@ -389,6 +389,8 @@ export interface ImportResultExtended {
   maintenances_remplacees?: number;
   /** Pannes, préventives, grilles du fichier invalides ou liées à un appareil non importé. */
   maintenances_non_importees?: number;
+  /** Grilles de VT interne non importées alors qu'une vérification de ce poste leur correspond (type changé ici, ou grille déjà saisie) : « appareil — VT interne du JJ/MM/AAAA ». */
+  grilles_non_rattachees?: string[];
   /** Documents joints (rapports, K-bis…) restaurés, et ceux écartés (invalides, déjà présents ailleurs). */
   documents_added?: number;
   documents_non_importes?: number;

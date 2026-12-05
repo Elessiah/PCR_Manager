@@ -83,13 +83,22 @@ pub(crate) struct DocumentsExportes {
     pub documents: Vec<serde_json::Value>,
     pub manquants: usize,
     /// Documents de plus de 50 Mo, ou au-delà de 150 Mo au total : non exportés, signalés un
-    /// par un (« nom du fichier — élément (taille) »), dans l'ordre des documents.
+    /// par un (« nom du fichier — élément (taille, raison) »), dans l'ordre des documents.
     pub trop_volumineux: Vec<String>,
 }
 
-/// Taille lisible (« 12,3 Mo »).
+/// Taille lisible (« 12,3 Mo », « 40 Ko » sous 1 Mo, « 512 octets » sous 1 Ko).
 fn taille_lisible(octets: usize) -> String {
-    format!("{:.1} Mo", octets as f64 / (1024.0 * 1024.0)).replace('.', ",")
+    const MO: usize = 1024 * 1024;
+    if octets >= MO {
+        format!("{:.1} Mo", octets as f64 / MO as f64).replace('.', ",")
+    } else if octets >= 1024 {
+        format!("{} Ko", octets.div_ceil(1024))
+    } else if octets == 1 {
+        "1 octet".to_string()
+    } else {
+        format!("{octets} octets")
+    }
 }
 
 /// Élément auquel un document est joint, tel que l'utilisateur le reconnaît (jamais écrit
@@ -153,10 +162,16 @@ fn exporter_documents_bornes(conn: &rusqlite::Connection, base: &Path, max_docum
             continue;
         };
         let trop_gros = |taille: usize| taille > max_document || total + taille > max_total;
+        // Raison donnée pour chaque document : trop gros à lui seul, ou limite totale atteinte.
         let exclure = |bilan: &mut DocumentsExportes, taille: usize| {
             eprintln!("[export] document {id} : trop volumineux, non exporté");
+            let raison = if taille > max_document {
+                format!("plus de {} à lui seul", taille_lisible(max_document))
+            } else {
+                format!("au-delà de {} au total", taille_lisible(max_total))
+            };
             bilan.trop_volumineux.push(format!(
-                "{} — {} ({})",
+                "{} — {} ({}, {raison})",
                 nom_fichier,
                 element_du_document(conn, &entity_type, entity_id),
                 taille_lisible(taille)
@@ -634,6 +649,12 @@ pub(crate) struct BilanMaintenances {
     /// Correspondances id du fichier → id de ce poste.
     pub pannes: HashMap<i64, i64>,
     pub preventives: HashMap<i64, i64>,
+    /// Grilles du fichier non importées alors qu'une vérification de ce poste leur correspond
+    /// (devenue externe, ou qui a déjà une grille) : « appareil — VT interne du JJ/MM/AAAA ».
+    pub grilles_non_rattachees: Vec<String>,
+    /// Vérifications de ce poste dont l'ancien « Réalisé par » n'a pas pu être gardé en entier
+    /// dans les observations (longueur maximale atteinte) : à signaler.
+    pub verifications_a_verifier: Vec<i64>,
 }
 
 /// Importe pannes, préventives et grilles. `appareil_ok` : appareil du fichier rattaché à ce
@@ -793,21 +814,42 @@ pub(crate) fn importer(
         };
         match (cible, valide) {
             (Some(id), true) => {
-                ecrire_grille_importee(tx, id, &f, false)?;
+                if !ecrire_grille_importee(tx, id, &f, false)? {
+                    bilan.verifications_a_verifier.push(id);
+                }
                 // Grille ajoutée à une vérification existante (comme modifier_grille).
                 crate::db::journaliser(tx, "MODIFICATION", "verification_technique", Some(id), false).map_err(fail())?;
                 ecrites.insert(id);
                 bilan.grilles_ajoutees += 1;
             }
-            _ => bilan.non_importees += 1,
+            _ => {
+                bilan.non_importees += 1;
+                // Une vérification de ce poste correspond à cette grille mais ne peut pas la
+                // recevoir (type changé ici, grille déjà saisie) : grille signalée, jamais
+                // écrite sur une autre vérification.
+                if cible.is_some() || meme.is_some() {
+                    let appareil: String = tx
+                        .query_row(
+                            &format!("SELECT {} FROM appareil a WHERE a.id = ?1", crate::commands::export_import::LIBELLE_APPAREIL_SQL),
+                            [f.appareil_id],
+                            |r| r.get(0),
+                        )
+                        .map_err(fail())?;
+                    bilan
+                        .grilles_non_rattachees
+                        .push(format!("{appareil} — VT interne du {}", jj_mm_aaaa(&f.grille.date_realisation)));
+                }
+            }
         }
     }
+    bilan.grilles_non_rattachees.sort();
     Ok(bilan)
 }
 
 /// Écrit la grille du fichier sur la vérification `id` (remplace la grille et ses items si
-/// `remplacer`).
-fn ecrire_grille_importee(tx: &rusqlite::Connection, id: i64, f: &GrilleFichier, remplacer: bool) -> Result<(), String> {
+/// `remplacer`). `false` : l'ancien « Réalisé par » n'a pas pu être gardé en entier dans les
+/// observations (vérification à signaler).
+fn ecrire_grille_importee(tx: &rusqlite::Connection, id: i64, f: &GrilleFichier, remplacer: bool) -> Result<bool, String> {
     let g = &f.grille;
     if remplacer {
         tx.execute("DELETE FROM vt_interne_item WHERE verification_id = ?1", [id]).map_err(fail())?;
@@ -845,6 +887,7 @@ fn ecrire_grille_importee(tx: &rusqlite::Connection, id: i64, f: &GrilleFichier,
     // « Réalisé par » de la vérification = intervenant de la grille (comme creer_grille /
     // modifier_grille). Grille ajoutée à une vérification de ce poste dont le « Réalisé par »
     // était autre : l'ancien nom est gardé à la suite des observations (rien n'est perdu).
+    let mut complete = true;
     if !remplacer {
         let (realise_par, observations): (Option<String>, Option<String>) = tx
             .query_row("SELECT realise_par, observations FROM verification_technique WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -852,20 +895,18 @@ fn ecrire_grille_importee(tx: &rusqlite::Connection, id: i64, f: &GrilleFichier,
         let blancs = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
         if let Some(ancien) = realise_par.as_deref().map(str::trim).filter(|r| !r.is_empty() && blancs(r) != blancs(&g.intervenant)) {
             let note = format!("Réalisé par (saisi sur ce poste avant l'import de la grille) : {ancien}");
-            let observations = match observations.as_deref().map(str::trim_end).filter(|o| !o.trim().is_empty()) {
-                Some(o) if blancs(o).contains(&blancs(&note)) => o.to_string(),
-                Some(o) => format!("{o}
-
-{note}"),
-                None => note,
-            };
-            tx.execute("UPDATE verification_technique SET observations = ?2 WHERE id = ?1", rusqlite::params![id, observations])
-                .map_err(fail())?;
+            // Une seule fois, dans la longueur permise à la saisie (sinon tronquée, signalée).
+            let (nouvelles, entiere) = crate::commands::export_import::ajouter_note(observations.as_deref(), &note);
+            complete = entiere;
+            if nouvelles != observations {
+                tx.execute("UPDATE verification_technique SET observations = ?2 WHERE id = ?1", rusqlite::params![id, nouvelles])
+                    .map_err(fail())?;
+            }
         }
     }
     tx.execute("UPDATE verification_technique SET realise_par = ?2 WHERE id = ?1", rusqlite::params![id, g.intervenant])
         .map_err(fail())?;
-    Ok(())
+    Ok(complete)
 }
 
 // ── Documents ───────────────────────────────────────────────────────────────
@@ -1213,6 +1254,14 @@ mod tests {
     }
 
     #[test]
+    fn taille_lisible_octets_ko_et_mo() {
+        assert_eq!(taille_lisible(1), "1 octet");
+        assert_eq!(taille_lisible(512), "512 octets");
+        assert_eq!(taille_lisible(40 * 1024), "40 Ko");
+        assert_eq!(taille_lisible(1024 * 1024 + 1024 * 1024 / 2), "1,5 Mo");
+    }
+
+    #[test]
     fn export_des_documents_trop_volumineux_ignores_sans_echec() {
         let conn = db();
         let dir = tempfile::tempdir().unwrap();
@@ -1230,7 +1279,13 @@ mod tests {
         let bilan = exporter_documents_bornes(&conn, dir.path(), 10, 12).unwrap();
         let noms: Vec<&str> = bilan.documents.iter().map(|d| d["nom_fichier"].as_str().unwrap()).collect();
         assert_eq!(noms, vec!["a.pdf", "b.pdf", "c.pdf"]);
-        assert_eq!(bilan.trop_volumineux, vec!["gros.pdf — Appareil Arceau (Bloc 2) (0,0 Mo)", "d.pdf — Appareil Arceau (Bloc 2) (0,0 Mo)"]);
+        assert_eq!(
+            bilan.trop_volumineux,
+            vec![
+                "gros.pdf — Appareil Arceau (Bloc 2) (11 octets, plus de 10 octets à lui seul)",
+                "d.pdf — Appareil Arceau (Bloc 2) (1 octet, au-delà de 12 octets au total)",
+            ]
+        );
         assert_eq!(bilan.manquants, 0);
     }
 

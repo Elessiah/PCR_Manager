@@ -58,6 +58,13 @@ function LigneVerification({ appareil, verification, grille, documents, exporter
         <div className="text-[12px] text-textSoft">
           {[grille?.intervenant ?? verification.realise_par, verification.organisme].filter(Boolean).join(' · ') || '—'}
         </div>
+        {/* Observations d'une VT à grille (non modifiables depuis la grille) : notes ajoutées par
+            un import (ancien « Réalisé par », autre saisie du même jour), jamais cachées. */}
+        {grille && verification.observations?.trim() && (
+          <div className="text-[12px] text-textSoft whitespace-pre-line break-words" data-testid="vt-observations">
+            Observations : {verification.observations.trim()}
+          </div>
+        )}
         {grille?.items.filter(i => i.cotation === 'AR').map(i => (
           <div key={i.id} className="text-[12px] text-textSoft">
             À réaliser : {vtItemLibelle(i.code)} — {i.ar_fait_le ? `fait le ${formatDateFr(i.ar_fait_le)}${i.ar_commentaire ? ` (${i.ar_commentaire})` : ''}` : derniere ? 'non marqué fait' : 'clôturé par une vérification technique interne plus récente'}
