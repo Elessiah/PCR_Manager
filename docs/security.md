@@ -45,7 +45,7 @@ La base SQLite est chiffrée au repos en AES-256 via SQLCipher (crate `rusqlite`
 
 ## Stockage des fichiers
 
-- **Base de données** : fichier `pcr.db` dans le répertoire de données de l'application (`app_local_data_dir()` déterminé via la crate `directories`), `~/Library/Application Support/PCRManager/` (`PCRManager-dev/` pour les builds de développement, avec un service Trousseau distinct).
+- **Base de données** : fichier `pcr.db` dans le répertoire de données de l'application (`app_local_data_dir()` déterminé via la crate `directories`), typiquement `%APPDATA%/PCR Manager/` sous Windows ou `~/Library/Application Support/PCR Manager/` sous macOS.
 - **Documents** (K-Bis, PDFs) : stockés dans un sous-dossier `documents/` du même répertoire. La base de données conserve uniquement le chemin relatif de chaque document.
 
 ## Surface IPC

@@ -2,7 +2,7 @@
 
 ## 1. Architecture générale
 
-PCR Manager est une application Tauri (desktop macOS, app compagnon iOS) pour la gestion de dossiers de radioprotection. Le frontend est servi localement sur `http://127.0.0.1:1420` (via tauri-plugin-localhost), sans exposition réseau externe. Les données résident dans une base SQLite chiffrée (SQLCipher) sur la machine de l'opérateur (PCR). Aucune transmission cloud, aucune API tierce — les données restent isolées sur le poste de travail.
+PCR Manager est une application Tauri (desktop Mac/Windows) pour la gestion de dossiers de radioprotection. Le frontend est servi localement sur `http://127.0.0.1:1420` (via tauri-plugin-localhost), sans exposition réseau externe. Les données résident dans une base SQLite chiffrée (SQLCipher) sur la machine de l'opérateur (PCR). Aucune transmission cloud, aucune API tierce — les données restent isolées sur le poste de travail.
 
 ## 2. Authentification
 
@@ -35,7 +35,7 @@ PCR Manager est une application Tauri (desktop macOS, app compagnon iOS) pour la
 
 **Clé de chiffrement** :
 - UUID v4 généré à la première ouverture
-- Stocké dans le trousseau OS via crate `keyring` v2 (Trousseau macOS)
+- Stocké dans le trousseau OS via crate `keyring` v2 (Windows Credential Manager / macOS Keychain)
 - Entrée trousseau : service="PCRManager", account="db_encryption_key"
 - Clé jamais transmise en clair dans le code applicatif
 - PRAGMA key appliquée à la connexion via `conn.execute_batch("PRAGMA key = '…'")`

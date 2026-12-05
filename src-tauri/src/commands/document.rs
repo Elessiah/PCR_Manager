@@ -43,6 +43,14 @@ fn validate_source_path(p: &str) -> Result<PathBuf, String> {
     if canonical.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
         return Err("Fichier introuvable ou inaccessible. Vérifiez qu'il existe toujours à cet emplacement.".to_string());
     }
+    #[cfg(target_os = "windows")]
+    {
+        use std::path::Prefix;
+        if let Some(std::path::Component::Prefix(p)) = canonical.components().next()
+            && matches!(p.kind(), Prefix::UNC(_, _) | Prefix::DeviceNS(_)) {
+                return Err("Chemin réseau non autorisé".to_string());
+            }
+    }
     if std::fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0) > 50 * 1024 * 1024 {
         return Err("Le fichier dépasse la taille maximale de 50 Mo. Réduisez-le (ex. PDF compressé ou scan en plus basse résolution) avant de l'ajouter.".to_string());
     }
@@ -415,6 +423,18 @@ pub async fn document_open(
     open_with_system_default(&abs_path)
 }
 
+#[cfg(target_os = "windows")]
+fn open_with_system_default(path: &std::path::Path) -> Result<(), String> {
+    std::process::Command::new("cmd")
+        .arg("/c")
+        .arg("start")
+        .arg("")
+        .arg(path)
+        .spawn()
+        .map_err(|e| format!("Impossible d'ouvrir le fichier : {}", e))?;
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 fn open_with_system_default(path: &std::path::Path) -> Result<(), String> {
     std::process::Command::new("open")
@@ -424,7 +444,7 @@ fn open_with_system_default(path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn open_with_system_default(_path: &std::path::Path) -> Result<(), String> {
     Err("Ouverture non supportée sur cette plateforme".to_string())
 }

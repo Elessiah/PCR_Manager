@@ -26,6 +26,7 @@
   "bundle": {
     "active": true,
     "targets": [
+      "nsis",
       "dmg"
     ],
     "icon": [
@@ -39,6 +40,11 @@
       "signingIdentity": null,
       "hardenedRuntime": true,
       "entitlements": "./entitlements.plist"
+    },
+    "windows": {
+      "certificateThumbprint": null,
+      "digestAlgorithm": "sha256",
+      "timestampUrl": "http://timestamp.digicert.com"
     }
   }
 }

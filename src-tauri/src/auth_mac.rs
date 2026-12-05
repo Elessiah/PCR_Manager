@@ -4,12 +4,8 @@ use crate::auth_totp::SessionState;
 use crate::db::DbState;
 use tauri::{AppHandle, State};
 
-/// Tag de la clé Secure Enclave. Distinct en développement (voir `db::KEYRING_SERVICE`) :
-/// un build de dev ne réutilise ni n'écrase jamais la clé de l'installation réelle.
-#[cfg(all(target_os = "macos", not(debug_assertions)))]
+#[cfg(target_os = "macos")]
 const SE_KEY_TAG: &[u8] = b"com.pcrmanager.mac.db-wrap";
-#[cfg(all(target_os = "macos", debug_assertions))]
-const SE_KEY_TAG: &[u8] = b"com.pcrmanager.mac.db-wrap.dev";
 
 // Platform-agnostic Tauri commands
 
