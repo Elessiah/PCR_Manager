@@ -21,6 +21,8 @@ export interface GridPdfInput {
   titre: string[];
   /** Bloc d'identification : titre et paires (libellé, valeur), 2 paires par ligne. */
   bloc: { titre: string; champs: [string, string][] };
+  /** Blocs supplémentaires, même présentation (ex. détecteur et doses d'une VT interne). */
+  blocsSuivants?: { titre: string; champs: [string, string][] }[];
   /** Ligne d'information sous le bloc (ex. date de l'évaluation), facultative. */
   legende: string;
   colonnes: string[];
@@ -109,33 +111,42 @@ export function buildGridPdf(input: GridPdfInput): ArrayBuffer {
   });
   y += 2;
 
-  // ── Bloc d'identification ──
-  doc.setFillColor(...BLEU);
-  doc.rect(MARGE, y, utile, 7, 'F');
-  doc.setTextColor(255);
-  doc.setFontSize(10);
-  doc.text(latin1(input.bloc.titre), largeur / 2, y + 4.8, { align: 'center' });
-  y += 7;
-  doc.setTextColor(0);
+  // ── Blocs d'identification ──
   const colLib = 35;
   const colVal = utile / 2 - colLib;
-  for (let i = 0; i < input.bloc.champs.length; i += 2) {
-    const paire = input.bloc.champs.slice(i, i + 2);
-    paire.forEach(([libelle, valeur], k) => {
-      const x = MARGE + k * (utile / 2);
-      doc.setFillColor(...GRIS);
-      doc.rect(x, y, colLib, 7, 'FD');
-      doc.rect(x + colLib, y, colVal, 7);
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8.5);
-      doc.text(doc.splitTextToSize(latin1(libelle), colLib - 2)[0] ?? '', x + colLib / 2, y + 4.6, { align: 'center' });
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(9);
-      doc.text(doc.splitTextToSize(latin1(valeur), colVal - 3)[0] ?? '', x + colLib + 2, y + 4.6);
-    });
+  const dessinerBloc = (bloc: { titre: string; champs: [string, string][] }) => {
+    if (y + 14 > hauteurPage - MARGE) {
+      doc.addPage();
+      y = MARGE;
+    }
+    doc.setFillColor(...BLEU);
+    doc.rect(MARGE, y, utile, 7, 'F');
+    doc.setTextColor(255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.text(latin1(bloc.titre), largeur / 2, y + 4.8, { align: 'center' });
     y += 7;
-  }
-  y += 3;
+    doc.setTextColor(0);
+    for (let i = 0; i < bloc.champs.length; i += 2) {
+      const paire = bloc.champs.slice(i, i + 2);
+      paire.forEach(([libelle, valeur], k) => {
+        const x = MARGE + k * (utile / 2);
+        doc.setFillColor(...GRIS);
+        doc.rect(x, y, colLib, 7, 'FD');
+        doc.rect(x + colLib, y, colVal, 7);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.5);
+        doc.text(doc.splitTextToSize(latin1(libelle), colLib - 2)[0] ?? '', x + colLib / 2, y + 4.6, { align: 'center' });
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(9);
+        doc.text(doc.splitTextToSize(latin1(valeur), colVal - 3)[0] ?? '', x + colLib + 2, y + 4.6);
+      });
+      y += 7;
+    }
+    y += 3;
+  };
+  dessinerBloc(input.bloc);
+  (input.blocsSuivants ?? []).forEach(dessinerBloc);
   if (input.legende) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(10);

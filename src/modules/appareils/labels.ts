@@ -17,9 +17,19 @@ export function appareilTypeLabel(type: string | null | undefined): string | nul
 }
 
 export const VERIFICATION_TYPES = [
-  { value: 'annuelle_interne', label: 'Annuelle interne (tous les 12 mois)', months: 12 },
-  { value: 'triennale_externe', label: 'Triennale externe (tous les 36 mois)', months: 36 },
+  { value: 'annuelle_interne', label: 'Vérification technique interne (tous les ans)', months: 12 },
+  { value: 'triennale_externe', label: 'Vérification technique externe (tous les 3 ans)', months: 36 },
 ] as const;
+
+/** Libellé d'un type de vérification technique (lot H). */
+export function verificationTypeLabel(type: string): string {
+  return type === 'triennale_externe' ? 'Vérification technique externe' : 'Vérification technique interne';
+}
+
+/** Périodicité lisible : « 1 an » (interne) ou « 3 ans » (externe). */
+export function verificationPeriodLabel(type: string): string {
+  return type === 'triennale_externe' ? '3 ans' : '1 an';
+}
 
 export function verificationPeriodMonths(type: string): number {
   return type === 'triennale_externe' ? 36 : 12;

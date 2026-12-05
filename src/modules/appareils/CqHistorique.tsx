@@ -15,6 +15,8 @@ import CqExterneSuppression from './CqExterneSuppression';
 import { CqDateBadge, CqDateButton, cqDateEtat } from './CqDateAction';
 
 type Interne = CqInterneHistorique<ControleQualite>;
+/** Rendu du rapport PDF d'un contrôle (null s'il n'est pas réalisé). */
+type RapportRendu = (c: ControleQualite, libelle: string) => ReactNode;
 
 function EtatBadge({ controle, closDate }: { controle: Interne; closDate?: string }) {
   if (controle.etat === 'realise') {
@@ -34,8 +36,10 @@ function EtatBadge({ controle, closDate }: { controle: Interne; closDate?: strin
   return <Badge variant="neutral" icon={null}>Non réalisé (cycle clos)</Badge>;
 }
 
-function InterneRow({ controle, cycle, closDate, action, onCompleterDate, children }: {
+function InterneRow({ controle, cycle, closDate, action, onCompleterDate, rapport, children }: {
   controle: Interne;
+  /** Rapport PDF du contrôle réalisé (lot H). */
+  rapport?: RapportRendu;
   /** Ouvre la modale de saisie de la date (« Réalisé » sans date, ou date dans le futur). */
   onCompleterDate?: (c: ControleQualite) => void;
   cycle?: CqCycleHistorique<ControleQualite>;
@@ -60,6 +64,7 @@ function InterneRow({ controle, cycle, closDate, action, onCompleterDate, childr
         <EtatBadge controle={controle} closDate={closDate} />
         <CqDateBadge controle={controle} />
         {onCompleterDate && <CqDateButton controle={controle} libelle={interneLabel(controle, cycle)} onClick={onCompleterDate} />}
+        {rapport?.(controle, `${interneLabel(controle, cycle)}, échéance du ${formatDateFr(controle.date_echeance)}`)}
         {action}
       </div>
       {children}
@@ -156,7 +161,8 @@ function DetacheNonRealiseRow({ controle, onDeleted }: { controle: Interne; onDe
   );
 }
 
-export default function CqHistorique({ history, orphans, onExterneDeleted, onCompleterDate }: {
+export default function CqHistorique({ history, orphans, onExterneDeleted, onCompleterDate, rapport }: {
+  rapport?: RapportRendu;
   history: Array<CqCycleHistorique<ControleQualite>>;
   orphans: Interne[];
   onExterneDeleted?: () => void;
@@ -206,6 +212,7 @@ export default function CqHistorique({ history, orphans, onExterneDeleted, onCom
                     </div>
                     <CqDateBadge controle={cycle.externe} />
                     {onCompleterDate && <CqDateButton controle={cycle.externe} libelle={`contrôle externe du cycle du ${formatDateFr(externeDate(cycle.externe))}`} onClick={onCompleterDate} />}
+                    {rapport?.(cycle.externe, `contrôle externe du cycle du ${formatDateFr(externeDate(cycle.externe))}`)}
                     {boutonSupprimer}
                   </div>
                 )}
@@ -213,7 +220,7 @@ export default function CqHistorique({ history, orphans, onExterneDeleted, onCom
               {cycle.internes.length > 0 ? (
                 <ul className="divide-y divide-border">
                   {cycle.internes.map(c => (
-                    <InterneRow key={c.id} controle={c} cycle={cycle} closDate={cycle.closDate} onCompleterDate={onCompleterDate} />
+                    <InterneRow key={c.id} controle={c} cycle={cycle} closDate={cycle.closDate} onCompleterDate={onCompleterDate} rapport={rapport} />
                   ))}
                 </ul>
               ) : (
@@ -229,7 +236,7 @@ export default function CqHistorique({ history, orphans, onExterneDeleted, onCom
               </div>
               <ul className="divide-y divide-border">
                 {orphans.map(c => (isRealise(c)
-                  ? <InterneRow key={c.id} controle={c} onCompleterDate={onCompleterDate} />
+                  ? <InterneRow key={c.id} controle={c} onCompleterDate={onCompleterDate} rapport={rapport} />
                   : <DetacheNonRealiseRow key={c.id} controle={c} onDeleted={focusApresSuppression} />))}
               </ul>
             </section>

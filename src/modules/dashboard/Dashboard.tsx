@@ -14,12 +14,10 @@ import { statusFromDate, statusToBadgeVariant, type StatusColor } from '../../li
 import { ETAB_STATUS_LABELS, etablissementEcheances, etablissementLabel } from '../../lib/etablissementEcheances';
 import { useEtablissement } from '../../hooks/useEtablissement';
 import { useMidnightRefresh } from '../../hooks/useMidnightRefresh';
-import { formatDateFr, jourIso, todayIso } from '../../lib/dates';
-import { latestVerifications, verificationDeadline } from '../../lib/deadlines';
+import { formatDateFr, todayIso } from '../../lib/dates';
 import { habilitationItemStatuses, useAlertDelayConfig, type HabDelaiItemType, type HabItemType } from '../../lib/alertDelays';
 import { relativeDayLabel } from '../../lib/relativeDays';
-import { currentCycleLabels, filterCurrentCycles, isRealise } from '../../lib/cqCycles';
-import { ALERT_MONTHS, appareilGlobalStatus } from '../../lib/appareilStatus';
+import { statutAppareil, useAppareilsEcheances } from '../../lib/appareilEcheances';
 import { FieldError, FieldHint, FormError } from '../../components/ui/FormField';
 import {
   IMPORT_CODE_EXAMPLE,
@@ -34,13 +32,14 @@ import {
   validateImportCode,
   validateImportFile,
 } from './dataTransfer';
-import type { ControleQualite, Habilitation, VerificationTechnique, HabilitationStatus, ImportResultExtended, ChoixEtablissement, ConflitEtablissement, ChoixDelais, ChoixEvaluations, ChoixFormations, ConflitDelai, ConflitEvaluation, ConflitFormation } from '../../types/domain';
+import type { Habilitation, HabilitationStatus, ImportResultExtended, ChoixEtablissement, ConflitEtablissement, ChoixDelais, ChoixEvaluations, ChoixFormations, ConflitDelai, ConflitEvaluation, ConflitFormation } from '../../types/domain';
 import { competenceActions, formationActions } from '../../lib/evaluationActions';
 import { ImportConflitsEtablissement } from './ImportConflitsEtablissement';
-import { RefreshCw, FileCheck, CheckCircle, ShieldCheck, Activity, Zap, Database, ChevronDown, GraduationCap, X, Building2 } from 'lucide-react';
+import { RefreshCw, FileCheck, CheckCircle, ShieldCheck, Activity, Zap, Database, ChevronDown, GraduationCap, X, Building2, FileWarning } from 'lucide-react';
 
 // Mêmes catégories / libellés / seuils que la page Actions (src/modules/actions/Actions.tsx) :
-// 3 mois pour les appareils, délai par item (travailleur > établissement > défaut) pour les habilitations.
+// délais de rappel des appareils réglables (lib/appareilEcheances), délai par item (travailleur >
+// établissement > défaut) pour les habilitations.
 type ActionCategory = 'verification' | 'controle' | 'formation' | 'visite_med' | 'dosimetrie' | 'etablissement';
 
 const TYPE_LABELS: Record<ActionCategory, string> = {
@@ -75,12 +74,17 @@ interface Action {
   deadline: string | null;
   /** Délai d'alerte « À prévoir » (mois). */
   alertMonths: number;
+  /** Statut imposé (élément « À réaliser » d'une VT interne : « À prévoir » sans échéance). */
+  statut?: StatusColor;
   cible: {
     type: 'appareil' | 'travailleur' | 'etablissement';
     id: number;
     label: string;
   };
 }
+
+const statutAction = (a: Pick<Action, 'deadline' | 'alertMonths' | 'statut'>): StatusColor =>
+  a.statut ?? statusFromDate(a.deadline, a.alertMonths);
 
 /** Fiche cible d'une échéance prioritaire. */
 function actionUrl(cible: Action['cible']): string {
@@ -184,14 +188,14 @@ export default function Dashboard() {
     retry: 1,
   });
 
-  const { data: verifications = [], isLoading: loadingVerif } = useQuery({
+  const { isLoading: loadingVerif } = useQuery({
     queryKey: ['verifications'],
     queryFn: () => api.verification.list(),
     refetchOnMount: 'always',
     retry: 1,
   });
 
-  const { data: controles = [], isLoading: loadingControle } = useQuery({
+  const { isLoading: loadingControle } = useQuery({
     queryKey: ['controles'],
     queryFn: () => api.controleQualite.list(),
     refetchOnMount: 'always',
@@ -234,6 +238,9 @@ export default function Dashboard() {
   // `jour` : recalcule les statuts à minuit même si `etablissement` n'a pas changé.
   const etabEcheances = useMemo(() => etablissementEcheances(etablissement), [etablissement, jour]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Échéances des appareils (VT, CQ en chaîne, AR, rapports manquants) : même source que la page Actions.
+  const echeancesAppareils = useAppareilsEcheances(appareils, jour);
+
   const isLoading = loadingTrav || loadingApp || loadingVerif || loadingControle || loadingAFormer || loadingEvaluations || habilitationQueries.some(q => q.isPending) || habilitationRawQueries.some(q => q.isPending);
 
   const habitationsData = useMemo(() => {
@@ -253,52 +260,20 @@ export default function Dashboard() {
 
   const actions = useMemo(() => {
     const actionsList: Action[] = [];
-    const appareilMap = new Map(appareils.map(a => [a.id, a]));
 
-    const latestVerifMap = latestVerifications(verifications);
-
-    latestVerifMap.forEach((v) => {
-      const appareil = appareilMap.get(v.appareil_id);
-      if (!appareil) return;
-
-      const deadline = verificationDeadline(v);
-      if (!deadline) return;
-
-      actionsList.push({
-        id: `verif-${v.id}`,
-        categorie: 'verification',
-        libelle: `Vérification ${v.type_ === 'annuelle_interne' ? 'annuelle' : 'triennale'}`,
-        deadline,
-        alertMonths: ALERT_MONTHS,
-        cible: {
-          type: 'appareil',
-          id: v.appareil_id,
-          label: appareil.designation,
-        },
-      });
-    });
-
-    // Seul le cycle courant (dernier CQ externe + ses internes) génère des actions :
-    // les internes des cycles précédents sont dans l'historique de la fiche appareil.
-    const cqLabels = currentCycleLabels(controles);
-    filterCurrentCycles(controles).forEach((cq) => {
-      if (isRealise(cq)) return;
-      const appareil = appareilMap.get(cq.appareil_id);
-      if (!appareil) return;
-
-      const libelle = cqLabels.get(cq.id) ?? 'Contrôle qualité';
-
-      actionsList.push({
-        id: `cq-${cq.id}`,
-        categorie: 'controle',
-        libelle,
-        deadline: jourIso(cq.date_echeance),
-        alertMonths: ALERT_MONTHS,
-        cible: {
-          type: 'appareil',
-          id: cq.appareil_id,
-          label: appareil.designation,
-        },
+    // Appareils : VT interne / externe, cycle CQ en chaîne et éléments « À réaliser ».
+    appareils.forEach((appareil) => {
+      (echeancesAppareils.get(appareil.id) ?? []).forEach((e) => {
+        if (e.kind === 'rapport_manquant') return;
+        actionsList.push({
+          id: e.id,
+          categorie: e.categorie === 'controle' ? 'controle' : 'verification',
+          libelle: e.libelle,
+          deadline: e.deadline,
+          alertMonths: e.alertMonths,
+          statut: e.kind === 'ar' ? e.status : undefined,
+          cible: { type: 'appareil', id: appareil.id, label: appareil.designation },
+        });
       });
     });
 
@@ -343,43 +318,41 @@ export default function Dashboard() {
 
     // Échéances prioritaires = en retard ou à prévoir (mêmes seuils que la page Actions).
     const filtered = actionsList.filter((a) => {
-      const status = statusFromDate(a.deadline, a.alertMonths);
+      const status = statutAction(a);
       return status === 'en_retard' || status === 'a_prevoir';
     });
 
     // Tri identique à la page Actions : en retard puis à prévoir, échéance croissante, puis libellé.
     return filtered.sort((a, b) => {
+      const ordre = (x: Action) => (statutAction(x) === 'en_retard' ? 0 : 1);
+      if (ordre(a) !== ordre(b)) return ordre(a) - ordre(b);
       const da = a.deadline ?? '9999-99-99';
       const db = b.deadline ?? '9999-99-99';
       if (da !== db) return da.localeCompare(db);
       return a.cible.label.localeCompare(b.cible.label, 'fr');
     });
-  }, [appareils, verifications, controles, travailleurs, habilitationRawQueries, alertConfig, etabEcheances, etablissement]);
+  }, [appareils, echeancesAppareils, travailleurs, habilitationRawQueries, alertConfig, etabEcheances, etablissement]);
 
   const alertCategories = useMemo((): Record<string, AlertCount> => {
     const hasTravailleurs = travailleurs.length > 0;
     const hasAppareils = appareils.length > 0;
 
     const countByStatus = (items: Action[]) => {
-      const danger = items.filter(a => statusFromDate(a.deadline, a.alertMonths) === 'en_retard').length;
-      const warn = items.filter(a => statusFromDate(a.deadline, a.alertMonths) === 'a_prevoir').length;
+      const danger = items.filter(a => statutAction(a) === 'en_retard').length;
+      const warn = items.filter(a => statutAction(a) === 'a_prevoir').length;
       return { danger, warn };
     };
 
-    // Vérifications non renseignées : appareil sans annuelle ou sans triennale (comme la page Actions).
-    const verifTypesByAppareil = new Map<number, Set<string>>();
-    verifications.forEach((v) => {
-      if (!verifTypesByAppareil.has(v.appareil_id)) verifTypesByAppareil.set(v.appareil_id, new Set());
-      verifTypesByAppareil.get(v.appareil_id)!.add(v.type_);
-    });
+    // Vérifications jamais saisies (sans date de mise en service), appareils sans aucun contrôle
+    // qualité calculable (fiche « À compléter ») et rapports manquants, comme la page Actions.
     let verificationsMissing = 0;
     let controlesMissing = 0;
+    let rapportsMissing = 0;
     appareils.forEach((app) => {
-      const types = verifTypesByAppareil.get(app.id);
-      if (!types?.has('annuelle_interne')) verificationsMissing++;
-      if (!types?.has('triennale_externe')) verificationsMissing++;
-      // CQ externe jamais saisi : la fiche appareil affiche « À compléter ».
-      if (!controles.some(c => c.appareil_id === app.id && c.type_ === 'externe')) controlesMissing++;
+      const ech = echeancesAppareils.get(app.id) ?? [];
+      verificationsMissing += ech.filter(e => (e.kind === 'vt_interne' || e.kind === 'vt_externe') && e.status === 'non_applicable').length;
+      if (!ech.some(e => e.kind === 'cq_externe' || e.kind === 'cq_interne')) controlesMissing++;
+      rapportsMissing += ech.filter(e => e.kind === 'rapport_manquant').length;
     });
 
     // Habilitations : délai d'alerte par item, comme la page Actions et la fiche travailleur ;
@@ -429,8 +402,9 @@ export default function Dashboard() {
       dosimetrie: { ...dosimetrie, hasData: hasTravailleurs },
       competences: { danger: 0, warn: 0, missing: competencesMissing, hasData: hasTravailleurs },
       etablissement: { ...etablissementBucket, hasData: etabEcheances.length > 0 },
+      rapports: { danger: 0, warn: 0, missing: rapportsMissing, hasData: hasAppareils },
     };
-  }, [etabEcheances, actions, travailleurs, appareils, verifications, controles, dernieresEvaluations, aFormer, habilitationRawQueries, habilitationQueries, alertConfig]);
+  }, [etabEcheances, actions, travailleurs, appareils, echeancesAppareils, dernieresEvaluations, aFormer, habilitationRawQueries, habilitationQueries, alertConfig]);
 
   const habilitationsStats = useMemo(() => {
     const stats = { validee: 0, partielle: 0, non_validee: 0 };
@@ -443,28 +417,16 @@ export default function Dashboard() {
     return stats;
   }, [habitationsData]);
 
-  // Statut global de chaque appareil : mêmes règles que la fiche appareil (pire statut
-  // parmi vérifications annuelle / triennale et CQ internes non réalisés ; « incomplet »
-  // si une vérification ou le CQ externe n'a jamais été saisi).
+  // Statut global de chaque appareil : mêmes règles que la fiche et la liste des appareils
+  // (VT interne, VT externe, cycle CQ et éléments « À réaliser » ; « incomplet » si une VT ou le
+  // contrôle qualité ne peut pas être calculé).
   const appareilsStats = useMemo(() => {
     const stats = { valide: 0, a_prevoir: 0, en_retard: 0, incomplet: 0 };
-    const verifsByAppareil = new Map<number, VerificationTechnique[]>();
-    verifications.forEach(v => {
-      if (!verifsByAppareil.has(v.appareil_id)) verifsByAppareil.set(v.appareil_id, []);
-      verifsByAppareil.get(v.appareil_id)!.push(v);
-    });
-    const controlesByAppareil = new Map<number, ControleQualite[]>();
-    controles.forEach(cq => {
-      if (!controlesByAppareil.has(cq.appareil_id)) controlesByAppareil.set(cq.appareil_id, []);
-      controlesByAppareil.get(cq.appareil_id)!.push(cq);
-    });
-
     appareils.forEach(app => {
-      stats[appareilGlobalStatus(verifsByAppareil.get(app.id) ?? [], controlesByAppareil.get(app.id) ?? [])]++;
+      stats[statutAppareil(echeancesAppareils.get(app.id) ?? [])]++;
     });
-
     return stats;
-  }, [appareils, verifications, controles]);
+  }, [appareils, echeancesAppareils]);
 
   const kpiInRetard = useMemo(() => {
     return Object.values(alertCategories).reduce((sum, cat) => sum + cat.danger, 0);
@@ -569,6 +531,10 @@ export default function Dashboard() {
     await qc.invalidateQueries({ queryKey: ['etablissementLogo'] });
     await qc.invalidateQueries({ queryKey: ['habilitationConfig'] });
     await qc.invalidateQueries({ queryKey: ['formations'] });
+    await qc.invalidateQueries({ queryKey: ['pannes'] });
+    await qc.invalidateQueries({ queryKey: ['preventives'] });
+    await qc.invalidateQueries({ queryKey: ['vtGrilles'] });
+    await qc.invalidateQueries({ queryKey: ['documents'] });
   };
 
   useEffect(() => {
@@ -715,6 +681,7 @@ export default function Dashboard() {
     { key: 'controles', label: 'Contrôles qualité', icon: Activity, ...alertCategories.controles },
     { key: 'dosimetrie', label: 'Dosimétrie', icon: Zap, ...alertCategories.dosimetrie },
     { key: 'etablissement', label: 'Établissement', icon: Building2, ...alertCategories.etablissement },
+    { key: 'rapports', label: 'Rapports manquants', icon: FileWarning, ...alertCategories.rapports },
   ];
 
   return (
@@ -824,7 +791,7 @@ export default function Dashboard() {
               </THead>
               <TBody>
                 {topActions.map(action => {
-                  const status = statusFromDate(action.deadline, action.alertMonths);
+                  const status = statutAction(action);
                   return (
                     <TR
                       key={action.id}

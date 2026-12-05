@@ -146,10 +146,12 @@ const scenarioNavigateur: Scenario = {
   // Vérification annuelle réalisée le 10/01/2025 → échéance 10/01/2026 (échue) ; pas de triennale.
   verifications: [verif(1, 1, 'annuelle_interne', '2025-01-10')],
   controles: [
-    // Cycle courant : CQ externe du 30/11/2026 et ses internes.
-    cq(10, 1, 'externe', '2026-11-30', 'realise'),
-    cq(1, 1, 'partiel_interne', '2027-02-27', 'planifie', 10), // dans 89 jours → à prévoir (≤ 28/02/2027)
-    cq(2, 1, 'partiel_interne', '2027-03-10', 'planifie', 10), // dans 100 jours → hors seuil
+    // Cycle courant : CQ externe du 15/10/2026 et ses internes, en chaîne (lot H) : 1ᵉʳ interne
+    // le 15/01/2027 (dans 46 jours → à prévoir, rappel CQ par défaut 2 mois), 2ᵉ le 15/04/2027
+    // (hors seuil). Les échéances stockées sont ignorées.
+    { ...cq(10, 1, 'externe', '2026-10-15', 'realise'), date_realisation: '2026-10-15' },
+    cq(1, 1, 'partiel_interne', '2027-02-27', 'planifie', 10),
+    cq(2, 1, 'partiel_interne', '2027-03-10', 'planifie', 10),
   ],
 }
 
@@ -176,15 +178,16 @@ describe('Dashboard — cohérence avec la page Actions et la fiche appareil', (
   })
 
   describe('1. Échéances prioritaires : même seuil que la page Actions', () => {
-    it('une échéance à 89 jours est « À prévoir » (pas « À jour »), celle à 100 jours est exclue', async () => {
+    it('une échéance CQ dans le délai de rappel est « À prévoir » (pas « À jour »), la suivante est exclue', async () => {
       setup(scenarioNavigateur)
       renderWithProviders(<Dashboard />, { route: '/' })
 
-      const row89 = (await screen.findByText('27/02/2027')).closest('tr') as HTMLElement
-      expect(within(row89).getByText('À prévoir')).toBeInTheDocument()
-      expect(within(row89).queryByText('À jour')).toBeNull()
-      expect(within(row89).getByText('dans 3 mois')).toBeInTheDocument()
-      expect(screen.queryByText('10/03/2027')).toBeNull()
+      const row = (await screen.findByText('15/01/2027')).closest('tr') as HTMLElement
+      expect(within(row).getByText('À prévoir')).toBeInTheDocument()
+      expect(within(row).queryByText('À jour')).toBeNull()
+      expect(within(row).getByText('dans 2 mois')).toBeInTheDocument()
+      expect(screen.queryByText('15/04/2027')).toBeNull()
+      expect(screen.queryByText('27/02/2027')).toBeNull()
 
       const rowVerif = screen.getByText('10/01/2026').closest('tr') as HTMLElement
       expect(within(rowVerif).getByText('En retard')).toBeInTheDocument()
@@ -208,7 +211,7 @@ describe('Dashboard — cohérence avec la page Actions et la fiche appareil', (
     it('le KPI « À prévoir » compte les mêmes échéances que la liste', async () => {
       setup(scenarioNavigateur)
       renderWithProviders(<Dashboard />, { route: '/' })
-      await screen.findByText('27/02/2027')
+      await screen.findByText('15/01/2027')
       expect(screen.getAllByText('1 action').length).toBeGreaterThanOrEqual(2) // 1 en retard + 1 à prévoir
     })
   })

@@ -1,15 +1,15 @@
 import { useRef, useEffect, useState, useMemo } from 'react';
-import { filterCurrentCycles, isRealise } from '../../lib/cqCycles';
 import { Bell } from 'lucide-react';
 import { useLocation, useParams, useNavigate } from 'react-router';
 import { useQuery, useQueries } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import { statusFromDate } from '../../lib/status';
 import { formatDateFr } from '../../lib/dates';
-import { habilitationDeadlines, latestVerifications, verificationDeadline } from '../../lib/deadlines';
+import { habilitationDeadlines } from '../../lib/deadlines';
+import { useAppareilsEcheances } from '../../lib/appareilEcheances';
 import { etablissementEcheances } from '../../lib/etablissementEcheances';
 import { useTodayIso } from '../../hooks/useMidnightRefresh';
-import type { Etablissement, Travailleur, Appareil, VerificationTechnique, ControleQualite, Habilitation } from '../../types/domain';
+import type { Etablissement, Travailleur, Appareil, Habilitation } from '../../types/domain';
 
 export default function Topbar() {
   const location = useLocation();
@@ -22,17 +22,12 @@ export default function Topbar() {
     staleTime: 60_000,
   });
 
-  const { data: verifications = [] } = useQuery<VerificationTechnique[]>({
-    queryKey: ['verifications'],
-    queryFn: () => api.verification.list(),
+  const { data: appareilsData } = useQuery<Appareil[]>({
+    queryKey: ['appareils'],
+    queryFn: () => api.appareil.list(),
     staleTime: 60_000,
   });
-
-  const { data: controleQualites = [] } = useQuery<ControleQualite[]>({
-    queryKey: ['controles'],
-    queryFn: () => api.controleQualite.list(),
-    staleTime: 60_000,
-  });
+  const appareils = useMemo(() => (Array.isArray(appareilsData) ? appareilsData : []), [appareilsData]);
 
   const { data: travailleurs = [] } = useQuery<Travailleur[]>({
     queryKey: ['travailleurs'],
@@ -64,6 +59,7 @@ export default function Topbar() {
 
   // Date du jour : recalcule les échéances échues à minuit.
   const jour = useTodayIso();
+  const echeancesAppareils = useAppareilsEcheances(appareils, jour);
   const [panelOpen, setPanelOpen] = useState(false);
   const bellRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -71,28 +67,17 @@ export default function Topbar() {
   const retardActions = useMemo(() => {
     const items: { label: string; detail: string; path: string }[] = [];
 
-    // Deduplicate: keep only the most recent verification per (appareil_id, type_)
-    const latestVerifs = latestVerifications(verifications);
-    latestVerifs.forEach((v) => {
-      const deadline = verificationDeadline(v);
-      if (deadline && statusFromDate(deadline) === 'en_retard') {
+    // Appareils (lot H) : VT et CQ échus. Les éléments « À réaliser » et les rapports manquants
+    // n'ont pas d'échéance : jamais dans la cloche (décision de l'utilisateur).
+    appareils.forEach((a) => {
+      (echeancesAppareils.get(a.id) ?? []).forEach((e) => {
+        if (e.kind === 'ar' || e.kind === 'rapport_manquant' || e.status !== 'en_retard' || !e.deadline) return;
         items.push({
-          label: `Vérification — ${v.type_}`,
-          detail: `Échue le ${formatDateFr(deadline)}`,
-          path: `/appareils/${v.appareil_id}`,
+          label: `${e.libelle} — ${a.designation}`,
+          detail: `Échue le ${formatDateFr(e.deadline)}`,
+          path: `/appareils/${a.id}?onglet=controles`,
         });
-      }
-    });
-
-    filterCurrentCycles(controleQualites).forEach((cq) => {
-      if (isRealise(cq)) return;
-      if (statusFromDate(cq.date_echeance) === 'en_retard') {
-        items.push({
-          label: `Contrôle qualité — ${cq.type_}`,
-          detail: `Échue le ${formatDateFr(cq.date_echeance)}`,
-          path: `/appareils/${cq.appareil_id}`,
-        });
-      }
+      });
     });
 
     const habMap = new Map<number, Habilitation>();
@@ -130,7 +115,7 @@ export default function Topbar() {
     });
 
     return items;
-  }, [verifications, controleQualites, travailleurs, habilitationQueries, etablissement, jour]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [appareils, echeancesAppareils, travailleurs, habilitationQueries, etablissement, jour]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const count = retardActions.length;
 

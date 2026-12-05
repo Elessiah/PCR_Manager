@@ -2,18 +2,17 @@ import { useState, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router';
 import { api } from '../../lib/api';
-import { statusFromDate, statusToBadgeVariant } from '../../lib/status';
-import { isRealise, splitCqCycles } from '../../lib/cqCycles';
+import { statusToBadgeVariant, type StatusColor } from '../../lib/status';
+import { useAppareilsEcheances, type EcheanceKind } from '../../lib/appareilEcheances';
+import { useTodayIso } from '../../hooks/useMidnightRefresh';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
 import { PageHead } from '../../components/ui/PageHead';
 import { Table, THead, TBody, TR, TH, TD } from '../../components/ui/Table';
 import { Card } from '../../components/ui/Card';
-import { formatDateFr, jourIso } from '../../lib/dates';
-import { jourDeTri } from '../../lib/deadlines';
+import { formatDateFr } from '../../lib/dates';
 import { Plus, Search, ChevronRight } from 'lucide-react';
 import { AppareilFormModal } from './AppareilModals';
-import { nextVerificationDue } from './labels';
 
 export default function AppareilsList() {
   const navigate = useNavigate();
@@ -33,15 +32,9 @@ export default function AppareilsList() {
     queryFn: () => api.appareil.list(),
   });
 
-  const { data: verifications = [] } = useQuery({
-    queryKey: ['verifications'],
-    queryFn: () => api.verification.list(),
-  });
-
-  const { data: controles = [] } = useQuery({
-    queryKey: ['controles'],
-    queryFn: () => api.controleQualite.list(),
-  });
+  // Échéances de chaque appareil (lot H) : mêmes calculs que la fiche, le tableau de bord et Actions.
+  const jour = useTodayIso();
+  const echeancesAppareils = useAppareilsEcheances(appareils, jour);
 
   const filtered = appareils.filter(a => {
     const query = searchQuery.toLowerCase();
@@ -54,47 +47,19 @@ export default function AppareilsList() {
     );
   });
 
-  const getLatestVerification = (appareilId: number, type: string) => {
-    return verifications
-      .filter(v => v.appareil_id === appareilId && v.type_ === type)
-      .sort((a, b) => jourDeTri(b.date_realisation).localeCompare(jourDeTri(a.date_realisation)))[0];
+  /** Pire statut et plus proche échéance d'un groupe d'échéances (VT, ou CQ). */
+  const resume = (appareilId: number, kinds: EcheanceKind[]): { status: string; deadline: string | null } => {
+    const liste = (echeancesAppareils.get(appareilId) ?? []).filter(e => kinds.includes(e.kind));
+    const deadline = liste.map(e => e.deadline).filter((d): d is string => Boolean(d)).sort()[0] ?? null;
+    const statuts = liste.map(e => e.status);
+    if (liste.length === 0) return { status: 'non_applicable', deadline };
+    if (statuts.includes('en_retard')) return { status: 'en_retard', deadline };
+    if (statuts.includes('a_prevoir')) return { status: 'a_prevoir', deadline };
+    // Une échéance jamais renseignée empêche d'afficher « À jour ».
+    if (statuts.includes('non_applicable')) return { status: statuts.every(x => x === 'non_applicable') ? 'non_applicable' : 'incomplet', deadline };
+    return { status: 'valide', deadline };
   };
-
-  const getNextVerificationDue = (appareilId: number, type: string) => {
-    const latest = getLatestVerification(appareilId, type);
-    if (!latest) return null;
-    return nextVerificationDue(type, latest.date_realisation);
-  };
-
-  const getVerificationStatus = (appareilId: number) => {
-    const annual = getNextVerificationDue(appareilId, 'annuelle_interne');
-    const triennial = getNextVerificationDue(appareilId, 'triennale_externe');
-    if (!annual && !triennial) return 'non_applicable';
-    // Pire des deux statuts, comme la fiche et le tableau de bord : une vérification jamais
-    // saisie ou à la date illisible empêche d'afficher « À jour ».
-    const statuses = [statusFromDate(annual, 3), statusFromDate(triennial, 3)];
-    if (statuses.includes('en_retard')) return 'en_retard';
-    if (statuses.includes('a_prevoir')) return 'a_prevoir';
-    if (statuses.includes('non_applicable')) return 'incomplet';
-    return 'valide';
-  };
-
-  const getNextControleQualite = (appareilId: number) => {
-    // Cycle courant uniquement : les internes des anciens cycles et les orphelins sont ignorés.
-    // Ses internes et son externe s'il n'est pas réalisé (ancienne saisie), comme la fiche.
-    const cycle = splitCqCycles(controles.filter(c => c.appareil_id === appareilId)).current;
-    const nonRealises = (cycle ? [cycle.externe, ...cycle.internes] : []).filter(c => !isRealise(c));
-    // La plus proche échéance lisible : un CQ en retard l'emporte sur le prochain à venir, et
-    // une échéance illisible (« 2026-02-30 ») ne masque jamais un CQ en retard.
-    const lisibles = nonRealises.map(c => jourDeTri(c.date_echeance)).filter(Boolean).sort();
-    if (lisibles.length > 0) return lisibles[0];
-    return nonRealises[0] ? jourIso(nonRealises[0].date_echeance) : null;
-  };
-
-  const getControleQualiteStatus = (appareilId: number) => {
-    const next = getNextControleQualite(appareilId);
-    return statusFromDate(next, 3);
-  };
+  const nombreAr = (appareilId: number) => (echeancesAppareils.get(appareilId) ?? []).filter(e => e.kind === 'ar').length;
 
   const statusLabel = (status: string) => {
     switch (status) {
@@ -159,12 +124,10 @@ export default function AppareilsList() {
           </THead>
           <TBody>
             {filtered.map(a => {
-              const verifStatus = getVerificationStatus(a.id);
-              const cqStatus = getControleQualiteStatus(a.id);
-              const verifVariant = verifStatus === 'incomplet' ? 'neutral' : statusToBadgeVariant[verifStatus];
-              const cqVariant = statusToBadgeVariant[cqStatus];
-              const nextVerifDate = getNextVerificationDue(a.id, 'annuelle_interne') || getNextVerificationDue(a.id, 'triennale_externe');
-              const nextCqDate = getNextControleQualite(a.id);
+              const verif = resume(a.id, ['vt_interne', 'vt_externe']);
+              const cq = resume(a.id, ['cq_interne', 'cq_externe']);
+              const variante = (st: string) => (st === 'incomplet' ? 'neutral' : statusToBadgeVariant[st as StatusColor]);
+              const ar = nombreAr(a.id);
 
               return (
                 <TR
@@ -173,7 +136,14 @@ export default function AppareilsList() {
                   onClick={() => navigate(`/appareils/${a.id}`)}
                 >
                   <TD>
-                    <div className="font-semibold">{a.designation}</div>
+                    <div className="font-semibold inline-flex items-center gap-1.5">
+                      {a.designation}
+                      {ar > 0 && (
+                        <Badge variant="warn" icon={null} title={`${ar} élément${ar > 1 ? 's' : ''} « À réaliser » de la vérification technique interne`} data-testid={`badge-ar-${a.id}`}>
+                          AR
+                        </Badge>
+                      )}
+                    </div>
                     <div className="text-textSoft text-[12px] mt-px">
                       {[a.marque, a.modele].filter(Boolean).join(' · ')}
                     </div>
@@ -192,15 +162,15 @@ export default function AppareilsList() {
                     )}
                   </TD>
                   <TD>
-                    <Badge variant={verifVariant}>{statusLabel(verifStatus)}</Badge>
+                    <Badge variant={variante(verif.status)}>{statusLabel(verif.status)}</Badge>
                     <div className="text-textSoft font-mono text-[11.5px] mt-1">
-                      Échéance {formatDateFr(nextVerifDate)}
+                      Échéance {formatDateFr(verif.deadline)}
                     </div>
                   </TD>
                   <TD>
-                    <Badge variant={cqVariant}>{statusLabel(cqStatus)}</Badge>
+                    <Badge variant={variante(cq.status)}>{statusLabel(cq.status)}</Badge>
                     <div className="text-textSoft font-mono text-[11.5px] mt-1">
-                      Prochain {formatDateFr(nextCqDate)}
+                      Prochain {formatDateFr(cq.deadline)}
                     </div>
                   </TD>
                   <TD className="text-right">

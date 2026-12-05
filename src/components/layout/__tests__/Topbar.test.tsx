@@ -197,6 +197,8 @@ describe('Topbar', () => {
           { id: 1, appareil_id: 42, type_: 'annuelle_interne', date_realisation: pastDate.toISOString().split('T')[0] },
         ]);
       }
+      // Lot H : la cloche part des appareils (échéances calculées par appareil).
+      if (command === 'appareil_list') return Promise.resolve([{ id: 42, designation: 'Arceau bloc', etablissement_id: 1 }]);
       if (command === 'controle_qualite_list') return Promise.resolve([]);
       if (command === 'travailleur_list') return Promise.resolve([]);
       return Promise.resolve({});
@@ -235,14 +237,15 @@ describe('Topbar', () => {
           { id: 3, appareil_id: 1, type_: 'complet_interne', date_echeance: '2025-07-10', date_realisation: null, statut: 'planifie', controle_externe_id: 1 },
         ]);
       }
+      if (command === 'appareil_list') return Promise.resolve([{ id: 1, designation: 'Arceau', etablissement_id: 1 }]);
       return base(command, args as never);
     });
     renderWithProviders(<Topbar />, { route: '/' });
     await waitFor(() => expect(screen.getByText('Tableau de bord')).toBeInTheDocument());
     const buttons = screen.getAllByRole('button');
     await user.click(buttons[buttons.length - 1]);
-    expect(await screen.findByText(/Contrôle qualité — complet_interne/)).toBeInTheDocument();
-    expect(screen.queryByText(/Contrôle qualité — partiel_interne/)).not.toBeInTheDocument();
+    expect(await screen.findByText(/Contrôle qualité complet interne \(6 mois\) — Arceau/)).toBeInTheDocument();
+    expect(screen.queryByText(/Contrôle qualité partiel interne/)).not.toBeInTheDocument();
   });
 
   it('bell_evaluationManquante_absenteDeLaCloche (décision lot F : seulement Actions, tableau de bord et barre latérale)', async () => {
@@ -330,6 +333,8 @@ describe('Topbar', () => {
       if (command === 'controle_qualite_list') {
         return Promise.resolve([]);
       }
+      // Lot H : VT externe à 1 an d'une mise en service récente : seule la VT interne est échue.
+      if (command === 'appareil_list') return Promise.resolve([{ id: 1, designation: 'Appareil X-Ray', etablissement_id: 1, date_mise_en_service: new Date().toISOString().split('T')[0] }]);
       if (command === 'travailleur_list') return Promise.resolve([]);
       if (command === 'travailleur_get') {
         return Promise.resolve({

@@ -326,6 +326,9 @@ describe('Actions — ordre de tri : En retard → À prévoir, deadline croissa
           return verifications
         case 'controle_qualite_list':
           return controles
+        // Lot H : rapports joints aux VT (sinon « Rapport manquant » s'ajoute aux comptes).
+        case 'document_list':
+          return verifications.map(v => ({ id: v.id, entity_type: 'verification', entity_id: v.id, type_document: 'rapport', nom_fichier: 'vt.pdf', chemin_relatif: 'documents/vt.pdf', uploaded_at: '2025-01-01' }))
         default:
           return []
       }
