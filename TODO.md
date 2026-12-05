@@ -91,6 +91,9 @@ Décisions (05/12/2026), d'après le schéma « Évènements appareil » fourni 
 
 <!-- Problèmes trouvés en dehors du périmètre d'un lot. -->
 
+- [ ] **H11 · Délais d'alerte dans les sauvegardes** : les réglages de délais d'alerte (`habilitation_config` et délais personnalisés éventuellement non repris) ne sont ni exportés ni importés : ils restent propres au poste. Trouvé pendant le lot E (revue données 1).
+  - Décision (05/12/2026) : « Oui, les exporter » → inclure ces réglages dans la sauvegarde chiffrée et les restaurer à l'import (anciennes sauvegardes sans ces réglages acceptées, réglages du poste alors conservés ; en cas de valeur différente, même étape « conflits » que l'établissement). À faire avec le lot F.
+
 - [x] **H4 · Dates héritées dans les calculs de statut** : `Actions.tsx` (~l. 123) et `Dashboard.tsx` (~l. 260) choisissent la dernière vérification avec `new Date(date_realisation)` ; une date héritée « 02/11/2016 » y est lue au format américain (11 février) ou NaN, d'où une mauvaise « dernière » vérification et une échéance fausse. Les comparaisons de chaînes ISO (statuts, alertes) sont aussi faussées par ces valeurs. À comparer sur `normalizeDateValue(...)`. Trouvé pendant le lot B (revue).
   - Fait (lot B, B4) : dernière vérification choisie par `latestVerifications` (`src/lib/deadlines.ts`, jours normalisés, date illisible jamais retenue) dans Actions, le tableau de bord, la barre latérale, la cloche et `appareilGlobalStatus` ; `statusFromDate` lit les échéances héritées ; la migration 6 réécrit en ISO les dates héritées en base.
 - [x] **Import · établissement existant** : à l'import d'une sauvegarde, `INSERT OR IGNORE` laisse intacte la ligne `etablissement` n°1 déjà créée au premier lancement : dénomination, SIRET, adresse… de la sauvegarde ne sont pas repris (seules les échéances vides du lot D sont complétées). Trouvé pendant le lot D.
