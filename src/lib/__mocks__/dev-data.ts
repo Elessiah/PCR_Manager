@@ -1667,6 +1667,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         conflits_delais: [],
         conflits_evaluations: [],
         conflits_formations: [],
+        jour_analyse: todayIso(),
       } as T;
     }
     case 'data_import_encrypted': {

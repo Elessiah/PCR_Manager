@@ -227,6 +227,28 @@ pub(crate) fn nombre_pour_appareil(conn: &rusqlite::Connection, appareil_id: i64
     conn.query_row("SELECT COUNT(*) FROM formation_appareil WHERE appareil_id = ?1", [appareil_id], |r| r.get(0))
 }
 
+/// Côté d'une suppression qui emporte des formations par `ON DELETE CASCADE`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Cascade {
+    Travailleur,
+    Appareil,
+}
+
+/// Trace dans `journal_acces` (identifiants seulement) chaque formation que la suppression d'un
+/// travailleur ou d'un appareil va emporter : à appeler dans la transaction de la suppression,
+/// juste avant le `DELETE`. Renvoie le nombre de formations tracées.
+pub(crate) fn journaliser_cascade(conn: &rusqlite::Connection, cote: Cascade, id: i64) -> rusqlite::Result<usize> {
+    let sql = match cote {
+        Cascade::Travailleur => "SELECT id FROM formation_appareil WHERE travailleur_id = ?1 ORDER BY id",
+        Cascade::Appareil => "SELECT id FROM formation_appareil WHERE appareil_id = ?1 ORDER BY id",
+    };
+    let ids = conn.prepare(sql)?.query_map([id], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    for &f in &ids {
+        crate::db::log_acces(conn, "SUPPRESSION", "formation_appareil", Some(f), false);
+    }
+    Ok(ids.len())
+}
+
 fn err_lecture() -> impl Fn(rusqlite::Error) -> String {
     crate::validators::db_err("Impossible de lire les formations", "", "")
 }
@@ -669,5 +691,43 @@ mod tests {
         let autre = ConflitFormation { date_actuelle: "2026-02-01".into(), ..c.clone() };
         assert_eq!(verifier_choix(&[autre], &choix).unwrap_err(), FORMATIONS_MODIFIEES);
         assert_eq!(verifier_choix(&[], &choix).unwrap_err(), FORMATIONS_MODIFIEES);
+    }
+
+    const SUPPRESSIONS_FORMATION: &str =
+        "SELECT COUNT(*) FROM journal_acces WHERE entite = 'formation_appareil' AND operation = 'SUPPRESSION'";
+
+    #[test]
+    fn supprimer_appareil_avec_formations_une_entree_de_journal_par_formation_emportee() {
+        let mut conn = base();
+        enregistrer_formations(&mut conn, &[1, 2], 50, "2026-03-01", AUJ).unwrap();
+        enregistrer_formations(&mut conn, &[1], 51, "2026-03-01", AUJ).unwrap();
+
+        crate::commands::appareil::supprimer_appareil(&mut conn, 50).unwrap();
+
+        assert_eq!(compte(&conn, SUPPRESSIONS_FORMATION), 2);
+        assert_eq!(compte(&conn, "SELECT COUNT(*) FROM formation_appareil"), 1, "seules celles de l'appareil 50 sont emportées");
+    }
+
+    #[test]
+    fn supprimer_appareil_sans_formation_aucune_entree_de_formation() {
+        let mut conn = base();
+
+        crate::commands::appareil::supprimer_appareil(&mut conn, 51).unwrap();
+
+        assert_eq!(compte(&conn, SUPPRESSIONS_FORMATION), 0);
+        assert_eq!(compte(&conn, "SELECT COUNT(*) FROM appareil WHERE id = 51"), 0);
+    }
+
+    #[test]
+    fn supprimer_travailleur_avec_formations_journal_du_travailleur_et_de_ses_formations() {
+        let mut conn = base();
+        enregistrer_formations(&mut conn, &[1], 50, "2026-03-01", AUJ).unwrap();
+        enregistrer_formations(&mut conn, &[1, 2], 51, "2026-03-01", AUJ).unwrap();
+
+        crate::commands::travailleur::supprimer_travailleur(&mut conn, 1).unwrap();
+
+        assert_eq!(compte(&conn, SUPPRESSIONS_FORMATION), 2);
+        assert_eq!(compte(&conn, "SELECT COUNT(*) FROM journal_acces WHERE entite = 'travailleur' AND operation = 'SUPPRESSION' AND entite_id = 1"), 1);
+        assert_eq!(compte(&conn, "SELECT COUNT(*) FROM formation_appareil"), 1);
     }
 }

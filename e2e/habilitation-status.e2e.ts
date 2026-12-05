@@ -13,6 +13,7 @@
  *  5. Saisit la formation à l'appareil (lot G, date du jour par défaut) → « Formé le … », « À jour »
  *  6. Efface la date (confirmation sur place) → « À former », « Partielle »
  *  7. Saisie groupée depuis la fiche appareil → « Formé le … » ; la fiche travailleur repasse « À jour »
+ *  8. Retire l'appareil puis le réassigne → la date de formation est retrouvée, « À jour »
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { ElementHandle, Page } from 'puppeteer';
@@ -183,6 +184,27 @@ describe('Habilitation — cycle complet du badge (E2E)', { timeout: 180_000 }, 
 
     await ouvrirHabilitation(page);
     await waitForText(page, 'Appareils et formation');
+    await waitForHeaderBadge(page, 'À jour');
+    expect(await headerBadge(page)).toBe('À jour');
+  });
+
+  it("retire l'appareil puis le réassigne → date de formation retrouvée, « À jour »", async () => {
+    const retirer = await page.waitForSelector('button[aria-label^="Retirer "]');
+    await retirer!.evaluate(b => (b as HTMLButtonElement).click());
+    await page.waitForFunction(() =>
+      !Array.from(document.querySelectorAll('button')).some(b => b.getAttribute('aria-label')?.startsWith('Retirer ') === true),
+    );
+    await waitForText(page, 'Ajouter des appareils');
+
+    const checkbox = await page.waitForFunction(() =>
+      Array.from(document.querySelectorAll('label'))
+        .find(l => l.textContent?.includes('Scanographe E2E'))
+        ?.querySelector('input[type="checkbox"]') ?? null,
+    );
+    await (checkbox.asElement() as ElementHandle<Element>).click();
+    await clickButton(page, 'Ajouter (1 sélectionné');
+
+    await waitForText(page, `Formé le ${isoToFr(todayIso())}`);
     await waitForHeaderBadge(page, 'À jour');
     expect(await headerBadge(page)).toBe('À jour');
   });

@@ -132,6 +132,9 @@ pub struct AnalyseImport {
     /// Formations aux appareils dont la date diffère (même travailleur, même appareil, lot G) :
     /// date de ce poste gardée par défaut.
     pub conflits_formations: Vec<crate::commands::formation::ConflitFormation>,
+    /// Jour de l'analyse (AAAA-MM-JJ), renvoyé à la confirmation : l'import écarte les dates
+    /// futures par rapport au même jour (voir `export_import::jour_reference`).
+    pub jour_analyse: String,
 }
 
 /// Choix de l'utilisateur : champs (noms de colonne) pour lesquels la valeur importée remplace
@@ -679,12 +682,14 @@ pub async fn data_import_analyser(
     let payload = lire_fichier_import(&file_b64, &code)?;
     // Mêmes bornes que l'import : un fichier qui serait refusé l'est dès l'analyse.
     verifier_bornes(&payload)?;
+    let jour = crate::commands::controle_qualite::aujourd_hui();
     Ok(AnalyseImport {
         conflits_etablissement: analyser_etablissements(&conn, &payload.etablissements)?,
         appariement_etablissements: appariement_vu(&conn, &payload.etablissements)?,
         conflits_delais: crate::commands::import_delais::analyser(&conn, &payload)?,
-        conflits_evaluations: crate::commands::evaluation::analyser(&conn, &payload, &crate::commands::controle_qualite::aujourd_hui())?,
-        conflits_formations: crate::commands::formation::analyser(&conn, &payload, &crate::commands::controle_qualite::aujourd_hui())?,
+        conflits_evaluations: crate::commands::evaluation::analyser(&conn, &payload, &jour)?,
+        conflits_formations: crate::commands::formation::analyser(&conn, &payload, &jour)?,
+        jour_analyse: jour,
     })
 }
 

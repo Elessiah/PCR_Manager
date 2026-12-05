@@ -219,6 +219,40 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     expect((importCalls()[0][1] as { appariementVu: unknown }).appariementVu).toEqual(['existant:1:[]']);
   });
 
+  it('import_sansConflits_envoieJourAnalyse (lot G, revue données cycle 1)', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_analyser') return { conflits_etablissement: [], appariement_etablissements: ['nouveau'], jour_analyse: '2026-12-04' };
+      if (cmd === 'data_import_encrypted') return resultat;
+      return [];
+    });
+    await lancerImport();
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    expect((importCalls()[0][1] as { jourAnalyse: unknown }).jourAnalyse).toBe('2026-12-04');
+  });
+
+  it('import_confirmerConflits_envoieJourAnalyse (lot G, revue données cycle 1)', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_analyser') return { conflits_etablissement: conflits, appariement_etablissements: ['existant:1:[]'], jour_analyse: '2026-12-04' };
+      if (cmd === 'data_import_encrypted') return resultat;
+      return [];
+    });
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    expect((importCalls()[0][1] as { jourAnalyse: unknown }).jourAnalyse).toBe('2026-12-04');
+  });
+
+  it('import_analyseSansJour_envoieNull', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'data_import_analyser') return { conflits_etablissement: [], appariement_etablissements: ['nouveau'] };
+      if (cmd === 'data_import_encrypted') return resultat;
+      return [];
+    });
+    await lancerImport();
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    expect((importCalls()[0][1] as { jourAnalyse: unknown }).jourAnalyse).toBeNull();
+  });
+
   it('import_seulementConflitsEvaluations_etapeAfficheePuisChoixEnvoye (revue données cycle 1)', async () => {
     const conflitEvaluation = {
       cle: 'evaluation:1:2026-03-01', travailleur: 'Jean Dupont', date_evaluation: '2026-03-01',

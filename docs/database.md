@@ -176,7 +176,7 @@ Cotations d'une évaluation : 14 items en 3 sections pour une évaluation termin
 | created_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp de création |
 | UNIQUE(travailleur_id, appareil_id) | | | Une seule date par couple : une nouvelle saisie remplace la précédente |
 
-Formation d'un travailleur à un appareil (lot G, migration 9), sans échéance. Tout appareil assigné (`travailleur_appareil`) sans ligne ici est « À former » et rend l'habilitation « Partielle » (`formations_ok`). Enregistrer une formation pour un appareil non assigné l'assigne au travailleur ; retirer l'appareil garde la date. Supprimée avec le travailleur ou l'appareil. Saisie, modification et effacement écrits dans `journal_acces` (identifiants seulement). Exportée et importée dans les sauvegardes chiffrées (`formations_appareils`, clé d'import : travailleur + appareil).
+Formation d'un travailleur à un appareil (lot G, migration 9), sans échéance. Tout appareil assigné (`travailleur_appareil`) sans ligne ici est « À former » et rend l'habilitation « Partielle » (`formations_ok`). Enregistrer une formation pour un appareil non assigné l'assigne au travailleur ; retirer l'appareil garde la date. Supprimée avec le travailleur ou l'appareil (chaque formation emportée est écrite dans `journal_acces`, dans la transaction de la suppression). Saisie, modification et effacement écrits dans `journal_acces` (identifiants seulement). Exportée et importée dans les sauvegardes chiffrées (`formations_appareils`, clé d'import : travailleur + appareil).
 
 ### verification_technique
 

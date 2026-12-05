@@ -6,10 +6,13 @@
  *  2. Termine le brouillon (Modifier, tout « Acquis ») → « Habilité au poste ».
  *  3. Exporte le PDF → « PDF enregistré », fichier « Evaluation_E2EEVAL_Lea_<date>.pdf ».
  *  4. Supprime l'évaluation (confirmation dans la ligne) → « Non évalué ».
+ *  5. Barre latérale « Évaluations » → page /evaluations, fil d'Ariane « Évaluations » ;
+ *     l'ancienne adresse /competences y renvoie (lot G).
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { Page } from 'puppeteer';
 import {
+  breadcrumbCurrent,
   clickButton,
   clickNav,
   fill,
@@ -118,5 +121,17 @@ describe('Évaluation des compétences (E2E)', { timeout: 180_000 }, () => {
 
     await waitForText(page, 'Aucune évaluation enregistrée.');
     await waitForText(page, 'Non évalué');
+  });
+
+  it("barre latérale « Évaluations » → /evaluations, fil d'Ariane « Évaluations » ; /competences y renvoie", async () => {
+    await goto(page, '/');
+    await clickNav(page, 'Évaluations');
+    await page.waitForFunction(() => location.pathname === '/evaluations');
+    await waitForText(page, 'Rédiger une évaluation');
+    expect(await breadcrumbCurrent(page)).toBe('Évaluations');
+
+    await goto(page, '/competences');
+    await page.waitForFunction(() => location.pathname === '/evaluations');
+    expect(await breadcrumbCurrent(page)).toBe('Évaluations');
   });
 });

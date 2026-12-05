@@ -246,15 +246,25 @@ pub async fn travailleur_update(
 #[tauri::command]
 pub async fn travailleur_delete(id: i64, session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
-    let conn = state.get()?;
-    log_acces(&conn, "SUPPRESSION", "travailleur", Some(id), false);
-    conn.execute("DELETE FROM travailleur WHERE id = ?1", [id])
-        .map_err(crate::validators::db_err(
+    let mut conn = state.get()?;
+    supprimer_travailleur(&mut conn, id)
+}
+
+/// Supprime un travailleur en une transaction, tracé dans `journal_acces` avec chacune de ses
+/// formations aux appareils (`ON DELETE CASCADE`).
+pub(crate) fn supprimer_travailleur(conn: &mut rusqlite::Connection, id: i64) -> Result<(), String> {
+    let err = || {
+        crate::validators::db_err(
             "Impossible de supprimer le travailleur",
             "conflit de données.",
             "il est encore lié à d'autres données (habilitation, formations, affectations).",
-        ))?;
-    Ok(())
+        )
+    };
+    let tx = conn.transaction().map_err(err())?;
+    log_acces(&tx, "SUPPRESSION", "travailleur", Some(id), false);
+    crate::commands::formation::journaliser_cascade(&tx, crate::commands::formation::Cascade::Travailleur, id).map_err(err())?;
+    tx.execute("DELETE FROM travailleur WHERE id = ?1", [id]).map_err(err())?;
+    tx.commit().map_err(err())
 }
 
 /// Numéros de dosimétrie passive et opérationnelle (au plus 50 caractères, sauf valeur

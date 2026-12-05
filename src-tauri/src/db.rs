@@ -1607,6 +1607,16 @@ mod tests {
                 .unwrap();
             assert_eq!(count, n, "nombre de lignes dans {table}");
         }
+        // Migration 9 (lot G) : anciennes compétences supprimées sans conversion, aucune
+        // formation créée à leur place.
+        for ancienne in ["competence_travailleur", "appareil_competence_ref", "competence_ref"] {
+            let existe: bool = conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)", [ancienne], |r| r.get(0))
+                .unwrap();
+            assert!(!existe, "table {ancienne} supprimée par la migration 9");
+        }
+        let formations: i64 = conn.query_row("SELECT COUNT(*) FROM formation_appareil", [], |r| r.get(0)).unwrap();
+        assert_eq!(formations, 0, "aucune formation déduite des anciennes compétences");
         let fk: Vec<String> = conn
             .prepare("PRAGMA foreign_key_check")
             .unwrap()
@@ -1615,6 +1625,23 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert!(fk.is_empty(), "violations de clés étrangères : {fk:?}");
+    }
+
+    /// Seed de démonstration (lot G) : affectations, formations et le cas « À former »
+    /// (travailleur 4, appareil 1) bien insérés.
+    #[test]
+    fn seed_demo_affectations_formations_et_un_a_former() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        run_migrations(&mut conn).unwrap();
+        let compter = |table: &str| -> i64 { conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap() };
+        assert_eq!(compter("travailleur_appareil"), 4);
+        assert_eq!(compter("formation_appareil"), 3);
+        let a_former = crate::commands::formation::a_former(&conn).unwrap();
+        assert_eq!(
+            a_former,
+            vec![crate::commands::formation::AFormer { travailleur_id: 4, appareil_id: 1 }],
+            "seul le travailleur 4 est à former à l'appareil 1"
+        );
     }
 
     // ── Lot B, revue sécurité 1 : revalidation sans validation, point de sauvegarde ──

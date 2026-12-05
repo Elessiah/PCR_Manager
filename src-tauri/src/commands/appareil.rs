@@ -165,14 +165,24 @@ pub async fn appareil_update(
 pub async fn appareil_delete(id: i64, session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<(), String> {
     eprintln!("[AUDIT] appareil_delete id={}", id);
     auth_totp::ensure_authenticated(&session)?;
-    let conn = state.get()?;
-    conn.execute("DELETE FROM appareil WHERE id = ?1", [id])
-        .map_err(crate::validators::db_err(
+    let mut conn = state.get()?;
+    supprimer_appareil(&mut conn, id)
+}
+
+/// Supprime un appareil en une transaction ; ses formations (`ON DELETE CASCADE`) sont tracées
+/// une à une dans `journal_acces` avant la suppression.
+pub(crate) fn supprimer_appareil(conn: &mut rusqlite::Connection, id: i64) -> Result<(), String> {
+    let err = || {
+        crate::validators::db_err(
             "Impossible de supprimer l'appareil",
             "conflit de données.",
             "il est encore lié à des contrôles qualité ou à des vérifications.",
-        ))?;
-    Ok(())
+        )
+    };
+    let tx = conn.transaction().map_err(err())?;
+    crate::commands::formation::journaliser_cascade(&tx, crate::commands::formation::Cascade::Appareil, id).map_err(err())?;
+    tx.execute("DELETE FROM appareil WHERE id = ?1", [id]).map_err(err())?;
+    tx.commit().map_err(err())
 }
 
 /// Contrôles de saisie communs à la création et à la modification d'un appareil.

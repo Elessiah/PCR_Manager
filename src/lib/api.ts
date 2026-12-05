@@ -356,6 +356,8 @@ export const api = {
       choixEvaluations?: ChoixEvaluations;
       /** Formations aux appareils du fichier choisies à l'étape des conflits (lot G). */
       choixFormations?: ChoixFormations;
+      /** `AnalyseImport.jour_analyse` : jour de référence des dates futures. */
+      jourAnalyse?: string;
     }) =>
       invoke<ImportResultExtended>('data_import_encrypted', {
         fileB64: input.fileB64,
@@ -365,6 +367,7 @@ export const api = {
         choixDelais: input.choixDelais ?? { delaisImportes: [], delaisVus: [] },
         choixEvaluations: input.choixEvaluations ?? { evaluationsImportees: [], evaluationsVues: [] },
         choixFormations: input.choixFormations ?? { formationsImportees: [], formationsVues: [] },
+        jourAnalyse: input.jourAnalyse ?? null,
       }),
   },
 

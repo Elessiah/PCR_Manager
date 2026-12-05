@@ -159,6 +159,12 @@ fn format_short_code(code: &str) -> String {
 #[cfg(test)]
 fn encrypt_payload(payload: &ExportPayload, code: &str) -> Result<(String, String), String> {
     let json_str = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+    encrypt_json(&json_str, code)
+}
+
+/// Chiffre un contenu JSON brut comme l'export (fichiers d'anciennes versions dans les tests).
+#[cfg(test)]
+fn encrypt_json(json_str: &str, code: &str) -> Result<(String, String), String> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(json_str.as_bytes()).map_err(|e| e.to_string())?;
     let plaintext = encoder.finish().map_err(|e| e.to_string())?;
@@ -239,6 +245,21 @@ fn decrypt_payload(file_b64: &str, code: &str) -> Result<ExportPayload, String> 
         .map_err(|e| { eprintln!("[import] JSON: {:?} ligne {} colonne {}", e.classify(), e.line(), e.column()); "Le contenu du fichier d'export est illisible (données mal formées). Refaites l'export sur le poste d'origine avec la même version de PCR Manager.".to_string() })?;
 
     Ok(payload)
+}
+
+/// Format écrit par l'export. v3 (lot G) : formations aux appareils (et évaluations du lot F) ;
+/// une version antérieure de PCR Manager, qui n'attend que la v2, refuse donc le fichier au lieu
+/// d'ignorer en silence les formations qu'elle ne connaît pas.
+pub(crate) const FORMAT_EXPORT: u32 = 3;
+/// Plus ancien format lu : la v2 (sans formations, anciennes compétences ignorées) reste importée.
+const FORMAT_MIN: u32 = 2;
+
+/// Refuse un fichier d'un format inconnu de cette version.
+pub(crate) fn verifier_format(version: u32) -> Result<(), String> {
+    if !(FORMAT_MIN..=FORMAT_EXPORT).contains(&version) {
+        return Err(format!("Ce fichier d'export a été produit par une version de PCR Manager non compatible (format v{version}, attendu v{FORMAT_MIN} à v{FORMAT_EXPORT}). Mettez à jour PCR Manager sur les deux postes puis refaites l'export."));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -464,7 +485,7 @@ pub async fn data_export_encrypted(
     let delais_alerte = crate::commands::import_delais::exporter_config(&conn).map_err(|e| e.to_string())?;
 
     let payload = ExportPayload {
-        version: 2,
+        version: FORMAT_EXPORT,
         exported_at: Utc::now().to_rfc3339(),
         etablissements,
         travailleurs,
@@ -582,9 +603,7 @@ pub(crate) fn lire_fichier_import(file_b64: &str, code: &str) -> Result<ExportPa
     let payload: ExportPayload = serde_json::from_str(&json_str)
         .map_err(|e| { eprintln!("[import] JSON: {:?} ligne {} colonne {}", e.classify(), e.line(), e.column()); "Le contenu du fichier d'export est illisible (données mal formées). Refaites l'export sur le poste d'origine avec la même version de PCR Manager.".to_string() })?;
 
-    if payload.version != 2 {
-        return Err(format!("Ce fichier d'export a été produit par une version de PCR Manager non compatible (format v{}, attendu v2). Mettez à jour PCR Manager sur les deux postes puis refaites l'export.", payload.version));
-    }
+    verifier_format(payload.version)?;
     let mut payload = payload;
     normaliser_dates_fichier(&mut payload);
     Ok(payload)
@@ -643,6 +662,8 @@ pub async fn data_import_encrypted(
     choix_evaluations: Option<crate::commands::evaluation::ChoixEvaluations>,
     // Formations du fichier retenues à l'étape des conflits (lot G) ; absent : dates de ce poste gardées.
     choix_formations: Option<crate::commands::formation::ChoixFormations>,
+    // `AnalyseImport.jour_analyse` : jour de référence des dates futures, le même qu'à l'analyse.
+    jour_analyse: Option<String>,
 ) -> Result<ImportResultExtended, String> {
     auth_totp::ensure_authenticated(&session)?;
     // Base ouverte avant de lire le fichier (déchiffrement, décompression).
@@ -659,13 +680,27 @@ pub async fn data_import_encrypted(
         &choix_delais.unwrap_or_default(),
         &choix_evaluations.unwrap_or_default(),
         &choix_formations.unwrap_or_default(),
+        &jour_reference(jour_analyse.as_deref(), &crate::commands::controle_qualite::aujourd_hui()),
     )?;
     tx.commit().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     Ok(resultat)
 }
 
+/// Jour de référence de l'import pour écarter les dates futures du fichier (évaluations,
+/// formations) : celui de l'analyse (`AnalyseImport.jour_analyse`) s'il est aujourd'hui ou
+/// la veille — une confirmation après minuit voit alors les mêmes différences qu'à l'analyse —,
+/// sinon aujourd'hui. Jamais après aujourd'hui : aucune date future n'est importée.
+pub(crate) fn jour_reference(jour_analyse: Option<&str>, aujourd_hui: &str) -> String {
+    let parse = |j: &str| chrono::NaiveDate::parse_from_str(j, "%Y-%m-%d").ok();
+    match (jour_analyse.and_then(parse), parse(aujourd_hui)) {
+        (Some(j), Some(a)) if j <= a && a.signed_duration_since(j).num_days() <= 1 => j.format("%Y-%m-%d").to_string(),
+        _ => aujourd_hui.to_string(),
+    }
+}
+
 /// Importe le contenu d'un fichier d'export (à appeler dans la transaction d'import).
 /// `choix` : champs de l'établissement retenus à l'étape des conflits (`data_import_analyser`).
+/// `jour` : jour de référence des dates futures (`jour_reference`).
 fn importer_payload(
     tx: &rusqlite::Connection,
     payload: &ExportPayload,
@@ -674,6 +709,7 @@ fn importer_payload(
     choix_delais: &crate::commands::import_delais::ChoixDelais,
     choix_evaluations: &crate::commands::evaluation::ChoixEvaluations,
     choix_formations: &crate::commands::formation::ChoixFormations,
+    jour: &str,
 ) -> Result<ImportResultExtended, String> {
     // Bornes vérifiées avant toute écriture (établissements compris).
     let bornes = verifier_bornes(payload)?;
@@ -681,11 +717,9 @@ fn importer_payload(
     // l'étape des conflits : une valeur choisie doit avoir été vue telle qu'elle est encore.
     let conflits_delais = crate::commands::import_delais::analyser(tx, payload)?;
     crate::commands::import_delais::verifier_choix(&conflits_delais, choix_delais)?;
-    let conflits_evaluations =
-        crate::commands::evaluation::analyser(tx, payload, &crate::commands::controle_qualite::aujourd_hui())?;
+    let conflits_evaluations = crate::commands::evaluation::analyser(tx, payload, jour)?;
     crate::commands::evaluation::verifier_choix(&conflits_evaluations, choix_evaluations)?;
-    let conflits_formations =
-        crate::commands::formation::analyser(tx, payload, &crate::commands::controle_qualite::aujourd_hui())?;
+    let conflits_formations = crate::commands::formation::analyser(tx, payload, jour)?;
     crate::commands::formation::verifier_choix(&conflits_formations, choix_formations)?;
     let mut travailleurs_added = 0;
     let mut appareils_added = 0;
@@ -1473,7 +1507,7 @@ fn importer_payload(
             }
             continue;
         }
-        let Some(f) = crate::commands::formation::formation_fichier(l, &aujourd_hui_import) else {
+        let Some(f) = crate::commands::formation::formation_fichier(l, jour) else {
             formations_non_importees += 1;
             continue;
         };
@@ -1513,7 +1547,7 @@ fn importer_payload(
             continue;
         }
         let (Some(travailleur_id), Some(f)) =
-            (e["travailleur_id"].as_i64(), crate::commands::evaluation::evaluation_fichier(e, &aujourd_hui_import))
+            (e["travailleur_id"].as_i64(), crate::commands::evaluation::evaluation_fichier(e, jour))
         else {
             evaluations_non_importees += 1;
             continue;
@@ -3172,7 +3206,7 @@ mod tests {
 
     /// Import d'un fichier complet (`fichier_complet`).
     fn importer_payload(tx: &rusqlite::Connection, payload: &ExportPayload) -> Result<ImportResultExtended, String> {
-        super::importer_payload(tx, &fichier_complet(tx, payload), &[], None, &Default::default(), &Default::default(), &Default::default())
+        super::importer_payload(tx, &fichier_complet(tx, payload), &[], None, &Default::default(), &Default::default(), &Default::default(), &crate::commands::controle_qualite::aujourd_hui())
     }
 
     #[test]
@@ -6795,7 +6829,7 @@ mod tests {
 
     fn importer_brut(conn: &mut rusqlite::Connection, payload: &ExportPayload) -> ImportResultExtended {
         let tx = conn.transaction().unwrap();
-        let resultat = super::importer_payload(&tx, payload, &[], None, &Default::default(), &Default::default(), &Default::default()).unwrap();
+        let resultat = super::importer_payload(&tx, payload, &[], None, &Default::default(), &Default::default(), &Default::default(), &crate::commands::controle_qualite::aujourd_hui()).unwrap();
         tx.commit().unwrap();
         resultat
     }
@@ -7468,7 +7502,7 @@ mod tests {
         evaluations: &crate::commands::evaluation::ChoixEvaluations,
     ) -> Result<ImportResultExtended, String> {
         let tx = conn.transaction().unwrap();
-        let r = super::importer_payload(&tx, payload, &[], None, delais, evaluations, &Default::default())?;
+        let r = super::importer_payload(&tx, payload, &[], None, delais, evaluations, &Default::default(), &crate::commands::controle_qualite::aujourd_hui())?;
         tx.commit().unwrap();
         Ok(r)
     }
@@ -7503,7 +7537,8 @@ mod tests {
             delais_alerte: config,
             ..payload_vide()
         };
-        let r = importer_avec_choix(&mut dst, &payload, &Default::default(), &Default::default()).unwrap();
+        let gardes = delais_gardes(&crate::commands::import_delais::analyser(&dst, &payload).unwrap());
+        let r = importer_avec_choix(&mut dst, &payload, &gardes, &Default::default()).unwrap();
 
         assert_eq!(r.evaluations_added, 1);
         let ev = crate::commands::evaluation::lister_evaluations(&dst, 1).unwrap();
@@ -7514,7 +7549,8 @@ mod tests {
         assert_eq!(crate::commands::import_delais::analyser(&dst, &payload).unwrap().len(), 1);
         assert_eq!(crate::commands::etablissement_logo::lire_logo(&dst, 1).unwrap().unwrap().mime, "image/png");
         // Réimport : rien de plus (identique).
-        let r = importer_avec_choix(&mut dst, &payload, &Default::default(), &Default::default()).unwrap();
+        let gardes = delais_gardes(&crate::commands::import_delais::analyser(&dst, &payload).unwrap());
+        let r = importer_avec_choix(&mut dst, &payload, &gardes, &Default::default()).unwrap();
         assert_eq!(r.evaluations_added, 0);
         assert_eq!(compter(&dst, "evaluation"), 1);
     }
@@ -7564,7 +7600,8 @@ mod tests {
         assert_eq!(conflits.len(), 1);
         assert_eq!(conflits[0].cle, "config:formation_rp_travailleur");
 
-        importer_avec_choix(&mut dst, &payload, &Default::default(), &Default::default()).unwrap();
+        let gardes = delais_gardes(&crate::commands::import_delais::analyser(&dst, &payload).unwrap());
+        importer_avec_choix(&mut dst, &payload, &gardes, &Default::default()).unwrap();
         assert_eq!(delai_config(&dst, "formation_rp_travailleur"), Some(4), "valeur de ce poste gardée par défaut");
         assert_eq!(delai_config(&dst, "visite_medicale"), Some(3), "absent ici : repris");
         assert_ne!(delai_config(&dst, "dosimetrie_passive"), Some(2), "délai de dosimétrie obsolète ignoré");
@@ -7595,7 +7632,8 @@ mod tests {
         let mut payload = payload_lot_f();
         payload.evaluations = vec![json!({"id": 9, "travailleur_id": 1, "date_evaluation": "2026-03-01", "grille": crate::commands::evaluation::GRILLE_CODE, "brouillon": false, "items": grille("E")})];
 
-        let r = importer_avec_choix(&mut dst, &payload, &Default::default(), &Default::default()).unwrap();
+        let gardees = evaluations_gardees(&crate::commands::evaluation::analyser(&dst, &payload, "2026-12-05").unwrap());
+        let r = importer_avec_choix(&mut dst, &payload, &Default::default(), &gardees).unwrap();
         assert_eq!((r.evaluations_added, r.evaluations_remplacees), (0, 0));
         let cotations = |conn: &rusqlite::Connection| -> i64 {
             conn.query_row("SELECT COUNT(*) FROM evaluation_item WHERE evaluation_id = 3 AND cotation = 'E'", [], |r| r.get(0)).unwrap()
@@ -7833,7 +7871,7 @@ mod tests {
         };
 
         let tx = dst.transaction().unwrap();
-        let resultat = super::importer_payload(&tx, &fichier, &[], None, &Default::default(), &Default::default(), &choix).unwrap();
+        let resultat = super::importer_payload(&tx, &fichier, &[], None, &Default::default(), &Default::default(), &choix, &crate::commands::controle_qualite::aujourd_hui()).unwrap();
         tx.commit().unwrap();
 
         assert_eq!(date_formation_5_1(&dst).as_deref(), Some("2026-01-01"));
@@ -7855,7 +7893,7 @@ mod tests {
         };
 
         let tx = dst.transaction().unwrap();
-        let resultat = super::importer_payload(&tx, &fichier, &[], None, &Default::default(), &Default::default(), &choix).unwrap();
+        let resultat = super::importer_payload(&tx, &fichier, &[], None, &Default::default(), &Default::default(), &choix, &crate::commands::controle_qualite::aujourd_hui()).unwrap();
         tx.commit().unwrap();
 
         assert_eq!(resultat.formations_remplacees, 1);
@@ -7876,7 +7914,7 @@ mod tests {
         };
 
         let tx = dst.transaction().unwrap();
-        let erreur = super::importer_payload(&tx, &fichier, &[], None, &Default::default(), &Default::default(), &choix).unwrap_err();
+        let erreur = super::importer_payload(&tx, &fichier, &[], None, &Default::default(), &Default::default(), &choix, &crate::commands::controle_qualite::aujourd_hui()).unwrap_err();
         drop(tx);
 
         assert_eq!(erreur, crate::commands::formation::FORMATIONS_MODIFIEES);
@@ -7889,7 +7927,7 @@ mod tests {
         let fichier = fichier_formations(&dst, vec![json!({"travailleur_id": 5, "appareil_id": 1, "date_formation": "2026-03-01"})]);
 
         let tx = dst.transaction().unwrap();
-        let erreur = super::importer_payload(&tx, &fichier, &[], None, &Default::default(), &Default::default(), &Default::default()).unwrap_err();
+        let erreur = super::importer_payload(&tx, &fichier, &[], None, &Default::default(), &Default::default(), &Default::default(), &crate::commands::controle_qualite::aujourd_hui()).unwrap_err();
         drop(tx);
 
         assert_eq!(erreur, crate::commands::formation::FORMATIONS_MODIFIEES);
@@ -7925,5 +7963,205 @@ mod tests {
         assert_eq!(resultat.formations_added, 1);
         assert_eq!(compter(&dst, "formation_appareil"), 1);
         assert_eq!(compter(&dst, "travailleur_appareil"), 0);
+    }
+
+
+    // ── Revue données du lot G, cycle 1 : choix vérifiés même sans valeur choisie (H13),
+    // jour de référence de l'analyse, format v3 ──
+
+    /// Choix « tout garder » tels que l'étape des conflits les envoie : différences vues, rien choisi.
+    fn evaluations_gardees(conflits: &[crate::commands::evaluation::ConflitEvaluation]) -> crate::commands::evaluation::ChoixEvaluations {
+        crate::commands::evaluation::ChoixEvaluations {
+            evaluations_importees: vec![],
+            evaluations_vues: conflits
+                .iter()
+                .map(|c| crate::commands::evaluation::EvaluationVue {
+                    cle: c.cle.clone(),
+                    empreinte_actuelle: c.empreinte_actuelle.clone(),
+                    empreinte_importee: c.empreinte_importee.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    fn delais_gardes(conflits: &[crate::commands::import_delais::ConflitDelai]) -> crate::commands::import_delais::ChoixDelais {
+        crate::commands::import_delais::ChoixDelais {
+            delais_importes: vec![],
+            delais_vus: conflits
+                .iter()
+                .map(|c| crate::commands::import_delais::DelaiVu {
+                    cle: c.cle.clone(),
+                    valeur_actuelle: c.valeur_actuelle,
+                    valeur_importee: c.valeur_importee,
+                })
+                .collect(),
+        }
+    }
+
+    /// Évaluation 3 du travailleur 1 au 2026-03-01, toute cotée « A » ; le fichier la cote « E ».
+    fn base_et_fichier_evaluation_en_conflit() -> (rusqlite::Connection, ExportPayload) {
+        let dst = db_lot_f();
+        dst.execute("INSERT INTO evaluation (id, travailleur_id, date_evaluation, grille) VALUES (3, 1, '2026-03-01', 'g')", []).unwrap();
+        for (k, i) in crate::commands::evaluation::ITEMS.iter().enumerate() {
+            dst.execute(
+                "INSERT INTO evaluation_item (evaluation_id, code, section, libelle, ordre, cotation) VALUES (3, ?1, ?2, ?3, ?4, 'A')",
+                rusqlite::params![i.code, i.section, i.libelle, k as i64 + 1],
+            )
+            .unwrap();
+        }
+        let mut payload = payload_lot_f();
+        payload.evaluations = vec![json!({"id": 9, "travailleur_id": 1, "date_evaluation": "2026-03-01", "grille": crate::commands::evaluation::GRILLE_CODE, "brouillon": false, "items": grille("E")})];
+        (dst, payload)
+    }
+
+    #[test]
+    fn importer_payload_evaluation_gardee_puis_supprimee_refuse_sans_ecrire() {
+        let (mut dst, payload) = base_et_fichier_evaluation_en_conflit();
+        let conflits = crate::commands::evaluation::analyser(&dst, &payload, "2026-12-05").unwrap();
+        let gardees = evaluations_gardees(&conflits);
+        dst.execute("DELETE FROM evaluation WHERE id = 3", []).unwrap();
+
+        let erreur = importer_avec_choix(&mut dst, &payload, &Default::default(), &gardees).unwrap_err();
+
+        assert_eq!(erreur, crate::commands::evaluation::EVALUATIONS_MODIFIEES);
+        assert_eq!(compter(&dst, "evaluation"), 0, "l'évaluation supprimée ne revient pas sans question");
+    }
+
+    #[test]
+    fn importer_payload_evaluation_gardee_sans_changement_importe_sans_remplacer() {
+        let (mut dst, payload) = base_et_fichier_evaluation_en_conflit();
+        let conflits = crate::commands::evaluation::analyser(&dst, &payload, "2026-12-05").unwrap();
+
+        let r = importer_avec_choix(&mut dst, &payload, &Default::default(), &evaluations_gardees(&conflits)).unwrap();
+
+        assert_eq!((r.evaluations_added, r.evaluations_remplacees), (0, 0));
+    }
+
+    #[test]
+    fn importer_payload_delai_garde_puis_modifie_refuse_sans_ecrire() {
+        let mut dst = db_lot_f();
+        let mut payload = payload_lot_f();
+        payload.delais_alerte = vec![json!({"item_type": "formation_rp_travailleur", "delai_alerte_mois": 7})];
+        let conflits = crate::commands::import_delais::analyser(&dst, &payload).unwrap();
+        let gardes = delais_gardes(&conflits);
+        dst.execute("UPDATE habilitation_config SET delai_alerte_mois = 5 WHERE item_type = 'formation_rp_travailleur'", []).unwrap();
+
+        let erreur = importer_avec_choix(&mut dst, &payload, &gardes, &Default::default()).unwrap_err();
+
+        assert_eq!(erreur, crate::commands::import_delais::DELAIS_MODIFIES);
+        assert_eq!(compter(&dst, "travailleur"), 1, "rien d'écrit");
+    }
+
+    #[test]
+    fn importer_payload_jour_de_l_analyse_date_devenue_passee_aucun_conflit_nouveau() {
+        let mut dst = base_formation_5_1();
+        let fichier = fichier_formations(&dst, vec![json!({"travailleur_id": 5, "appareil_id": 1, "date_formation": "2026-03-02"})]);
+        assert!(crate::commands::formation::analyser(&dst, &fichier, "2026-03-01").unwrap().is_empty(), "date future à l'analyse");
+
+        let tx = dst.transaction().unwrap();
+        let resultat = super::importer_payload(&tx, &fichier, &[], None, &Default::default(), &Default::default(), &Default::default(), "2026-03-01").unwrap();
+        tx.commit().unwrap();
+
+        assert_eq!(resultat.formations_non_importees, 1, "toujours future pour le jour de l'analyse");
+        assert_eq!(date_formation_5_1(&dst).as_deref(), Some("2026-01-01"));
+    }
+
+    #[test]
+    fn importer_payload_jour_suivant_sans_jour_de_l_analyse_conflit_non_vu_refuse() {
+        let mut dst = base_formation_5_1();
+        let fichier = fichier_formations(&dst, vec![json!({"travailleur_id": 5, "appareil_id": 1, "date_formation": "2026-03-02"})]);
+
+        let tx = dst.transaction().unwrap();
+        let erreur = super::importer_payload(&tx, &fichier, &[], None, &Default::default(), &Default::default(), &Default::default(), "2026-03-02").unwrap_err();
+        drop(tx);
+
+        assert_eq!(erreur, crate::commands::formation::FORMATIONS_MODIFIEES);
+    }
+
+    #[test]
+    fn jour_reference_absent_aujourd_hui() {
+        assert_eq!(jour_reference(None, "2026-12-05"), "2026-12-05");
+    }
+
+    #[test]
+    fn jour_reference_meme_jour_garde() {
+        assert_eq!(jour_reference(Some("2026-12-05"), "2026-12-05"), "2026-12-05");
+    }
+
+    #[test]
+    fn jour_reference_veille_gardee() {
+        assert_eq!(jour_reference(Some("2026-12-04"), "2026-12-05"), "2026-12-04");
+    }
+
+    #[test]
+    fn jour_reference_veille_changement_d_annee_gardee() {
+        assert_eq!(jour_reference(Some("2026-12-31"), "2027-01-01"), "2026-12-31");
+    }
+
+    #[test]
+    fn jour_reference_futur_aujourd_hui() {
+        assert_eq!(jour_reference(Some("2026-12-06"), "2026-12-05"), "2026-12-05");
+    }
+
+    #[test]
+    fn jour_reference_avant_veille_aujourd_hui() {
+        assert_eq!(jour_reference(Some("2026-12-03"), "2026-12-05"), "2026-12-05");
+    }
+
+    #[test]
+    fn jour_reference_illisible_aujourd_hui() {
+        assert_eq!(jour_reference(Some("05/12/2026"), "2026-12-05"), "2026-12-05");
+    }
+
+    #[test]
+    fn verifier_format_v2_et_v3_acceptes() {
+        assert!(verifier_format(2).is_ok());
+        assert!(verifier_format(FORMAT_EXPORT).is_ok());
+    }
+
+    #[test]
+    fn verifier_format_v1_refuse() {
+        assert!(verifier_format(1).unwrap_err().contains("format v1, attendu v2 à v3"));
+    }
+
+    #[test]
+    fn verifier_format_v4_refuse() {
+        assert!(verifier_format(4).unwrap_err().contains("format v4, attendu v2 à v3"));
+    }
+
+    /// Sauvegarde d'une ancienne version (format v2) avec les anciennes compétences par appareil.
+    fn ancien_fichier_json(version: u32) -> String {
+        json!({
+            "version": version,
+            "exported_at": "2026-05-18T00:00:00Z",
+            "etablissements": [{"id": 1, "denomination": "Etab"}],
+            "travailleurs": [],
+            "appareils": [],
+            "habilitations": [],
+            "verifications": [],
+            "controles_qualite": [],
+            "travailleurs_appareils": [],
+            "competences": [{"id": 1, "libelle": "Arceau", "type": "appareil"}],
+            "competences_travailleur": [{"travailleur_id": 1, "competence_id": 1, "date_validation": "2025-01-01"}],
+            "appareils_competences_ref": [{"appareil_id": 1, "competence_id": 1}]
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn lire_fichier_import_ancien_v2_avec_competences_lu_sans_erreur() {
+        let (file_b64, code) = encrypt_json(&ancien_fichier_json(2), "TESTCODE12").unwrap();
+
+        let payload = lire_fichier_import(&file_b64, &code).unwrap();
+
+        assert_eq!(payload.etablissements.len(), 1);
+        assert!(payload.formations_appareils.is_empty());
+    }
+
+    #[test]
+    fn lire_fichier_import_format_inconnu_refuse() {
+        let (file_b64, code) = encrypt_json(&ancien_fichier_json(4), "TESTCODE12").unwrap();
+
+        assert!(lire_fichier_import(&file_b64, &code).unwrap_err().contains("non compatible"));
     }
 }

@@ -315,6 +315,9 @@ export interface AnalyseImport {
   conflits_evaluations?: ConflitEvaluation[];
   /** Formations aux appareils dont la date diffère (même travailleur, même appareil ; lot G). */
   conflits_formations?: ConflitFormation[];
+  /** Jour de l'analyse (AAAA-MM-JJ) : renvoyé à la confirmation, les dates futures du fichier
+   *  sont écartées par rapport au même jour (confirmation après minuit). */
+  jour_analyse?: string;
 }
 
 /** Date de formation différente entre ce poste et le fichier (AAAA-MM-JJ). */

@@ -750,12 +750,11 @@ pub(crate) fn analyser(
     Ok(conflits)
 }
 
-/// Vérifie les choix avant toute écriture de l'import : chaque évaluation choisie a été vue
-/// telle qu'elle est encore (`conflits` : analyse refaite au début de l'import).
+/// Vérifie les choix avant toute écriture de l'import : les différences affichées sont encore
+/// celles de la base (`conflits` : analyse refaite au début de l'import), même quand aucune
+/// version du fichier n'est choisie — une évaluation gardée puis supprimée ou modifiée sur ce
+/// poste depuis l'analyse ne laisse pas passer la version du fichier sans question (H13).
 pub(crate) fn verifier_choix(conflits: &[ConflitEvaluation], choix: &ChoixEvaluations) -> Result<(), String> {
-    if choix.evaluations_importees.is_empty() {
-        return Ok(());
-    }
     let actuels: Vec<EvaluationVue> = conflits
         .iter()
         .map(|c| EvaluationVue {
@@ -1341,11 +1340,48 @@ mod tests {
         let vue = EvaluationVue { cle: conflit.cle.clone(), empreinte_actuelle: "T|a=A".into(), empreinte_importee: "T|a=E".into() };
         let ok = ChoixEvaluations { evaluations_importees: vec![conflit.cle.clone()], evaluations_vues: vec![vue.clone()] };
         assert!(verifier_choix(std::slice::from_ref(&conflit), &ok).is_ok());
-        assert!(verifier_choix(&[], &ChoixEvaluations::default()).is_ok(), "aucun choix : rien à vérifier");
+        assert!(verifier_choix(&[], &ChoixEvaluations::default()).is_ok(), "aucune différence, aucun choix");
         let change = ConflitEvaluation { empreinte_actuelle: "T|a=N".into(), ..conflit.clone() };
         assert_eq!(verifier_choix(&[change], &ok).unwrap_err(), EVALUATIONS_MODIFIEES);
         let inconnue = ChoixEvaluations { evaluations_importees: vec!["evaluation:9:2026-01-01".into()], evaluations_vues: vec![vue] };
         assert_eq!(verifier_choix(&[conflit], &inconnue).unwrap_err(), EVALUATIONS_MODIFIEES);
+    }
+
+    fn conflit_et_vue() -> (ConflitEvaluation, EvaluationVue) {
+        let conflit = ConflitEvaluation {
+            cle: "evaluation:1:2026-03-01".into(),
+            travailleur: "Jean Dupont".into(),
+            date_evaluation: "2026-03-01".into(),
+            resume_actuel: String::new(),
+            resume_importe: String::new(),
+            empreinte_actuelle: "T|a=A".into(),
+            empreinte_importee: "T|a=E".into(),
+        };
+        let vue = EvaluationVue { cle: conflit.cle.clone(), empreinte_actuelle: "T|a=A".into(), empreinte_importee: "T|a=E".into() };
+        (conflit, vue)
+    }
+
+    #[test]
+    fn verifier_choix_gardee_sans_changement_ok() {
+        let (conflit, vue) = conflit_et_vue();
+        let gardee = ChoixEvaluations { evaluations_importees: vec![], evaluations_vues: vec![vue] };
+
+        assert!(verifier_choix(&[conflit], &gardee).is_ok());
+    }
+
+    #[test]
+    fn verifier_choix_gardee_puis_supprimee_refuse() {
+        let (_, vue) = conflit_et_vue();
+        let gardee = ChoixEvaluations { evaluations_importees: vec![], evaluations_vues: vec![vue] };
+
+        assert_eq!(verifier_choix(&[], &gardee).unwrap_err(), EVALUATIONS_MODIFIEES);
+    }
+
+    #[test]
+    fn verifier_choix_conflit_apparu_non_vu_refuse() {
+        let (conflit, _) = conflit_et_vue();
+
+        assert_eq!(verifier_choix(&[conflit], &ChoixEvaluations::default()).unwrap_err(), EVALUATIONS_MODIFIEES);
     }
 
     #[test]

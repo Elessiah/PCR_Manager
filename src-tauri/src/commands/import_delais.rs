@@ -139,12 +139,11 @@ pub(crate) fn analyser(conn: &rusqlite::Connection, payload: &ExportPayload) -> 
     Ok(conflits)
 }
 
-/// Vérifie les choix avant toute écriture de l'import : chaque délai choisi a été vu tel qu'il
-/// est encore (`conflits` : analyse refaite au début de l'import).
+/// Vérifie les choix avant toute écriture de l'import : les différences affichées sont encore
+/// celles de la base (`conflits` : analyse refaite au début de l'import), même quand aucune
+/// valeur du fichier n'est choisie — un délai modifié sur ce poste depuis l'analyse est
+/// refusé comme un délai choisi (H13).
 pub(crate) fn verifier_choix(conflits: &[ConflitDelai], choix: &ChoixDelais) -> Result<(), String> {
-    if choix.delais_importes.is_empty() {
-        return Ok(());
-    }
     let actuels: Vec<DelaiVu> = conflits
         .iter()
         .map(|c| DelaiVu { cle: c.cle.clone(), valeur_actuelle: c.valeur_actuelle, valeur_importee: c.valeur_importee })
@@ -205,4 +204,46 @@ pub(crate) fn appliquer(
         }
     }
     Ok(modifies)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conflit() -> ConflitDelai {
+        ConflitDelai {
+            cle: "config:formation_rp_travailleur".into(),
+            libelle: "Délai d'alerte par défaut — Formation RP".into(),
+            valeur_actuelle: Some(4),
+            valeur_importee: Some(7),
+        }
+    }
+
+    fn vu(valeur_actuelle: i64) -> DelaiVu {
+        DelaiVu { cle: "config:formation_rp_travailleur".into(), valeur_actuelle: Some(valeur_actuelle), valeur_importee: Some(7) }
+    }
+
+    #[test]
+    fn verifier_choix_aucun_conflit_aucun_choix_ok() {
+        assert!(verifier_choix(&[], &ChoixDelais::default()).is_ok());
+    }
+
+    #[test]
+    fn verifier_choix_delai_garde_sans_changement_ok() {
+        let garde = ChoixDelais { delais_importes: vec![], delais_vus: vec![vu(4)] };
+
+        assert!(verifier_choix(&[conflit()], &garde).is_ok());
+    }
+
+    #[test]
+    fn verifier_choix_delai_garde_puis_modifie_refuse() {
+        let garde = ChoixDelais { delais_importes: vec![], delais_vus: vec![vu(3)] };
+
+        assert_eq!(verifier_choix(&[conflit()], &garde).unwrap_err(), DELAIS_MODIFIES);
+    }
+
+    #[test]
+    fn verifier_choix_conflit_apparu_non_vu_refuse() {
+        assert_eq!(verifier_choix(&[conflit()], &ChoixDelais::default()).unwrap_err(), DELAIS_MODIFIES);
+    }
 }

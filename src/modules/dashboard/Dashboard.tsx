@@ -127,6 +127,8 @@ export default function Dashboard() {
     evaluations: ConflitEvaluation[];
     formations: ConflitFormation[];
     appariement: string[];
+    /** `AnalyseImport.jour_analyse` : renvoyé à la confirmation. */
+    jourAnalyse?: string;
   } | null>(null);
   const [importAnnule, setImportAnnule] = useState(false);
 
@@ -548,8 +550,9 @@ export default function Dashboard() {
     choixDelais?: ChoixDelais,
     choixEvaluations?: ChoixEvaluations,
     choixFormations?: ChoixFormations,
+    jourAnalyse?: string,
   ) => {
-    const result = await api.data.importEncrypted({ fileB64, code, choixEtablissement, appariementVu, choixDelais, choixEvaluations, choixFormations });
+    const result = await api.data.importEncrypted({ fileB64, code, choixEtablissement, appariementVu, choixDelais, choixEvaluations, choixFormations, jourAnalyse });
     setImportSuccess(result);
     resetImportForm();
 
@@ -580,7 +583,7 @@ export default function Dashboard() {
     setImportLoading(true);
     setImportError('');
     try {
-      await appliquerImport(importConflits.fileB64, importConflits.code, choix, importConflits.appariement, choixDelais, choixEvaluations, choixFormations);
+      await appliquerImport(importConflits.fileB64, importConflits.code, choix, importConflits.appariement, choixDelais, choixEvaluations, choixFormations, importConflits.jourAnalyse);
     } catch (err) {
       // L'étape reste affichée : l'utilisateur peut corriger ses choix (rien n'a été écrit).
       // Établissement, délais ou évaluations modifiés depuis l'analyse : les différences
@@ -644,10 +647,10 @@ export default function Dashboard() {
           const evaluations = analyse.conflits_evaluations ?? [];
           const formations = analyse.conflits_formations ?? [];
           if (analyse.conflits_etablissement.length > 0 || delais.length > 0 || evaluations.length > 0 || formations.length > 0) {
-            setImportConflits({ fileB64, code, conflits: analyse.conflits_etablissement, delais, evaluations, formations, appariement: analyse.appariement_etablissements });
+            setImportConflits({ fileB64, code, conflits: analyse.conflits_etablissement, delais, evaluations, formations, appariement: analyse.appariement_etablissements, jourAnalyse: analyse.jour_analyse });
             return;
           }
-          await appliquerImport(fileB64, code, [], analyse.appariement_etablissements);
+          await appliquerImport(fileB64, code, [], analyse.appariement_etablissements, undefined, undefined, undefined, analyse.jour_analyse);
         } catch (err) {
           // Refus « modifié depuis l'analyse » sans étape de différences : aucune différence n'a
           // été affichée, message sans « différences ».
