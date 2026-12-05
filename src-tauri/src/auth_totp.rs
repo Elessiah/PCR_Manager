@@ -3,7 +3,7 @@ use data_encoding::BASE32;
 use parking_lot::Mutex;
 use rand::{RngCore, TryRngCore};
 use std::time::{SystemTime, UNIX_EPOCH, Instant};
-use tauri::State;
+use tauri::Manager;
 use zeroize::Zeroizing;
 
 pub(crate) use crate::keychain::KEYCHAIN_DENIED;
@@ -14,6 +14,8 @@ pub struct SessionState {
     pub authenticated: Mutex<bool>,
     pub failed_totp: Mutex<u32>,
     pub locked_until: Mutex<Option<Instant>>,
+    /// Secret TOTP généré par `totp_setup_start`, en attente de confirmation (jamais sur disque).
+    pub pending_totp: Mutex<Option<Zeroizing<String>>>,
 }
 
 impl SessionState {
@@ -22,17 +24,30 @@ impl SessionState {
             authenticated: Mutex::new(false),
             failed_totp: Mutex::new(0),
             locked_until: Mutex::new(None),
+            pending_totp: Mutex::new(None),
         }
     }
 }
 
 // ── Commandes Tauri ───────────────────────────────────────────────────────────
-// Les commandes qui peuvent lire le Trousseau sont asynchrones : une commande synchrone
-// s'exécuterait sur le fil principal et figerait la fenêtre pendant la demande d'accès macOS.
+// Toute lecture du Trousseau passe par `blocking` : hors du fil principal (une demande d'accès
+// macOS ne fige pas la fenêtre) et hors des fils du runtime asynchrone (une demande en attente
+// ne bloque pas les autres commandes).
 
 #[tauri::command]
 pub fn session_check(session: tauri::State<'_, SessionState>) -> serde_json::Value {
     serde_json::json!({ "authenticated": *session.authenticated.lock() })
+}
+
+/// Exécute `f` sur le trousseau de l'application dans un fil dédié aux opérations bloquantes.
+async fn blocking<R: Send + 'static>(
+    app: &tauri::AppHandle,
+    f: impl FnOnce(&Keychain) -> R + Send + 'static,
+) -> Result<R, String> {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || f(&app.state::<Keychain>()))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Déconnexion : ferme la DB et efface les secrets de la mémoire si un mode d'auth protégé est
@@ -43,12 +58,14 @@ pub async fn logout(
     app: tauri::AppHandle,
     session: tauri::State<'_, SessionState>,
     db: tauri::State<'_, crate::db::DbState>,
-    kc: State<'_, Keychain>,
 ) -> Result<(), String> {
     *session.authenticated.lock() = false;
-    if crate::db::has_mac_wrapped_key(&app) || has_totp(&kc) {
+    *session.pending_totp.lock() = None;
+    let mac = crate::db::has_mac_wrapped_key(&app);
+    let protected = mac || blocking(&app, has_totp).await?;
+    if protected {
         *db.conn.lock() = None;
-        kc.forget();
+        app.state::<Keychain>().forget();
     }
     Ok(())
 }
@@ -56,48 +73,57 @@ pub async fn logout(
 /// Vrai si le mode TOTP est activé. Sans lecture du trousseau quand le marqueur est présent, et
 /// jamais en mode Mac Keychain (la page de connexion y utilise le déverrouillage Mac).
 #[tauri::command]
-pub async fn totp_available(app: tauri::AppHandle, kc: State<'_, Keychain>) -> Result<bool, String> {
+pub async fn totp_available(app: tauri::AppHandle) -> Result<bool, String> {
     if crate::db::has_mac_wrapped_key(&app) {
-        return Ok(kc.totp_marker());
+        return Ok(app.state::<Keychain>().totp_marker());
     }
-    Ok(has_totp(&kc))
+    blocking(&app, has_totp).await
 }
 
-/// Génère un nouveau secret TOTP, le stocke dans le Keychain, retourne l'URI otpauth.
-/// Appelé une seule fois lors de la configuration initiale.
+/// Génère un nouveau secret TOTP et retourne l'URI otpauth. Le secret reste en mémoire : il
+/// n'est enregistré (trousseau + marqueur) qu'à la confirmation d'un code valide, pour qu'une
+/// configuration abandonnée n'exige jamais un code que l'utilisateur ne peut pas produire.
 #[tauri::command]
 pub async fn totp_setup_start(
     app: tauri::AppHandle,
     session: tauri::State<'_, SessionState>,
-    kc: State<'_, Keychain>,
 ) -> Result<String, String> {
-    let already_protected = crate::db::has_mac_wrapped_key(&app) || has_totp(&kc);
+    let already_protected =
+        crate::db::has_mac_wrapped_key(&app) || blocking(&app, has_totp).await?;
     if already_protected && !*session.authenticated.lock() {
         return Err("Un mode de protection est déjà configuré : authentification requise pour réinitialiser".to_string());
     }
-    let secret = generate_secret();
-    // Trousseau d'abord, marqueur ensuite : un arrêt entre les deux laisse un TOTP sans
-    // marqueur, retrouvé à la lecture suivante (le code reste exigé).
-    kc.update(|s| s.totp_secret = Some(secret.to_string()))?;
-    kc.set_totp_marker(true)
-        .map_err(|e| format!("Enregistrement du mode TOTP impossible : {e}"))?;
-    Ok(totp_uri(&secret))
+    // Un secret déjà en attente est réutilisé : deux appels rapprochés (double effet React en
+    // développement, page rouverte) affichent le même QR code que celui qui sera confirmé.
+    let mut pending = session.pending_totp.lock();
+    let secret = pending.get_or_insert_with(generate_secret);
+    Ok(totp_uri(secret))
 }
 
-/// Vérifie que le code saisi correspond au secret nouvellement généré.
+/// Vérifie que le code saisi correspond au secret en cours de configuration, puis l'enregistre.
 /// Si valide, marque la session comme authentifiée (le premier scan ouvre immédiatement l'app).
+/// Mêmes limites de tentatives que la connexion.
 #[tauri::command]
 pub async fn totp_setup_confirm(
     code: String,
+    app: tauri::AppHandle,
     session: tauri::State<'_, SessionState>,
-    kc: State<'_, Keychain>,
 ) -> Result<(), String> {
-    if check_code(&kc, &code)? {
-        *session.authenticated.lock() = true;
-        Ok(())
-    } else {
-        Err("Code TOTP invalide".into())
+    check_lockout(&session)?;
+    let pending = session
+        .pending_totp
+        .lock()
+        .clone()
+        .ok_or_else(|| "Aucune configuration TOTP en cours : recommencez la configuration".to_string())?;
+    if !verify_code(&pending, &code)? {
+        record_failure(&session);
+        return Err("Code TOTP invalide".into());
     }
+    blocking(&app, move |kc| enable_totp(kc, &pending)).await??;
+    reset_failures(&session);
+    *session.pending_totp.lock() = None;
+    *session.authenticated.lock() = true;
+    Ok(())
 }
 
 /// Authentification TOTP au démarrage : vérifie le code puis ouvre la DB.
@@ -108,41 +134,15 @@ pub async fn totp_login(
     app: tauri::AppHandle,
     session: tauri::State<'_, SessionState>,
     db: tauri::State<'_, crate::db::DbState>,
-    kc: State<'_, Keychain>,
 ) -> Result<(), String> {
-    // Check if locked out
-    {
-        let mut locked = session.locked_until.lock();
-        if let Some(locked_time) = *locked {
-            if Instant::now() < locked_time {
-                return Err("Trop de tentatives. Veuillez patienter avant de réessayer.".into());
-            } else {
-                *locked = None;
-            }
-        }
-    }
+    check_lockout(&session)?;
 
-    if !check_code(&kc, &code)? {
-        // Increment failed counter on invalid code
-        let mut failed = session.failed_totp.lock();
-        *failed += 1;
-
-        if *failed >= 5 {
-            // Exponential backoff: min(30s * 2^(failed-5), 300s)
-            let attempts_over_5 = (*failed - 5).min(4);
-            let backoff_secs = 30u64 * (1u64 << attempts_over_5);
-            let backoff_secs = backoff_secs.min(300);
-
-            let mut locked = session.locked_until.lock();
-            *locked = Some(Instant::now() + std::time::Duration::from_secs(backoff_secs));
-        }
-
+    if !blocking(&app, move |kc| check_code(kc, &code)).await?? {
+        record_failure(&session);
         return Err("Code TOTP invalide".into());
     }
 
-    // Reset counters on valid code
-    *session.failed_totp.lock() = 0;
-    *session.locked_until.lock() = None;
+    reset_failures(&session);
 
     if db.conn.lock().is_none() {
         let conn = crate::db::open_and_migrate(&app, None).map_err(|e| e.to_string())?;
@@ -155,16 +155,59 @@ pub async fn totp_login(
 /// Supprime le secret TOTP du Keychain (désactivation du mode TOTP).
 #[tauri::command]
 pub async fn totp_revoke(
+    app: tauri::AppHandle,
     session: tauri::State<'_, SessionState>,
-    kc: State<'_, Keychain>,
 ) -> Result<(), String> {
     if !*session.authenticated.lock() {
         return Err("Authentification requise pour révoquer le TOTP".to_string());
     }
-    revoke(&kc)
+    blocking(&app, revoke).await?
 }
 
 // ── Fonctions internes ────────────────────────────────────────────────────────
+
+fn check_lockout(session: &SessionState) -> Result<(), String> {
+    let mut locked = session.locked_until.lock();
+    if let Some(locked_time) = *locked {
+        if Instant::now() < locked_time {
+            return Err("Trop de tentatives. Veuillez patienter avant de réessayer.".into());
+        }
+        *locked = None;
+    }
+    Ok(())
+}
+
+/// Code invalide : à partir de 5 échecs, attente exponentielle min(30 s × 2^(échecs-5), 300 s).
+fn record_failure(session: &SessionState) {
+    let mut failed = session.failed_totp.lock();
+    *failed += 1;
+    if *failed >= 5 {
+        let attempts_over_5 = (*failed - 5).min(4);
+        let backoff_secs = (30u64 * (1u64 << attempts_over_5)).min(300);
+        *session.locked_until.lock() =
+            Some(Instant::now() + std::time::Duration::from_secs(backoff_secs));
+    }
+}
+
+fn reset_failures(session: &SessionState) {
+    *session.failed_totp.lock() = 0;
+    *session.locked_until.lock() = None;
+}
+
+/// Enregistre le secret confirmé : trousseau d'abord, marqueur ensuite. Si le marqueur ne peut
+/// pas être écrit, le secret précédent est remis (jamais de TOTP enregistré sans confirmation
+/// de bout en bout).
+fn enable_totp(kc: &Keychain, secret: &str) -> Result<(), String> {
+    let previous = kc
+        .with_secrets(Creation::CreateIfMissing, |s| s.totp_secret.clone().map(Zeroizing::new))
+        .map_err(|e| e.message())?;
+    kc.update(|s| s.totp_secret = Some(secret.to_string()))?;
+    if let Err(e) = kc.set_totp_marker(true) {
+        let _ = kc.update(|s| s.totp_secret = previous.as_ref().map(|p| p.to_string()));
+        return Err(format!("Enregistrement du mode TOTP impossible : {e}"));
+    }
+    Ok(())
+}
 
 /// Marqueur retiré AVANT l'élément : un arrêt entre les deux laisse un TOTP sans marqueur,
 /// retrouvé à la lecture suivante (révocation non faite, jamais de code sauté par erreur).
@@ -182,23 +225,23 @@ fn revoke(kc: &Keychain) -> Result<(), String> {
 /// Marqueur présent → vrai sans lire le trousseau. Sinon l'élément du trousseau fait foi (lu au
 /// plus une fois, puis gardé en mémoire) et le marqueur est reposé s'il manquait.
 pub fn has_totp(kc: &Keychain) -> bool {
-    if kc.totp_marker() {
-        return true;
-    }
-    totp_configured(kc.with_secrets(Creation::MustExist, |s| s.totp_secret.is_some()), kc)
+    has_totp_checked(kc).unwrap_or(true)
 }
 
-/// Seule l'absence de secret signifie « pas de TOTP ». Un refus d'accès au trousseau (nouvelle
-/// version de l'app non signée, clic sur « Refuser »…) ne doit pas faire sauter la demande de code :
-/// le TOTP reste exigé et la connexion expliquera comment autoriser l'accès.
-fn totp_configured(res: Result<bool, LoadError>, kc: &Keychain) -> bool {
-    match res {
+/// Comme `has_totp`, mais rend l'erreur du trousseau (refus, contenu illisible) au lieu de
+/// supposer le TOTP actif : au démarrage, l'utilisateur voit l'explication et « Réessayer »
+/// plutôt qu'un écran de code qu'il n'a peut-être jamais configuré. La base reste fermée.
+pub fn has_totp_checked(kc: &Keychain) -> Result<bool, LoadError> {
+    if kc.totp_marker() {
+        return Ok(true);
+    }
+    match kc.with_secrets(Creation::MustExist, |s| s.totp_secret.is_some()) {
         Ok(true) => {
             let _ = kc.set_totp_marker(true);
-            true
+            Ok(true)
         }
-        Ok(false) | Err(LoadError::NotFound) => false,
-        Err(_) => true,
+        Ok(false) | Err(LoadError::NotFound) => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
@@ -247,9 +290,10 @@ fn verify_code_at(secret_b32: &str, code: &str, step: u64) -> Result<bool, Strin
     if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
         return Ok(false);
     }
+    let upper = Zeroizing::new(secret_b32.to_uppercase());
     let secret = Zeroizing::new(
         BASE32
-            .decode(secret_b32.to_uppercase().as_bytes())
+            .decode(upper.as_bytes())
             .map_err(|_| "Secret TOTP invalide".to_string())?,
     );
     for drift in [0i64, -1, 1] {
@@ -425,6 +469,63 @@ mod tests {
         assert!(kc.totp_marker());
         assert!(has_totp(&kc));
         assert_eq!(store.combined().unwrap().totp_secret.as_deref(), Some(SECRET));
+    }
+
+    #[test]
+    fn has_totp_checked_refus_rend_l_erreur_au_demarrage() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None))]);
+        store.deny_get.lock().insert(ACCOUNT_SECRETS.into());
+        let kc = keychain(&store, dir.path());
+        assert!(matches!(has_totp_checked(&kc), Err(LoadError::Denied(_))));
+        assert!(has_totp(&kc), "ailleurs, un refus laisse le code exigé");
+    }
+
+    #[test]
+    fn has_totp_checked_marqueur_sans_lecture() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FakeStore::with(&[]);
+        let kc = keychain(&store, dir.path());
+        kc.set_totp_marker(true).unwrap();
+        assert_eq!(has_totp_checked(&kc), Ok(true));
+        assert_eq!(store.reads(), 0);
+    }
+
+    #[test]
+    fn enable_totp_enregistre_secret_et_marqueur() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None))]);
+        let kc = keychain(&store, dir.path());
+        enable_totp(&kc, SECRET).unwrap();
+        assert!(kc.totp_marker());
+        assert_eq!(store.combined().unwrap().totp_secret.as_deref(), Some(SECRET));
+        assert_eq!(store.combined().unwrap().db_key, "k");
+    }
+
+    #[test]
+    fn enable_totp_marqueur_impossible_remet_l_ancien_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_as_dir = dir.path().join("pas-un-dossier");
+        std::fs::write(&file_as_dir, b"x").unwrap();
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None))]);
+        let kc = keychain(&store, &file_as_dir);
+        assert!(enable_totp(&kc, SECRET).is_err());
+        assert_eq!(store.combined().unwrap().totp_secret, None);
+        assert!(!has_totp(&kc), "jamais de code exigé pour un secret non confirmé");
+    }
+
+    #[test]
+    fn record_failure_verrouille_apres_cinq_echecs_et_reset_libere() {
+        let session = SessionState::new();
+        for _ in 0..4 {
+            record_failure(&session);
+        }
+        assert!(check_lockout(&session).is_ok());
+        record_failure(&session);
+        assert!(check_lockout(&session).is_err());
+        reset_failures(&session);
+        assert!(check_lockout(&session).is_ok());
+        assert_eq!(*session.failed_totp.lock(), 0);
     }
 
     #[test]

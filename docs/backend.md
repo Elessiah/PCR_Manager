@@ -94,7 +94,10 @@ gardés en mémoire :
 - `forget()` : efface la mémoire (déconnexion d'un mode protégé) ;
 - `totp_marker()` / `set_totp_marker()` : marqueur non secret `totp_actif`.
 
-`auth_totp::has_totp(&Keychain)` ne lit pas le trousseau si le marqueur est présent.
+`auth_totp::has_totp(&Keychain)` ne lit pas le trousseau si le marqueur est présent
+(`has_totp_checked` rend l'erreur, utilisée par `startup_open_db`). Les commandes lisent le
+trousseau dans `spawn_blocking`. Le secret d'une configuration TOTP en cours est gardé dans
+`SessionState.pending_totp` jusqu'à `totp_setup_confirm`.
 `db::open_db_keyring` prend la clé dans `Keychain`. Les tests utilisent un trousseau factice
 (`keychain::tests::FakeStore`, compteur de lectures) : jamais le trousseau réel.
 

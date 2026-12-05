@@ -152,8 +152,19 @@ impl LoadError {
     }
 }
 
-/// Vérifie qu'une clé ouvre la base du dossier (vrai si la base n'existe pas encore).
-pub type DbProbe = Box<dyn Fn(&Path, &str) -> bool + Send + Sync>;
+/// Résultat de l'essai d'une clé sur la base du dossier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Probe {
+    /// La clé ouvre la base (ou la base n'existe pas encore).
+    Opens,
+    /// La base existe et cette clé ne l'ouvre pas (SQLITE_NOTADB).
+    WrongKey,
+    /// Impossible de conclure (base verrouillée, erreur d'E/S…) : rien n'est décidé.
+    Unknown,
+}
+
+/// Essaie une clé sur la base du dossier.
+pub type DbProbe = Box<dyn Fn(&Path, &str) -> Probe + Send + Sync>;
 
 // ── Trousseau de l'application ───────────────────────────────────────────────
 
@@ -194,7 +205,11 @@ impl Keychain {
         let mut next = current.clone();
         f(&mut next);
         if let Err(e) = self.write_verified(&next) {
-            let _ = self.write_verified(current);
+            if self.write_verified(current).is_err() {
+                // Contenu réel du trousseau incertain : la mémoire est vidée, la lecture suivante
+                // relira l'élément (jamais une mémoire en désaccord avec le trousseau).
+                *cache = None;
+            }
             return Err(e);
         }
         *cache = Some(next);
@@ -239,7 +254,14 @@ impl Keychain {
     fn load(&self, creation: Creation) -> Result<Secrets, LoadError> {
         match self.get(ACCOUNT_SECRETS)? {
             Some(raw) => {
-                let s = Secrets::parse(&raw).ok_or(LoadError::Invalid)?;
+                let Some(s) = Secrets::parse(&raw) else {
+                    // Élément combiné illisible pendant une migration inachevée : les anciens
+                    // éléments, encore présents, font foi (l'élément illisible est réécrit).
+                    if self.pending_path().exists() {
+                        return self.migrate_from_legacy_only();
+                    }
+                    return Err(LoadError::Invalid);
+                };
                 if self.pending_path().exists() {
                     return Ok(self.finish_migration(s));
                 }
@@ -247,6 +269,23 @@ impl Keychain {
             }
             None => self.migrate(creation),
         }
+    }
+
+    /// Comme `migrate`, mais sans jamais générer de clé : sans ancien élément → `Invalid`.
+    fn migrate_from_legacy_only(&self) -> Result<Secrets, LoadError> {
+        let old_key = self.get(LEGACY_ACCOUNT_DB_KEY)?;
+        if old_key.is_none() {
+            return Err(LoadError::Invalid);
+        }
+        let old_totp = self.get(LEGACY_ACCOUNT_TOTP)?;
+        let secrets = Secrets {
+            db_key: old_key.as_ref().map(|k| k.to_string()).unwrap_or_default(),
+            totp_secret: old_totp.as_ref().map(|t| t.to_string()),
+        };
+        if self.write_verified(&secrets).is_err() {
+            return Ok(secrets);
+        }
+        Ok(self.finish_migration(secrets))
     }
 
     /// Élément combiné absent : reprise des anciens éléments, ou première installation.
@@ -286,12 +325,25 @@ impl Keychain {
     /// Élément combiné écrit, anciens éléments peut-être encore présents : on vérifie que la clé
     /// combinée ouvre la base avant de supprimer quoi que ce soit.
     fn finish_migration(&self, combined: Secrets) -> Secrets {
-        if (self.probe)(&self.dir, &combined.db_key) {
-            self.cleanup_legacy();
+        match (self.probe)(&self.dir, &combined.db_key) {
+            Probe::Opens => {
+                self.cleanup_legacy();
+                return combined;
+            }
+            // Base momentanément inaccessible : on réessaiera à la connexion suivante.
+            Probe::Unknown => return combined,
+            Probe::WrongKey => {}
+        }
+        let legacy = self.get(LEGACY_ACCOUNT_DB_KEY);
+        let legacy_probe = match &legacy {
+            Ok(Some(k)) => Some((self.probe)(&self.dir, k)),
+            _ => None,
+        };
+        if legacy_probe == Some(Probe::Unknown) {
             return combined;
         }
-        match self.get(LEGACY_ACCOUNT_DB_KEY) {
-            Ok(Some(k)) if (self.probe)(&self.dir, &k) => {
+        match legacy {
+            Ok(Some(k)) if legacy_probe == Some(Probe::Opens) => {
                 // L'élément combiné porte une mauvaise clé : celle de l'ancien élément est rétablie.
                 let fixed = Secrets { db_key: k.to_string(), totp_secret: combined.totp_secret.clone() };
                 if self.write_verified(&fixed).is_ok() {
@@ -774,6 +826,78 @@ pub(crate) mod tests {
         let c = store.combined().unwrap();
         assert_eq!(c.db_key.len(), 64);
         assert_eq!(c.totp_secret.as_deref(), Some("T"));
+    }
+
+    #[test]
+    fn update_retour_arriere_echoue_vide_la_memoire() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None))]);
+        let kc = keychain(&store, dir.path());
+        kc.with_secrets(Creation::MustExist, |_| ()).unwrap();
+        *store.corrupt_readback.lock() = Some(json("x", None));
+        assert!(kc.update(|s| s.totp_secret = Some("N".into())).is_err());
+        assert!(!kc.is_loaded(), "contenu incertain : relu à l'accès suivant");
+    }
+
+    #[test]
+    fn load_element_illisible_pendant_migration_reprend_les_anciens_elements() {
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "old-key");
+        let store = FakeStore::with(&[
+            (ACCOUNT_SECRETS, "{illisible"),
+            (LEGACY_ACCOUNT_DB_KEY, "old-key"),
+            (LEGACY_ACCOUNT_TOTP, "S"),
+        ]);
+        std::fs::write(dir.path().join(MIGRATION_PENDING_FILE), b"1").unwrap();
+        let kc = keychain(&store, dir.path());
+        assert_eq!(db_key(&kc, Creation::MustExist).unwrap(), "old-key");
+        let c = store.combined().unwrap();
+        assert_eq!(c.db_key, "old-key");
+        assert_eq!(c.totp_secret.as_deref(), Some("S"));
+        assert!(!store.has(LEGACY_ACCOUNT_DB_KEY));
+    }
+
+    #[test]
+    fn load_element_illisible_pendant_migration_sans_ancienne_cle_reste_invalide() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, "{illisible"), (LEGACY_ACCOUNT_TOTP, "S")]);
+        std::fs::write(dir.path().join(MIGRATION_PENDING_FILE), b"1").unwrap();
+        let kc = keychain(&store, dir.path());
+        assert_eq!(db_key(&kc, Creation::CreateIfMissing), Err(LoadError::Invalid));
+        assert_eq!(store.items.lock().get(ACCOUNT_SECRETS).unwrap(), "{illisible");
+        assert!(store.has(LEGACY_ACCOUNT_TOTP));
+    }
+
+    #[test]
+    fn finish_migration_base_inaccessible_ne_supprime_rien_et_garde_le_marqueur() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None)), (LEGACY_ACCOUNT_DB_KEY, "k")]);
+        std::fs::write(dir.path().join(MIGRATION_PENDING_FILE), b"1").unwrap();
+        let kc = Keychain::new(Box::new(store.clone()), dir.path().to_path_buf(), Box::new(|_, _| Probe::Unknown));
+        assert_eq!(db_key(&kc, Creation::MustExist).unwrap(), "k");
+        assert!(store.has(LEGACY_ACCOUNT_DB_KEY));
+        assert!(dir.path().join(MIGRATION_PENDING_FILE).exists());
+    }
+
+    #[test]
+    fn finish_migration_ancienne_cle_non_verifiable_garde_le_marqueur() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("bad", None)), (LEGACY_ACCOUNT_DB_KEY, "old")]);
+        std::fs::write(dir.path().join(MIGRATION_PENDING_FILE), b"1").unwrap();
+        let probe = |_: &Path, k: &str| if k == "bad" { Probe::WrongKey } else { Probe::Unknown };
+        let kc = Keychain::new(Box::new(store.clone()), dir.path().to_path_buf(), Box::new(probe));
+        assert_eq!(db_key(&kc, Creation::MustExist).unwrap(), "bad");
+        assert!(store.has(LEGACY_ACCOUNT_DB_KEY));
+        assert!(dir.path().join(MIGRATION_PENDING_FILE).exists());
+    }
+
+    #[test]
+    fn key_opens_db_distingue_bonne_cle_mauvaise_cle_et_base_absente() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(crate::db::key_opens_db(dir.path(), "x"), Probe::Opens);
+        make_db(dir.path(), "bonne");
+        assert_eq!(crate::db::key_opens_db(dir.path(), "bonne"), Probe::Opens);
+        assert_eq!(crate::db::key_opens_db(dir.path(), "mauvaise"), Probe::WrongKey);
     }
 
     #[test]

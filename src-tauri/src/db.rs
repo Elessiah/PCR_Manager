@@ -47,21 +47,29 @@ pub fn has_mac_wrapped_key(app: &tauri::AppHandle) -> bool {
 // Gestion de la clé DB (trousseau macOS — mode legacy et mode TOTP) : voir `keychain.rs`
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Vrai si `key` ouvre la base `pcr.db` de `dir` (ou si la base n'existe pas encore).
-/// Sert à vérifier une clé avant de supprimer quoi que ce soit du trousseau.
-pub fn key_opens_db(dir: &std::path::Path, key: &str) -> bool {
+/// Essaie `key` sur la base `pcr.db` de `dir` (base absente → `Opens`).
+/// Sert à vérifier une clé avant de supprimer quoi que ce soit du trousseau. Seule une erreur
+/// SQLITE_NOTADB signifie « mauvaise clé » ; toute autre erreur (verrou, E/S) reste `Unknown`.
+pub fn key_opens_db(dir: &std::path::Path, key: &str) -> crate::keychain::Probe {
+    use crate::keychain::Probe;
     let path = dir.join("pcr.db");
     if !path.exists() {
-        return true;
+        return Probe::Opens;
     }
     let Ok(conn) = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE) else {
-        return false;
+        return Probe::Unknown;
     };
     let escaped = Zeroizing::new(key.replace('\'', "''"));
-    conn.execute_batch(&Zeroizing::new(format!("PRAGMA key = '{}';", escaped.as_str()))).is_ok()
-        && conn
-            .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))
-            .is_ok()
+    if conn.execute_batch(&Zeroizing::new(format!("PRAGMA key = '{}';", escaped.as_str()))).is_err() {
+        return Probe::Unknown;
+    }
+    match conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)) {
+        Ok(_) => Probe::Opens,
+        Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::NotADatabase => {
+            Probe::WrongKey
+        }
+        Err(_) => Probe::Unknown,
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -76,8 +84,8 @@ pub fn open_db_with_key(app: &tauri::AppHandle, key: &str) -> Result<Connection>
     let conn = Connection::open(dir.join("pcr.db"))
         .context("Impossible d'ouvrir la connexion SQLCipher")?;
 
-    let escaped = key.replace('\'', "''");
-    conn.execute_batch(&format!("PRAGMA key = '{}';", escaped))
+    let escaped = Zeroizing::new(key.replace('\'', "''"));
+    conn.execute_batch(&Zeroizing::new(format!("PRAGMA key = '{}';", escaped.as_str())))
         .context("PRAGMA key échoué")?;
 
     Ok(conn)
@@ -716,8 +724,10 @@ pub async fn startup_open_db(
     let conn = tauri::async_runtime::spawn_blocking(move || -> Result<Option<Connection>, String> {
         // Mode Mac Keychain : aucune lecture du trousseau. Mode TOTP avec marqueur : aucune
         // lecture non plus (le trousseau sera lu une fois, à la saisie du code).
+        // Refus d'accès ou contenu illisible : erreur affichée avec « Réessayer », base fermée.
         let protected = has_mac_wrapped_key(&handle)
-            || crate::auth_totp::has_totp(&handle.state::<crate::keychain::Keychain>());
+            || crate::auth_totp::has_totp_checked(&handle.state::<crate::keychain::Keychain>())
+                .map_err(|e| e.message())?;
         if !should_open_at_startup(protected, false) {
             return Ok(None);
         }

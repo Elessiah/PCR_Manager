@@ -61,8 +61,12 @@ d'accessibilité et même liste de contrôle d'accès que les anciens éléments
   trousseau. Le marqueur ne vaut jamais « pas de TOTP » : s'il manque, l'élément est lu et son
   contenu fait foi (le marqueur est reposé) ; supprimer le marqueur ne fait donc pas sauter le code.
   Un refus d'accès ou un élément illisible laisse le code exigé (message `KEYCHAIN_DENIED`).
-  Activation : élément puis marqueur ; révocation : marqueur puis élément (un arrêt entre les deux
-  laisse toujours le code exigé).
+  Au démarrage sans marqueur, un refus ou un élément illisible affiche l'erreur avec « Réessayer »
+  (base fermée) au lieu d'un écran de code jamais configuré.
+  Activation : le secret généré par `totp_setup_start` reste en mémoire et n'est enregistré
+  (élément puis marqueur, retour arrière si le marqueur échoue) qu'après un code confirmé ;
+  `totp_setup_confirm` applique les mêmes limites de tentatives que la connexion. Révocation :
+  marqueur puis élément (un arrêt entre les deux laisse toujours le code exigé).
 - **Demandes par connexion** (avant → après) :
 
   | Mode | Avant | Après |
@@ -79,7 +83,8 @@ d'accessibilité et même liste de contrôle d'accès que les anciens éléments
   éléments sont supprimés. Un fichier `trousseau_migration_en_cours` (posé avant l'écriture, retiré
   après la suppression) rend chaque étape reprenable après un arrêt brutal. Tout échec garde les
   anciens éléments et l'application continue avec eux ; un élément combiné dont la clé n'ouvre pas
-  la base est rétabli depuis l'ancien élément ; une clé qui n'ouvre pas la base n'est jamais
+  la base (SQLITE_NOTADB), ou illisible, est rétabli depuis l'ancien élément ; une base
+  momentanément inaccessible (verrou, E/S) ne décide rien et la vérification est refaite plus tard ; une clé qui n'ouvre pas la base n'est jamais
   supprimée ; l'élément combiné n'est jamais supprimé par l'application. Cette migration peut
   afficher quelques demandes une seule fois (lecture et suppression des anciens éléments).
 - **Signature** : une app non signée change d'identité à chaque version, ce qui efface
