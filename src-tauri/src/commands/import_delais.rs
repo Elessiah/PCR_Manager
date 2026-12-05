@@ -14,11 +14,15 @@
 use crate::commands::export_import::ExportPayload;
 use serde::{Deserialize, Serialize};
 
-/// Délais par défaut (habilitation_config) : item, libellé.
-pub(crate) const ITEMS_CONFIG: [(&str, &str); 3] = [
+/// Délais par défaut (habilitation_config) : item, libellé. Lot H : délais de rappel des
+/// appareils (contrôle qualité, vérifications techniques), exportés et importés de même.
+pub(crate) const ITEMS_CONFIG: [(&str, &str); 6] = [
     ("formation_rp_travailleur", "formation RP travailleurs"),
     ("formation_rp_patient", "formation RP patients"),
     ("visite_medicale", "visite médicale"),
+    ("controle_qualite", "contrôle qualité des appareils"),
+    ("vt_interne", "vérification technique interne des appareils"),
+    ("vt_externe", "vérification technique externe des appareils"),
 ];
 
 /// Délais personnalisés d'un travailleur (colonnes de `habilitation`) : colonne, libellé.

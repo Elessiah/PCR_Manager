@@ -150,6 +150,12 @@ pub const ANNEE_MAX: i32 = 2200;
 /// Types de document de la fiche établissement (un autre type ne serait jamais affiché).
 pub const TYPES_DOCUMENT_ETABLISSEMENT: &[&str] = &["kbis", "enregistrement", "inventaire_irsn"];
 
+/// Type du document unique d'un contrôle ou d'une maintenance (lot H) : « bon_intervention »
+/// pour une panne, « rapport » sinon.
+pub fn type_document_rapport(entity_type: &str) -> &'static str {
+    if entity_type == "panne" { "bon_intervention" } else { "rapport" }
+}
+
 /// Vérifie la cible d'un document joint : entité connue et existante, type de document
 /// court en `[a-z0-9_]` (et, pour l'établissement, l'un de ses trois types).
 pub fn valider_cible_document(
@@ -174,6 +180,18 @@ pub fn valider_cible_document(
         }
         "travailleur" => "SELECT 1 FROM travailleur WHERE id = ?1",
         "appareil" => "SELECT 1 FROM appareil WHERE id = ?1",
+        // Lot H : un rapport PDF par contrôle ou maintenance (bon d'intervention d'une panne).
+        "controle_qualite" | "verification" | "panne" | "preventive" => {
+            if type_document != type_document_rapport(entity_type) {
+                return Err(ERR_TYPE.to_string());
+            }
+            match entity_type {
+                "controle_qualite" => "SELECT 1 FROM controle_qualite WHERE id = ?1",
+                "verification" => "SELECT 1 FROM verification_technique WHERE id = ?1",
+                "panne" => "SELECT 1 FROM panne WHERE id = ?1",
+                _ => "SELECT 1 FROM maintenance_preventive WHERE id = ?1",
+            }
+        }
         _ => return Err(ERR_TYPE.to_string()),
     };
     let existe = conn
@@ -313,6 +331,35 @@ pub fn required_date_field(label: &str, v: &str) -> Result<String, String> {
     }
     validate_date_field(label, s)?;
     Ok(s.to_string())
+}
+
+/// Date obligatoire (AAAA-MM-JJ), jamais dans le futur (`aujourd_hui` : AAAA-MM-JJ) ni avant
+/// 1950 : réalisation d'un contrôle, date d'une panne ou d'une maintenance (lot H).
+pub fn required_past_date(label: &str, v: &str, aujourd_hui: &str) -> Result<String, String> {
+    let d = required_date_field(label, v)?;
+    if d.as_str() > aujourd_hui {
+        return Err(format!("{label} ne peut pas être dans le futur. Saisissez une date passée ou celle du jour."));
+    }
+    if d.as_str() < "1950-01-01" {
+        return Err(format!("{label} doit être postérieure au 01/01/1950."));
+    }
+    Ok(d)
+}
+
+/// Texte saisi (blancs retirés), au plus `max` caractères, sans caractère de contrôle sauf les
+/// retours à la ligne et tabulations ; `None` si vide. `obligatoire` : vide refusé.
+pub fn texte_saisi(label: &str, v: Option<&str>, max: usize, obligatoire: bool) -> Result<Option<String>, String> {
+    let t = v.map(str::trim).unwrap_or("");
+    if t.is_empty() {
+        return if obligatoire { Err(format!("{label} est obligatoire.")) } else { Ok(None) };
+    }
+    if t.chars().count() > max {
+        return Err(format!("{label} : {max} caractères au maximum."));
+    }
+    if t.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
+        return Err(format!("{label} contient un caractère non autorisé."));
+    }
+    Ok(Some(t.to_string()))
 }
 
 /// Saisie (groupée) d'une formation à un appareil : au moins un travailleur, au plus `max`,

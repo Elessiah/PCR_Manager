@@ -6,7 +6,7 @@ use uuid::Uuid;
 use chrono;
 use tauri::Manager;
 
-fn resolve_safe_document_path(base: &Path, chemin_relatif: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve_safe_document_path(base: &Path, chemin_relatif: &str) -> Result<PathBuf, String> {
     if chemin_relatif.is_empty() {
         return Err("Chemin de document invalide".to_string());
     }
@@ -191,6 +191,115 @@ fn importer_fichier_document(
             Err(e)
         }
     }
+}
+
+/// Dossier des données de l'application (contient `documents/`).
+pub(crate) fn dossier_application(app_handle: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app_handle.path().app_local_data_dir().map_err(|e| {
+        eprintln!("[ERR] dossier de l'application: {}", e);
+        "Impossible de localiser le dossier des documents de l'application.".to_string()
+    })
+}
+
+/// Supprime (dans la transaction de l'appelant) les documents dont l'élément de rattachement
+/// n'existe plus — appareil, contrôle, vérification, panne ou maintenance supprimés, y compris
+/// en cascade —, et renvoie les chemins de leurs fichiers, à supprimer APRÈS validation
+/// (`supprimer_fichiers_documents`). Un chemin encore utilisé par un autre document est gardé.
+pub(crate) fn purger_documents_orphelins(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<String>> {
+    let orphelins: Vec<(i64, String)> = conn
+        .prepare(
+            "SELECT id, chemin_relatif FROM document d WHERE NOT CASE d.entity_type \
+               WHEN 'etablissement' THEN EXISTS(SELECT 1 FROM etablissement WHERE id = d.entity_id) \
+               WHEN 'travailleur' THEN EXISTS(SELECT 1 FROM travailleur WHERE id = d.entity_id) \
+               WHEN 'appareil' THEN EXISTS(SELECT 1 FROM appareil WHERE id = d.entity_id) \
+               WHEN 'controle_qualite' THEN EXISTS(SELECT 1 FROM controle_qualite WHERE id = d.entity_id) \
+               WHEN 'verification' THEN EXISTS(SELECT 1 FROM verification_technique WHERE id = d.entity_id) \
+               WHEN 'panne' THEN EXISTS(SELECT 1 FROM panne WHERE id = d.entity_id) \
+               WHEN 'preventive' THEN EXISTS(SELECT 1 FROM maintenance_preventive WHERE id = d.entity_id) \
+               ELSE 1 END",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut chemins = Vec::new();
+    for (id, chemin) in orphelins {
+        crate::db::journaliser(conn, "SUPPRESSION", "document", Some(id), false)?;
+        conn.execute("DELETE FROM document WHERE id = ?1", [id])?;
+        let encore_utilise: bool =
+            conn.query_row("SELECT EXISTS(SELECT 1 FROM document WHERE chemin_relatif = ?1)", [&chemin], |r| r.get(0))?;
+        if !encore_utilise && !chemins.contains(&chemin) {
+            chemins.push(chemin);
+        }
+    }
+    Ok(chemins)
+}
+
+/// Supprime les fichiers de documents (chemins relatifs vérifiés : jamais hors de `documents/`).
+/// Un fichier déjà absent est ignoré.
+pub(crate) fn supprimer_fichiers_dans(base: &Path, chemins: &[String]) {
+    for chemin in chemins {
+        if let Ok(abs) = resolve_safe_document_path(base, chemin) {
+            let _ = std::fs::remove_file(abs);
+        }
+    }
+}
+
+/// Comme `supprimer_fichiers_dans`, dans le dossier de l'application.
+pub(crate) fn supprimer_fichiers_documents(app_handle: &tauri::AppHandle, chemins: &[String]) {
+    if chemins.is_empty() {
+        return;
+    }
+    if let Ok(base) = dossier_application(app_handle) {
+        supprimer_fichiers_dans(&base, chemins);
+    }
+}
+
+/// Nom de fichier proposé à l'enregistrement : sans séparateur de chemin, caractère de contrôle
+/// ni caractère interdit par le Finder ; 120 caractères au plus ; jamais vide.
+pub(crate) fn nom_fichier_sur(nom: &str, defaut: &str) -> String {
+    let propre: String = nom
+        .chars()
+        .map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
+        .collect();
+    let propre = propre.trim().trim_start_matches('.').trim().to_string();
+    let propre: String = propre.chars().take(120).collect();
+    if propre.is_empty() { defaut.to_string() } else { propre }
+}
+
+/// « Enregistrer sous… » (lot H) : copie le fichier d'un document là où l'utilisateur le
+/// choisit (fenêtre d'enregistrement du système). Renvoie `false` si l'utilisateur annule.
+#[tauri::command]
+pub async fn document_save_as(
+    app_handle: tauri::AppHandle,
+    id: i64,
+    session: tauri::State<'_, auth_totp::SessionState>,
+    state: tauri::State<'_, DbState>,
+) -> Result<bool, String> {
+    crate::auth_totp::ensure_authenticated(&session)?;
+    let (chemin_relatif, nom_fichier): (String, String) = {
+        let conn = state.get()?;
+        conn.query_row("SELECT chemin_relatif, nom_fichier FROM document WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|_| "Document introuvable : il a peut-être été supprimé. Rechargez la page.".to_string())?
+    };
+    let source = resolve_safe_document_path(&dossier_application(&app_handle)?, &chemin_relatif)?;
+    if !source.is_file() {
+        return Err("Le fichier de ce document est introuvable dans l'application. Ajoutez-le à nouveau.".to_string());
+    }
+    let handle = rfd::AsyncFileDialog::new()
+        .set_file_name(nom_fichier_sur(&nom_fichier, "document.pdf"))
+        .save_file()
+        .await;
+    let Some(handle) = handle else { return Ok(false) };
+    // La fenêtre a pu rester ouverte longtemps : session vérifiée à nouveau avant la copie.
+    crate::auth_totp::ensure_authenticated(&session)?;
+    std::fs::copy(&source, handle.path()).map_err(|e| {
+        // Ni le chemin ni le nom de fichier dans la trace.
+        eprintln!("[document] enregistrer sous : {:?}", e.kind());
+        "Impossible d'enregistrer le document à cet emplacement. Vérifiez que vous avez les droits d'écriture sur ce dossier et qu'il reste de l'espace disque.".to_string()
+    })?;
+    if let Ok(conn) = state.get() {
+        crate::db::log_acces(&conn, "LECTURE", "document", Some(id), false);
+    }
+    Ok(true)
 }
 
 #[tauri::command]

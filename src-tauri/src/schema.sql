@@ -104,7 +104,11 @@ INSERT OR IGNORE INTO habilitation_config (item_type, delai_alerte_mois) VALUES
     ('dosimetrie_operationnelle', 1),
     ('formation_rp_travailleur',  1),
     ('formation_rp_patient',      1),
-    ('visite_medicale',           3);
+    ('visite_medicale',           3),
+    -- Délais de rappel des appareils (lot H, réglables pour l'établissement).
+    ('controle_qualite',          2),
+    ('vt_interne',                1),
+    ('vt_externe',                3);
 
 -- ------------------------------------------------------------
 -- APPAREILS
@@ -126,7 +130,10 @@ CREATE TABLE IF NOT EXISTS appareil (
     tension_nominale_kv     REAL,
     intensite_maximale_ma   REAL,
     created_at              TEXT    NOT NULL DEFAULT (datetime('now')),
-    updated_at              TEXT    NOT NULL DEFAULT (datetime('now'))
+    updated_at              TEXT    NOT NULL DEFAULT (datetime('now')),
+    -- Lot H (migration 10) : date de mise en service (AAAA-MM-JJ) ; `annee_mise_en_service`
+    -- en est dérivée (année) à l'enregistrement.
+    date_mise_en_service    TEXT
 );
 
 -- ------------------------------------------------------------
@@ -212,6 +219,69 @@ FROM verification_technique vt
 GROUP BY vt.appareil_id, vt.type;
 
 -- ------------------------------------------------------------
+-- MAINTENANCES (lot H) : pannes et maintenances préventives, sans échéance ni effet sur le
+-- statut de l'appareil. Rapport / bon d'intervention : table `document`.
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS panne (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    appareil_id INTEGER NOT NULL REFERENCES appareil(id) ON DELETE CASCADE,
+    type_panne  TEXT    NOT NULL,
+    date_panne  TEXT    NOT NULL,
+    constat     TEXT    NOT NULL,
+    created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_panne_appareil ON panne(appareil_id);
+
+CREATE TABLE IF NOT EXISTS maintenance_preventive (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    appareil_id      INTEGER NOT NULL REFERENCES appareil(id) ON DELETE CASCADE,
+    date_maintenance TEXT    NOT NULL,
+    constat          TEXT,
+    intervenant      TEXT,
+    created_at       TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_preventive_appareil ON maintenance_preventive(appareil_id);
+
+-- ------------------------------------------------------------
+-- GRILLE DE VÉRIFICATION TECHNIQUE INTERNE (lot H) : une grille par vérification
+-- `annuelle_interne` saisie dans l'application (une vérification sans grille est une saisie
+-- simple, date + rapport PDF). Tout est obligatoire ; doses en µSv/h, sans seuil.
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS vt_interne_grille (
+    verification_id           INTEGER PRIMARY KEY
+                                  REFERENCES verification_technique(id) ON DELETE CASCADE,
+    intervenant               TEXT    NOT NULL,
+    salle                     TEXT    NOT NULL,
+    detecteur_marque          TEXT    NOT NULL,
+    detecteur_type            TEXT    NOT NULL,
+    detecteur_numero          TEXT    NOT NULL,
+    detecteur_date_etalonnage TEXT    NOT NULL,
+    reglage_distance          TEXT    NOT NULL,
+    reglage_kv                REAL    NOT NULL,
+    reglage_ma                REAL    NOT NULL,
+    reglage_mode              TEXT    NOT NULL,
+    dose_1m                   REAL    NOT NULL,
+    dose_paravent             REAL    NOT NULL,
+    dose_poste_commande       REAL    NOT NULL,
+    dose_salle_reveil         REAL    NOT NULL
+);
+
+-- Cotation de chaque élément : C (conforme), NC (non concerné), AR (à réaliser). Un élément AR
+-- reste ouvert (action « À réaliser ») jusqu'à « Marquer comme fait » (ar_fait_le) ou jusqu'à
+-- la vérification interne suivante.
+CREATE TABLE IF NOT EXISTS vt_interne_item (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    verification_id INTEGER NOT NULL REFERENCES verification_technique(id) ON DELETE CASCADE,
+    code            TEXT    NOT NULL,
+    cotation        TEXT    NOT NULL CHECK(cotation IN ('C', 'NC', 'AR')),
+    ar_fait_le      TEXT,
+    ar_commentaire  TEXT,
+    UNIQUE(verification_id, code)
+);
+
+-- ------------------------------------------------------------
 -- CONTRÔLES QUALITÉ
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS controle_qualite (
@@ -238,7 +308,8 @@ CREATE INDEX IF NOT EXISTS idx_cq_appareil ON controle_qualite(appareil_id);
 CREATE TABLE IF NOT EXISTS document (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     entity_type    TEXT    NOT NULL
-                       CHECK(entity_type IN ('etablissement', 'travailleur', 'appareil')),
+                       CHECK(entity_type IN ('etablissement', 'travailleur', 'appareil',
+                                             'controle_qualite', 'verification', 'panne', 'preventive')),
     entity_id      INTEGER NOT NULL,
     type_document  TEXT    NOT NULL,
     nom_fichier    TEXT    NOT NULL,

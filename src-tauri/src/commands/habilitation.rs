@@ -258,12 +258,7 @@ pub async fn habilitation_alerte_propagate(
     if !(1..=120).contains(&delai_mois) {
         return Err(format!("Délai d'alerte invalide : il doit être compris entre 1 et 120 mois (saisi : {delai_mois}). Ex. 3."));
     }
-    let col = match item_type.as_str() {
-        "formation_rp_travailleur"  => "delai_alerte_formation_rp_trav",
-        "formation_rp_patient"      => "delai_alerte_formation_rp_pat",
-        "visite_medicale"           => "delai_alerte_visite_med",
-        _ => return Err("Type d'item d'habilitation inconnu".into()),
-    };
+    let col = colonne_delai_travailleur(&item_type)?;
     let conn = state.get()?;
 
     conn.execute(
@@ -276,7 +271,9 @@ pub async fn habilitation_alerte_propagate(
         "référence invalide.",
     ))?;
 
-    if scope == "all" {
+    if let Some(col) = col
+        && scope == "all"
+    {
         // Réinitialise tous les délais par travailleur → héritage du nouveau défaut global
         conn.execute(
             &format!("UPDATE habilitation SET {} = NULL", col),
@@ -286,6 +283,18 @@ pub async fn habilitation_alerte_propagate(
     }
 
     Ok(())
+}
+
+/// Colonne du délai personnalisé d'un travailleur pour un item réglable ; `None` pour les
+/// délais de rappel des appareils (lot H : un seul délai, celui de l'établissement).
+pub(crate) fn colonne_delai_travailleur(item_type: &str) -> Result<Option<&'static str>, String> {
+    Ok(match item_type {
+        "formation_rp_travailleur" => Some("delai_alerte_formation_rp_trav"),
+        "formation_rp_patient" => Some("delai_alerte_formation_rp_pat"),
+        "visite_medicale" => Some("delai_alerte_visite_med"),
+        "controle_qualite" | "vt_interne" | "vt_externe" => None,
+        _ => return Err("Type d'item d'habilitation inconnu".into()),
+    })
 }
 
 /// Lot E : la dosimétrie (passive ou opérationnelle) n'a pas d'échéance ; le travailleur est
@@ -454,6 +463,26 @@ mod tests {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch(include_str!("../schema.sql")).unwrap();
         conn
+    }
+
+    #[test]
+    fn colonne_delai_travailleur_par_item() {
+        assert_eq!(colonne_delai_travailleur("visite_medicale").unwrap(), Some("delai_alerte_visite_med"));
+        assert_eq!(colonne_delai_travailleur("formation_rp_patient").unwrap(), Some("delai_alerte_formation_rp_pat"));
+        for item in ["controle_qualite", "vt_interne", "vt_externe"] {
+            assert_eq!(colonne_delai_travailleur(item).unwrap(), None, "{item} : délai de l'établissement seulement");
+        }
+        assert!(colonne_delai_travailleur("dosimetrie_passive").is_err());
+        assert!(colonne_delai_travailleur("x; DROP TABLE habilitation").is_err());
+    }
+
+    #[test]
+    fn delais_de_rappel_des_appareils_par_defaut() {
+        let conn = setup_db();
+        let delai = |item: &str| -> i64 {
+            conn.query_row("SELECT delai_alerte_mois FROM habilitation_config WHERE item_type = ?1", [item], |r| r.get(0)).unwrap()
+        };
+        assert_eq!((delai("controle_qualite"), delai("vt_interne"), delai("vt_externe")), (2, 1, 3));
     }
 
     #[test]

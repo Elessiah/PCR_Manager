@@ -385,7 +385,9 @@ pub async fn controle_qualite_create(
         "l'appareil ou le contrôle externe de rattachement n'existe plus. Rechargez la page.",
     ))?;
 
-    Ok(conn.last_insert_rowid())
+    let id = conn.last_insert_rowid();
+    crate::db::log_acces(&conn, "CREATION", "controle_qualite", Some(id), false);
+    Ok(id)
 }
 
 #[tauri::command]
@@ -431,13 +433,29 @@ pub async fn controle_qualite_update(
         "l'appareil ou le contrôle externe de rattachement n'existe plus. Rechargez la page.",
     ))?;
 
+    crate::db::log_acces(&conn, "MODIFICATION", "controle_qualite", Some(id), false);
     Ok(())
 }
 
 #[tauri::command]
-pub async fn controle_qualite_delete(id: i64, session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<(), String> {
+pub async fn controle_qualite_delete(
+    app_handle: tauri::AppHandle,
+    id: i64,
+    session: tauri::State<'_, auth_totp::SessionState>,
+    state: tauri::State<'_, DbState>,
+) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
     let mut conn = state.get()?;
+    let fichiers = supprimer_controle_et_rapports(&mut conn, id)?;
+    drop(conn);
+    crate::commands::document::supprimer_fichiers_documents(&app_handle, &fichiers);
+    Ok(())
+}
+
+/// Suppression demandée depuis la fiche (lot H) : contrôle (et internes vierges d'un externe),
+/// trace dans `journal_acces`, rapports des contrôles supprimés. Renvoie les fichiers à
+/// supprimer après validation.
+pub(crate) fn supprimer_controle_et_rapports(conn: &mut rusqlite::Connection, id: i64) -> Result<Vec<String>, String> {
     let err = || crate::validators::db_err(
         "Impossible de supprimer le contrôle qualité",
         "conflit de données.",
@@ -445,9 +463,15 @@ pub async fn controle_qualite_delete(id: i64, session: tauri::State<'_, auth_tot
     );
     let tx = conn.transaction().map_err(err())?;
     verifier_suppression(&tx, id)?;
+    let existe: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM controle_qualite WHERE id = ?1)", [id], |r| r.get(0)).map_err(err())?;
+    if !existe {
+        return Err("Impossible de supprimer le contrôle qualité : il n'existe plus. Rechargez la page.".to_string());
+    }
+    crate::db::journaliser(&tx, "SUPPRESSION", "controle_qualite", Some(id), false).map_err(err())?;
     supprimer_controle_qualite(&tx, id).map_err(err())?;
+    let fichiers = crate::commands::document::purger_documents_orphelins(&tx).map_err(err())?;
     tx.commit().map_err(err())?;
-    Ok(())
+    Ok(fichiers)
 }
 
 /// Condition SQL « contrôle non réalisé » pour la table (ou l'alias) donné : ni statut
