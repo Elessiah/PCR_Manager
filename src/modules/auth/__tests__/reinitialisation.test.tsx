@@ -19,6 +19,8 @@ describe('confirmationValide', () => {
     expect(confirmationValide('effacer')).toBe(false);
     expect(confirmationValide('EFFACE')).toBe(false);
     expect(confirmationValide('')).toBe(false);
+    expect(confirmationValide('\tEFFACER\n')).toBe(true);
+    expect(confirmationValide('\uFEFFEFFACER'), 'même règle que Rust (str::trim_matches)').toBe(false);
   });
 });
 
@@ -91,6 +93,40 @@ describe('ReinitialisationApplication', () => {
     await userEvent.keyboard('{Escape}');
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     expect(mockInvoke).not.toHaveBeenCalledWith('reinitialiser_application', expect.anything());
+  });
+});
+
+describe('ReinitialisationApplication — fenêtre modale', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockInvoke.mockResolvedValue(undefined);
+  });
+
+  it("Tab reste dans la fenêtre et Échap la ferme même si le focus est ailleurs", async () => {
+    renderWithProviders(
+      <>
+        <button type="button">Déverrouiller dessous</button>
+        <ReinitialisationApplication onTerminee={vi.fn()} />
+      </>,
+    );
+    await ouvrir();
+    const champ = screen.getByLabelText(/Pour confirmer, saisissez/);
+    await userEvent.type(champ, 'EFFACER');
+    const effacer = screen.getByRole('button', { name: 'Tout effacer définitivement' });
+    const annuler = screen.getByRole('button', { name: 'Annuler' });
+
+    await userEvent.tab();
+    expect(document.activeElement).toBe(annuler);
+    await userEvent.tab();
+    expect(document.activeElement).toBe(effacer);
+    await userEvent.tab();
+    expect(document.activeElement).toBe(champ);
+    await userEvent.tab({ shift: true });
+    expect(document.activeElement).toBe(effacer);
+
+    screen.getByRole('button', { name: 'Déverrouiller dessous' }).focus();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 });
 

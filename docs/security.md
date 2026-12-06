@@ -173,7 +173,15 @@ une ancienne clé refusée garde toujours la connexion bloquée (décision du lo
   n'est pas une erreur). Tant que le marqueur existe, aucune base n'est ouverte ni créée
   (`db::open_and_migrate`) et le démarrage affiche « réinitialisation inachevée » avec l'action
   de réinitialisation : une réinitialisation partielle n'est jamais silencieuse, même après un
-  arrêt brutal.
+  arrêt brutal. Avant de retirer le marqueur, une vérification finale s'assure qu'il ne reste ni
+  dossier `documents/` ni fichier `pcr.db*`.
+- **Concurrence** : la réinitialisation, `startup_open_db` et les commandes d'authentification
+  (`totp_login`, `totp_setup_confirm`, `totp_revoke`, `mac_auth_start`, `mac_se_activate`)
+  prennent le même verrou (`StartupLock`) et refusent d'agir tant que le marqueur existe : une
+  connexion commencée avant ne peut pas rouvrir la base ni authentifier la session après
+  l'effacement. Les écritures de documents se font sous le verrou de la base, que la
+  réinitialisation attend avant de la fermer. La clé Secure Enclave est supprimée jusqu'à ce que
+  macOS n'en trouve plus aucune (plusieurs clés de même étiquette possibles).
 - Après réussite, l'interface est rechargée : le démarrage repart comme une installation neuve
   (nouvelle clé dans `secrets_v2`, base vide, choix de la protection).
 

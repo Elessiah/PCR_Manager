@@ -21,6 +21,7 @@ export default function ReinitialisationApplication({ onTerminee = recharger }: 
   const [erreur, setErreur] = useState<string | null>(null);
   const champRef = useRef<HTMLInputElement>(null);
   const declencheurRef = useRef<HTMLButtonElement>(null);
+  const dialogueRef = useRef<HTMLDivElement>(null);
 
   const fermer = useCallback(() => {
     if (enCours) return;
@@ -33,6 +34,40 @@ export default function ReinitialisationApplication({ onTerminee = recharger }: 
   useEffect(() => {
     if (ouvert) champRef.current?.focus();
   }, [ouvert]);
+
+  // Fenêtre modale : Échap ferme (où que soit le focus) et Tab reste dans la fenêtre, pour ne
+  // jamais atteindre l'écran de connexion dessous (déverrouillage, code) pendant l'effacement.
+  useEffect(() => {
+    if (!ouvert) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        fermer();
+        return;
+      }
+      if (e.key !== 'Tab' || !dialogueRef.current) return;
+      const focusables = Array.prototype.slice.call(
+        dialogueRef.current.querySelectorAll('button:not([disabled]), input:not([disabled])'),
+      ) as HTMLElement[];
+      if (focusables.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const premier = focusables[0];
+      const dernier = focusables[focusables.length - 1];
+      const actif = document.activeElement;
+      const dedans = actif instanceof Node && dialogueRef.current.contains(actif);
+      if (e.shiftKey && (actif === premier || !dedans)) {
+        e.preventDefault();
+        dernier.focus();
+      } else if (!e.shiftKey && (actif === dernier || !dedans)) {
+        e.preventDefault();
+        premier.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [ouvert, fermer]);
 
   const valider = useCallback(async () => {
     if (!confirmationValide(mot) || enCours) return;
@@ -63,11 +98,9 @@ export default function ReinitialisationApplication({ onTerminee = recharger }: 
       </div>
 
       {ouvert && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
-          onKeyDown={e => { if (e.key === 'Escape') fermer(); }}
-        >
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
           <div
+            ref={dialogueRef}
             role="alertdialog"
             aria-modal="true"
             aria-labelledby="reinit-titre"

@@ -21,6 +21,7 @@ import type {
   CotationVt,
 } from '../../types/domain';
 import { VT_ITEMS } from '../vtInterne';
+import { confirmationValide } from '../../modules/auth/reinitialisation';
 import {
   EvaluationMockError,
   creerEvaluation,
@@ -168,8 +169,8 @@ loadStore();
 
 /**
  * Réinitialisation complète (lot L) : vide le store et le sessionStorage, comme une installation
- * neuve (seul l'établissement par défaut reste). Les données de démonstration ne sont pas
- * recréées (le marqueur du mode démo est conservé).
+ * neuve (seul l'établissement par défaut reste). Le marqueur `pcr-dev-demo-seeded` de
+ * demo-seed.ts n'est pas retiré : les données de démonstration ne sont pas recréées.
  */
 function reinitialiserStore(): void {
   const initial = JSON.parse(ETAT_INITIAL) as { etablissements: Etablissement[]; habilitationConfig: HabilitationConfig[] };
@@ -1136,7 +1137,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'totp_setup_confirm':  return undefined as T;
     case 'reinitialiser_application':
       // Même contrôle que le backend : mot EFFACER exigé, aucune donnée renvoyée.
-      if (String(a?.confirmation ?? '').trim() !== 'EFFACER') {
+      if (!confirmationValide(String(a?.confirmation ?? ''))) {
         fail('Saisissez exactement le mot EFFACER pour confirmer la réinitialisation.');
       }
       reinitialiserStore();

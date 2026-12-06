@@ -57,9 +57,18 @@ pub const MESSAGE_MOT_INCORRECT: &str =
 
 const MESSAGE_DOSSIER_INACCESSIBLE: &str = "Réinitialisation impossible : le dossier de données de PCR Manager n'est pas accessible en écriture. Rien n'a été effacé.";
 
-/// Vrai si le mot de confirmation est correct (espaces autour tolérés, majuscules exigées).
+/// Vrai si le mot de confirmation est correct (espaces, tabulations et retours à la ligne autour
+/// tolérés, majuscules exigées). Même règle que `src/modules/auth/reinitialisation.ts`.
 pub fn confirmation_valide(mot: &str) -> bool {
-    mot.trim() == MOT_CONFIRMATION
+    mot.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n')) == MOT_CONFIRMATION
+}
+
+/// Refuse une ouverture de base ou une authentification pendant une réinitialisation inachevée.
+pub fn refuser_si_inachevee(app: &tauri::AppHandle) -> Result<(), String> {
+    if inachevee(&crate::db::app_data_dir(app)) {
+        return Err(MESSAGE_INACHEVEE.into());
+    }
+    Ok(())
 }
 
 /// Vrai si une réinitialisation est commencée et non terminée dans `dir`.
@@ -93,14 +102,39 @@ fn supprimer_base(dir: &Path) -> std::io::Result<()> {
     };
     let mut premiere_erreur = None;
     for entree in entrees {
-        let entree = entree?;
-        if entree.file_name().to_string_lossy().starts_with("pcr.db")
+        // Une entrée illisible n'arrête pas le nettoyage des autres.
+        let entree = match entree {
+            Ok(e) => e,
+            Err(e) => {
+                premiere_erreur.get_or_insert(e);
+                continue;
+            }
+        };
+        if est_fichier_de_base(&entree.file_name().to_string_lossy())
             && let Err(e) = supprimer(&entree.path())
         {
             premiere_erreur.get_or_insert(e);
         }
     }
     premiere_erreur.map_or(Ok(()), Err)
+}
+
+fn est_fichier_de_base(nom: &str) -> bool {
+    nom.starts_with("pcr.db")
+}
+
+/// Vérification finale avant de retirer le marqueur : plus aucun document ni fichier de base
+/// (une écriture tardive ne doit jamais laisser un document en clair sans le signaler).
+fn reste_des_donnees(dir: &Path) -> (bool, bool) {
+    let documents = std::fs::symlink_metadata(dir.join("documents")).is_ok();
+    let base = match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+        Ok(entrees) => entrees
+            .map(|e| e.map(|e| est_fichier_de_base(&e.file_name().to_string_lossy())))
+            .any(|r| r.unwrap_or(true)),
+    };
+    (documents, base)
 }
 
 /// Efface tout ce que PCR Manager a stocké pour ce poste. `supprimer_cle_se` efface la clé
@@ -115,12 +149,14 @@ pub fn effacer_tout(
 ) -> Result<(), String> {
     poser_marqueur(dir)?;
 
+    const ECHEC_DOCUMENTS: &str = "documents joints (dossier « documents », stockés en clair)";
+    const ECHEC_BASE: &str = "base de données (fichiers « pcr.db »)";
     let mut echecs: Vec<&str> = Vec::new();
     if supprimer(&dir.join("documents")).is_err() {
-        echecs.push("documents joints (dossier « documents », stockés en clair)");
+        echecs.push(ECHEC_DOCUMENTS);
     }
     if supprimer_base(dir).is_err() {
-        echecs.push("base de données (fichiers « pcr.db »)");
+        echecs.push(ECHEC_BASE);
     }
     if kc.effacer_elements().is_err() {
         echecs.push("éléments « PCRManager » du trousseau macOS");
@@ -135,6 +171,14 @@ pub fn effacer_tout(
         .count();
     if etat_echecs > 0 {
         echecs.push("fichiers d'état de l'application");
+    }
+
+    let (documents_restants, base_restante) = reste_des_donnees(dir);
+    if documents_restants && !echecs.contains(&ECHEC_DOCUMENTS) {
+        echecs.push(ECHEC_DOCUMENTS);
+    }
+    if base_restante && !echecs.contains(&ECHEC_BASE) {
+        echecs.push(ECHEC_BASE);
     }
 
     if echecs.is_empty() {
@@ -152,6 +196,12 @@ pub fn effacer_tout(
 
 /// Réinitialise l'application. Sans authentification (code perdu) : seul le mot `EFFACER`,
 /// vérifié ici, est exigé. Ne renvoie aucune donnée.
+///
+/// Exception explicite à la règle « toute commande de données commence par
+/// `ensure_authenticated` » (CLAUDE.md) : décision de l'utilisateur du 06/12/2026 (TODO.md,
+/// lot L), confirmée sans autre protection. La commande ne lit et ne renvoie aucune donnée :
+/// elle ne peut qu'effacer. Les commandes d'ouverture et d'authentification prennent le même
+/// verrou (`StartupLock`) : aucune connexion ne peut se terminer pendant l'effacement.
 #[tauri::command]
 pub async fn reinitialiser_application(
     confirmation: String,
@@ -167,18 +217,19 @@ pub async fn reinitialiser_application(
     let dir = app.path().app_local_data_dir().map_err(|_| {
         "Réinitialisation impossible : dossier de données de PCR Manager introuvable. Rien n'a été effacé.".to_string()
     })?;
-    // Aucune ouverture de base au démarrage pendant la réinitialisation.
+    // Aucune ouverture de base ni authentification pendant la réinitialisation.
     let _guard = lock.0.lock().await;
 
-    // Session fermée et secret TOTP en attente effacé avant tout.
+    // Marqueur posé d'abord : s'il ne peut pas l'être, rien n'est modifié (session comprise).
+    // Posé AVANT la fermeture de la base : une commande en cours garde la base jusqu'à sa fin,
+    // mais plus aucune ne peut la rouvrir ensuite (`db::open_and_migrate`).
+    poser_marqueur(&dir)?;
+
+    // Session fermée et secret TOTP en attente effacé.
     *session.authenticated.lock() = false;
     *session.pending_totp.lock() = None;
     *session.failed_totp.lock() = 0;
     *session.locked_until.lock() = None;
-
-    // Marqueur posé AVANT la fermeture de la base : une commande en cours garde la base jusqu'à
-    // sa fin, mais plus aucune ne peut la rouvrir ensuite (`db::open_and_migrate`).
-    poser_marqueur(&dir)?;
     *db.conn.lock() = None;
     // Secrets effacés de la mémoire (zeroize) avant de toucher au trousseau.
     app.state::<Keychain>().forget();
@@ -243,6 +294,8 @@ mod tests {
         assert!(!confirmation_valide("EFFACE"));
         assert!(!confirmation_valide(""));
         assert!(!confirmation_valide("EFFACER!"));
+        assert!(!confirmation_valide("\u{feff}EFFACER"), "même règle que le frontend");
+        assert!(confirmation_valide("\tEFFACER\r\n"));
     }
 
     #[test]
@@ -391,6 +444,21 @@ mod tests {
         assert!(err.contains("Rien n'a été effacé"), "{err}");
         assert!(!se_appelee);
         assert_eq!(store.items.lock().len(), 3, "trousseau intact");
+    }
+
+    #[test]
+    fn verification_finale_detecte_documents_et_base_restants() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(reste_des_donnees(dir.path()), (false, false));
+        std::fs::create_dir_all(dir.path().join("documents")).unwrap();
+        assert_eq!(reste_des_donnees(dir.path()), (true, false));
+        std::fs::write(dir.path().join("pcr.db.illisible-1"), b"x").unwrap();
+        assert_eq!(reste_des_donnees(dir.path()), (true, true));
+        std::fs::write(dir.path().join("autre"), b"x").unwrap();
+        std::fs::remove_dir(dir.path().join("documents")).unwrap();
+        std::fs::remove_file(dir.path().join("pcr.db.illisible-1")).unwrap();
+        assert_eq!(reste_des_donnees(dir.path()), (false, false));
+        assert_eq!(reste_des_donnees(&dir.path().join("absent")), (false, false));
     }
 
     #[test]

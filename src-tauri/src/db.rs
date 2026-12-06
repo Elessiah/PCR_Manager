@@ -700,6 +700,8 @@ pub fn journaliser(conn: &Connection, operation: &str, entite: &str, entite_id: 
 
 /// Sérialise les appels à `startup_open_db` (le frontend peut l'appeler deux fois,
 /// ex. React StrictMode ou bouton « Réessayer ») pour ne jamais ouvrir deux connexions.
+/// Pris aussi par les commandes d'authentification et par la réinitialisation complète
+/// (lot L) : une connexion ne peut jamais se terminer pendant un effacement.
 #[derive(Default)]
 pub struct StartupLock(pub tauri::async_runtime::Mutex<()>);
 

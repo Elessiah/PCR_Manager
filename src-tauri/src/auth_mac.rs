@@ -20,6 +20,7 @@ pub async fn mac_auth_start(
 	app: AppHandle,
 	session: State<'_, SessionState>,
 	db: State<'_, DbState>,
+	lock: State<'_, crate::db::StartupLock>,
 ) -> Result<(), String> {
 	#[cfg(not(target_os = "macos"))]
 	{
@@ -28,6 +29,9 @@ pub async fn mac_auth_start(
 
 	#[cfg(target_os = "macos")]
 	{
+		// Jamais en même temps qu'une réinitialisation (elle ferme la base et la session).
+		let _guard = lock.0.lock().await;
+		crate::reinitialisation::refuser_si_inachevee(&app)?;
 		let app_clone = app.clone();
 		let db_key = tauri::async_runtime::spawn_blocking(move || {
 			let bundle = std::fs::read(crate::db::mac_wrapped_key_path(&app_clone))
@@ -58,7 +62,11 @@ pub async fn mac_se_activate(
 	app: AppHandle,
 	session: State<'_, SessionState>,
 	db: State<'_, DbState>,
+	lock: State<'_, crate::db::StartupLock>,
 ) -> Result<(), String> {
+	// Jamais en même temps qu'une réinitialisation (fichiers de clé et trousseau réécrits).
+	let _guard = lock.0.lock().await;
+	crate::reinitialisation::refuser_si_inachevee(&app)?;
 	let already_protected = crate::db::has_mac_wrapped_key(&app)
 		|| crate::auth_totp::blocking(&app, crate::auth_totp::has_totp).await?;
 	if already_protected {
@@ -289,19 +297,31 @@ mod macos {
 
 	/// Supprime la clé du mode Mac (toutes les clés portant l'étiquette de PCR Manager).
 	/// `errSecItemNotFound` (clé absente) n'est pas une erreur.
+	/// Sur le trousseau fichier de macOS, `SecItemDelete` peut ne supprimer que la première clé
+	/// trouvée : on recommence jusqu'à `errSecItemNotFound` (au plus 32 fois).
 	pub(super) unsafe fn se_delete_key() -> Result<(), String> {
 		const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
 		let tag_cfdata = bytes_to_cfdata(super::SE_KEY_TAG);
 		let keys = [kSecClass, kSecAttrApplicationTag];
 		let vals = [kSecClassKey, tag_cfdata];
 		let query = make_dict(&keys, &vals);
-		let status = SecItemDelete(query);
+		let mut resultat = Err("Suppression de la clé Secure Enclave inachevée".to_string());
+		for _ in 0..32 {
+			match SecItemDelete(query) {
+				0 => continue,
+				ERR_SEC_ITEM_NOT_FOUND => {
+					resultat = Ok(());
+					break;
+				}
+				_ => {
+					resultat = Err("Suppression de la clé Secure Enclave refusée".into());
+					break;
+				}
+			}
+		}
 		CFRelease(query);
 		CFRelease(tag_cfdata);
-		match status {
-			0 | ERR_SEC_ITEM_NOT_FOUND => Ok(()),
-			_ => Err("Suppression de la clé Secure Enclave refusée".into()),
-		}
+		resultat
 	}
 
 	unsafe fn se_find_key(key_class: *const c_void, reason: &str) -> Result<*const c_void, String> {

@@ -116,8 +116,12 @@ pub async fn totp_setup_confirm(
     code: String,
     app: tauri::AppHandle,
     session: tauri::State<'_, SessionState>,
+    lock: tauri::State<'_, crate::db::StartupLock>,
 ) -> Result<(), String> {
     check_lockout(&session)?;
+    // Jamais en même temps qu'une réinitialisation, ni pendant une réinitialisation inachevée.
+    let _guard = lock.0.lock().await;
+    crate::reinitialisation::refuser_si_inachevee(&app)?;
     let mac = crate::db::has_mac_wrapped_key(&app);
     let already_protected = mac || blocking(&app, has_totp).await?;
     if setup_refused(already_protected, *session.authenticated.lock()) {
@@ -151,8 +155,13 @@ pub async fn totp_login(
     app: tauri::AppHandle,
     session: tauri::State<'_, SessionState>,
     db: tauri::State<'_, crate::db::DbState>,
+    lock: tauri::State<'_, crate::db::StartupLock>,
 ) -> Result<(), String> {
     check_lockout(&session)?;
+    // Jamais en même temps qu'une réinitialisation (elle ferme la base et la session) : sinon une
+    // connexion commencée avant pourrait rouvrir la base et authentifier la session après.
+    let _guard = lock.0.lock().await;
+    crate::reinitialisation::refuser_si_inachevee(&app)?;
 
     if !blocking(&app, move |kc| check_code(kc, &code)).await?? {
         record_failure(&session);
@@ -179,7 +188,10 @@ pub async fn totp_login(
 pub async fn totp_revoke(
     app: tauri::AppHandle,
     session: tauri::State<'_, SessionState>,
+    lock: tauri::State<'_, crate::db::StartupLock>,
 ) -> Result<(), String> {
+    // Jamais en même temps qu'une réinitialisation (l'élément du trousseau serait réécrit).
+    let _guard = lock.0.lock().await;
     if !*session.authenticated.lock() {
         return Err("Authentification requise pour révoquer le TOTP".to_string());
     }
