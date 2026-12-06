@@ -9,7 +9,11 @@
       html, body { margin: 0; padding: 0; background: #0f172a; }
       #splash {
         position: fixed;
-        inset: 0;
+        /* top/right/bottom/left plutôt que `inset` (Safari 14.1+) : macOS Catalina (Safari 13). */
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
         z-index: 9999;
         background: #0f172a;
         display: flex;
@@ -53,7 +57,6 @@
       .splash-step {
         display: flex;
         align-items: center;
-        gap: 0.625rem;
         padding: 0.3rem 0;
         color: #64748b;
       }
@@ -71,6 +74,8 @@
         font-weight: 700;
         line-height: 1;
       }
+      /* Marge plutôt que `gap` : Safari 13 (macOS Catalina) ignore `gap` sur un conteneur flex. */
+      .splash-step > * + * { margin-left: 0.625rem; }
       .splash-step-label { flex: 1; }
       .splash-step-time {
         font-family: 'JetBrains Mono', ui-monospace, monospace;
@@ -123,7 +128,7 @@
       #splash-slow { background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.5); color: #fcd34d; }
       #splash-error { background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.6); color: #fecaca; }
       #splash-error strong { display: block; color: #fff; margin-bottom: 0.25rem; }
-      #splash-error [data-splash-error-text] { white-space: pre-line; overflow-wrap: anywhere; }
+      #splash-error [data-splash-error-text] { white-space: pre-line; word-break: break-word; overflow-wrap: anywhere; }
       #splash-error button {
         margin-top: 0.625rem;
         padding: 0.375rem 0.875rem;

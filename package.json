@@ -67,5 +67,9 @@
   "engines": {
     "node": "^22.13.0 || ^24.0.0 || >=26.0.0",
     "npm": ">=9.0.0"
-  }
+  },
+  "browserslist": [
+    "defaults",
+    "safari >= 13"
+  ]
 }
