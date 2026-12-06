@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.6.0](https://github.com/Elessiah/PCR_Manager/compare/v1.5.1...v1.6.0) (2026-12-06)
+
+
+### Nouveautés
+
+* **auth:** réinitialisation complète depuis l'écran de connexion ([#111](https://github.com/Elessiah/PCR_Manager/issues/111)) ([ff2e868](https://github.com/Elessiah/PCR_Manager/commit/ff2e86878b07ba376ebf318a3cb6b0d3c02cccc3))
+
+
+### Corrections
+
+* **auth:** une seule demande d'accès au trousseau macOS par connexion ([#109](https://github.com/Elessiah/PCR_Manager/issues/109)) ([dd12030](https://github.com/Elessiah/PCR_Manager/commit/dd12030ac5de0bcbd3d9c77250c0dda716af6b78))
+* **compat:** application utilisable sur macOS Catalina (Safari 13.1) ([#108](https://github.com/Elessiah/PCR_Manager/issues/108)) ([9d05273](https://github.com/Elessiah/PCR_Manager/commit/9d05273f84a6b96648f8cb9951141e5db36b66e8))
+
 ## [1.5.1](https://github.com/Elessiah/PCR_Manager/compare/v1.5.0...v1.5.1) (2026-12-05)
 
 
