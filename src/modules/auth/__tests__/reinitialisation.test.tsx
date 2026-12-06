@@ -18,6 +18,14 @@ describe('estReinitialisationInachevee', () => {
     expect(estReinitialisationInachevee('Accès au trousseau macOS refusé.')).toBe(false);
     expect(estReinitialisationInachevee('')).toBe(false);
   });
+
+  it("ne confond pas un dossier de données inaccessible avec une réinitialisation commencée (MESSAGE_ETAT_INVERIFIABLE)", () => {
+    expect(
+      estReinitialisationInachevee(
+        "Le dossier de données de PCR Manager n'est pas accessible pour le moment : l'application ne peut pas vérifier son état et n'ouvre aucune base. Rien n'a été effacé. Cliquez « Réessayer » ou relancez PCR Manager.",
+      ),
+    ).toBe(false);
+  });
 });
 
 describe('confirmationValide', () => {

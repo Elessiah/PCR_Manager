@@ -86,13 +86,17 @@ impl SecretStore for KeyringStore {
     }
 
     fn delete(&self, account: &str) -> Result<(), StoreError> {
-        match keyring::Entry::new(SERVICE, account)
-            .map_err(keyring_error)?
-            .delete_password()
-        {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(keyring_error(e)),
+        let entry = keyring::Entry::new(SERVICE, account).map_err(keyring_error)?;
+        // Un seul élément supprimé par appel : des doublons (autres trousseaux) sont supprimés
+        // jusqu'au dernier (« absent »), avec une limite pour ne jamais boucler.
+        for _ in 0..16 {
+            match entry.delete_password() {
+                Ok(()) => continue,
+                Err(keyring::Error::NoEntry) => return Ok(()),
+                Err(e) => return Err(keyring_error(e)),
+            }
         }
+        Err(StoreError("éléments en double impossibles à supprimer".into()))
     }
 }
 
@@ -262,13 +266,22 @@ impl Keychain {
     pub fn effacer_elements(&self) -> Result<(), StoreError> {
         let mut cache = self.cache.lock();
         *cache = None;
+        // Suppression vérifiée par une relecture : un élément en double (autre trousseau) qui
+        // survit ne doit jamais laisser annoncer une réinitialisation réussie.
+        let supprimer = |compte: &str| -> Result<(), StoreError> {
+            self.store.delete(compte)?;
+            match self.store.get(compte)? {
+                None => Ok(()),
+                Some(_) => Err(StoreError("élément encore présent".into())),
+            }
+        };
         let mut erreur = None;
-        if let Err(e) = self.store.delete(ACCOUNT_SECRETS) {
+        if let Err(e) = supprimer(ACCOUNT_SECRETS) {
             erreur.get_or_insert(e);
         }
-        match self.store.delete(LEGACY_ACCOUNT_DB_KEY) {
+        match supprimer(LEGACY_ACCOUNT_DB_KEY) {
             Ok(()) => {
-                if let Err(e) = self.store.delete(LEGACY_ACCOUNT_TOTP) {
+                if let Err(e) = supprimer(LEGACY_ACCOUNT_TOTP) {
                     erreur.get_or_insert(e);
                 }
             }
@@ -282,6 +295,12 @@ impl Keychain {
     #[cfg(test)]
     pub fn is_loaded(&self) -> bool {
         self.cache.lock().is_some()
+    }
+
+    /// Vrai si une réinitialisation est commencée et non terminée (ou invérifiable) dans le
+    /// dossier de données.
+    pub fn reinitialisation_inachevee(&self) -> bool {
+        crate::reinitialisation::inachevee(&self.dir)
     }
 
     pub fn totp_marker(&self) -> bool {
@@ -615,6 +634,9 @@ pub(crate) mod tests {
         pub deny_get: Mutex<HashSet<String>>,
         pub deny_set: Mutex<HashSet<String>>,
         pub deny_delete: Mutex<HashSet<String>>,
+        /// Copies supplémentaires d'un élément (autres trousseaux) : chaque suppression n'en
+        /// retire qu'une, l'élément reste lisible tant qu'il en reste.
+        pub doublons: Mutex<HashMap<String, usize>>,
         /// Contenu relu à la place de ce qui a été écrit (simule une écriture corrompue).
         pub corrupt_readback: Mutex<Option<String>>,
         pub reads: AtomicUsize,
@@ -669,6 +691,12 @@ pub(crate) mod tests {
         fn delete(&self, account: &str) -> Result<(), StoreError> {
             if self.deny_delete.lock().contains(account) {
                 return Err(StoreError("refus".into()));
+            }
+            if let Some(n) = self.doublons.lock().get_mut(account)
+                && *n > 0
+            {
+                *n -= 1;
+                return Ok(());
             }
             self.items.lock().remove(account);
             Ok(())

@@ -52,6 +52,11 @@ pub const FICHIERS_ETAT: &[&str] = &[
 /// n'est pas terminée.
 pub const MESSAGE_INACHEVEE: &str = "Une réinitialisation de PCR Manager a été commencée mais n'est pas terminée : certaines données peuvent encore se trouver sur ce Mac. Cliquez « Code perdu ? Réinitialiser l'application » ci-dessous et saisissez EFFACER pour la terminer.";
 
+/// Message quand l'état ne peut pas être vérifié (dossier de données introuvable ou illisible) :
+/// aucune base n'est ouverte, mais rien n'indique une réinitialisation commencée. Jamais le
+/// message « inachevée », qui pousserait à tout effacer pour un simple problème d'accès.
+pub const MESSAGE_ETAT_INVERIFIABLE: &str = "Le dossier de données de PCR Manager n'est pas accessible pour le moment : l'application ne peut pas vérifier son état et n'ouvre aucune base. Rien n'a été effacé. Cliquez « Réessayer » ou relancez PCR Manager.";
+
 pub const MESSAGE_MOT_INCORRECT: &str =
     "Saisissez exactement le mot EFFACER pour confirmer la réinitialisation.";
 
@@ -63,22 +68,37 @@ pub fn confirmation_valide(mot: &str) -> bool {
     mot.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n')) == MOT_CONFIRMATION
 }
 
-/// Refuse une ouverture de base ou une authentification pendant une réinitialisation inachevée.
+/// Refuse une ouverture de base ou une authentification pendant une réinitialisation inachevée
+/// (ou quand l'état ne peut pas être vérifié).
 pub fn refuser_si_inachevee(app: &tauri::AppHandle) -> Result<(), String> {
-    if inachevee(&crate::db::app_data_dir(app)) {
-        return Err(MESSAGE_INACHEVEE.into());
-    }
-    Ok(())
+    verifier_app(app).map_err(String::from)
 }
 
-/// Vrai si une réinitialisation est commencée et non terminée dans `dir`. Marqueur de n'importe
-/// quel type (fichier, dossier, lien). Fermé par défaut : une erreur autre que « absent »
-/// (dossier illisible…) compte comme une réinitialisation inachevée, jamais comme son absence.
-pub fn inachevee(dir: &Path) -> bool {
+/// Contrôle de `verifier_etat` sur le dossier de données de l'application. Dossier introuvable :
+/// jamais le dossier courant par défaut (refus, état invérifiable).
+pub fn verifier_app(app: &tauri::AppHandle) -> Result<(), &'static str> {
+    verifier_etat(app.path().app_local_data_dir().ok().as_deref())
+}
+
+/// `Ok` si aucune réinitialisation n'est en cours dans `dir`. Marqueur présent (de n'importe quel
+/// type : fichier, dossier, lien) : `MESSAGE_INACHEVEE`. Fermé par défaut : dossier inconnu ou
+/// erreur autre que « absent » (dossier illisible…) = refus avec `MESSAGE_ETAT_INVERIFIABLE`,
+/// jamais présenté comme une réinitialisation commencée.
+pub fn verifier_etat(dir: Option<&Path>) -> Result<(), &'static str> {
+    let Some(dir) = dir else {
+        return Err(MESSAGE_ETAT_INVERIFIABLE);
+    };
     match std::fs::symlink_metadata(dir.join(MARQUEUR_REINITIALISATION)) {
-        Ok(_) => true,
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        Ok(_) => Err(MESSAGE_INACHEVEE),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(MESSAGE_ETAT_INVERIFIABLE),
     }
+}
+
+/// Vrai si une base ne doit pas être ouverte : réinitialisation commencée et non terminée dans
+/// `dir`, ou état invérifiable (fermé par défaut).
+pub fn inachevee(dir: &Path) -> bool {
+    verifier_etat(Some(dir)).is_err()
 }
 
 /// Pose le marqueur. Déjà présent (quel que soit son type) : rien n'est écrit. Création
@@ -595,9 +615,11 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
         let lisible = std::fs::read_dir(&dir).is_ok(); // root : les droits ne bloquent pas
         let resultat = inachevee(&dir);
+        let etat = verifier_etat(Some(&dir));
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         if !lisible {
             assert!(resultat, "fermé par défaut");
+            assert_eq!(etat, Err(MESSAGE_ETAT_INVERIFIABLE), "jamais présenté comme une réinitialisation commencée");
         }
         assert!(!inachevee(&dir));
         assert!(!inachevee(&parent.path().join("absent")));
@@ -640,5 +662,89 @@ mod tests {
         assert!(!inachevee(dir.path()));
         std::fs::write(dir.path().join(MARQUEUR_REINITIALISATION), b"1").unwrap();
         assert!(inachevee(dir.path()));
+    }
+
+    #[test]
+    fn etat_inverifiable_distinct_d_une_reinitialisation_commencee() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(verifier_etat(Some(dir.path())), Ok(()));
+        assert_eq!(verifier_etat(None), Err(MESSAGE_ETAT_INVERIFIABLE), "dossier inconnu : jamais le dossier courant");
+        std::fs::write(dir.path().join(MARQUEUR_REINITIALISATION), b"1").unwrap();
+        assert_eq!(verifier_etat(Some(dir.path())), Err(MESSAGE_INACHEVEE));
+        // Le frontend n'affiche l'invitation à terminer la réinitialisation que pour ce message.
+        assert!(!MESSAGE_ETAT_INVERIFIABLE.starts_with("Une réinitialisation de PCR Manager a été commencée"));
+        assert!(MESSAGE_ETAT_INVERIFIABLE.contains("Rien n'a été effacé"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dossier_de_donnees_remplace_par_un_fichier_n_est_pas_une_reinitialisation() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("donnees");
+        std::fs::write(&dir, b"pas un dossier").unwrap();
+        assert_eq!(verifier_etat(Some(&dir)), Err(MESSAGE_ETAT_INVERIFIABLE));
+        assert!(inachevee(&dir), "aucune base ouverte pour autant");
+    }
+
+    #[test]
+    fn doublon_du_trousseau_jamais_annonce_comme_efface() {
+        let dir = tempfile::tempdir().unwrap();
+        installation_complete(dir.path());
+        let store = store_complet();
+        store.doublons.lock().insert(ACCOUNT_SECRETS.into(), 1);
+        let kc = keychain(&store, dir.path());
+
+        let err = effacer_tout(dir.path(), &kc, || Ok(())).unwrap_err();
+        assert!(err.contains("trousseau"), "{err}");
+        assert!(inachevee(dir.path()));
+        assert!(store.has(ACCOUNT_SECRETS), "le doublon est toujours là");
+        for f in FICHIERS_ETAT_LIES_AU_TROUSSEAU {
+            assert!(dir.path().join(f).exists(), "{f} conservé");
+        }
+
+        // Relance : le doublon suivant est supprimé, la réinitialisation se termine.
+        effacer_tout(dir.path(), &kc, || Ok(())).unwrap();
+        assert!(store.items.lock().is_empty());
+        assert!(contenu(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn doublon_de_l_ancienne_cle_garde_l_ancien_totp() {
+        let dir = tempfile::tempdir().unwrap();
+        installation_complete(dir.path());
+        let store = store_complet();
+        store.doublons.lock().insert(LEGACY_ACCOUNT_DB_KEY.into(), 1);
+        let kc = keychain(&store, dir.path());
+        assert!(effacer_tout(dir.path(), &kc, || Ok(())).is_err());
+        // Invariant du lot I : jamais d'ancienne clé de base sans son ancien secret TOTP.
+        assert!(store.has(LEGACY_ACCOUNT_DB_KEY) && store.has(LEGACY_ACCOUNT_TOTP));
+        assert!(dir.path().join(TOTP_MARKER_FILE).exists());
+    }
+
+    #[test]
+    fn reinitialisation_inachevee_aucune_lecture_ni_reecriture_du_trousseau() {
+        let dir = tempfile::tempdir().unwrap();
+        installation_complete(dir.path());
+        let store = store_complet();
+        store.deny_delete.lock().insert(LEGACY_ACCOUNT_DB_KEY.into());
+        let kc = keychain(&store, dir.path());
+        assert!(effacer_tout(dir.path(), &kc, || Ok(())).is_err());
+        assert!(!store.has(ACCOUNT_SECRETS) && store.has(LEGACY_ACCOUNT_DB_KEY));
+        // Même sans les fichiers d'état qui protègent l'ancienne clé, aucune migration ne
+        // reconstruit `secrets_v2` tant que la réinitialisation n'est pas terminée.
+        for f in FICHIERS_ETAT {
+            let _ = std::fs::remove_file(dir.path().join(f));
+        }
+        let lectures = store.reads();
+        assert_eq!(crate::auth_totp::has_totp_checked(&kc), Ok(true), "mode protégé : aucune configuration proposée");
+        assert!(crate::auth_totp::has_totp(&kc));
+        assert_eq!(store.reads(), lectures, "aucune lecture du trousseau");
+        assert!(!store.has(ACCOUNT_SECRETS), "secrets_v2 jamais réécrit");
+        assert!(!un_fichier_reste(dir.path(), FICHIERS_ETAT), "aucun fichier d'état recréé");
+
+        store.deny_delete.lock().clear();
+        effacer_tout(dir.path(), &kc, || Ok(())).unwrap();
+        assert!(store.items.lock().is_empty());
+        assert_eq!(crate::auth_totp::has_totp_checked(&kc), Ok(false), "installation neuve ensuite");
     }
 }

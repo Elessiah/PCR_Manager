@@ -164,7 +164,9 @@ une ancienne clé refusée garde toujours la connexion bloquée (décision du lo
   symbolique est supprimé sans toucher sa cible) ; (4) `pcr.db`, `-wal`, `-shm`, `-journal` et
   les copies mises de côté `pcr.db.illisible-*` ; (5) éléments du trousseau `secrets_v2`,
   `db_encryption_key`, puis `totp_secret` seulement si `db_encryption_key` a été supprimé
-  (invariant du lot I : jamais d'ancienne clé de base sans son ancien secret TOTP) ; (6) clé Secure Enclave du mode Mac
+  (invariant du lot I : jamais d'ancienne clé de base sans son ancien secret TOTP). Chaque
+  suppression est répétée jusqu'à « absent » (doublons dans d'autres trousseaux) puis vérifiée
+  par une relecture : un élément encore présent compte comme un échec, jamais comme effacé ; (6) clé Secure Enclave du mode Mac
   (`com.pcrmanager.mac.db-wrap`) ; (7) fichiers d'état `totp_actif`,
   `trousseau_migration_en_cours`, `anciens_elements_perimes`, `mac_wrapped_db_key.bin(.tmp)` et
   ceux de l'ancien mode iPhone `wrapped_db_key.bin(.tmp)`, `pairings_meta.json` — si un élément du trousseau
@@ -181,13 +183,18 @@ une ancienne clé refusée garde toujours la connexion bloquée (décision du lo
   de réinitialisation : une réinitialisation partielle n'est jamais silencieuse, même après un
   arrêt brutal. Avant de retirer le marqueur, une vérification finale s'assure qu'il ne reste ni
   dossier `documents/`, ni fichier `pcr.db*`, ni fichier d'état effacé à l'étape 7. Le marqueur
-  est lu « fermé par défaut » : une erreur de lecture autre que « absent » compte comme une
-  réinitialisation inachevée.
+  est lu « fermé par défaut » : une erreur de lecture autre que « absent » (ou un dossier de
+  données introuvable) empêche toute ouverture de base, avec un message distinct « dossier de
+  données pas accessible… Rien n'a été effacé » et « Réessayer » — jamais le message
+  « réinitialisation inachevée », qui pousserait à tout effacer pour un simple problème d'accès.
 - **Concurrence** : la réinitialisation, `startup_open_db` et les commandes d'authentification
   (`totp_login`, `totp_setup_confirm`, `totp_revoke`, `mac_auth_start`, `mac_se_activate`)
   prennent le même verrou (`StartupLock`) et refusent d'agir tant que le marqueur existe : une
   connexion commencée avant ne peut pas rouvrir la base ni authentifier la session après
-  l'effacement. Le marqueur `totp_actif` n'est reposé par une lecture du trousseau que sous le
+  l'effacement. Tant que le marqueur existe, `has_totp_checked` (aussi appelé sans ce verrou par
+  `totp_available`, `totp_setup_start`, `logout`) ne lit pas le trousseau et répond « protégé » :
+  aucune migration ne réécrit `secrets_v2` ni un fichier d'état depuis un ancien élément pas
+  encore effacé, et aucune nouvelle configuration n'est proposée. Le marqueur `totp_actif` n'est reposé par une lecture du trousseau que sous le
   verrou des secrets, que la réinitialisation prend pour vider le trousseau : il ne peut pas
   réapparaître après l'étape 7. Les écritures de documents se font sous le verrou de la base, que la
   réinitialisation attend avant de la fermer. La clé Secure Enclave est supprimée jusqu'à ce que

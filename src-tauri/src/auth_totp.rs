@@ -271,6 +271,13 @@ pub fn has_totp(kc: &Keychain) -> bool {
 /// supposer le TOTP actif : au démarrage, l'utilisateur voit l'explication et « Réessayer »
 /// plutôt qu'un écran de code qu'il n'a peut-être jamais configuré. La base reste fermée.
 pub fn has_totp_checked(kc: &Keychain) -> Result<bool, LoadError> {
+    // Réinitialisation inachevée : aucune lecture du trousseau (jamais de migration qui
+    // réécrirait `secrets_v2` ou un fichier d'état depuis un ancien élément pas encore effacé).
+    // Mode considéré protégé : aucune nouvelle configuration n'est proposée tant qu'elle n'est
+    // pas terminée.
+    if kc.reinitialisation_inachevee() {
+        return Ok(true);
+    }
     if kc.totp_marker() {
         return Ok(true);
     }

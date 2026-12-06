@@ -108,8 +108,8 @@ pub fn open_db_keyring(app: &tauri::AppHandle) -> Result<Connection> {
 /// par une autre clé (ex. activation SE interrompue, l'ancienne clé keyring existe encore).
 pub fn open_and_migrate(app: &tauri::AppHandle, key: Option<&str>) -> Result<Connection> {
     // Réinitialisation commencée et non terminée : aucune base n'est ouverte (ni créée).
-    if crate::reinitialisation::inachevee(&app_data_dir(app)) {
-        return Err(anyhow::anyhow!(crate::reinitialisation::MESSAGE_INACHEVEE));
+    if let Err(m) = crate::reinitialisation::verifier_app(app) {
+        return Err(anyhow::anyhow!(m));
     }
     let mut conn = match key {
         Some(k) => open_db_with_key(app, k)?,
@@ -730,9 +730,7 @@ pub async fn startup_open_db(
     let conn = tauri::async_runtime::spawn_blocking(move || -> Result<Option<Connection>, String> {
         // Réinitialisation inachevée : signalée dès le démarrage (quel que soit le mode), avec
         // la possibilité de la terminer ; rien n'est lu ni ouvert.
-        if crate::reinitialisation::inachevee(&app_data_dir(&handle)) {
-            return Err(crate::reinitialisation::MESSAGE_INACHEVEE.to_string());
-        }
+        crate::reinitialisation::verifier_app(&handle).map_err(String::from)?;
         // Mode Mac Keychain : aucune lecture du trousseau. Mode TOTP avec marqueur : aucune
         // lecture non plus (le trousseau sera lu une fois, à la saisie du code).
         // Refus d'accès ou contenu illisible : erreur affichée avec « Réessayer », base fermée.
