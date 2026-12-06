@@ -156,15 +156,21 @@ une ancienne clé refusée garde toujours la connexion bloquée (décision du lo
   aucune limite de tentatives (décision de l'utilisateur). Elle ne renvoie et ne journalise
   aucune donnée : ses messages ne citent que les étapes en échec.
 - **Effacé, dans cet ordre** : (1) marqueur `reinitialisation_en_cours` posé d'abord (s'il ne
-  peut pas l'être, rien n'est effacé) ; (2) session fermée, secret TOTP en attente et compteurs
+  peut pas l'être, rien n'est effacé ; déjà présent sous n'importe quelle forme, il n'est pas
+  réécrit ; créé en exclusif, sans jamais suivre un lien symbolique : aucune écriture hors du
+  dossier de données) ; (2) session fermée, secret TOTP en attente et compteurs
   d'échecs effacés, base fermée, secrets du trousseau effacés de la mémoire (`zeroize`) ;
   (3) dossier `documents/` (documents joints et rapports **en clair** : en premier ; un lien
   symbolique est supprimé sans toucher sa cible) ; (4) `pcr.db`, `-wal`, `-shm`, `-journal` et
   les copies mises de côté `pcr.db.illisible-*` ; (5) éléments du trousseau `secrets_v2`,
-  `db_encryption_key`, `totp_secret` ; (6) clé Secure Enclave du mode Mac
+  `db_encryption_key`, puis `totp_secret` seulement si `db_encryption_key` a été supprimé
+  (invariant du lot I : jamais d'ancienne clé de base sans son ancien secret TOTP) ; (6) clé Secure Enclave du mode Mac
   (`com.pcrmanager.mac.db-wrap`) ; (7) fichiers d'état `totp_actif`,
   `trousseau_migration_en_cours`, `anciens_elements_perimes`, `mac_wrapped_db_key.bin(.tmp)` et
-  ceux de l'ancien mode iPhone `wrapped_db_key.bin(.tmp)`, `pairings_meta.json` ; (8) marqueur
+  ceux de l'ancien mode iPhone `wrapped_db_key.bin(.tmp)`, `pairings_meta.json` — si un élément du trousseau
+  n'a pas pu être supprimé, `totp_actif`, `anciens_elements_perimes` et
+  `trousseau_migration_en_cours` sont conservés jusqu'à la relance (ils empêchent de
+  reconstruire l'élément combiné sans code ou depuis des anciens éléments) ; (8) marqueur
   retiré **seulement si tout a réussi**. Les autres fichiers du dossier ne sont pas touchés ; le
   dossier n'est jamais le dossier courant par défaut (dossier introuvable : rien n'est effacé).
 - **Reprise** : chaque étape est tentée même si une précédente échoue (refus du trousseau,
@@ -174,12 +180,16 @@ une ancienne clé refusée garde toujours la connexion bloquée (décision du lo
   (`db::open_and_migrate`) et le démarrage affiche « réinitialisation inachevée » avec l'action
   de réinitialisation : une réinitialisation partielle n'est jamais silencieuse, même après un
   arrêt brutal. Avant de retirer le marqueur, une vérification finale s'assure qu'il ne reste ni
-  dossier `documents/` ni fichier `pcr.db*`.
+  dossier `documents/`, ni fichier `pcr.db*`, ni fichier d'état effacé à l'étape 7. Le marqueur
+  est lu « fermé par défaut » : une erreur de lecture autre que « absent » compte comme une
+  réinitialisation inachevée.
 - **Concurrence** : la réinitialisation, `startup_open_db` et les commandes d'authentification
   (`totp_login`, `totp_setup_confirm`, `totp_revoke`, `mac_auth_start`, `mac_se_activate`)
   prennent le même verrou (`StartupLock`) et refusent d'agir tant que le marqueur existe : une
   connexion commencée avant ne peut pas rouvrir la base ni authentifier la session après
-  l'effacement. Les écritures de documents se font sous le verrou de la base, que la
+  l'effacement. Le marqueur `totp_actif` n'est reposé par une lecture du trousseau que sous le
+  verrou des secrets, que la réinitialisation prend pour vider le trousseau : il ne peut pas
+  réapparaître après l'étape 7. Les écritures de documents se font sous le verrou de la base, que la
   réinitialisation attend avant de la fermer. La clé Secure Enclave est supprimée jusqu'à ce que
   macOS n'en trouve plus aucune (plusieurs clés de même étiquette possibles).
 - Après réussite, l'interface est rechargée : le démarrage repart comme une installation neuve

@@ -274,11 +274,17 @@ pub fn has_totp_checked(kc: &Keychain) -> Result<bool, LoadError> {
     if kc.totp_marker() {
         return Ok(true);
     }
-    match kc.with_secrets(Creation::MustExist, |s| s.totp_secret.is_some()) {
-        Ok(true) => {
+    // Marqueur reposé SOUS le verrou des secrets : une réinitialisation (qui prend ce verrou pour
+    // vider le trousseau, puis efface les fichiers d'état) ne peut pas être suivie d'une
+    // réécriture tardive du marqueur qui ferait croire à un TOTP sur l'installation neuve.
+    match kc.with_secrets(Creation::MustExist, |s| {
+        let actif = s.totp_secret.is_some();
+        if actif {
             let _ = kc.set_totp_marker(true);
-            Ok(true)
         }
+        actif
+    }) {
+        Ok(true) => Ok(true),
         Ok(false) | Err(LoadError::NotFound) => Ok(false),
         Err(e) => Err(e),
     }

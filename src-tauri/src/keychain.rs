@@ -255,14 +255,24 @@ impl Keychain {
     }
 
     /// Réinitialisation complète (lot L) : supprime TOUS les éléments de PCR Manager du trousseau
-    /// (élément combiné et anciens éléments) et vide la mémoire. Chaque suppression est tentée
-    /// même si une autre est refusée ; un élément absent n'est pas une erreur.
+    /// (élément combiné et anciens éléments) et vide la mémoire. Un élément absent n'est pas une
+    /// erreur. Invariant du lot I : jamais d'ancienne clé de base sans son ancien secret TOTP.
+    /// L'ancien élément TOTP n'est donc supprimé qu'après l'ancienne clé ; si celle-ci est
+    /// refusée, il est conservé (relance nécessaire de toute façon).
     pub fn effacer_elements(&self) -> Result<(), StoreError> {
         let mut cache = self.cache.lock();
         *cache = None;
         let mut erreur = None;
-        for account in [ACCOUNT_SECRETS, LEGACY_ACCOUNT_DB_KEY, LEGACY_ACCOUNT_TOTP] {
-            if let Err(e) = self.store.delete(account) {
+        if let Err(e) = self.store.delete(ACCOUNT_SECRETS) {
+            erreur.get_or_insert(e);
+        }
+        match self.store.delete(LEGACY_ACCOUNT_DB_KEY) {
+            Ok(()) => {
+                if let Err(e) = self.store.delete(LEGACY_ACCOUNT_TOTP) {
+                    erreur.get_or_insert(e);
+                }
+            }
+            Err(e) => {
                 erreur.get_or_insert(e);
             }
         }

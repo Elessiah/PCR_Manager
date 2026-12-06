@@ -97,6 +97,26 @@ describe('Écran de démarrage', () => {
     expect(mockInvoke).not.toHaveBeenCalledWith('reinitialiser_application', expect.anything());
   });
 
+  it("erreur passagère (trousseau refusé) : conseille de réessayer avant de réinitialiser", async () => {
+    mockInvoke.mockImplementation((command: string) =>
+      command === 'startup_open_db' ? Promise.reject(KEYCHAIN_DENIED) : baseCommands(command));
+    renderWithProviders(<App />, { route: '/login' });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(KEYCHAIN_DENIED);
+    expect(screen.getByText(/Essayez d'abord « Réessayer »/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: "Code perdu ? Réinitialiser l'application" })).toBeInTheDocument();
+  });
+
+  it("réinitialisation inachevée : pas de conseil de réessayer (seule la relance termine)", async () => {
+    const INACHEVEE = "Une réinitialisation de PCR Manager a été commencée mais n'est pas terminée.";
+    mockInvoke.mockImplementation((command: string) =>
+      command === 'startup_open_db' ? Promise.reject(INACHEVEE) : baseCommands(command));
+    renderWithProviders(<App />, { route: '/login' });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(INACHEVEE);
+    expect(screen.queryByText(/Essayez d'abord « Réessayer »/)).not.toBeInTheDocument();
+  });
+
   it("affiche un compteur de temps écoulé qui avance pendant l'ouverture", async () => {
     vi.useFakeTimers();
     mockInvoke.mockImplementation((command: string) =>

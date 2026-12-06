@@ -8,3 +8,11 @@ export const MOT_CONFIRMATION = 'EFFACER';
 export function confirmationValide(mot: string): boolean {
   return mot.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '') === MOT_CONFIRMATION;
 }
+
+/** Début du message de réinitialisation inachevée (`MESSAGE_INACHEVEE`, reinitialisation.rs). */
+const DEBUT_MESSAGE_INACHEVEE = 'Une réinitialisation de PCR Manager a été commencée';
+
+/** Vrai si l'erreur de démarrage signale une réinitialisation commencée et non terminée. */
+export function estReinitialisationInachevee(erreur: string): boolean {
+  return erreur.startsWith(DEBUT_MESSAGE_INACHEVEE);
+}

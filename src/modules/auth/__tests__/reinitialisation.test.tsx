@@ -4,13 +4,21 @@ import { renderWithProviders, screen, waitFor } from '../../../test/test-utils';
 import { invoke } from '@tauri-apps/api/core';
 import ReinitialisationApplication from '../ReinitialisationApplication';
 import LoginPage from '../LoginPage';
-import { confirmationValide } from '../reinitialisation';
+import { confirmationValide, estReinitialisationInachevee } from '../reinitialisation';
 
 const mockInvoke = vi.mocked(invoke);
 
 function ouvrir() {
   return userEvent.click(screen.getByRole('button', { name: "Code perdu ? Réinitialiser l'application" }));
 }
+
+describe('estReinitialisationInachevee', () => {
+  it('reconnaît le message du backend (MESSAGE_INACHEVEE) et lui seul', () => {
+    expect(estReinitialisationInachevee("Une réinitialisation de PCR Manager a été commencée mais n'est pas terminée : …")).toBe(true);
+    expect(estReinitialisationInachevee('Accès au trousseau macOS refusé.')).toBe(false);
+    expect(estReinitialisationInachevee('')).toBe(false);
+  });
+});
 
 describe('confirmationValide', () => {
   it('exige exactement EFFACER (espaces autour tolérés)', () => {

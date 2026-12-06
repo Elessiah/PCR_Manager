@@ -71,14 +71,28 @@ pub fn refuser_si_inachevee(app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Vrai si une réinitialisation est commencée et non terminée dans `dir`.
+/// Vrai si une réinitialisation est commencée et non terminée dans `dir`. Marqueur de n'importe
+/// quel type (fichier, dossier, lien). Fermé par défaut : une erreur autre que « absent »
+/// (dossier illisible…) compte comme une réinitialisation inachevée, jamais comme son absence.
 pub fn inachevee(dir: &Path) -> bool {
-    std::fs::symlink_metadata(dir.join(MARQUEUR_REINITIALISATION)).is_ok()
+    match std::fs::symlink_metadata(dir.join(MARQUEUR_REINITIALISATION)) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
+/// Pose le marqueur. Déjà présent (quel que soit son type) : rien n'est écrit. Création
+/// exclusive (`create_new`, sans suivre de lien) : jamais d'écriture hors du dossier de données.
 fn poser_marqueur(dir: &Path) -> Result<(), String> {
+    let marqueur = dir.join(MARQUEUR_REINITIALISATION);
+    if std::fs::symlink_metadata(&marqueur).is_ok() {
+        return Ok(());
+    }
     std::fs::create_dir_all(dir)
-        .and_then(|_| std::fs::write(dir.join(MARQUEUR_REINITIALISATION), b"1"))
+        .and_then(|_| {
+            use std::io::Write;
+            std::fs::OpenOptions::new().write(true).create_new(true).open(&marqueur)?.write_all(b"1")
+        })
         .map_err(|_| MESSAGE_DOSSIER_INACCESSIBLE.to_string())
 }
 
@@ -123,6 +137,20 @@ fn est_fichier_de_base(nom: &str) -> bool {
     nom.starts_with("pcr.db")
 }
 
+/// Fichiers d'état conservés tant qu'un élément du trousseau n'a pas pu être supprimé : le
+/// marqueur TOTP et le fichier des anciens éléments périmés (lot I) empêchent de reconstruire
+/// l'élément combiné sans code ou depuis des anciens éléments ; la migration inachevée garde son
+/// suivi. Ils sont effacés à la relance qui supprime enfin le trousseau.
+const FICHIERS_ETAT_LIES_AU_TROUSSEAU: &[&str] =
+    &[TOTP_MARKER_FILE, LEGACY_STALE_FILE, MIGRATION_PENDING_FILE];
+
+/// Vrai si l'un des fichiers `noms` existe encore dans `dir` (ou ne peut pas être vérifié).
+fn un_fichier_reste(dir: &Path, noms: &[&str]) -> bool {
+    noms.iter().any(|f| {
+        !matches!(std::fs::symlink_metadata(dir.join(f)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    })
+}
+
 /// Vérification finale avant de retirer le marqueur : plus aucun document ni fichier de base
 /// (une écriture tardive ne doit jamais laisser un document en clair sans le signaler).
 fn reste_des_donnees(dir: &Path) -> (bool, bool) {
@@ -158,18 +186,24 @@ pub fn effacer_tout(
     if supprimer_base(dir).is_err() {
         echecs.push(ECHEC_BASE);
     }
-    if kc.effacer_elements().is_err() {
+    let trousseau_efface = kc.effacer_elements().is_ok();
+    if !trousseau_efface {
         echecs.push("éléments « PCRManager » du trousseau macOS");
     }
     if supprimer_cle_se().is_err() {
         echecs.push("clé de déverrouillage Mac (Secure Enclave)");
     }
-    // Tous les fichiers sont tentés (pas d'arrêt au premier échec).
-    let etat_echecs = FICHIERS_ETAT
+    // Tous les fichiers sont tentés (pas d'arrêt au premier échec), sauf ceux qui protègent un
+    // élément du trousseau encore présent.
+    let a_effacer: Vec<&str> = FICHIERS_ETAT
         .iter()
-        .filter(|f| supprimer(&dir.join(f)).is_err())
-        .count();
-    if etat_echecs > 0 {
+        .copied()
+        .filter(|f| trousseau_efface || !FICHIERS_ETAT_LIES_AU_TROUSSEAU.contains(f))
+        .collect();
+    let etat_echecs = a_effacer.iter().filter(|f| supprimer(&dir.join(f)).is_err()).count();
+    // Vérification finale : un fichier d'état réécrit entre-temps est signalé (jamais une
+    // installation « neuve » qui garde l'état de la précédente).
+    if etat_echecs > 0 || un_fichier_reste(dir, &a_effacer) {
         echecs.push("fichiers d'état de l'application");
     }
 
@@ -366,7 +400,12 @@ mod tests {
         assert!(!dir.path().join("pcr.db").exists());
         assert!(!store.has(LEGACY_ACCOUNT_DB_KEY) && !store.has(LEGACY_ACCOUNT_TOTP));
         assert!(store.has(ACCOUNT_SECRETS));
-        assert!(!dir.path().join(TOTP_MARKER_FILE).exists());
+        // Élément du trousseau restant : les fichiers d'état du lot I qui le protègent restent.
+        for f in FICHIERS_ETAT_LIES_AU_TROUSSEAU {
+            assert!(dir.path().join(f).exists(), "{f} conservé");
+        }
+        assert!(!dir.path().join("mac_wrapped_db_key.bin").exists());
+        assert!(!dir.path().join("pairings_meta.json").exists());
 
         store.deny_delete.lock().clear();
         effacer_tout(dir.path(), &kc, || Ok(())).unwrap();
@@ -459,6 +498,140 @@ mod tests {
         std::fs::remove_file(dir.path().join("pcr.db.illisible-1")).unwrap();
         assert_eq!(reste_des_donnees(dir.path()), (false, false));
         assert_eq!(reste_des_donnees(&dir.path().join("absent")), (false, false));
+    }
+
+    #[test]
+    fn ancienne_cle_refusee_garde_l_ancien_totp_et_le_marqueur_totp() {
+        let dir = tempfile::tempdir().unwrap();
+        installation_complete(dir.path());
+        let store = store_complet();
+        store.deny_delete.lock().insert(LEGACY_ACCOUNT_DB_KEY.into());
+        let kc = keychain(&store, dir.path());
+
+        let err = effacer_tout(dir.path(), &kc, || Ok(())).unwrap_err();
+        assert!(err.contains("trousseau"), "{err}");
+        assert!(inachevee(dir.path()));
+        // Jamais d'ancienne clé de base sans son ancien secret TOTP ni sans marqueur TOTP.
+        assert!(!store.has(ACCOUNT_SECRETS));
+        assert!(store.has(LEGACY_ACCOUNT_DB_KEY) && store.has(LEGACY_ACCOUNT_TOTP));
+        assert!(dir.path().join(TOTP_MARKER_FILE).exists());
+        assert!(dir.path().join(LEGACY_STALE_FILE).exists());
+        // Les données sont effacées malgré tout.
+        assert!(!dir.path().join("documents").exists());
+        assert!(!dir.path().join("pcr.db").exists());
+
+        store.deny_delete.lock().clear();
+        effacer_tout(dir.path(), &kc, || Ok(())).unwrap();
+        assert!(store.items.lock().is_empty());
+        assert!(contenu(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn ancien_totp_refuse_apres_ancienne_cle_effacee_est_signale() {
+        let dir = tempfile::tempdir().unwrap();
+        installation_complete(dir.path());
+        let store = store_complet();
+        store.deny_delete.lock().insert(LEGACY_ACCOUNT_TOTP.into());
+        let kc = keychain(&store, dir.path());
+        assert!(effacer_tout(dir.path(), &kc, || Ok(())).is_err());
+        assert!(!store.has(LEGACY_ACCOUNT_DB_KEY));
+        assert!(store.has(LEGACY_ACCOUNT_TOTP));
+        assert!(dir.path().join(TOTP_MARKER_FILE).exists());
+        assert!(inachevee(dir.path()));
+    }
+
+    #[test]
+    fn marqueur_deja_present_sous_forme_de_dossier_n_empeche_pas_la_reinitialisation() {
+        let dir = tempfile::tempdir().unwrap();
+        installation_complete(dir.path());
+        std::fs::create_dir_all(dir.path().join(MARQUEUR_REINITIALISATION).join("x")).unwrap();
+        assert!(inachevee(dir.path()));
+        let store = store_complet();
+        let kc = keychain(&store, dir.path());
+        effacer_tout(dir.path(), &kc, || Ok(())).unwrap();
+        assert!(!inachevee(dir.path()));
+        assert!(contenu(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn marqueur_deja_present_n_est_pas_reecrit() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(MARQUEUR_REINITIALISATION), b"ancien").unwrap();
+        poser_marqueur(dir.path()).unwrap();
+        assert_eq!(std::fs::read(dir.path().join(MARQUEUR_REINITIALISATION)).unwrap(), b"ancien");
+        let neuf = tempfile::tempdir().unwrap();
+        poser_marqueur(neuf.path()).unwrap();
+        assert_eq!(std::fs::read(neuf.path().join(MARQUEUR_REINITIALISATION)).unwrap(), b"1");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn marqueur_lien_symbolique_ne_modifie_jamais_sa_cible() {
+        let dir = tempfile::tempdir().unwrap();
+        let ailleurs = tempfile::tempdir().unwrap();
+        let cible = ailleurs.path().join("rapport.docx");
+        std::fs::write(&cible, b"contenu hors application").unwrap();
+        std::os::unix::fs::symlink(&cible, dir.path().join(MARQUEUR_REINITIALISATION)).unwrap();
+        // Lien cassé aussi : jamais créé à travers le lien.
+        let absent = ailleurs.path().join("absent");
+        let dir2 = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(&absent, dir2.path().join(MARQUEUR_REINITIALISATION)).unwrap();
+
+        let store = FakeStore::with(&[]);
+        effacer_tout(dir.path(), &keychain(&store, dir.path()), || Ok(())).unwrap();
+        effacer_tout(dir2.path(), &keychain(&store, dir2.path()), || Ok(())).unwrap();
+        assert_eq!(std::fs::read(&cible).unwrap(), b"contenu hors application");
+        assert!(!absent.exists());
+        assert!(!inachevee(dir.path()) && !inachevee(dir2.path()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dossier_illisible_compte_comme_reinitialisation_inachevee() {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("donnees");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let lisible = std::fs::read_dir(&dir).is_ok(); // root : les droits ne bloquent pas
+        let resultat = inachevee(&dir);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if !lisible {
+            assert!(resultat, "fermé par défaut");
+        }
+        assert!(!inachevee(&dir));
+        assert!(!inachevee(&parent.path().join("absent")));
+    }
+
+    #[test]
+    fn totp_lu_avant_la_reinitialisation_ne_repose_pas_son_marqueur_apres() {
+        let dir = tempfile::tempdir().unwrap();
+        installation_complete(dir.path());
+        std::fs::remove_file(dir.path().join(TOTP_MARKER_FILE)).unwrap();
+        let store = store_complet();
+        let kc = keychain(&store, dir.path());
+        // Lecture concurrente juste avant l'effacement : le marqueur est reposé sous le verrou.
+        assert_eq!(crate::auth_totp::has_totp_checked(&kc), Ok(true));
+        effacer_tout(dir.path(), &kc, || Ok(())).unwrap();
+        // Après l'effacement : plus de secret en mémoire ni au trousseau, aucun marqueur réécrit.
+        assert_eq!(crate::auth_totp::has_totp_checked(&kc), Ok(false));
+        assert!(!dir.path().join(TOTP_MARKER_FILE).exists());
+    }
+
+    #[test]
+    fn verification_finale_des_fichiers_d_etat() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!un_fichier_reste(dir.path(), FICHIERS_ETAT));
+        assert!(!un_fichier_reste(&dir.path().join("absent"), FICHIERS_ETAT));
+        std::fs::write(dir.path().join(TOTP_MARKER_FILE), b"1").unwrap();
+        assert!(un_fichier_reste(dir.path(), FICHIERS_ETAT));
+        assert!(!un_fichier_reste(dir.path(), &["pairings_meta.json"]));
+    }
+
+    #[test]
+    fn message_inachevee_reconnu_par_le_frontend() {
+        // `estReinitialisationInachevee` (src/modules/auth/reinitialisation.ts) teste ce début.
+        assert!(MESSAGE_INACHEVEE.starts_with("Une réinitialisation de PCR Manager a été commencée"));
     }
 
     #[test]
