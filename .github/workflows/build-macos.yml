@@ -11,8 +11,10 @@
 #   auto-signé ou Developer ID), SANS notarisation ;
 # - en plus APPLE_ID + APPLE_PASSWORD + APPLE_TEAM_ID (tous les trois) : notarisation Apple.
 # KEYCHAIN_PASSWORD est facultatif (mot de passe aléatoire du trousseau temporaire sinon).
-# Jamais de signature pour un événement `pull_request` : le code d'une PR (même du dépôt) ne voit
-# ni le certificat ni les secrets APPLE_* (le .dmg d'une PR n'est pas signé).
+# Signature SEULEMENT pour une publication (`release-tag` renseigné) lancée depuis `main`, et
+# seulement si le commit construit est bien celui du tag : jamais pour une PR, une exécution
+# manuelle de la CI ou une autre branche (leur code ne voit ni le certificat ni les secrets
+# APPLE_* ; leurs .dmg ne sont pas signés).
 name: Build macOS
 
 on:
@@ -37,10 +39,11 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 60
     env:
-      # Les secrets ne sont pas lisibles dans un `if:` : on n'expose que leur présence. Jamais
-      # vrai pour une PR : la clé de signature (qui ouvre l'accès « Toujours autoriser » au
-      # trousseau sur les postes) n'est jamais exposée au code d'une PR.
-      HAS_APPLE_CERTIFICATE: ${{ github.event_name != 'pull_request' && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' }}
+      # Les secrets ne sont pas lisibles dans un `if:` : on n'expose que leur présence. Vrai
+      # seulement pour une publication lancée depuis `main` : la clé de signature (qui ouvre
+      # l'accès « Toujours autoriser » au trousseau sur les postes) n'est jamais exposée au code
+      # d'une PR, d'une branche ou d'une exécution manuelle de la CI.
+      HAS_APPLE_CERTIFICATE: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && inputs.release-tag != '' && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -67,6 +70,21 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release-tag }}
         run: node scripts/check-versions.mjs
+
+      - name: Vérifier que le commit construit est celui du tag publié
+        # Signature seulement pour le commit du tag (une branche portant le nom du tag ne
+        # recevrait jamais le certificat). Aucun secret dans cette étape.
+        if: ${{ env.HAS_APPLE_CERTIFICATE == 'true' }}
+        env:
+          TAG: ${{ inputs.release-tag }}
+        run: |
+          set -euo pipefail
+          TAG_SHA=$(git ls-remote origin "refs/tags/$TAG^{}" | cut -f1)
+          [ -n "$TAG_SHA" ] || TAG_SHA=$(git ls-remote origin "refs/tags/$TAG" | cut -f1)
+          if [ -z "$TAG_SHA" ] || [ "$TAG_SHA" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::Le commit construit n'est pas celui du tag $TAG : signature refusée."
+            exit 1
+          fi
 
       - name: Importer le certificat de signature
         # Ignoré sans certificat. Placé APRÈS `npm ci` : les scripts d'INSTALLATION des

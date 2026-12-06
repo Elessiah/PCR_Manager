@@ -32,6 +32,11 @@ pub const LEGACY_ACCOUNT_TOTP: &str = "totp_secret";
 pub const TOTP_MARKER_FILE: &str = "totp_actif";
 /// Fichier non secret : une migration vers l'élément combiné n'est pas terminée.
 pub const MIGRATION_PENDING_FILE: &str = "trousseau_migration_en_cours";
+/// Fichier non secret : les anciens éléments de la 1.5.0 encore présents ne suivent plus le
+/// secret TOTP actuel (leur mise à jour a été refusée). Ils ne servent alors plus jamais à
+/// reconstruire l'élément combiné : un secret remplacé ou révoqué ne revient pas, un code ne
+/// disparaît pas.
+pub const LEGACY_STALE_FILE: &str = "anciens_elements_perimes";
 /// Nombre de suppressions refusées des anciens éléments après lequel on arrête de réessayer.
 const MAX_CLEANUP_ATTEMPTS: u32 = 3;
 
@@ -149,6 +154,12 @@ pub enum LoadError {
     /// deux clés différentes, et la base n'a pas pu être ouverte pour savoir laquelle est la
     /// bonne. Base fermée, rien n'est modifié.
     KeyConflictUnverified,
+    /// Le marqueur annonce le mode TOTP mais aucun secret TOTP n'est disponible pour reconstruire
+    /// l'élément combiné absent ou illisible. Base fermée, rien n'est écrit.
+    TotpSecretMissing,
+    /// Élément combiné absent ou illisible et anciens éléments périmés (`LEGACY_STALE_FILE`) :
+    /// ils ne sont pas réutilisés. Base fermée, rien n'est écrit.
+    LegacyStale,
 }
 
 impl LoadError {
@@ -158,6 +169,8 @@ impl LoadError {
             LoadError::Denied(detail) => format!("{KEYCHAIN_DENIED} (détail : {detail})"),
             LoadError::Invalid => "Le contenu du trousseau de PCR Manager est illisible : rien n'a été modifié. Restaurez une sauvegarde.".into(),
             LoadError::LegacyKeyDenied(detail) => format!("La clé de la base de données se trouve encore dans l'ancien élément du trousseau « PCRManager » (compte « db_encryption_key »), dont l'accès est refusé : la base reste fermée et rien n'a été modifié (aucune donnée perdue). Relancez PCR Manager et cliquez « Toujours autoriser » quand macOS demande l'accès. Si la demande n'apparaît plus : ouvrez l'app Trousseau d'accès, double-cliquez sur cet élément, onglet « Contrôle d'accès », ajoutez PCR Manager, enregistrez puis relancez PCR Manager. (détail : {detail})"),
+            LoadError::TotpSecretMissing => "Le code TOTP est activé sur ce Mac, mais le secret TOTP est introuvable dans le trousseau (élément « PCRManager », compte « secrets_v2 », absent ou illisible). La base reste fermée et rien n'a été modifié (aucune donnée supprimée) : PCR Manager ne crée jamais de base sans code à la place. Restaurez le trousseau de la session depuis une sauvegarde du Mac.".into(),
+            LoadError::LegacyStale => "L'élément « PCRManager » (compte « secrets_v2 ») du trousseau est absent ou illisible, et les anciens éléments « db_encryption_key » / « totp_secret » ne correspondent plus au secret TOTP actuel : ils ne sont pas réutilisés. La base reste fermée et rien n'a été modifié (aucune donnée supprimée). Restaurez le trousseau de la session depuis une sauvegarde du Mac.".into(),
             LoadError::KeyConflictUnverified => "Migration du trousseau inachevée : la clé de la base enregistrée dans l'élément « secrets_v2 » diffère de celle de l'ancien élément « db_encryption_key », et la base n'a pas pu être ouverte pour savoir laquelle est la bonne (base occupée ou dossier inaccessible). La base reste fermée, rien n'a été modifié et aucune donnée n'est perdue. Fermez les autres programmes qui utilisent la base, vérifiez que le dossier de données de PCR Manager est accessible en écriture, puis relancez PCR Manager.".into(),
         }
     }
@@ -208,9 +221,15 @@ impl Keychain {
     /// Modifie les secrets : écriture, relecture et comparaison, puis mise à jour de la mémoire.
     /// En cas d'échec, l'ancien contenu est réécrit (jamais de suppression de l'élément).
     pub fn update(&self, f: impl FnOnce(&mut Secrets)) -> Result<(), String> {
+        self.update_with(Creation::CreateIfMissing, f)
+    }
+
+    /// Comme `update`, avec la règle de création à appliquer si les secrets doivent être relus
+    /// (mode Mac : `MustExist`, jamais de clé de base générée par une relecture).
+    pub fn update_with(&self, creation: Creation, f: impl FnOnce(&mut Secrets)) -> Result<(), String> {
         let mut cache = self.cache.lock();
         if cache.is_none() {
-            *cache = Some(self.load(Creation::CreateIfMissing).map_err(|e| e.message())?);
+            *cache = Some(self.load(creation).map_err(|e| e.message())?);
         }
         let current = cache.as_ref().expect("chargé ci-dessus");
         let mut next = current.clone();
@@ -224,7 +243,7 @@ impl Keychain {
             return Err(e);
         }
         if next.totp_secret != current.totp_secret {
-            self.drop_stale_legacy_totp(next.totp_secret.as_deref());
+            self.drop_stale_legacy_totp(&next);
         }
         *cache = Some(next);
         Ok(())
@@ -259,6 +278,10 @@ impl Keychain {
 
     fn pending_path(&self) -> PathBuf {
         self.dir.join(MIGRATION_PENDING_FILE)
+    }
+
+    fn legacy_stale(&self) -> bool {
+        self.dir.join(LEGACY_STALE_FILE).exists()
     }
 
     fn get(&self, account: &str) -> Result<Option<Zeroizing<String>>, LoadError> {
@@ -306,9 +329,12 @@ impl Keychain {
         let Some(old_key) = old_key else {
             return Err(LoadError::Invalid);
         };
+        if self.legacy_stale() {
+            return Err(LoadError::LegacyStale);
+        }
         let old_totp = self.get(LEGACY_ACCOUNT_TOTP)?;
         if old_totp.is_none() && self.totp_marker() {
-            return Err(LoadError::Invalid);
+            return Err(LoadError::TotpSecretMissing);
         }
         let secrets = Secrets {
             db_key: old_key.to_string(),
@@ -331,11 +357,16 @@ impl Keychain {
         if !legacy && creation == Creation::MustExist {
             return Err(LoadError::NotFound);
         }
+        // Anciens éléments périmés (leur mise à jour après un changement de secret TOTP a été
+        // refusée) : jamais réutilisés, un secret remplacé ou révoqué ne revient pas.
+        if legacy && self.legacy_stale() {
+            return Err(LoadError::LegacyStale);
+        }
         // Jamais de reconstruction sans TOTP quand le marqueur annonce le mode TOTP (même règle
         // que `migrate_from_legacy_only`) : l'élément combiné supprimé à côté d'une ancienne clé
         // restante ne doit pas faire disparaître le code.
         if old_key.is_some() && old_totp.is_none() && self.totp_marker() {
-            return Err(LoadError::Invalid);
+            return Err(LoadError::TotpSecretMissing);
         }
         let secrets = Secrets {
             db_key: match &old_key {
@@ -466,9 +497,14 @@ impl Keychain {
     ///   il est créé pour la même raison ;
     /// - révocation : l'ancien élément TOTP est supprimé (plus aucun code voulu).
     ///
-    /// En cas d'échec, la migration n'est plus marquée en cours (plus aucune reconstruction depuis
-    /// les anciens éléments). Un ancien TOTP identique au nouveau est gardé.
-    fn drop_stale_legacy_totp(&self, totp: Option<&str>) {
+    /// En cas d'échec (lecture ou écriture refusée) : la migration n'est plus marquée en cours,
+    /// les anciens éléments sont déclarés périmés (`LEGACY_STALE_FILE` : plus jamais utilisés
+    /// pour reconstruire l'élément combiné) et l'ancienne clé de base, si elle est identique à
+    /// celle de l'élément combiné (aucune perte), est supprimée : une 1.5.x réinstallée ne
+    /// trouve alors plus de clé à côté d'un ancien TOTP absent ou périmé. Un ancien TOTP
+    /// identique au nouveau est gardé. Réussite : les anciens éléments ne sont plus périmés.
+    fn drop_stale_legacy_totp(&self, next: &Secrets) {
+        let totp = next.totp_secret.as_deref();
         let synced = match (self.store.get(LEGACY_ACCOUNT_TOTP), totp) {
             (Ok(Some(t)), _) if Some(t.as_str()) == totp => true,
             (Ok(None), None) => true,
@@ -481,8 +517,17 @@ impl Keychain {
             },
             (Err(_), _) => false,
         };
-        if !synced {
-            let _ = std::fs::remove_file(self.pending_path());
+        let stale = self.dir.join(LEGACY_STALE_FILE);
+        if synced {
+            let _ = std::fs::remove_file(stale);
+            return;
+        }
+        let _ = std::fs::remove_file(self.pending_path());
+        let _ = std::fs::create_dir_all(&self.dir).and_then(|_| std::fs::write(&stale, b"1"));
+        if let Ok(Some(k)) = self.store.get(LEGACY_ACCOUNT_DB_KEY)
+            && k.as_str() == next.db_key
+        {
+            let _ = self.store.delete(LEGACY_ACCOUNT_DB_KEY);
         }
     }
 
@@ -920,7 +965,7 @@ pub(crate) mod tests {
         std::fs::write(dir.path().join(MIGRATION_PENDING_FILE), b"0").unwrap();
         let kc = keychain(&store, dir.path());
         kc.set_totp_marker(true).unwrap();
-        assert_eq!(db_key(&kc, Creation::MustExist), Err(LoadError::Invalid));
+        assert_eq!(db_key(&kc, Creation::MustExist), Err(LoadError::TotpSecretMissing));
         assert_eq!(store.items.lock().get(ACCOUNT_SECRETS).unwrap(), "{illisible");
         assert!(store.has(LEGACY_ACCOUNT_DB_KEY));
     }
@@ -1242,7 +1287,7 @@ pub(crate) mod tests {
         store.items.lock().insert(ACCOUNT_SECRETS.into(), "{illisible".into());
         std::fs::write(dir.path().join(MIGRATION_PENDING_FILE), b"0").unwrap();
         let kc2 = keychain(&store, dir.path());
-        assert_eq!(db_key(&kc2, Creation::MustExist), Err(LoadError::Invalid));
+        assert_eq!(db_key(&kc2, Creation::MustExist), Err(LoadError::TotpSecretMissing));
         assert_eq!(store.items.lock().get(ACCOUNT_SECRETS).unwrap(), "{illisible");
     }
 
@@ -1385,8 +1430,8 @@ pub(crate) mod tests {
         let store = FakeStore::with(&[(LEGACY_ACCOUNT_DB_KEY, "k")]);
         let kc = keychain(&store, dir.path());
         kc.set_totp_marker(true).unwrap();
-        assert_eq!(db_key(&kc, Creation::MustExist), Err(LoadError::Invalid));
-        assert_eq!(db_key(&kc, Creation::CreateIfMissing), Err(LoadError::Invalid));
+        assert_eq!(db_key(&kc, Creation::MustExist), Err(LoadError::TotpSecretMissing));
+        assert_eq!(db_key(&kc, Creation::CreateIfMissing), Err(LoadError::TotpSecretMissing));
         assert!(!store.has(ACCOUNT_SECRETS), "rien n'est écrit");
         assert!(store.has(LEGACY_ACCOUNT_DB_KEY));
         assert!(kc.totp_marker());
@@ -1439,6 +1484,115 @@ pub(crate) mod tests {
         store.items.lock().insert(ACCOUNT_SECRETS.into(), "{illisible".into());
         let kc2 = keychain(&store, dir.path());
         assert_eq!(db_key(&kc2, Creation::MustExist), Err(LoadError::Invalid));
+    }
+
+    #[test]
+    fn nouveau_totp_ancien_totp_non_reecrit_jamais_reconstruit_avec_le_secret_remplace() {
+        // Anciens éléments restés (nettoyage abandonné), nouveau secret S2 dont la réécriture dans
+        // l'ancien TOTP est refusée : l'ancienne clé identique est supprimée, les anciens éléments
+        // sont déclarés périmés ; si l'élément combiné disparaît, S1 ne revient jamais.
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "k");
+        let store = FakeStore::with(&[
+            (ACCOUNT_SECRETS, &json("k", Some("S1"))),
+            (LEGACY_ACCOUNT_DB_KEY, "k"),
+            (LEGACY_ACCOUNT_TOTP, "S1"),
+        ]);
+        store.deny_set.lock().insert(LEGACY_ACCOUNT_TOTP.into());
+        let kc = keychain(&store, dir.path());
+        kc.update(|s| s.totp_secret = Some("S2".into())).unwrap();
+        assert!(dir.path().join(LEGACY_STALE_FILE).exists());
+        assert!(!store.has(LEGACY_ACCOUNT_DB_KEY), "clé identique conservée dans secrets_v2");
+        assert_eq!(store.combined().unwrap().db_key, "k");
+
+        store.items.lock().remove(ACCOUNT_SECRETS);
+        let kc2 = keychain(&store, dir.path());
+        assert_eq!(db_key(&kc2, Creation::MustExist), Err(LoadError::LegacyStale));
+        assert_eq!(db_key(&kc2, Creation::CreateIfMissing), Err(LoadError::LegacyStale));
+        assert!(!store.has(ACCOUNT_SECRETS), "rien n'est écrit");
+        assert_eq!(store.items.lock().get(LEGACY_ACCOUNT_TOTP).map(String::as_str), Some("S1"));
+    }
+
+    #[test]
+    fn premier_totp_ancienne_cle_illisible_supprimee_si_identique_ou_perimee() {
+        // Ancienne clé restante sans ancien TOTP, TOTP activé : création de l'ancien TOTP refusée.
+        // L'ancienne clé identique est supprimée (une 1.5.x réinstallée n'ouvre pas la base sans
+        // code) et les anciens éléments ne servent plus à reconstruire sans TOTP.
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "k");
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None)), (LEGACY_ACCOUNT_DB_KEY, "k")]);
+        store.deny_set.lock().insert(LEGACY_ACCOUNT_TOTP.into());
+        let kc = keychain(&store, dir.path());
+        kc.update(|s| s.totp_secret = Some("S2".into())).unwrap();
+        assert!(!store.has(LEGACY_ACCOUNT_DB_KEY));
+        assert!(dir.path().join(LEGACY_STALE_FILE).exists());
+    }
+
+    #[test]
+    fn ancienne_cle_differente_jamais_supprimee_quand_la_synchro_echoue() {
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "k");
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None)), (LEGACY_ACCOUNT_DB_KEY, "autre")]);
+        store.deny_set.lock().insert(LEGACY_ACCOUNT_TOTP.into());
+        let kc = keychain(&store, dir.path());
+        kc.update(|s| s.totp_secret = Some("S2".into())).unwrap();
+        assert_eq!(store.items.lock().get(LEGACY_ACCOUNT_DB_KEY).map(String::as_str), Some("autre"));
+        assert!(dir.path().join(LEGACY_STALE_FILE).exists());
+
+        store.items.lock().remove(ACCOUNT_SECRETS);
+        assert_eq!(db_key(&keychain(&store, dir.path()), Creation::CreateIfMissing), Err(LoadError::LegacyStale));
+    }
+
+    #[test]
+    fn ancienne_cle_refusee_pendant_la_synchro_anciens_elements_perimes() {
+        // Lecture de l'ancienne clé refusée (demande macOS refusée) : jamais de silence, les
+        // anciens éléments sont déclarés périmés.
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "k");
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None)), (LEGACY_ACCOUNT_DB_KEY, "k")]);
+        store.deny_get.lock().insert(LEGACY_ACCOUNT_DB_KEY.into());
+        let kc = keychain(&store, dir.path());
+        kc.update(|s| s.totp_secret = Some("S2".into())).unwrap();
+        assert!(dir.path().join(LEGACY_STALE_FILE).exists());
+        assert!(store.has(LEGACY_ACCOUNT_DB_KEY), "jamais supprimée sans avoir été comparée");
+    }
+
+    #[test]
+    fn synchro_reussie_retire_le_fichier_perime() {
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "k");
+        std::fs::write(dir.path().join(LEGACY_STALE_FILE), b"1").unwrap();
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", Some("S1"))), (LEGACY_ACCOUNT_TOTP, "S1")]);
+        let kc = keychain(&store, dir.path());
+        kc.update(|s| s.totp_secret = Some("S2".into())).unwrap();
+        assert!(!dir.path().join(LEGACY_STALE_FILE).exists());
+    }
+
+    #[test]
+    fn fichier_perime_sans_ancien_element_premiere_installation_inchangee() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(LEGACY_STALE_FILE), b"1").unwrap();
+        let store = FakeStore::with(&[]);
+        let kc = keychain(&store, dir.path());
+        assert_eq!(db_key(&kc, Creation::MustExist), Err(LoadError::NotFound));
+        assert_eq!(db_key(&kc, Creation::CreateIfMissing).unwrap().len(), 64);
+    }
+
+    #[test]
+    fn update_with_must_exist_ne_genere_jamais_de_cle() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FakeStore::with(&[]);
+        let kc = keychain(&store, dir.path());
+        assert!(kc.update_with(Creation::MustExist, |s| s.totp_secret = Some("S".into())).is_err());
+        assert!(!store.has(ACCOUNT_SECRETS));
+    }
+
+    #[test]
+    fn messages_totp_introuvable_et_anciens_perimes_sans_secret_ni_invitation_a_base_vide() {
+        for m in [LoadError::TotpSecretMissing.message(), LoadError::LegacyStale.message()] {
+            assert!(m.contains("secrets_v2") && m.contains("rien n'a été modifié"));
+            assert!(!m.contains("Restaurez une sauvegarde."), "pas le message « illisible » générique");
+        }
     }
 
     #[test]

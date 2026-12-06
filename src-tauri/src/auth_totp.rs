@@ -228,9 +228,9 @@ fn enable_totp(kc: &Keychain, secret: &str, creation: Creation) -> Result<(), St
     let previous = kc
         .with_secrets(creation, |s| s.totp_secret.clone().map(Zeroizing::new))
         .map_err(|e| e.message())?;
-    kc.update(|s| s.totp_secret = Some(secret.to_string()))?;
+    kc.update_with(creation, |s| s.totp_secret = Some(secret.to_string()))?;
     if let Err(e) = kc.set_totp_marker(true) {
-        let _ = kc.update(|s| s.totp_secret = previous.as_ref().map(|p| p.to_string()));
+        let _ = kc.update_with(creation, |s| s.totp_secret = previous.as_ref().map(|p| p.to_string()));
         return Err(format!("Enregistrement du mode TOTP impossible : {e}"));
     }
     Ok(())

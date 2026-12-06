@@ -104,7 +104,13 @@ d'accessibilité et même liste de contrôle d'accès que les anciens éléments
   (nouvelle configuration, révocation), un ancien élément TOTP différent est **réécrit avec le
   nouveau secret** (nouvelle configuration ; créé s'il manque alors que l'ancienne clé de base
   existe, pour qu'une 1.5.x réinstallée exige toujours un code) ou supprimé (révocation) ; si c'est
-  impossible, la migration n'est plus marquée en cours (jamais de retour d'un secret remplacé). Cette migration peut afficher
+  impossible (refus du trousseau), la migration n'est plus marquée en cours, l'ancienne clé de
+  base identique à celle de `secrets_v2` est supprimée et les anciens éléments sont déclarés
+  périmés (fichier non secret `anciens_elements_perimes`) : ils ne servent plus jamais à
+  reconstruire `secrets_v2` (base fermée avec un message), jamais de retour d'un secret remplacé
+  ni de code qui disparaît. Un `secrets_v2` absent ou illisible alors que le marqueur `totp_actif`
+  annonce le TOTP sans secret TOTP disponible : base fermée avec un message dédié, rien n'est
+  écrit. Cette migration peut afficher
   quelques demandes une seule fois (lecture et suppression des anciens éléments).
 - **Retour à la 1.5.0 non pris en charge** : la 1.5.0 ne connaît pas `secrets_v2`. Après la
   migration, réinstaller la 1.5.0 ouvrirait une base vide sans code TOTP (la base réelle serait mise
@@ -115,14 +121,21 @@ d'accessibilité et même liste de contrôle d'accès que les anciens éléments
 - **Signature** : une app non signée change d'identité à chaque version, ce qui efface
   « Toujours autoriser ». Signée avec un certificat auto-signé stable (voir
   [build-deploy.md](./build-deploy.md#signature-de-lapplication)), l'autorisation est conservée
-  d'une version à l'autre. Le certificat devient alors la clé d'accès aux secrets : jamais de
-  signature pour une PR (le code d'une PR ne voit ni le certificat ni les secrets), clé privée
-  importée non exportable et réservée à `codesign`, `.p12` jamais copié dans le presse-papiers.
+  d'une version à l'autre. Le certificat devient alors la clé d'accès aux secrets : signature
+  seulement pour une publication lancée depuis `main` et pour le commit du tag (jamais pour une
+  PR, une autre branche ou une exécution manuelle de la CI), clé privée importée non exportable
+  et réservée à `codesign`, `.p12` jamais copié dans le presse-papiers ni dans un dossier
+  synchronisé. Limite : pendant le build d'une publication, le code des dépendances peut faire
+  signer un autre programme par `codesign` (la clé reste non exportable mais le trousseau de
+  signature est déverrouillé) ; d'où des dépendances verrouillées et revues.
 - **Mémoire** : les secrets sont effacés de la mémoire à la déconnexion d'un mode protégé, à une
   déconnexion dont la vérification du mode échoue, et après trop de codes TOTP faux (blocage).
   Un secret TOTP en cours de configuration est abandonné au passage au déverrouillage Mac et ne
   peut jamais ouvrir une session quand un mode de protection existe déjà sans connexion. En mode
-  Mac, configurer le TOTP ne génère jamais de clé de base dans le trousseau.
+  Mac, configurer le TOTP ne génère pas de clé de base dans le trousseau (lecture et écriture en
+  `MustExist`), sauf dans le cas hérité de la 1.5.0 où seul un ancien élément TOTP existe : une
+  clé est alors générée mais jamais utilisée (la base du mode Mac s'ouvre avec la clé du Secure
+  Enclave).
 
 ## Stockage des fichiers
 
