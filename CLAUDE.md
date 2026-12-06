@@ -109,6 +109,8 @@ ensure_authenticated(&session)?;
 ```
 This checks the in-memory session token (set after iPhone challenge verification).
 
+**Seule exception : `reinitialiser_application`** (`src-tauri/src/reinitialisation.rs`, lot L, décision utilisateur du 06/12/2026). Elle s'exécute sans `ensure_authenticated`, car elle sert quand le code est perdu. Elle ne fait qu'**effacer** (base, documents, éléments du Trousseau, clé Mac, fichiers d'état) après vérification côté Rust du mot tapé « EFFACER ». Elle ne lit, ne renvoie, n'exporte et ne journalise jamais aucune donnée. Ce n'est pas une faille : un accès physique permet d'effacer, pas de lire. Ne jamais ajouter d'autre commande sans authentification ni élargir celle-ci.
+
 ### Adding a Tauri command
 1. Write `#[tauri::command]` function in `commands/<domain>.rs`
 2. Add it to `invoke_handler![]` in `lib.rs`
