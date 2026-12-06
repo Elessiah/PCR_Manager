@@ -188,11 +188,15 @@ une ancienne clé refusée garde toujours la connexion bloquée (décision du lo
   données pas accessible… Rien n'a été effacé » et « Réessayer » — jamais le message
   « réinitialisation inachevée », qui pousserait à tout effacer pour un simple problème d'accès.
 - **Concurrence** : la réinitialisation, `startup_open_db` et les commandes d'authentification
-  (`totp_login`, `totp_setup_confirm`, `totp_revoke`, `mac_auth_start`, `mac_se_activate`)
+  (`totp_setup_start`, `totp_login`, `totp_setup_confirm`, `totp_revoke`, `mac_auth_start`,
+  `mac_se_activate`)
   prennent le même verrou (`StartupLock`) et refusent d'agir tant que le marqueur existe : une
   connexion commencée avant ne peut pas rouvrir la base ni authentifier la session après
-  l'effacement. Tant que le marqueur existe, `has_totp_checked` (aussi appelé sans ce verrou par
-  `totp_available`, `totp_setup_start`, `logout`) ne lit pas le trousseau et répond « protégé » :
+  l'effacement, ni garder un secret TOTP en attente généré avant. Tant que le marqueur existe,
+  aucune lecture du trousseau n'a lieu : le contrôle est refait dans `Keychain::load`, sous le
+  verrou des secrets que l'effacement du trousseau prend aussi (un appel sans `StartupLock`, par
+  exemple `totp_available` ou `logout`, qui attendait ce verrou trouve le marqueur et ne relit
+  rien), et `has_totp_checked` répond « protégé » :
   aucune migration ne réécrit `secrets_v2` ni un fichier d'état depuis un ancien élément pas
   encore effacé, et aucune nouvelle configuration n'est proposée (`totp_setup_start` affiche
   alors le message de réinitialisation inachevée). Dossier de données introuvable ou illisible

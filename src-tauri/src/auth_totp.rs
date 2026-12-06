@@ -102,7 +102,12 @@ pub fn totp_disponible(kc: &Keychain) -> Result<bool, String> {
 pub async fn totp_setup_start(
     app: tauri::AppHandle,
     session: tauri::State<'_, SessionState>,
+    lock: tauri::State<'_, crate::db::StartupLock>,
 ) -> Result<String, String> {
+    // Jamais en même temps qu'une réinitialisation : sinon un secret généré avant pourrait être
+    // gardé en mémoire (`pending_totp`) après qu'elle l'a vidé, puis confirmé sur l'installation
+    // neuve.
+    let _guard = lock.0.lock().await;
     // Réinitialisation inachevée ou dossier invérifiable : message explicite plutôt que
     // « mode de protection déjà configuré ».
     crate::reinitialisation::refuser_si_inachevee(&app)?;
@@ -308,6 +313,8 @@ pub fn has_totp_checked(kc: &Keychain) -> Result<bool, LoadError> {
     }) {
         Ok(true) => Ok(true),
         Ok(false) | Err(LoadError::NotFound) => Ok(false),
+        // Réinitialisation commencée pendant l'attente du verrou : mode protégé (comme ci-dessus).
+        Err(LoadError::ReinitialisationInachevee) => Ok(true),
         Err(e) => Err(e),
     }
 }

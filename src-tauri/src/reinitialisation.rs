@@ -758,4 +758,32 @@ mod tests {
         assert!(store.items.lock().is_empty());
         assert_eq!(crate::auth_totp::has_totp_checked(&kc), Ok(false), "installation neuve ensuite");
     }
+
+    /// Garde de source : chaque commande qui authentifie, ouvre la base ou garde un secret en
+    /// mémoire attend le verrou que la réinitialisation tient pendant tout l'effacement, puis
+    /// contrôle le marqueur. Sinon un appel commencé avant pourrait ranimer une session, une base
+    /// ou un secret TOTP en attente après l'effacement.
+    #[test]
+    fn commandes_d_authentification_attendent_le_verrou_de_reinitialisation() {
+        let totp = include_str!("auth_totp.rs");
+        let mac = include_str!("auth_mac.rs");
+        let commandes = [
+            (totp, "totp_setup_start"),
+            (totp, "totp_setup_confirm"),
+            (totp, "totp_login"),
+            (mac, "mac_auth_start"),
+            (mac, "mac_se_activate"),
+        ];
+        for (source, nom) in commandes {
+            let debut = source.find(&format!("pub async fn {nom}(")).expect(nom);
+            let reste = &source[debut..];
+            let fin = reste[1..].find("#[tauri::command]").map_or(reste.len(), |i| i + 1);
+            let corps = &reste[..fin];
+            let verrou = corps.find("lock.0.lock().await").unwrap_or_else(|| panic!("{nom} : verrou"));
+            let controle = corps
+                .find("refuser_si_inachevee(&app)")
+                .unwrap_or_else(|| panic!("{nom} : contrôle du marqueur"));
+            assert!(verrou < controle, "{nom} : marqueur contrôlé sous le verrou");
+        }
+    }
 }
