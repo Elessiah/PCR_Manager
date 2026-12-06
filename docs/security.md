@@ -194,7 +194,11 @@ une ancienne clé refusée garde toujours la connexion bloquée (décision du lo
   l'effacement. Tant que le marqueur existe, `has_totp_checked` (aussi appelé sans ce verrou par
   `totp_available`, `totp_setup_start`, `logout`) ne lit pas le trousseau et répond « protégé » :
   aucune migration ne réécrit `secrets_v2` ni un fichier d'état depuis un ancien élément pas
-  encore effacé, et aucune nouvelle configuration n'est proposée. Le marqueur `totp_actif` n'est reposé par une lecture du trousseau que sous le
+  encore effacé, et aucune nouvelle configuration n'est proposée (`totp_setup_start` affiche
+  alors le message de réinitialisation inachevée). Dossier de données introuvable ou illisible
+  (aucune réinitialisation commencée) : le trousseau n'est ni lu ni écrit, aucun fichier d'état
+  n'est écrit (jamais dans le dossier courant) et `totp_available` / `totp_setup_start` rendent
+  le message « Rien n'a été effacé » au lieu d'inventer un mode TOTP. Le marqueur `totp_actif` n'est reposé par une lecture du trousseau que sous le
   verrou des secrets, que la réinitialisation prend pour vider le trousseau : il ne peut pas
   réapparaître après l'étape 7. Les écritures de documents se font sous le verrou de la base, que la
   réinitialisation attend avant de la fermer. La clé Secure Enclave est supprimée jusqu'à ce que

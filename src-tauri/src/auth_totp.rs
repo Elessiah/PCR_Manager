@@ -83,7 +83,16 @@ pub async fn totp_available(app: tauri::AppHandle) -> Result<bool, String> {
     if crate::db::has_mac_wrapped_key(&app) {
         return Ok(app.state::<Keychain>().totp_marker());
     }
-    blocking(&app, has_totp).await
+    blocking(&app, totp_disponible).await?
+}
+
+/// Réponse de `totp_available` : comme `has_totp` (un refus du trousseau laisse le code exigé),
+/// sauf un dossier de données invérifiable, rendu en erreur (« Rien n'a été effacé »).
+pub fn totp_disponible(kc: &Keychain) -> Result<bool, String> {
+    match has_totp_checked(kc) {
+        Err(LoadError::EtatInverifiable) => Err(LoadError::EtatInverifiable.message()),
+        r => Ok(r.unwrap_or(true)),
+    }
 }
 
 /// Génère un nouveau secret TOTP et retourne l'URI otpauth. Le secret reste en mémoire : il
@@ -94,6 +103,9 @@ pub async fn totp_setup_start(
     app: tauri::AppHandle,
     session: tauri::State<'_, SessionState>,
 ) -> Result<String, String> {
+    // Réinitialisation inachevée ou dossier invérifiable : message explicite plutôt que
+    // « mode de protection déjà configuré ».
+    crate::reinitialisation::refuser_si_inachevee(&app)?;
     let already_protected =
         crate::db::has_mac_wrapped_key(&app) || blocking(&app, has_totp).await?;
     if already_protected && !*session.authenticated.lock() {
@@ -274,9 +286,12 @@ pub fn has_totp_checked(kc: &Keychain) -> Result<bool, LoadError> {
     // Réinitialisation inachevée : aucune lecture du trousseau (jamais de migration qui
     // réécrirait `secrets_v2` ou un fichier d'état depuis un ancien élément pas encore effacé).
     // Mode considéré protégé : aucune nouvelle configuration n'est proposée tant qu'elle n'est
-    // pas terminée.
-    if kc.reinitialisation_inachevee() {
-        return Ok(true);
+    // pas terminée. Dossier inconnu ou illisible (aucune réinitialisation commencée) : erreur
+    // « Rien n'a été effacé » + « Réessayer », jamais un mode TOTP qui n'existe pas.
+    match kc.etat_reinitialisation() {
+        Ok(()) => {}
+        Err(m) if m == crate::reinitialisation::MESSAGE_INACHEVEE => return Ok(true),
+        Err(_) => return Err(LoadError::EtatInverifiable),
     }
     if kc.totp_marker() {
         return Ok(true);
@@ -660,5 +675,51 @@ mod tests {
         // Verify counters are reset
         assert_eq!(*session.failed_totp.lock(), 0);
         assert!(session.locked_until.lock().is_none());
+    }
+
+    #[test]
+    fn dossier_de_donnees_inconnu_ni_lecture_ni_ecriture_ni_mode_totp_invente() {
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", Some(SECRET)))]);
+        let kc = Keychain::pour_dossier(
+            Box::new(store.clone()),
+            None,
+            Box::new(|_, _| crate::keychain::Probe::Unknown),
+        );
+        assert_eq!(has_totp_checked(&kc), Err(LoadError::EtatInverifiable));
+        let message = totp_disponible(&kc).unwrap_err();
+        assert!(message.contains("Rien n'a été effacé"), "jamais un écran de code inventé");
+        assert!(has_totp(&kc), "ailleurs, fermé par défaut (déconnexion : base fermée)");
+        assert!(matches!(kc.with_secrets(Creation::CreateIfMissing, |_| ()), Err(LoadError::EtatInverifiable)));
+        assert!(kc.update(|s| s.totp_secret = None).is_err());
+        assert!(kc.set_totp_marker(true).is_err(), "aucun fichier dans le dossier courant");
+        assert!(!kc.totp_marker());
+        assert_eq!(store.reads(), 0, "trousseau jamais lu");
+        assert_eq!(store.combined().unwrap().totp_secret.as_deref(), Some(SECRET), "rien modifié");
+    }
+
+    #[test]
+    fn totp_disponible_inchange_hors_dossier_inverifiable() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None))]);
+        let kc = keychain(&store, dir.path());
+        assert_eq!(totp_disponible(&kc), Ok(false));
+        store.deny_get.lock().insert(ACCOUNT_SECRETS.into());
+        kc.forget();
+        assert_eq!(totp_disponible(&kc), Ok(true), "un refus du trousseau laisse le code exigé");
+        std::fs::write(dir.path().join(crate::reinitialisation::MARQUEUR_REINITIALISATION), b"").unwrap();
+        assert_eq!(totp_disponible(&kc), Ok(true), "réinitialisation inachevée : mode protégé");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dossier_illisible_n_invente_pas_de_mode_totp() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("donnees");
+        std::fs::write(&dir, b"pas un dossier").unwrap();
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None))]);
+        let kc = keychain(&store, &dir);
+        assert_eq!(has_totp_checked(&kc), Err(LoadError::EtatInverifiable));
+        assert!(totp_disponible(&kc).is_err());
+        assert_eq!(store.reads(), 0);
     }
 }

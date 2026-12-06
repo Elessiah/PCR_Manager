@@ -97,6 +97,7 @@ pub fn verifier_etat(dir: Option<&Path>) -> Result<(), &'static str> {
 
 /// Vrai si une base ne doit pas être ouverte : réinitialisation commencée et non terminée dans
 /// `dir`, ou état invérifiable (fermé par défaut).
+#[cfg(test)]
 pub fn inachevee(dir: &Path) -> bool {
     verifier_etat(Some(dir)).is_err()
 }
@@ -652,8 +653,18 @@ mod tests {
 
     #[test]
     fn message_inachevee_reconnu_par_le_frontend() {
-        // `estReinitialisationInachevee` (src/modules/auth/reinitialisation.ts) teste ce début.
-        assert!(MESSAGE_INACHEVEE.starts_with("Une réinitialisation de PCR Manager a été commencée"));
+        // `estReinitialisationInachevee` (src/modules/auth/reinitialisation.ts) teste ce début :
+        // il est lu dans le source TS, toute divergence de texte fait échouer ce test.
+        let ts = include_str!("../../src/modules/auth/reinitialisation.ts");
+        let decl = "const DEBUT_MESSAGE_INACHEVEE = '";
+        let debut = &ts[ts.find(decl).expect("constante TS présente") + decl.len()..];
+        let debut = &debut[..debut.find('\'').unwrap()];
+        assert!(debut.len() > 20);
+        assert!(MESSAGE_INACHEVEE.starts_with(debut));
+        assert!(!MESSAGE_ETAT_INVERIFIABLE.starts_with(debut));
+        // Le test Vitest utilise une copie exacte du message invérifiable.
+        let test_ts = include_str!("../../src/modules/auth/__tests__/reinitialisation.test.tsx");
+        assert!(test_ts.contains(MESSAGE_ETAT_INVERIFIABLE), "copie du message à jour dans le test Vitest");
     }
 
     #[test]

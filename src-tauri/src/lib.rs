@@ -27,9 +27,10 @@ pub fn run() {
             app.manage(db::StartupLock::default());
             app.manage(auth_totp::SessionState::new());
             // Construction sans lecture : le trousseau n'est lu qu'au premier besoin.
-            app.manage(keychain::Keychain::new(
+            // Dossier de données inconnu : jamais le dossier courant (trousseau ni lu ni écrit).
+            app.manage(keychain::Keychain::pour_dossier(
                 Box::new(keychain::KeyringStore),
-                db::app_data_dir(app.handle()),
+                app.path().app_local_data_dir().ok(),
                 Box::new(db::key_opens_db),
             ));
 

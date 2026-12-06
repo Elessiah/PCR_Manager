@@ -87,17 +87,30 @@ impl SecretStore for KeyringStore {
 
     fn delete(&self, account: &str) -> Result<(), StoreError> {
         let entry = keyring::Entry::new(SERVICE, account).map_err(keyring_error)?;
-        // Un seul élément supprimé par appel : des doublons (autres trousseaux) sont supprimés
-        // jusqu'au dernier (« absent »), avec une limite pour ne jamais boucler.
-        for _ in 0..16 {
-            match entry.delete_password() {
-                Ok(()) => continue,
-                Err(keyring::Error::NoEntry) => return Ok(()),
-                Err(e) => return Err(keyring_error(e)),
-            }
-        }
-        Err(StoreError("éléments en double impossibles à supprimer".into()))
+        supprimer_jusqu_a_absence(|| match entry.delete_password() {
+            Ok(()) => Ok(true),
+            Err(keyring::Error::NoEntry) => Ok(false),
+            Err(e) => Err(keyring_error(e)),
+        })
     }
+}
+
+/// Nombre maximal de suppressions d'un même compte (doublons dans d'autres trousseaux).
+const SUPPRESSIONS_MAX: usize = 16;
+
+/// Supprime un élément jusqu'à ce qu'il soit absent : `supprimer_une_fois` rend `Ok(true)` si une
+/// copie a été supprimée, `Ok(false)` si l'élément est absent. Un seul élément est supprimé par
+/// appel au trousseau macOS : des doublons (autres trousseaux) sont supprimés jusqu'au dernier,
+/// avec une limite pour ne jamais boucler. Un refus en cours de route est une erreur.
+fn supprimer_jusqu_a_absence(
+    mut supprimer_une_fois: impl FnMut() -> Result<bool, StoreError>,
+) -> Result<(), StoreError> {
+    for _ in 0..SUPPRESSIONS_MAX {
+        if !supprimer_une_fois()? {
+            return Ok(());
+        }
+    }
+    Err(StoreError("éléments en double impossibles à supprimer".into()))
 }
 
 // ── Contenu de l'élément combiné ─────────────────────────────────────────────
@@ -164,6 +177,9 @@ pub enum LoadError {
     /// Élément combiné absent ou illisible et anciens éléments périmés (`LEGACY_STALE_FILE`) :
     /// ils ne sont pas réutilisés. Base fermée, rien n'est écrit.
     LegacyStale,
+    /// Dossier de données inconnu ou état de réinitialisation invérifiable (dossier illisible) :
+    /// trousseau ni lu ni écrit, aucun fichier d'état écrit (jamais dans le dossier courant).
+    EtatInverifiable,
 }
 
 impl LoadError {
@@ -175,6 +191,7 @@ impl LoadError {
             LoadError::LegacyKeyDenied(detail) => format!("La clé de la base de données se trouve encore dans l'ancien élément du trousseau « PCRManager » (compte « db_encryption_key »), dont l'accès est refusé : la base reste fermée et rien n'a été modifié (aucune donnée perdue). Relancez PCR Manager et cliquez « Toujours autoriser » quand macOS demande l'accès. Si la demande n'apparaît plus : ouvrez l'app Trousseau d'accès, double-cliquez sur cet élément, onglet « Contrôle d'accès », ajoutez PCR Manager, enregistrez puis relancez PCR Manager. (détail : {detail})"),
             LoadError::TotpSecretMissing => "Le code TOTP est activé sur ce Mac, mais le secret TOTP est introuvable dans le trousseau (élément « PCRManager », compte « secrets_v2 », absent ou illisible). La base reste fermée et rien n'a été modifié (aucune donnée supprimée) : PCR Manager ne crée jamais de base sans code à la place. Restaurez le trousseau de la session depuis une sauvegarde du Mac.".into(),
             LoadError::LegacyStale => "L'élément « PCRManager » (compte « secrets_v2 ») du trousseau est absent ou illisible, et les anciens éléments « db_encryption_key » / « totp_secret » ne correspondent plus au secret TOTP actuel : ils ne sont pas réutilisés. La base reste fermée et rien n'a été modifié (aucune donnée supprimée). Restaurez le trousseau de la session depuis une sauvegarde du Mac.".into(),
+            LoadError::EtatInverifiable => crate::reinitialisation::MESSAGE_ETAT_INVERIFIABLE.into(),
             LoadError::KeyConflictUnverified => "Migration du trousseau inachevée : la clé de la base enregistrée dans l'élément « secrets_v2 » diffère de celle de l'ancien élément « db_encryption_key », et la base n'a pas pu être ouverte pour savoir laquelle est la bonne (base occupée ou dossier inaccessible). La base reste fermée, rien n'a été modifié et aucune donnée n'est perdue. Fermez les autres programmes qui utilisent la base, vérifiez que le dossier de données de PCR Manager est accessible en écriture, puis relancez PCR Manager.".into(),
         }
     }
@@ -199,13 +216,24 @@ pub type DbProbe = Box<dyn Fn(&Path, &str) -> Probe + Send + Sync>;
 pub struct Keychain {
     store: Box<dyn SecretStore>,
     dir: PathBuf,
+    /// Faux si le dossier de données de l'application est inconnu : `dir` est alors vide et
+    /// jamais utilisé (aucune lecture ni écriture du trousseau, aucun fichier d'état).
+    dir_connu: bool,
     probe: DbProbe,
     cache: Mutex<Option<Secrets>>,
 }
 
 impl Keychain {
+    #[cfg(test)]
     pub fn new(store: Box<dyn SecretStore>, dir: PathBuf, probe: DbProbe) -> Self {
-        Self { store, dir, probe, cache: Mutex::new(None) }
+        Self::pour_dossier(store, Some(dir), probe)
+    }
+
+    /// Comme `new`, avec un dossier de données peut-être inconnu (`None`) : jamais le dossier
+    /// courant à la place ; toute lecture des secrets est alors refusée (`EtatInverifiable`).
+    pub fn pour_dossier(store: Box<dyn SecretStore>, dir: Option<PathBuf>, probe: DbProbe) -> Self {
+        let dir_connu = dir.is_some();
+        Self { store, dir: dir.unwrap_or_default(), dir_connu, probe, cache: Mutex::new(None) }
     }
 
     /// Donne accès aux secrets, en lisant le trousseau seulement s'ils ne sont pas en mémoire.
@@ -297,17 +325,21 @@ impl Keychain {
         self.cache.lock().is_some()
     }
 
-    /// Vrai si une réinitialisation est commencée et non terminée (ou invérifiable) dans le
-    /// dossier de données.
-    pub fn reinitialisation_inachevee(&self) -> bool {
-        crate::reinitialisation::inachevee(&self.dir)
+    /// État de réinitialisation du dossier de données (`reinitialisation::verifier_etat`) :
+    /// `MESSAGE_INACHEVEE` (commencée, non terminée) ou `MESSAGE_ETAT_INVERIFIABLE` (dossier
+    /// inconnu ou illisible).
+    pub fn etat_reinitialisation(&self) -> Result<(), &'static str> {
+        crate::reinitialisation::verifier_etat(self.dir_connu.then_some(self.dir.as_path()))
     }
 
     pub fn totp_marker(&self) -> bool {
-        self.dir.join(TOTP_MARKER_FILE).is_file()
+        self.dir_connu && self.dir.join(TOTP_MARKER_FILE).is_file()
     }
 
     pub fn set_totp_marker(&self, on: bool) -> std::io::Result<()> {
+        if !self.dir_connu {
+            return Err(std::io::Error::other("dossier de données inconnu"));
+        }
         let path = self.dir.join(TOTP_MARKER_FILE);
         if on {
             std::fs::create_dir_all(&self.dir)?;
@@ -346,6 +378,11 @@ impl Keychain {
     }
 
     fn load(&self, creation: Creation) -> Result<Secrets, LoadError> {
+        // Dossier inconnu : ni lecture du trousseau ni migration (qui écrirait des fichiers
+        // d'état), jamais dans le dossier courant.
+        if !self.dir_connu {
+            return Err(LoadError::EtatInverifiable);
+        }
         match self.get(ACCOUNT_SECRETS)? {
             Some(raw) => {
                 let Some(s) = Secrets::parse(&raw) else {
@@ -1668,5 +1705,51 @@ pub(crate) mod tests {
     fn keyring_bad_encoding_ne_formate_pas_les_octets() {
         let e = keyring_error(keyring::Error::BadEncoding(b"SECRET-BYTES".to_vec()));
         assert!(!e.0.contains("SECRET"));
+    }
+
+    #[test]
+    fn suppression_jusqu_a_absence_retire_tous_les_doublons_en_un_appel() {
+        let mut copies = 3;
+        let mut appels = 0;
+        let r = super::supprimer_jusqu_a_absence(|| {
+            appels += 1;
+            if copies > 0 {
+                copies -= 1;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        });
+        assert!(r.is_ok());
+        assert_eq!(copies, 0);
+        assert_eq!(appels, 4, "jusqu'à « absent »");
+    }
+
+    #[test]
+    fn suppression_jusqu_a_absence_limitee() {
+        let mut appels = 0;
+        let r = super::supprimer_jusqu_a_absence(|| {
+            appels += 1;
+            Ok(true)
+        });
+        assert!(r.is_err(), "jamais annoncé supprimé");
+        assert_eq!(appels, super::SUPPRESSIONS_MAX);
+    }
+
+    #[test]
+    fn suppression_jusqu_a_absence_refus_en_cours_de_route() {
+        let mut appels = 0;
+        let r = super::supprimer_jusqu_a_absence(|| {
+            appels += 1;
+            if appels == 2 { Err(StoreError("refus".into())) } else { Ok(true) }
+        });
+        assert!(r.is_err());
+        assert_eq!(appels, 2, "arrêt au refus");
+        assert!(super::supprimer_jusqu_a_absence(|| Ok(false)).is_ok(), "absent : rien à faire");
+    }
+
+    #[test]
+    fn message_etat_inverifiable() {
+        assert_eq!(LoadError::EtatInverifiable.message(), crate::reinitialisation::MESSAGE_ETAT_INVERIFIABLE);
     }
 }
