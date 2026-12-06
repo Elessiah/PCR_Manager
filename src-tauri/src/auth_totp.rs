@@ -578,11 +578,12 @@ mod tests {
 
     #[test]
     fn enable_totp_marqueur_impossible_remet_l_ancien_secret() {
+        // Marqueur impossible à écrire (un dossier à sa place) dans un dossier de données lisible
+        // (un dossier illisible est refusé dès la lecture : `EtatInverifiable`).
         let dir = tempfile::tempdir().unwrap();
-        let file_as_dir = dir.path().join("pas-un-dossier");
-        std::fs::write(&file_as_dir, b"x").unwrap();
+        std::fs::create_dir(dir.path().join(TOTP_MARKER_FILE)).unwrap();
         let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None))]);
-        let kc = keychain(&store, &file_as_dir);
+        let kc = keychain(&store, dir.path());
         assert!(enable_totp(&kc, SECRET, Creation::CreateIfMissing).is_err());
         assert_eq!(store.combined().unwrap().totp_secret, None);
         assert!(!has_totp(&kc), "jamais de code exigé pour un secret non confirmé");

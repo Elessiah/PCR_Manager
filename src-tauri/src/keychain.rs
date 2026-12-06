@@ -1220,11 +1220,12 @@ pub(crate) mod tests {
 
     #[test]
     fn migrate_marqueur_de_migration_impossible_utilise_l_ancienne_cle_sans_ecrire() {
+        // Marqueur de migration impossible à écrire (un dossier à sa place) dans un dossier de
+        // données lisible (un dossier illisible est refusé dès la lecture : `EtatInverifiable`).
         let dir = tempfile::tempdir().unwrap();
-        let file_as_dir = dir.path().join("pas-un-dossier");
-        std::fs::write(&file_as_dir, b"x").unwrap();
+        std::fs::create_dir(dir.path().join(MIGRATION_PENDING_FILE)).unwrap();
         let store = FakeStore::with(&[(LEGACY_ACCOUNT_DB_KEY, "old-key")]);
-        let kc = keychain(&store, &file_as_dir);
+        let kc = keychain(&store, dir.path());
         assert_eq!(db_key(&kc, Creation::CreateIfMissing).unwrap(), "old-key");
         assert!(!store.has(ACCOUNT_SECRETS));
         assert!(store.has(LEGACY_ACCOUNT_DB_KEY));
