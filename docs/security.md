@@ -43,6 +43,100 @@ La base SQLite est chiffrée au repos en AES-256 via SQLCipher (crate `rusqlite`
 
 **Dérivation de la clé** : actuellement en phase de développement, la clé est statique. En production, elle devra être dérivée de manière sécurisée (voir section Bonnes pratiques opérationnelles).
 
+## Trousseau macOS : une seule demande d'accès par connexion (lot I)
+
+Module `src-tauri/src/keychain.rs`. En mode legacy et en mode TOTP, la clé SQLCipher et le secret
+TOTP sont rangés dans **un seul élément** du trousseau : service `PCRManager`, compte `secrets_v2`,
+contenu JSON `{"db_key": …, "totp_secret": …}`. Même API (`keyring`) et donc même classe
+d'accessibilité et même liste de contrôle d'accès que les anciens éléments.
+
+- **Lecture unique** : l'élément est lu au plus une fois par connexion puis gardé en mémoire
+  (`Keychain`, état Tauri) ; le verrou est tenu pendant la lecture, deux appels simultanés ne
+  provoquent qu'une demande. Les secrets sont effacés de la mémoire (`zeroize`) à la déconnexion
+  et au verrouillage automatique quand la base est refermée (modes protégés) et à la libération.
+  Ils ne sont jamais journalisés (`Debug` masqué, erreurs `keyring` sans le contenu), jamais
+  renvoyés au frontend ni écrits sur disque.
+- **Présence du TOTP sans lecture** : un fichier marqueur non secret `totp_actif` (dossier de
+  l'application) indique qu'il faut demander le code ; l'ouverture de l'app ne lit alors pas le
+  trousseau. Le marqueur ne vaut jamais « pas de TOTP » : s'il manque, l'élément est lu et son
+  contenu fait foi (le marqueur est reposé) ; supprimer le marqueur ne fait donc pas sauter le code.
+  Un refus d'accès ou un élément illisible laisse le code exigé (message `KEYCHAIN_DENIED`).
+  Au démarrage sans marqueur, un refus ou un élément illisible affiche l'erreur avec « Réessayer »
+  (base fermée) au lieu d'un écran de code jamais configuré.
+  Activation : le secret généré par `totp_setup_start` reste en mémoire et n'est enregistré
+  (élément puis marqueur, retour arrière si le marqueur échoue) qu'après un code confirmé ;
+  `totp_setup_confirm` applique les mêmes limites de tentatives que la connexion. Révocation :
+  marqueur puis élément (un arrêt entre les deux laisse toujours le code exigé).
+- **Demandes par connexion** (avant → après) :
+
+  | Mode | Avant | Après |
+  |------|-------|-------|
+  | Legacy (aucune protection) | 1 (clé DB ; le secret TOTP absent ne déclenche pas de demande) | 1 à l'ouverture |
+  | TOTP | 1 à l'ouverture + 2 après le code (secret TOTP relu, clé DB) | 0 à l'ouverture, 1 après le code |
+  | Mac Keychain (clé Secure Enclave) | déverrouillage, plus une lecture du secret TOTP par la page de connexion s'il existait | déverrouillage seulement (aucune lecture de l'élément) |
+
+  Un code erroné ne relit pas le trousseau (secrets gardés en mémoire jusqu'à la déconnexion).
+  Le mode iPhone décrit dans les anciens documents n'existe plus dans le code.
+- **Migration (données conservées)** : au premier lancement, les anciens éléments
+  `db_encryption_key` et `totp_secret` sont lus, l'élément combiné est écrit, **relu et comparé**,
+  la clé est **vérifiée sur la base** (`db::key_opens_db`), et seulement ensuite les anciens
+  éléments sont supprimés. Un fichier `trousseau_migration_en_cours` (posé avant l'écriture, retiré
+  après la suppression) rend chaque étape reprenable après un arrêt brutal. Tout échec garde les
+  anciens éléments et l'application continue avec eux ; un élément combiné dont la clé n'ouvre pas
+  la base (SQLITE_NOTADB), ou illisible, est rétabli depuis l'ancien élément ; une base
+  momentanément inaccessible (verrou, E/S) ne décide rien et la vérification est refaite plus tard ; une clé qui n'ouvre pas la base n'est jamais
+  supprimée ; l'élément combiné n'est jamais supprimé par l'application. Un ancien élément n'est
+  supprimé que si sa valeur est conservée à l'identique dans l'élément combiné (ancienne clé de base
+  d'abord, ancien TOTP ensuite) et seulement après ouverture réussie d'une base `pcr.db` existante
+  (base absente : rien n'est supprimé). Si la clé combinée n'ouvre pas la base et que l'ancienne
+  clé ne peut pas être vérifiée (refus du trousseau, base occupée), la base reste fermée avec un
+  message et rien n'est modifié ; de même, base occupée et ancienne clé différente de la clé
+  combinée : base fermée (jamais de base mise de côté avec une clé non vérifiée), avec un message
+  qui signale les deux clés différentes ; l'ancienne clé déjà lue pendant la même lecture n'est pas
+  relue. Ancienne clé refusée : le message désigne l'élément `db_encryption_key` à autoriser
+  (Trousseau d'accès), sans proposer de base vide (décision du 06/12/2026). Suppression refusée
+  (y compris l'ancien TOTP quand aucune clé n'ouvre la base) : au plus 3 essais, puis les anciens éléments
+  restent en place (aucune demande à chaque connexion). Un élément combiné illisible n'est jamais
+  reconstruit sans TOTP quand le marqueur `totp_actif` est présent, et un élément combiné absent
+  n'est jamais recréé sans TOTP depuis une ancienne clé restante quand ce marqueur est présent
+  (base fermée, message) ; ce marqueur (que la 1.5.0 ne
+  posait pas) est posé avant toute suppression d'un ancien élément TOTP. Quand le secret TOTP change
+  (nouvelle configuration, révocation), un ancien élément TOTP différent est **réécrit avec le
+  nouveau secret** (nouvelle configuration ; créé s'il manque alors que l'ancienne clé de base
+  existe, pour qu'une 1.5.x réinstallée exige toujours un code) ou supprimé (révocation) ; si c'est
+  impossible (refus du trousseau), la migration n'est plus marquée en cours, l'ancienne clé de
+  base identique à celle de `secrets_v2` est supprimée et les anciens éléments sont déclarés
+  périmés (fichier non secret `anciens_elements_perimes`) : ils ne servent plus jamais à
+  reconstruire `secrets_v2` (base fermée avec un message), jamais de retour d'un secret remplacé
+  ni de code qui disparaît. Un `secrets_v2` absent ou illisible alors que le marqueur `totp_actif`
+  annonce le TOTP sans secret TOTP disponible : base fermée avec un message dédié, rien n'est
+  écrit. Cette migration peut afficher
+  quelques demandes une seule fois (lecture et suppression des anciens éléments).
+- **Retour à la 1.5.0 non pris en charge** : la 1.5.0 ne connaît pas `secrets_v2`. Après la
+  migration, réinstaller la 1.5.0 ouvrirait une base vide sans code TOTP (la base réelle serait mise
+  de côté sous `pcr.db.illisible-*`, jamais supprimée). Réinstaller ensuite une version récente ne
+  la rouvre **pas** automatiquement : la base créée par la 1.5.0 serait à son tour mise de côté et
+  une base vide créée ; la base d'origine reste récupérable seulement en la renommant à la main en
+  `pcr.db` (application fermée), sa clé étant toujours dans `secrets_v2`.
+- **Signature** : une app non signée change d'identité à chaque version, ce qui efface
+  « Toujours autoriser ». Signée avec un certificat auto-signé stable (voir
+  [build-deploy.md](./build-deploy.md#signature-de-lapplication)), l'autorisation est conservée
+  d'une version à l'autre. Le certificat devient alors la clé d'accès aux secrets : signature
+  seulement pour une publication lancée depuis `main` et pour le commit du tag (jamais pour une
+  PR, une autre branche ou une exécution manuelle de la CI), clé privée importée non exportable
+  et réservée à `codesign`, `.p12` jamais copié dans le presse-papiers ni dans un dossier
+  synchronisé. Limite : pendant le build d'une publication, le code des dépendances peut faire
+  signer un autre programme par `codesign` (la clé reste non exportable mais le trousseau de
+  signature est déverrouillé) ; d'où des dépendances verrouillées et revues.
+- **Mémoire** : les secrets sont effacés de la mémoire à la déconnexion d'un mode protégé, à une
+  déconnexion dont la vérification du mode échoue, et après trop de codes TOTP faux (blocage).
+  Un secret TOTP en cours de configuration est abandonné au passage au déverrouillage Mac et ne
+  peut jamais ouvrir une session quand un mode de protection existe déjà sans connexion. En mode
+  Mac, configurer le TOTP ne génère pas de clé de base dans le trousseau (lecture et écriture en
+  `MustExist`), sauf dans le cas hérité de la 1.5.0 où seul un ancien élément TOTP existe : une
+  clé est alors générée mais jamais utilisée (la base du mode Mac s'ouvre avec la clé du Secure
+  Enclave).
+
 ## Stockage des fichiers
 
 - **Base de données** : fichier `pcr.db` dans le répertoire de données de l'application (`app_local_data_dir()` déterminé via la crate `directories`), typiquement `%APPDATA%/PCR Manager/` sous Windows ou `~/Library/Application Support/PCR Manager/` sous macOS.

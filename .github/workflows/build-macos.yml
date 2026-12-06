@@ -5,7 +5,16 @@
 #   nom versionné et sous un nom stable (PCR-Manager-macOS.dmg) pour le lien
 #   https://github.com/<owner>/<repo>/releases/latest/download/PCR-Manager-macOS.dmg
 #
-# Signature / notarisation : activées automatiquement si les secrets APPLE_* sont configurés.
+# Signature / notarisation (voir docs/build-deploy.md, « Signature de l'application ») :
+# - aucun secret APPLE_* : build non signé, comme avant ;
+# - APPLE_CERTIFICATE + APPLE_CERTIFICATE_PASSWORD + APPLE_SIGNING_IDENTITY : app signée (certificat
+#   auto-signé ou Developer ID), SANS notarisation ;
+# - en plus APPLE_ID + APPLE_PASSWORD + APPLE_TEAM_ID (tous les trois) : notarisation Apple.
+# KEYCHAIN_PASSWORD est facultatif (mot de passe aléatoire du trousseau temporaire sinon).
+# Signature SEULEMENT pour une publication (`release-tag` renseigné) lancée depuis `main`, et
+# seulement si le commit construit est bien celui du tag : jamais pour une PR, une exécution
+# manuelle de la CI ou une autre branche (leur code ne voit ni le certificat ni les secrets
+# APPLE_* ; leurs .dmg ne sont pas signés).
 name: Build macOS
 
 on:
@@ -29,6 +38,12 @@ jobs:
     name: macOS universel
     runs-on: macos-latest
     timeout-minutes: 60
+    env:
+      # Les secrets ne sont pas lisibles dans un `if:` : on n'expose que leur présence. Vrai
+      # seulement pour une publication lancée depuis `main` : la clé de signature (qui ouvre
+      # l'accès « Toujours autoriser » au trousseau sur les postes) n'est jamais exposée au code
+      # d'une PR, d'une branche ou d'une exécution manuelle de la CI.
+      HAS_APPLE_CERTIFICATE: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && inputs.release-tag != '' && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -45,33 +60,6 @@ jobs:
           workspaces: src-tauri
           shared-key: macos-release
 
-      - name: Import Apple Developer certificate
-        # Ignoré si le secret APPLE_CERTIFICATE n'est pas configuré. Exporte aussi les variables
-        # de signature/notarisation dans GITHUB_ENV, pour que le build ne les reçoive qu'avec un
-        # vrai certificat.
-        if: ${{ env.APPLE_CERTIFICATE != '' }}
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
-        run: |
-          CERTIFICATE_PATH="$RUNNER_TEMP/build_certificate.p12"
-          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
-          echo -n "$APPLE_CERTIFICATE" | base64 --decode -o "$CERTIFICATE_PATH"
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security import "$CERTIFICATE_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" \
-            -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
-          security set-key-partition-list -S apple-tool:,apple: \
-            -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security list-keychain -d user -s "$KEYCHAIN_PATH"
-          rm -f "$CERTIFICATE_PATH"
-          echo "APPLE_SIGNING_IDENTITY=${{ secrets.APPLE_SIGNING_IDENTITY }}" >> "$GITHUB_ENV"
-          echo "APPLE_ID=${{ secrets.APPLE_ID }}" >> "$GITHUB_ENV"
-          echo "APPLE_PASSWORD=${{ secrets.APPLE_PASSWORD }}" >> "$GITHUB_ENV"
-          echo "APPLE_TEAM_ID=${{ secrets.APPLE_TEAM_ID }}" >> "$GITHUB_ENV"
-
       - run: npm ci
         env:
           PUPPETEER_SKIP_DOWNLOAD: 'true'
@@ -83,13 +71,97 @@ jobs:
           RELEASE_TAG: ${{ inputs.release-tag }}
         run: node scripts/check-versions.mjs
 
+      - name: Vérifier que le commit construit est celui du tag publié
+        # Signature seulement pour le commit du tag (une branche portant le nom du tag ne
+        # recevrait jamais le certificat). Aucun secret dans cette étape.
+        if: ${{ env.HAS_APPLE_CERTIFICATE == 'true' }}
+        env:
+          TAG: ${{ inputs.release-tag }}
+        run: |
+          set -euo pipefail
+          TAG_SHA=$(git ls-remote origin "refs/tags/$TAG^{}" | cut -f1)
+          [ -n "$TAG_SHA" ] || TAG_SHA=$(git ls-remote origin "refs/tags/$TAG" | cut -f1)
+          if [ -z "$TAG_SHA" ] || [ "$TAG_SHA" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::Le commit construit n'est pas celui du tag $TAG : signature refusée."
+            exit 1
+          fi
+
+      - name: Importer le certificat de signature
+        # Ignoré sans certificat. Placé APRÈS `npm ci` : les scripts d'INSTALLATION des
+        # dépendances ne voient ni les secrets ni un trousseau de signature déverrouillé. Le code
+        # exécuté par l'étape de build (vite et ses plugins, build.rs des crates) les voit, lui.
+        # Rien n'est écrit dans GITHUB_ENV : les variables APPLE_* ne sont données qu'à l'étape
+        # de build.
+        if: ${{ env.HAS_APPLE_CERTIFICATE == 'true' }}
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          CERTIFICATE_PATH="$RUNNER_TEMP/build_certificate.p12"
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          # Le .p12 décodé est supprimé même si une commande échoue.
+          trap 'rm -f "$CERTIFICATE_PATH"' EXIT
+          KEYCHAIN_PASSWORD="${KEYCHAIN_PASSWORD:-$(openssl rand -hex 24)}"
+          echo "::add-mask::$KEYCHAIN_PASSWORD"
+          echo -n "$APPLE_CERTIFICATE" | base64 --decode -o "$CERTIFICATE_PATH"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          # -x : clé privée non exportable ; -T : seul codesign peut l'utiliser (pas -A).
+          security import "$CERTIFICATE_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" \
+            -x -T /usr/bin/codesign -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          rm -f "$CERTIFICATE_PATH"
+          # Sans -v : un certificat auto-signé n'est pas « valide » (non approuvé) mais signe très bien.
+          security find-identity -p codesigning "$KEYCHAIN_PATH"
+
       - name: Build universel (signé si configuré)
-        run: npm run tauri:build -- --target universal-apple-darwin --bundles dmg
+        # APPLE_SIGNING_IDENTITY seulement avec un certificat importé ; variables de notarisation
+        # seulement si les trois sont renseignées : Tauri tente la notarisation dès que ces
+        # variables existent, même vides, et le build échouerait. Sans secret : build non signé.
+        env:
+          SIGNING_IDENTITY: ${{ env.HAS_APPLE_CERTIFICATE == 'true' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          NOTARY_APPLE_ID: ${{ env.HAS_APPLE_CERTIFICATE == 'true' && secrets.APPLE_ID || '' }}
+          NOTARY_APPLE_PASSWORD: ${{ env.HAS_APPLE_CERTIFICATE == 'true' && secrets.APPLE_PASSWORD || '' }}
+          NOTARY_APPLE_TEAM_ID: ${{ env.HAS_APPLE_CERTIFICATE == 'true' && secrets.APPLE_TEAM_ID || '' }}
+        run: |
+          set -euo pipefail
+          if [ -n "$SIGNING_IDENTITY" ]; then
+            export APPLE_SIGNING_IDENTITY="$SIGNING_IDENTITY"
+            if [ -n "$NOTARY_APPLE_ID" ] && [ -n "$NOTARY_APPLE_PASSWORD" ] && [ -n "$NOTARY_APPLE_TEAM_ID" ]; then
+              export APPLE_ID="$NOTARY_APPLE_ID" APPLE_PASSWORD="$NOTARY_APPLE_PASSWORD" APPLE_TEAM_ID="$NOTARY_APPLE_TEAM_ID"
+              echo "Signature et notarisation activées."
+            else
+              echo "Notarisation désactivée (APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID absents) : signature seule."
+            fi
+          else
+            echo "Aucun certificat : build non signé."
+          fi
+          unset SIGNING_IDENTITY NOTARY_APPLE_ID NOTARY_APPLE_PASSWORD NOTARY_APPLE_TEAM_ID
+          npm run tauri:build -- --target universal-apple-darwin --bundles dmg
+
+      - name: Vérifier la signature
+        # Affiche l'exigence désignée (designated requirement) : avec un certificat auto-signé,
+        # elle porte l'identifiant de l'app et l'empreinte du certificat, identiques d'une
+        # version à l'autre tant que le même certificat signe (« Toujours autoriser » conservé).
+        # Diagnostic seulement : ne fait jamais échouer la publication.
+        if: ${{ env.HAS_APPLE_CERTIFICATE == 'true' }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          APP=$(ls -d src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app | head -1)
+          codesign --verify --verbose=2 "$APP"
+          codesign -d -r- "$APP"
 
       - name: Cleanup keychain
         if: always()
         run: |
           security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/build_certificate.p12"
 
       - name: Préparer les fichiers à publier
         id: dist

@@ -1,6 +1,7 @@
 mod db;
 mod auth_totp;
 mod auth_mac;
+mod keychain;
 mod models;
 mod commands;
 mod validators;
@@ -24,6 +25,12 @@ pub fn run() {
             });
             app.manage(db::StartupLock::default());
             app.manage(auth_totp::SessionState::new());
+            // Construction sans lecture : le trousseau n'est lu qu'au premier besoin.
+            app.manage(keychain::Keychain::new(
+                Box::new(keychain::KeyringStore),
+                db::app_data_dir(app.handle()),
+                Box::new(db::key_opens_db),
+            ));
 
             Ok(())
         })
