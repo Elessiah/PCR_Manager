@@ -14,6 +14,7 @@ PCR Manager est une application entièrement locale, sans transmission réseau. 
 | Lecture du fichier `.db` en cas d'accès physique au disque | Chiffrement AES-256 via SQLCipher |
 | Fuite réseau ou interception des données | Application purement locale, aucune connectivité réseau |
 | Perte de données utilisateur | Sauvegardes manuelles du répertoire AppData ou export chiffré (Phase 2) |
+| Accès physique au Mac sans le code (réinitialisation, lot L) | Peut **effacer** toutes les données (« Code perdu ? Réinitialiser l'application », mot `EFFACER`), jamais les **lire** ; décision de l'utilisateur (06/12/2026) : aucune autre protection, la confirmation évite seulement une erreur de manipulation |
 
 ## Authentification — Passkey WebAuthn
 
@@ -137,6 +138,78 @@ d'accessibilité et même liste de contrôle d'accès que les anciens éléments
   clé est alors générée mais jamais utilisée (la base du mode Mac s'ouvre avec la clé du Secure
   Enclave).
 
+## Réinitialisation complète (lot L)
+
+Module `src-tauri/src/reinitialisation.rs`, commande `reinitialiser_application(confirmation)`.
+Décision de l'utilisateur (06/12/2026) : depuis l'écran de connexion, dans **tous** les modes
+(TOTP, legacy / première configuration, déverrouillage Mac), et depuis l'écran de démarrage bloqué
+(clé refusée, réinitialisation inachevée…), une action discrète « Code perdu ? Réinitialiser
+l'application » efface toutes les données et le code, puis l'application revient à la première
+configuration comme une installation neuve. C'est la **seule** façon de repartir d'une base vide :
+une ancienne clé refusée garde toujours la connexion bloquée (décision du lot I).
+
+- **Confirmation** : une fenêtre explique que tout est effacé définitivement (établissements,
+  travailleurs, suivi médical, dosimétrie, appareils, contrôles, documents joints, code d'accès)
+  et que seule une sauvegarde chiffrée faite auparavant permet de les retrouver ; le bouton n'est
+  actif qu'après la saisie du mot `EFFACER`. Le mot est **revérifié côté Rust** (espaces autour
+  tolérés, majuscules exigées). Commande appelable **sans authentification** (c'est le but) ;
+  aucune limite de tentatives (décision de l'utilisateur). Elle ne renvoie et ne journalise
+  aucune donnée : ses messages ne citent que les étapes en échec.
+- **Effacé, dans cet ordre** : (1) marqueur `reinitialisation_en_cours` posé d'abord (s'il ne
+  peut pas l'être, rien n'est effacé ; déjà présent sous n'importe quelle forme, il n'est pas
+  réécrit ; créé en exclusif, sans jamais suivre un lien symbolique : aucune écriture hors du
+  dossier de données) ; (2) session fermée, secret TOTP en attente et compteurs
+  d'échecs effacés, base fermée, secrets du trousseau effacés de la mémoire (`zeroize`) ;
+  (3) dossier `documents/` (documents joints et rapports **en clair** : en premier ; un lien
+  symbolique est supprimé sans toucher sa cible) ; (4) `pcr.db`, `-wal`, `-shm`, `-journal` et
+  les copies mises de côté `pcr.db.illisible-*` ; (5) éléments du trousseau `secrets_v2`,
+  `db_encryption_key`, puis `totp_secret` seulement si `db_encryption_key` a été supprimé
+  (invariant du lot I : jamais d'ancienne clé de base sans son ancien secret TOTP). Chaque
+  suppression est répétée jusqu'à « absent » (doublons dans d'autres trousseaux) puis vérifiée
+  par une relecture : un élément encore présent compte comme un échec, jamais comme effacé ; (6) clé Secure Enclave du mode Mac
+  (`com.pcrmanager.mac.db-wrap`) ; (7) fichiers d'état `totp_actif`,
+  `trousseau_migration_en_cours`, `anciens_elements_perimes`, `mac_wrapped_db_key.bin(.tmp)` et
+  ceux de l'ancien mode iPhone `wrapped_db_key.bin(.tmp)`, `pairings_meta.json` — si un élément du trousseau
+  n'a pas pu être supprimé, `totp_actif`, `anciens_elements_perimes` et
+  `trousseau_migration_en_cours` sont conservés jusqu'à la relance (ils empêchent de
+  reconstruire l'élément combiné sans code ou depuis des anciens éléments) ; (8) marqueur
+  retiré **seulement si tout a réussi**. Les autres fichiers du dossier ne sont pas touchés ; le
+  dossier n'est jamais le dossier courant par défaut (dossier introuvable : rien n'est effacé).
+- **Reprise** : chaque étape est tentée même si une précédente échoue (refus du trousseau,
+  fichier occupé) ; l'erreur liste les étapes non faites (dont, s'il y a lieu, « documents
+  joints… stockés en clair ») et la réinitialisation peut être relancée (un élément déjà absent
+  n'est pas une erreur). Tant que le marqueur existe, aucune base n'est ouverte ni créée
+  (`db::open_and_migrate`) et le démarrage affiche « réinitialisation inachevée » avec l'action
+  de réinitialisation : une réinitialisation partielle n'est jamais silencieuse, même après un
+  arrêt brutal. Avant de retirer le marqueur, une vérification finale s'assure qu'il ne reste ni
+  dossier `documents/`, ni fichier `pcr.db*`, ni fichier d'état effacé à l'étape 7. Le marqueur
+  est lu « fermé par défaut » : une erreur de lecture autre que « absent » (ou un dossier de
+  données introuvable) empêche toute ouverture de base, avec un message distinct « dossier de
+  données pas accessible… Rien n'a été effacé » et « Réessayer » — jamais le message
+  « réinitialisation inachevée », qui pousserait à tout effacer pour un simple problème d'accès.
+- **Concurrence** : la réinitialisation, `startup_open_db` et les commandes d'authentification
+  (`totp_setup_start`, `totp_login`, `totp_setup_confirm`, `totp_revoke`, `mac_auth_start`,
+  `mac_se_activate`)
+  prennent le même verrou (`StartupLock`) et refusent d'agir tant que le marqueur existe : une
+  connexion commencée avant ne peut pas rouvrir la base ni authentifier la session après
+  l'effacement, ni garder un secret TOTP en attente généré avant. Tant que le marqueur existe,
+  aucune lecture du trousseau n'a lieu : le contrôle est refait dans `Keychain::load`, sous le
+  verrou des secrets que l'effacement du trousseau prend aussi (un appel sans `StartupLock`, par
+  exemple `totp_available` ou `logout`, qui attendait ce verrou trouve le marqueur et ne relit
+  rien), et `has_totp_checked` répond « protégé » :
+  aucune migration ne réécrit `secrets_v2` ni un fichier d'état depuis un ancien élément pas
+  encore effacé, et aucune nouvelle configuration n'est proposée (`totp_setup_start` affiche
+  alors le message de réinitialisation inachevée). Dossier de données introuvable ou illisible
+  (aucune réinitialisation commencée) : le trousseau n'est ni lu ni écrit, aucun fichier d'état
+  n'est écrit (jamais dans le dossier courant) et `totp_available` / `totp_setup_start` rendent
+  le message « Rien n'a été effacé » au lieu d'inventer un mode TOTP. Le marqueur `totp_actif` n'est reposé par une lecture du trousseau que sous le
+  verrou des secrets, que la réinitialisation prend pour vider le trousseau : il ne peut pas
+  réapparaître après l'étape 7. Les écritures de documents se font sous le verrou de la base, que la
+  réinitialisation attend avant de la fermer. La clé Secure Enclave est supprimée jusqu'à ce que
+  macOS n'en trouve plus aucune (plusieurs clés de même étiquette possibles).
+- Après réussite, l'interface est rechargée : le démarrage repart comme une installation neuve
+  (nouvelle clé dans `secrets_v2`, base vide, choix de la protection).
+
 ## Stockage des fichiers
 
 - **Base de données** : fichier `pcr.db` dans le répertoire de données de l'application (`app_local_data_dir()` déterminé via la crate `directories`), typiquement `%APPDATA%/PCR Manager/` sous Windows ou `~/Library/Application Support/PCR Manager/` sous macOS.
@@ -162,7 +235,7 @@ La CSP du webview (`app.security.csp` dans `src-tauri/tauri.conf.json`) n'autori
 
 ## RGPD
 
-Les données utilisateur (dont numéros de sécurité sociale, données dosimétriques, informations médicales) restent exclusivement sur le poste de travail de l'administrateur radioprotection. Aucun transfert vers un serveur tiers, aucun hébergement déporté. Aucune obligation HDS (Hébergement de Données de Santé) n'est applicable. La conformité RGPD incombe au responsable de traitement (utilisateur de l'application) en tant que contrôleur unique. La suppression des données s'effectue par suppression du fichier `pcr.db` et du dossier `documents/`.
+Les données utilisateur (dont numéros de sécurité sociale, données dosimétriques, informations médicales) restent exclusivement sur le poste de travail de l'administrateur radioprotection. Aucun transfert vers un serveur tiers, aucun hébergement déporté. Aucune obligation HDS (Hébergement de Données de Santé) n'est applicable. La conformité RGPD incombe au responsable de traitement (utilisateur de l'application) en tant que contrôleur unique. La suppression de toutes les données du poste s'effectue par la réinitialisation complète (voir ci-dessus), qui efface aussi les éléments du trousseau et les fichiers d'état.
 
 ## Bonnes pratiques opérationnelles
 

@@ -429,6 +429,11 @@ export const api = {
     activate: () => invoke<void>('mac_se_activate'),
   },
 
+  reinitialisation: {
+    /** Efface toutes les données du Mac (sans authentification) ; `confirmation` doit valoir EFFACER. */
+    executer: (confirmation: string) => invoke<void>('reinitialiser_application', { confirmation }),
+  },
+
   startup: {
     /** Ouvre la base au démarrage (mode legacy) ; peut attendre une demande d'accès au trousseau. */
     openDb: () => invoke<void>('startup_open_db'),

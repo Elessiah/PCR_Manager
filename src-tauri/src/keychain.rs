@@ -86,14 +86,31 @@ impl SecretStore for KeyringStore {
     }
 
     fn delete(&self, account: &str) -> Result<(), StoreError> {
-        match keyring::Entry::new(SERVICE, account)
-            .map_err(keyring_error)?
-            .delete_password()
-        {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        let entry = keyring::Entry::new(SERVICE, account).map_err(keyring_error)?;
+        supprimer_jusqu_a_absence(|| match entry.delete_password() {
+            Ok(()) => Ok(true),
+            Err(keyring::Error::NoEntry) => Ok(false),
             Err(e) => Err(keyring_error(e)),
+        })
+    }
+}
+
+/// Nombre maximal de suppressions d'un même compte (doublons dans d'autres trousseaux).
+const SUPPRESSIONS_MAX: usize = 16;
+
+/// Supprime un élément jusqu'à ce qu'il soit absent : `supprimer_une_fois` rend `Ok(true)` si une
+/// copie a été supprimée, `Ok(false)` si l'élément est absent. Un seul élément est supprimé par
+/// appel au trousseau macOS : des doublons (autres trousseaux) sont supprimés jusqu'au dernier,
+/// avec une limite pour ne jamais boucler. Un refus en cours de route est une erreur.
+fn supprimer_jusqu_a_absence(
+    mut supprimer_une_fois: impl FnMut() -> Result<bool, StoreError>,
+) -> Result<(), StoreError> {
+    for _ in 0..SUPPRESSIONS_MAX {
+        if !supprimer_une_fois()? {
+            return Ok(());
         }
     }
+    Err(StoreError("éléments en double impossibles à supprimer".into()))
 }
 
 // ── Contenu de l'élément combiné ─────────────────────────────────────────────
@@ -160,6 +177,13 @@ pub enum LoadError {
     /// Élément combiné absent ou illisible et anciens éléments périmés (`LEGACY_STALE_FILE`) :
     /// ils ne sont pas réutilisés. Base fermée, rien n'est écrit.
     LegacyStale,
+    /// Dossier de données inconnu ou état de réinitialisation invérifiable (dossier illisible) :
+    /// trousseau ni lu ni écrit, aucun fichier d'état écrit (jamais dans le dossier courant).
+    EtatInverifiable,
+    /// Réinitialisation commencée et non terminée (marqueur présent) : vérifié SOUS le verrou des
+    /// secrets, juste avant toute lecture du trousseau. Ni lecture, ni migration, ni écriture :
+    /// une lecture en attente du verrou pendant l'effacement ne recrée jamais `secrets_v2`.
+    ReinitialisationInachevee,
 }
 
 impl LoadError {
@@ -171,6 +195,8 @@ impl LoadError {
             LoadError::LegacyKeyDenied(detail) => format!("La clé de la base de données se trouve encore dans l'ancien élément du trousseau « PCRManager » (compte « db_encryption_key »), dont l'accès est refusé : la base reste fermée et rien n'a été modifié (aucune donnée perdue). Relancez PCR Manager et cliquez « Toujours autoriser » quand macOS demande l'accès. Si la demande n'apparaît plus : ouvrez l'app Trousseau d'accès, double-cliquez sur cet élément, onglet « Contrôle d'accès », ajoutez PCR Manager, enregistrez puis relancez PCR Manager. (détail : {detail})"),
             LoadError::TotpSecretMissing => "Le code TOTP est activé sur ce Mac, mais le secret TOTP est introuvable dans le trousseau (élément « PCRManager », compte « secrets_v2 », absent ou illisible). La base reste fermée et rien n'a été modifié (aucune donnée supprimée) : PCR Manager ne crée jamais de base sans code à la place. Restaurez le trousseau de la session depuis une sauvegarde du Mac.".into(),
             LoadError::LegacyStale => "L'élément « PCRManager » (compte « secrets_v2 ») du trousseau est absent ou illisible, et les anciens éléments « db_encryption_key » / « totp_secret » ne correspondent plus au secret TOTP actuel : ils ne sont pas réutilisés. La base reste fermée et rien n'a été modifié (aucune donnée supprimée). Restaurez le trousseau de la session depuis une sauvegarde du Mac.".into(),
+            LoadError::EtatInverifiable => crate::reinitialisation::MESSAGE_ETAT_INVERIFIABLE.into(),
+            LoadError::ReinitialisationInachevee => crate::reinitialisation::MESSAGE_INACHEVEE.into(),
             LoadError::KeyConflictUnverified => "Migration du trousseau inachevée : la clé de la base enregistrée dans l'élément « secrets_v2 » diffère de celle de l'ancien élément « db_encryption_key », et la base n'a pas pu être ouverte pour savoir laquelle est la bonne (base occupée ou dossier inaccessible). La base reste fermée, rien n'a été modifié et aucune donnée n'est perdue. Fermez les autres programmes qui utilisent la base, vérifiez que le dossier de données de PCR Manager est accessible en écriture, puis relancez PCR Manager.".into(),
         }
     }
@@ -195,13 +221,24 @@ pub type DbProbe = Box<dyn Fn(&Path, &str) -> Probe + Send + Sync>;
 pub struct Keychain {
     store: Box<dyn SecretStore>,
     dir: PathBuf,
+    /// Faux si le dossier de données de l'application est inconnu : `dir` est alors vide et
+    /// jamais utilisé (aucune lecture ni écriture du trousseau, aucun fichier d'état).
+    dir_connu: bool,
     probe: DbProbe,
     cache: Mutex<Option<Secrets>>,
 }
 
 impl Keychain {
+    #[cfg(test)]
     pub fn new(store: Box<dyn SecretStore>, dir: PathBuf, probe: DbProbe) -> Self {
-        Self { store, dir, probe, cache: Mutex::new(None) }
+        Self::pour_dossier(store, Some(dir), probe)
+    }
+
+    /// Comme `new`, avec un dossier de données peut-être inconnu (`None`) : jamais le dossier
+    /// courant à la place ; toute lecture des secrets est alors refusée (`EtatInverifiable`).
+    pub fn pour_dossier(store: Box<dyn SecretStore>, dir: Option<PathBuf>, probe: DbProbe) -> Self {
+        let dir_connu = dir.is_some();
+        Self { store, dir: dir.unwrap_or_default(), dir_connu, probe, cache: Mutex::new(None) }
     }
 
     /// Donne accès aux secrets, en lisant le trousseau seulement s'ils ne sont pas en mémoire.
@@ -254,16 +291,63 @@ impl Keychain {
         *self.cache.lock() = None;
     }
 
+    /// Réinitialisation complète (lot L) : supprime TOUS les éléments de PCR Manager du trousseau
+    /// (élément combiné et anciens éléments) et vide la mémoire. Un élément absent n'est pas une
+    /// erreur. Invariant du lot I : jamais d'ancienne clé de base sans son ancien secret TOTP.
+    /// L'ancien élément TOTP n'est donc supprimé qu'après l'ancienne clé ; si celle-ci est
+    /// refusée, il est conservé (relance nécessaire de toute façon).
+    pub fn effacer_elements(&self) -> Result<(), StoreError> {
+        let mut cache = self.cache.lock();
+        *cache = None;
+        // Suppression vérifiée par une relecture : un élément en double (autre trousseau) qui
+        // survit ne doit jamais laisser annoncer une réinitialisation réussie. Avec le trousseau
+        // réel, `delete` ne rend `Ok` qu'après une recherche « élément absent » dans le même
+        // trousseau (`supprimer_jusqu_a_absence`) : la relecture ne trouve alors rien et ne lit
+        // aucun secret (pas de demande macOS supplémentaire). Conservée (cycle data-2/data-3).
+        let supprimer = |compte: &str| -> Result<(), StoreError> {
+            self.store.delete(compte)?;
+            match self.store.get(compte)? {
+                None => Ok(()),
+                Some(_) => Err(StoreError("élément encore présent".into())),
+            }
+        };
+        let mut erreur = None;
+        if let Err(e) = supprimer(ACCOUNT_SECRETS) {
+            erreur.get_or_insert(e);
+        }
+        match supprimer(LEGACY_ACCOUNT_DB_KEY) {
+            Ok(()) => {
+                if let Err(e) = supprimer(LEGACY_ACCOUNT_TOTP) {
+                    erreur.get_or_insert(e);
+                }
+            }
+            Err(e) => {
+                erreur.get_or_insert(e);
+            }
+        }
+        erreur.map_or(Ok(()), Err)
+    }
+
     #[cfg(test)]
     pub fn is_loaded(&self) -> bool {
         self.cache.lock().is_some()
     }
 
+    /// État de réinitialisation du dossier de données (`reinitialisation::verifier_etat`) :
+    /// `MESSAGE_INACHEVEE` (commencée, non terminée) ou `MESSAGE_ETAT_INVERIFIABLE` (dossier
+    /// inconnu ou illisible).
+    pub fn etat_reinitialisation(&self) -> Result<(), &'static str> {
+        crate::reinitialisation::verifier_etat(self.dir_connu.then_some(self.dir.as_path()))
+    }
+
     pub fn totp_marker(&self) -> bool {
-        self.dir.join(TOTP_MARKER_FILE).is_file()
+        self.dir_connu && self.dir.join(TOTP_MARKER_FILE).is_file()
     }
 
     pub fn set_totp_marker(&self, on: bool) -> std::io::Result<()> {
+        if !self.dir_connu {
+            return Err(std::io::Error::other("dossier de données inconnu"));
+        }
         let path = self.dir.join(TOTP_MARKER_FILE);
         if on {
             std::fs::create_dir_all(&self.dir)?;
@@ -302,6 +386,22 @@ impl Keychain {
     }
 
     fn load(&self, creation: Creation) -> Result<Secrets, LoadError> {
+        // Dossier inconnu : ni lecture du trousseau ni migration (qui écrirait des fichiers
+        // d'état), jamais dans le dossier courant.
+        if !self.dir_connu {
+            return Err(LoadError::EtatInverifiable);
+        }
+        // Réinitialisation (lot L) : contrôle fait ici, sous le verrou des secrets que
+        // `effacer_elements` prend aussi. Un appel qui a passé un contrôle antérieur puis attendu
+        // le verrou pendant l'effacement trouve le marqueur et ne relit (ni ne migre, ni ne
+        // réécrit) jamais les éléments du trousseau, même si l'un d'eux a survécu.
+        match self.etat_reinitialisation() {
+            Ok(()) => {}
+            Err(m) if m == crate::reinitialisation::MESSAGE_INACHEVEE => {
+                return Err(LoadError::ReinitialisationInachevee)
+            }
+            Err(_) => return Err(LoadError::EtatInverifiable),
+        }
         match self.get(ACCOUNT_SECRETS)? {
             Some(raw) => {
                 let Some(s) = Secrets::parse(&raw) else {
@@ -590,6 +690,9 @@ pub(crate) mod tests {
         pub deny_get: Mutex<HashSet<String>>,
         pub deny_set: Mutex<HashSet<String>>,
         pub deny_delete: Mutex<HashSet<String>>,
+        /// Copies supplémentaires d'un élément (autres trousseaux) : chaque suppression n'en
+        /// retire qu'une, l'élément reste lisible tant qu'il en reste.
+        pub doublons: Mutex<HashMap<String, usize>>,
         /// Contenu relu à la place de ce qui a été écrit (simule une écriture corrompue).
         pub corrupt_readback: Mutex<Option<String>>,
         pub reads: AtomicUsize,
@@ -644,6 +747,12 @@ pub(crate) mod tests {
         fn delete(&self, account: &str) -> Result<(), StoreError> {
             if self.deny_delete.lock().contains(account) {
                 return Err(StoreError("refus".into()));
+            }
+            if let Some(n) = self.doublons.lock().get_mut(account)
+                && *n > 0
+            {
+                *n -= 1;
+                return Ok(());
             }
             self.items.lock().remove(account);
             Ok(())
@@ -1111,11 +1220,12 @@ pub(crate) mod tests {
 
     #[test]
     fn migrate_marqueur_de_migration_impossible_utilise_l_ancienne_cle_sans_ecrire() {
+        // Marqueur de migration impossible à écrire (un dossier à sa place) dans un dossier de
+        // données lisible (un dossier illisible est refusé dès la lecture : `EtatInverifiable`).
         let dir = tempfile::tempdir().unwrap();
-        let file_as_dir = dir.path().join("pas-un-dossier");
-        std::fs::write(&file_as_dir, b"x").unwrap();
+        std::fs::create_dir(dir.path().join(MIGRATION_PENDING_FILE)).unwrap();
         let store = FakeStore::with(&[(LEGACY_ACCOUNT_DB_KEY, "old-key")]);
-        let kc = keychain(&store, &file_as_dir);
+        let kc = keychain(&store, dir.path());
         assert_eq!(db_key(&kc, Creation::CreateIfMissing).unwrap(), "old-key");
         assert!(!store.has(ACCOUNT_SECRETS));
         assert!(store.has(LEGACY_ACCOUNT_DB_KEY));
@@ -1615,5 +1725,112 @@ pub(crate) mod tests {
     fn keyring_bad_encoding_ne_formate_pas_les_octets() {
         let e = keyring_error(keyring::Error::BadEncoding(b"SECRET-BYTES".to_vec()));
         assert!(!e.0.contains("SECRET"));
+    }
+
+    #[test]
+    fn suppression_jusqu_a_absence_retire_tous_les_doublons_en_un_appel() {
+        let mut copies = 3;
+        let mut appels = 0;
+        let r = super::supprimer_jusqu_a_absence(|| {
+            appels += 1;
+            if copies > 0 {
+                copies -= 1;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        });
+        assert!(r.is_ok());
+        assert_eq!(copies, 0);
+        assert_eq!(appels, 4, "jusqu'à « absent »");
+    }
+
+    #[test]
+    fn suppression_jusqu_a_absence_limitee() {
+        let mut appels = 0;
+        let r = super::supprimer_jusqu_a_absence(|| {
+            appels += 1;
+            Ok(true)
+        });
+        assert!(r.is_err(), "jamais annoncé supprimé");
+        assert_eq!(appels, super::SUPPRESSIONS_MAX);
+    }
+
+    #[test]
+    fn suppression_jusqu_a_absence_refus_en_cours_de_route() {
+        let mut appels = 0;
+        let r = super::supprimer_jusqu_a_absence(|| {
+            appels += 1;
+            if appels == 2 { Err(StoreError("refus".into())) } else { Ok(true) }
+        });
+        assert!(r.is_err());
+        assert_eq!(appels, 2, "arrêt au refus");
+        assert!(super::supprimer_jusqu_a_absence(|| Ok(false)).is_ok(), "absent : rien à faire");
+    }
+
+    #[test]
+    fn message_etat_inverifiable() {
+        assert_eq!(LoadError::EtatInverifiable.message(), crate::reinitialisation::MESSAGE_ETAT_INVERIFIABLE);
+    }
+
+    #[test]
+    fn message_reinitialisation_inachevee() {
+        assert_eq!(
+            LoadError::ReinitialisationInachevee.message(),
+            crate::reinitialisation::MESSAGE_INACHEVEE
+        );
+    }
+
+    #[test]
+    fn marqueur_de_reinitialisation_aucune_lecture_ni_migration_sous_le_verrou() {
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "old-key");
+        let store = FakeStore::with(&[(LEGACY_ACCOUNT_DB_KEY, "old-key"), (LEGACY_ACCOUNT_TOTP, "SECRET")]);
+        let kc = keychain(&store, dir.path());
+        std::fs::write(dir.path().join(crate::reinitialisation::MARQUEUR_REINITIALISATION), b"").unwrap();
+        for creation in [Creation::MustExist, Creation::CreateIfMissing] {
+            assert_eq!(
+                kc.with_secrets(creation, |_| ()).unwrap_err(),
+                LoadError::ReinitialisationInachevee
+            );
+        }
+        assert!(kc.update(|s| s.totp_secret = None).is_err());
+        assert_eq!(store.reads(), 0, "trousseau jamais lu");
+        assert!(!store.has(ACCOUNT_SECRETS), "secrets_v2 jamais recréé depuis les anciens éléments");
+        assert!(store.has(LEGACY_ACCOUNT_DB_KEY) && store.has(LEGACY_ACCOUNT_TOTP));
+        assert!(!dir.path().join(MIGRATION_PENDING_FILE).exists(), "aucun fichier d'état écrit");
+        assert!(!kc.is_loaded(), "aucun secret en mémoire");
+    }
+
+    /// Course reset / lecture : une lecture qui a passé le contrôle de `has_totp_checked` avant
+    /// le marqueur puis attendu le verrou des secrets pendant l'effacement (ici : ancienne clé
+    /// dont la suppression est refusée) ne recrée jamais `secrets_v2` et ne garde rien en mémoire.
+    #[test]
+    fn lecture_en_attente_pendant_l_effacement_ne_recree_rien() {
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "old-key");
+        let store = FakeStore::with(&[
+            (ACCOUNT_SECRETS, &json("old-key", Some("SECRET"))),
+            (LEGACY_ACCOUNT_DB_KEY, "old-key"),
+            (LEGACY_ACCOUNT_TOTP, "SECRET"),
+        ]);
+        store.deny_delete.lock().insert(LEGACY_ACCOUNT_DB_KEY.into());
+        let kc = keychain(&store, dir.path());
+        let resultat = std::thread::scope(|scope| {
+            // Le verrou des secrets est tenu comme pendant `effacer_elements`.
+            let mut cache = kc.cache.lock();
+            let lecture = scope.spawn(|| crate::auth_totp::has_totp_checked(&kc));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::fs::write(dir.path().join(crate::reinitialisation::MARQUEUR_REINITIALISATION), b"")
+                .unwrap();
+            *cache = None;
+            store.items.lock().remove(ACCOUNT_SECRETS);
+            drop(cache);
+            lecture.join().unwrap()
+        });
+        assert_eq!(resultat, Ok(true), "réinitialisation inachevée : mode protégé");
+        assert!(!store.has(ACCOUNT_SECRETS), "secrets_v2 jamais réécrit");
+        assert!(!dir.path().join(MIGRATION_PENDING_FILE).exists());
+        assert!(!kc.is_loaded(), "aucun secret gardé en mémoire");
     }
 }

@@ -21,6 +21,7 @@ import type {
   CotationVt,
 } from '../../types/domain';
 import { VT_ITEMS } from '../vtInterne';
+import { confirmationValide } from '../../modules/auth/reinitialisation';
 import {
   EvaluationMockError,
   creerEvaluation,
@@ -97,6 +98,9 @@ const habilitationConfig: HabilitationConfig[] = [
   { item_type: 'vt_externe',                delai_alerte_mois: 3 },
 ];
 
+// État initial (avant chargement du sessionStorage), rétabli par la réinitialisation complète.
+const ETAT_INITIAL = JSON.stringify({ etablissements, habilitationConfig });
+
 // ── Persistance sessionStorage ────────────────────────────────────────────────
 
 const STORAGE_KEY = 'pcr-dev-mock-store';
@@ -162,6 +166,27 @@ function loadStore(): void {
 
 // Chargement au démarrage du module
 loadStore();
+
+/**
+ * Réinitialisation complète (lot L) : vide le store et le sessionStorage, comme une installation
+ * neuve (seul l'établissement par défaut reste). Le marqueur `pcr-dev-demo-seeded` de
+ * demo-seed.ts n'est pas retiré : les données de démonstration ne sont pas recréées.
+ */
+function reinitialiserStore(): void {
+  const initial = JSON.parse(ETAT_INITIAL) as { etablissements: Etablissement[]; habilitationConfig: HabilitationConfig[] };
+  const vider = <T>(arr: T[], src: T[] = []) => { arr.length = 0; arr.push(...src); };
+  nextId = 100;
+  vider(etablissements, initial.etablissements);
+  vider(habilitationConfig, initial.habilitationConfig);
+  for (const arr of [travailleurs, appareils, verifications, controles, documents, evaluations, pannes, preventives, grilles] as unknown[][]) {
+    vider(arr);
+  }
+  habilitationsMap.clear();
+  travailleurAppareils.clear();
+  formations.clear();
+  logos.clear();
+  try { sessionStorage.removeItem(STORAGE_KEY); } catch { /* storage indisponible */ }
+}
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -1110,6 +1135,13 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'totp_setup_start':
       return 'otpauth://totp/PCRManager:dev@dev.local?secret=JBSWY3DPEHPK3PXP&issuer=PCRManager' as T;
     case 'totp_setup_confirm':  return undefined as T;
+    case 'reinitialiser_application':
+      // Même contrôle que le backend : mot EFFACER exigé, aucune donnée renvoyée.
+      if (!confirmationValide(String(a?.confirmation ?? ''))) {
+        fail('Saisissez exactement le mot EFFACER pour confirmer la réinitialisation.');
+      }
+      reinitialiserStore();
+      return undefined as T;
 
     // ── Établissement ───────────────────────────────────────────────────────
     case 'etablissement_list':

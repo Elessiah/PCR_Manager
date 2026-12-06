@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
+import ReinitialisationApplication from '../modules/auth/ReinitialisationApplication';
+import { estReinitialisationInachevee } from '../modules/auth/reinitialisation';
 
 /** Délai avant d'afficher l'aide sur la demande d'accès au trousseau (ms). */
 export const KEYCHAIN_HINT_DELAY_MS = 3000;
@@ -41,6 +43,20 @@ export default function StartupScreen() {
             >
               Réessayer
             </button>
+            {/* Démarrage bloqué (clé refusée, réinitialisation inachevée…) : seule issue pour
+                repartir d'une installation vide, sur décision explicite de l'utilisateur. */}
+            <div className="pt-2 space-y-2">
+              {/* Erreur souvent passagère (accès au trousseau refusé, base occupée) : réessayer
+                  d'abord, la réinitialisation efface tout. */}
+              {!estReinitialisationInachevee(startupError) && (
+                <p className="text-textSoft text-xs">
+                  Essayez d'abord « Réessayer » (après avoir autorisé l'accès au trousseau ou fermé
+                  les autres programmes) : la réinitialisation efface définitivement toutes les
+                  données de ce Mac.
+                </p>
+              )}
+              <ReinitialisationApplication />
+            </div>
           </>
         ) : (
           <>
