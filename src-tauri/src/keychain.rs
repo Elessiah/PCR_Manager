@@ -254,6 +254,21 @@ impl Keychain {
         *self.cache.lock() = None;
     }
 
+    /// Réinitialisation complète (lot L) : supprime TOUS les éléments de PCR Manager du trousseau
+    /// (élément combiné et anciens éléments) et vide la mémoire. Chaque suppression est tentée
+    /// même si une autre est refusée ; un élément absent n'est pas une erreur.
+    pub fn effacer_elements(&self) -> Result<(), StoreError> {
+        let mut cache = self.cache.lock();
+        *cache = None;
+        let mut erreur = None;
+        for account in [ACCOUNT_SECRETS, LEGACY_ACCOUNT_DB_KEY, LEGACY_ACCOUNT_TOTP] {
+            if let Err(e) = self.store.delete(account) {
+                erreur.get_or_insert(e);
+            }
+        }
+        erreur.map_or(Ok(()), Err)
+    }
+
     #[cfg(test)]
     pub fn is_loaded(&self) -> bool {
         self.cache.lock().is_some()

@@ -1,0 +1,114 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import userEvent from '@testing-library/user-event';
+import { renderWithProviders, screen, waitFor } from '../../../test/test-utils';
+import { invoke } from '@tauri-apps/api/core';
+import ReinitialisationApplication from '../ReinitialisationApplication';
+import LoginPage from '../LoginPage';
+import { confirmationValide } from '../reinitialisation';
+
+const mockInvoke = vi.mocked(invoke);
+
+function ouvrir() {
+  return userEvent.click(screen.getByRole('button', { name: "Code perdu ? Réinitialiser l'application" }));
+}
+
+describe('confirmationValide', () => {
+  it('exige exactement EFFACER (espaces autour tolérés)', () => {
+    expect(confirmationValide('EFFACER')).toBe(true);
+    expect(confirmationValide(' EFFACER ')).toBe(true);
+    expect(confirmationValide('effacer')).toBe(false);
+    expect(confirmationValide('EFFACE')).toBe(false);
+    expect(confirmationValide('')).toBe(false);
+  });
+});
+
+describe('ReinitialisationApplication', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockInvoke.mockResolvedValue(undefined);
+  });
+
+  it("explique que tout est effacé définitivement et n'active le bouton qu'avec EFFACER", async () => {
+    renderWithProviders(<ReinitialisationApplication onTerminee={vi.fn()} />);
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    await ouvrir();
+
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog).toHaveTextContent(/effacées définitivement/);
+    expect(dialog).toHaveTextContent(/suivi médical/);
+    expect(dialog).toHaveTextContent(/dosimétrie/);
+    expect(dialog).toHaveTextContent(/documents joints/);
+    expect(dialog).toHaveTextContent(/irréversible/);
+    expect(dialog).toHaveTextContent(/sauvegarde chiffrée/);
+
+    const champ = screen.getByLabelText(/Pour confirmer, saisissez/);
+    expect(document.activeElement).toBe(champ);
+    const bouton = screen.getByRole('button', { name: 'Tout effacer définitivement' });
+    expect(bouton).toBeDisabled();
+    await userEvent.type(champ, 'effacer');
+    expect(bouton).toBeDisabled();
+    await userEvent.keyboard('{Enter}');
+    expect(mockInvoke).not.toHaveBeenCalledWith('reinitialiser_application', expect.anything());
+    await userEvent.clear(champ);
+    await userEvent.type(champ, 'EFFACER');
+    expect(bouton).toBeEnabled();
+  });
+
+  it('envoie le mot au backend puis termine (rechargement)', async () => {
+    const onTerminee = vi.fn();
+    renderWithProviders(<ReinitialisationApplication onTerminee={onTerminee} />);
+    await ouvrir();
+    await userEvent.type(screen.getByLabelText(/Pour confirmer, saisissez/), 'EFFACER');
+    await userEvent.click(screen.getByRole('button', { name: 'Tout effacer définitivement' }));
+
+    await waitFor(() => expect(onTerminee).toHaveBeenCalledTimes(1));
+    expect(mockInvoke).toHaveBeenCalledWith('reinitialiser_application', { confirmation: 'EFFACER' });
+  });
+
+  it("affiche l'erreur du backend et ne termine pas (réinitialisation à relancer)", async () => {
+    const msg = 'La réinitialisation n\'est pas terminée. Non effacé : éléments « PCRManager » du trousseau macOS.';
+    mockInvoke.mockRejectedValue(msg);
+    const onTerminee = vi.fn();
+    renderWithProviders(<ReinitialisationApplication onTerminee={onTerminee} />);
+    await ouvrir();
+    await userEvent.type(screen.getByLabelText(/Pour confirmer, saisissez/), 'EFFACER');
+    await userEvent.click(screen.getByRole('button', { name: 'Tout effacer définitivement' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/n'est pas terminée/);
+    expect(onTerminee).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Tout effacer définitivement' })).toBeEnabled();
+  });
+
+  it('Annuler et Échap ferment sans rien effacer', async () => {
+    renderWithProviders(<ReinitialisationApplication onTerminee={vi.fn()} />);
+    await ouvrir();
+    await userEvent.type(screen.getByLabelText(/Pour confirmer, saisissez/), 'EFFACER');
+    await userEvent.click(screen.getByRole('button', { name: 'Annuler' }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+
+    await ouvrir();
+    expect(screen.getByLabelText(/Pour confirmer, saisissez/)).toHaveValue('');
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(mockInvoke).not.toHaveBeenCalledWith('reinitialiser_application', expect.anything());
+  });
+});
+
+describe('LoginPage — réinitialisation dans tous les modes', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it.each([
+    ['Mac Keychain', true, false],
+    ['TOTP', false, true],
+    ['première configuration (legacy)', false, false],
+  ])('mode %s : action « Code perdu ? » présente', async (_nom, mac, totp) => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'mac_auth_available') return mac;
+      if (cmd === 'totp_available') return totp;
+      if (cmd === 'session_check') return { authenticated: false };
+      return undefined;
+    });
+    renderWithProviders(<LoginPage />, { route: '/login' });
+    expect(await screen.findByRole('button', { name: "Code perdu ? Réinitialiser l'application" })).toBeInTheDocument();
+  });
+});

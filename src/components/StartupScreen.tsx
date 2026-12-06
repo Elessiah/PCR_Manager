@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
+import ReinitialisationApplication from '../modules/auth/ReinitialisationApplication';
 
 /** Délai avant d'afficher l'aide sur la demande d'accès au trousseau (ms). */
 export const KEYCHAIN_HINT_DELAY_MS = 3000;
@@ -41,6 +42,11 @@ export default function StartupScreen() {
             >
               Réessayer
             </button>
+            {/* Démarrage bloqué (clé refusée, réinitialisation inachevée…) : seule issue pour
+                repartir d'une installation vide, sur décision explicite de l'utilisateur. */}
+            <div className="pt-2">
+              <ReinitialisationApplication />
+            </div>
           </>
         ) : (
           <>

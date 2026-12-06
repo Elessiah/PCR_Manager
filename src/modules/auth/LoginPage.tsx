@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router';
 import { api } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 import { macAuthErrorMessage, sanitizeTotp, totpErrorMessage } from './authErrors';
+import ReinitialisationApplication from './ReinitialisationApplication';
 
 type Mode = 'loading' | 'mac' | 'totp' | 'setup';
 type MacStep = 'idle' | 'waiting' | 'failed';
@@ -224,6 +225,9 @@ export default function LoginPage() {
             )}
           </div>
         )}
+
+        {/* ── Réinitialisation complète (tous les modes) ── */}
+        <ReinitialisationApplication />
 
       </div>
     </div>

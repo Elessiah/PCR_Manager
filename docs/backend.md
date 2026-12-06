@@ -25,6 +25,7 @@ Dépendances clés avec versions exactes :
 | `main.rs` | Point d'entrée Tauri, builder, enregistrement commandes |
 | `lib.rs` | Exports, commande `ping`, orchestration setup |
 | `db.rs` | Ouverture connexion SQLite, migrations, type `DbState` |
+| `reinitialisation.rs` | Réinitialisation complète depuis l'écran de connexion (lot L) |
 | `auth.rs` | Passkey WebAuthn registration/authentication, état `WebauthnState` |
 | `models.rs` | Structs Serialize/Deserialize pour domaines (Établissement, Travailleur, Habilitation, etc.) |
 | `commands/etablissement.rs` | CRUD établissements |
@@ -105,6 +106,17 @@ Commandes concernées (toutes asynchrones, hors fil principal, car elles peuvent
 trousseau) : `startup_open_db`, `totp_available` (sans lecture en mode Mac Keychain),
 `totp_setup_start`, `totp_setup_confirm`, `totp_login`, `totp_revoke`, `logout`,
 `mac_se_activate`. Leurs paramètres côté frontend sont inchangés.
+
+## Réinitialisation complète (`reinitialisation.rs`, lot L)
+
+`reinitialiser_application(confirmation: String) -> Result<(), String>` : **sans authentification**
+(code perdu), exige le mot `EFFACER` (vérifié côté Rust), efface base, copies mises de côté,
+documents, éléments du trousseau (`Keychain::effacer_elements`), clé Secure Enclave
+(`auth_mac::supprimer_cle_secure_enclave`) et fichiers d'état, derrière le marqueur
+`reinitialisation_en_cours` (voir [security.md](./security.md#réinitialisation-complète-lot-l)).
+Tant que ce marqueur existe, `open_and_migrate` et `startup_open_db` refusent d'ouvrir la base.
+Wrapper frontend : `api.reinitialisation.executer(confirmation)` ; composant
+`src/modules/auth/ReinitialisationApplication.tsx` (écran de connexion et écran de démarrage bloqué).
 
 ## Commandes Tauri publiques
 

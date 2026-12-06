@@ -79,6 +79,19 @@ pub async fn mac_se_activate(
 	}
 }
 
+/// Réinitialisation complète (lot L) : supprime la clé Secure Enclave du mode Mac, si elle
+/// existe (absente = réussite). Hors macOS : rien à supprimer.
+pub(crate) fn supprimer_cle_secure_enclave() -> Result<(), String> {
+	#[cfg(target_os = "macos")]
+	{
+		unsafe { macos::se_delete_key() }
+	}
+	#[cfg(not(target_os = "macos"))]
+	{
+		Ok(())
+	}
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn activate_mac_key_wrapping(
 	app: &AppHandle,
@@ -149,6 +162,7 @@ mod macos {
 			err: *mut *const c_void,
 		) -> *const c_void;
 		fn SecItemCopyMatching(query: *const c_void, result: *mut *const c_void) -> i32;
+		fn SecItemDelete(query: *const c_void) -> i32;
 		fn SecAccessControlCreateWithFlags(
 			alloc: *const c_void,
 			prot: *const c_void,
@@ -271,6 +285,23 @@ mod macos {
 
 		CFRelease(key);
 		Ok(())
+	}
+
+	/// Supprime la clé du mode Mac (toutes les clés portant l'étiquette de PCR Manager).
+	/// `errSecItemNotFound` (clé absente) n'est pas une erreur.
+	pub(super) unsafe fn se_delete_key() -> Result<(), String> {
+		const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
+		let tag_cfdata = bytes_to_cfdata(super::SE_KEY_TAG);
+		let keys = [kSecClass, kSecAttrApplicationTag];
+		let vals = [kSecClassKey, tag_cfdata];
+		let query = make_dict(&keys, &vals);
+		let status = SecItemDelete(query);
+		CFRelease(query);
+		CFRelease(tag_cfdata);
+		match status {
+			0 | ERR_SEC_ITEM_NOT_FOUND => Ok(()),
+			_ => Err("Suppression de la clé Secure Enclave refusée".into()),
+		}
 	}
 
 	unsafe fn se_find_key(key_class: *const c_void, reason: &str) -> Result<*const c_void, String> {

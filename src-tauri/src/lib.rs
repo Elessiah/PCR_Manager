@@ -5,6 +5,7 @@ mod keychain;
 mod models;
 mod commands;
 mod validators;
+mod reinitialisation;
 
 use tauri::Manager;
 
@@ -48,6 +49,7 @@ pub fn run() {
             auth_mac::mac_auth_available,
             auth_mac::mac_auth_start,
             auth_mac::mac_se_activate,
+            reinitialisation::reinitialiser_application,
             commands::etablissement::etablissement_list,
             commands::etablissement::etablissement_get,
             commands::etablissement::etablissement_create,

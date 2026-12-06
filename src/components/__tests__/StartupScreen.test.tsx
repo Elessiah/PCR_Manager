@@ -84,6 +84,19 @@ describe('Écran de démarrage', () => {
     expect(mockInvoke.mock.calls.filter(c => c[0] === 'startup_open_db')).toHaveLength(2);
   });
 
+  it("démarrage bloqué : propose la réinitialisation complète (seule issue vers une base vide)", async () => {
+    const INACHEVEE = "Une réinitialisation de PCR Manager a été commencée mais n'est pas terminée.";
+    mockInvoke.mockImplementation((command: string) =>
+      command === 'startup_open_db' ? Promise.reject(INACHEVEE) : baseCommands(command));
+    renderWithProviders(<App />, { route: '/login' });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(INACHEVEE);
+    await userEvent.click(screen.getByRole('button', { name: "Code perdu ? Réinitialiser l'application" }));
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(/effacées définitivement/);
+    expect(screen.getByRole('button', { name: 'Tout effacer définitivement' })).toBeDisabled();
+    expect(mockInvoke).not.toHaveBeenCalledWith('reinitialiser_application', expect.anything());
+  });
+
   it("affiche un compteur de temps écoulé qui avance pendant l'ouverture", async () => {
     vi.useFakeTimers();
     mockInvoke.mockImplementation((command: string) =>
