@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { api } from '../../lib/api';
 import { getErrorMessage } from '../../lib/errors';
 import { MOT_CONFIRMATION, confirmationValide } from './reinitialisation';
@@ -33,6 +34,20 @@ export default function ReinitialisationApplication({ onTerminee = recharger }: 
 
   useEffect(() => {
     if (ouvert) champRef.current?.focus();
+  }, [ouvert]);
+
+  // Après un échec, le champ était désactivé (focus perdu) : on le reprend pour réessayer au clavier.
+  useEffect(() => {
+    if (ouvert && erreur && !enCours) champRef.current?.focus();
+  }, [ouvert, erreur, enCours]);
+
+  // Fenêtre modale : le reste de la page est masqué aux lecteurs d'écran tant qu'elle est ouverte.
+  useEffect(() => {
+    if (!ouvert) return;
+    const racine = document.getElementById('root');
+    if (!racine) return;
+    racine.setAttribute('aria-hidden', 'true');
+    return () => racine.removeAttribute('aria-hidden');
   }, [ouvert]);
 
   // Fenêtre modale : Échap ferme (où que soit le focus) et Tab reste dans la fenêtre, pour ne
@@ -97,7 +112,7 @@ export default function ReinitialisationApplication({ onTerminee = recharger }: 
         </button>
       </div>
 
-      {ouvert && (
+      {ouvert && createPortal(
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
           <div
             ref={dialogueRef}
@@ -131,7 +146,7 @@ export default function ReinitialisationApplication({ onTerminee = recharger }: 
               onSubmit={e => { e.preventDefault(); void valider(); }}
             >
               <label htmlFor="reinit-mot" className="block text-sm font-medium text-text">
-                Pour confirmer, saisissez <strong>{MOT_CONFIRMATION}</strong>
+                Pour confirmer, saisissez <strong>{MOT_CONFIRMATION}</strong> (en majuscules)
               </label>
               <input
                 id="reinit-mot"
@@ -146,6 +161,14 @@ export default function ReinitialisationApplication({ onTerminee = recharger }: 
                 placeholder={MOT_CONFIRMATION}
                 className="w-full py-2 px-3 rounded-lg bg-surface2 border border-border text-text font-mono placeholder:text-textSoft/50 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-danger/50"
               />
+              {mot.trim() !== '' && !pret && !enCours && (
+                <p className="text-textSoft text-xs">Saisissez exactement {MOT_CONFIRMATION}, en majuscules.</p>
+              )}
+              {enCours && (
+                <p role="status" className="text-textSoft text-xs">
+                  Effacement en cours. macOS peut demander l'accès au trousseau : si une fenêtre est cachée, utilisez Cmd+Tab pour l'afficher.
+                </p>
+              )}
               {erreur && <p role="alert" className="text-danger text-sm whitespace-pre-line">{erreur}</p>}
               <div className="flex justify-end gap-2 pt-1">
                 <button
@@ -166,7 +189,8 @@ export default function ReinitialisationApplication({ onTerminee = recharger }: 
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   );

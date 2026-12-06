@@ -96,6 +96,58 @@ describe('ReinitialisationApplication', () => {
   });
 });
 
+describe('ReinitialisationApplication — retours utilisateur', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockInvoke.mockResolvedValue(undefined);
+  });
+
+  it('explique pourquoi le bouton reste inactif quand la casse est mauvaise', async () => {
+    renderWithProviders(<ReinitialisationApplication onTerminee={vi.fn()} />);
+    await ouvrir();
+    expect(screen.queryByText(/Saisissez exactement/)).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText(/Pour confirmer, saisissez/), 'effacer');
+    expect(screen.getByText(/Saisissez exactement EFFACER, en majuscules./)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Tout effacer définitivement' })).toBeDisabled();
+  });
+
+  it("indique l'invite possible du trousseau pendant l'effacement", async () => {
+    mockInvoke.mockReturnValue(new Promise(() => {}));
+    renderWithProviders(<ReinitialisationApplication onTerminee={vi.fn()} />);
+    await ouvrir();
+    await userEvent.type(screen.getByLabelText(/Pour confirmer, saisissez/), 'EFFACER');
+    await userEvent.click(screen.getByRole('button', { name: 'Tout effacer définitivement' }));
+    expect(await screen.findByRole('status')).toHaveTextContent(/trousseau/);
+  });
+
+  it("redonne le focus au champ après un échec et masque le reste de la page", async () => {
+    mockInvoke.mockRejectedValue('Non effacé : trousseau.');
+    const racine = document.createElement('div');
+    racine.id = 'root';
+    document.body.appendChild(racine);
+    try {
+      renderWithProviders(<ReinitialisationApplication onTerminee={vi.fn()} />, { container: racine });
+      await ouvrir();
+      expect(racine).toHaveAttribute('aria-hidden', 'true');
+      const champ = screen.getByLabelText(/Pour confirmer, saisissez/);
+      await userEvent.type(champ, 'EFFACER');
+      await userEvent.click(screen.getByRole('button', { name: 'Tout effacer définitivement' }));
+      await screen.findByRole('alert');
+      await waitFor(() => expect(document.activeElement).toBe(champ));
+      await userEvent.keyboard('{Escape}');
+      expect(racine).not.toHaveAttribute('aria-hidden');
+    } finally {
+      racine.remove();
+    }
+  });
+
+  it('la fenêtre est montée sur le body (couvre toute la fenêtre)', async () => {
+    renderWithProviders(<ReinitialisationApplication onTerminee={vi.fn()} />);
+    await ouvrir();
+    expect(screen.getByRole('alertdialog').parentElement?.parentElement).toBe(document.body);
+  });
+});
+
 describe('ReinitialisationApplication — fenêtre modale', () => {
   beforeEach(() => {
     vi.clearAllMocks();
