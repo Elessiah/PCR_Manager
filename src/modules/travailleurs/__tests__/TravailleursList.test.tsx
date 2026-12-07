@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { renderWithProviders, screen, waitFor } from '../../../test/test-utils'
+import { renderWithProviders, screen, waitFor, fireEvent } from '../../../test/test-utils'
 import { invoke } from '@tauri-apps/api/core'
 import userEvent from '@testing-library/user-event'
 import TravailleursList from '../TravailleursList'
@@ -27,6 +27,28 @@ describe('TravailleursList - Add Modal', () => {
 
     const modal = screen.getByRole('heading', { name: /Ajouter un travailleur/i })
     expect(modal).toBeInTheDocument()
+  })
+
+  // Lot M (revue sécurité cycle 1) : une sélection de texte relâchée hors de la fenêtre, ou la
+  // barre de défilement du fond, ne doivent pas fermer le formulaire et perdre la saisie.
+  it('le fond ne ferme la fenêtre que pour un vrai clic à côté', async () => {
+    renderWithProviders(<TravailleursList />, { route: '/travailleurs' })
+    await userEvent.click(screen.getByRole('button', { name: /Ajouter un travailleur/i }))
+    const nom = screen.getByPlaceholderText('Dupont')
+    await userEvent.type(nom, 'Martin')
+    const fond = screen.getByRole('heading', { name: /Ajouter un travailleur/i }).parentElement!.parentElement!
+    expect(fond.className).toMatch(/fixed inset-0/)
+    fireEvent.mouseDown(nom)
+    fireEvent.click(fond)
+    expect(screen.getByPlaceholderText('Dupont')).toHaveValue('Martin')
+    Object.defineProperty(fond, 'offsetWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(fond, 'clientWidth', { configurable: true, value: 985 })
+    fireEvent.mouseDown(fond, { clientX: 995 })
+    fireEvent.click(fond, { clientX: 995 })
+    expect(screen.getByPlaceholderText('Dupont')).toHaveValue('Martin')
+    fireEvent.mouseDown(fond, { clientX: 10 })
+    fireEvent.click(fond, { clientX: 10 })
+    expect(screen.queryByRole('heading', { name: /Ajouter un travailleur/i })).toBeNull()
   })
 
   it('calls travailleur_create on valid form submission', async () => {
