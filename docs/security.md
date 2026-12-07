@@ -327,6 +327,13 @@ inversement).
   n'a pas le drapeau), octets ajoutés après le dernier morceau, morceau pris dans une autre
   sauvegarde, en-tête modifié, mauvais code. Message : « code incorrect ou fichier modifié », ou
   « incomplet ou abîmé » quand le premier morceau s'authentifie mais pas la suite.
+- **Retour à un ancien format** (revue sécurité 1, test `retour_a_un_ancien_format_refuse`) : une
+  sauvegarde `PCREXP03` présentée comme `PCREXP02` garde la même clé si le sel est recopié
+  (mêmes paramètres Argon2id), mais l'étiquette GCM de chaque morceau porte sur l'en-tête
+  `PCREXP03` complet : avec l'en-tête `PCREXP02` (36 octets, autre version) rien ne
+  s'authentifie. Présentée comme `PCREXP01`, la clé elle-même change (autres paramètres). Un
+  fichier `PCREXP01` ou `PCREXP02` valide ne se fabrique qu'avec un code choisi par l'attaquant :
+  il n'apprend rien d'une sauvegarde existante, comme au lot Q.
 - **Contenu en clair** : suite de cadres (type, longueur sur 8 octets, contenu) : données (JSON
   gzip, sans les documents, 260 Mo au plus une fois décompressé), puis pour chaque document sa
   description, son contenu par tranches de 1 Mio au plus et une fin (ou « abandonné » s'il est
@@ -334,7 +341,9 @@ inversement).
 - **Bornes anti-abus** (le format n'en a pas besoin, l'import si) : 50 Mo par document (la
   limite d'un document ajouté dans l'application : un plus gros ne vient pas d'un export),
   100 000 documents (bien au-delà d'une installation réelle, borne le nombre de fichiers créés),
-  description d'un document 64 Kio. Un document de plus de 50 Mo n'est pas exporté et il est
+  description d'un document 64 Kio, et 128 Mio pour toutes les descriptions ensemble (elles
+  restent en mémoire jusqu'à la fin de l'import ; une description réelle fait moins de 1 Kio,
+  borne vérifiée aussi à l'export). Les bornes sont vérifiées avant toute allocation. Un document de plus de 50 Mo n'est pas exporté et il est
   signalé (nom, élément, taille) ; jamais d'exclusion silencieuse ni de limite totale. Un
   document agrandi au-delà de 50 Mo pendant l'export est abandonné dans le flux et signalé de
   même (par son nom), sans être compté comme manquant. Les documents abandonnés comptent dans
@@ -345,27 +354,44 @@ inversement).
   sauvegarde de plus de 300 Mo : moins de 8 Mio pour l'écriture des documents, et moins de
   8 Mio en plus des 64 Mio fixes de la dérivation Argon2id pour l'analyse et l'import. Cette
   dérivation (la même à l'export) ne dépend pas de la taille de la sauvegarde.
-- **Fichiers en cours** (`sauvegardes-en-cours/`, chiffrés uniquement) : supprimés quand la
-  fenêtre se ferme ou que la page est quittée (même pendant un export ou une transmission), en
-  cas d'échec (y compris un fil interrompu), et au démarrage de l'application pour ceux d'une
-  exécution précédente — jamais à une reconnexion, qui laisserait la fenêtre ouverte sans son
-  fichier.
-- **Import tout ou rien** : le contenu d'un document n'est utilisé qu'une fois son morceau
-  authentifié ; les documents sont écrits dans `documents/` pendant la lecture, sous un marqueur
-  d'écritures en cours (`.ecritures-en-cours-*`), et supprimés si la suite du fichier est refusée,
-  si l'import échoue ou si l'application s'arrête (marqueur repris au démarrage, panique
-  comprise : suppression dans `Drop`). Seuls ceux que la transaction validée référence sont
-  gardés. L'analyse (première étape) lit tout le fichier sans rien écrire.
+- **Import tout ou rien** : le contenu d'un document n'est écrit qu'une fois son morceau
+  authentifié, et il n'est utilisé (référencé en base) qu'après l'authentification du dernier
+  morceau, la validation de tout le contenu et celle de la transaction. Pendant la lecture, les
+  documents sont écrits dans `documents/` (droits `0600`, noms aléatoires que rien ne
+  référence), sous un marqueur d'écritures en cours (`.ecritures-en-cours-*`) noté sur le disque
+  avant chaque fichier, et supprimés si la suite du fichier est refusée, si l'import échoue, en
+  cas de déconnexion ou de panique (suppression dans `Drop`). Après un arrêt brutal, ils sont
+  supprimés à l'ouverture suivante de la base (après l'authentification : il faut la base pour
+  savoir qu'aucun document ne les référence), pas dès le démarrage ; d'ici là ils restent dans
+  `documents/`, comme les documents enregistrés (en clair, voir « Limites acceptées »). Un
+  marqueur tenu par un import en cours n'est pas traité par une reconnexion pendant cet import ;
+  un arrêt efface cette liste (en mémoire seulement), le marqueur est alors traité. Seuls les
+  fichiers que la transaction validée référence sont gardés. L'analyse (première étape) lit tout
+  le fichier sans rien écrire.
 - **Fichiers en cours** : la sauvegarde préparée à l'export et le fichier transmis par la fenêtre
   à l'import sont dans `sauvegardes-en-cours/` du dossier de l'application (droits `0700` /
-  `0600`, nom aléatoire de 128 bits, aucun lien suivi), **toujours chiffrés** ; supprimés à la
-  fermeture de la fenêtre, à l'export ou à l'import suivant, au démarrage et par la
-  réinitialisation. Aucun contenu en clair n'est jamais écrit hors de `documents/` (où les
+  `0600`, nom aléatoire de 128 bits, aucun lien suivi : vérifié avant l'ouverture, puis
+  `O_NOFOLLOW`), **toujours chiffrés** ; supprimés quand la fenêtre se ferme ou que la page est
+  quittée (même pendant un export ou une transmission), en cas d'échec (y compris un fil
+  interrompu), à l'export ou à l'import suivant, après un import validé, au démarrage de
+  l'application pour ceux d'une exécution précédente, et par la réinitialisation — jamais à une
+  reconnexion, qui laisserait la fenêtre ouverte sans son fichier. Après une déconnexion, ils
+  restent (chiffrés, code jamais rendu) jusqu'au démarrage suivant ou à l'opération suivante. Aucun contenu en clair n'est jamais écrit hors de `documents/` (où les
   documents sont déjà en clair, décision du 05/12/2026). La fenêtre n'échange que des tranches
   du fichier **chiffré** (4 Mo, en base64) et un identifiant, jamais un chemin.
 - **Enregistrement** : recopie au fil de l'eau avec l'enregistrement sûr du lot Q (temporaire
   `O_EXCL` `0600`, synchronisation `F_FULLFSYNC` avec repli, renommage, fichier en lecture seule
-  refusé). Session revérifiée après la dérivation, avant chaque document et tous les 16 Mio.
+  refusé).
+- **Session** : revérifiée, à l'export comme à l'import et à l'analyse, après la dérivation,
+  avant chaque document et tous les 16 Mio de documents ; à l'export, encore une fois après
+  l'écriture (ni fichier ni code rendus après une déconnexion, fichier supprimé) ; à l'import,
+  sous le verrou de la base avant d'écrire. Une déconnexion ou une réinitialisation pendant une
+  longue opération n'écrit donc rien en base et ne rend rien à la fenêtre.
+- **Mémoire effacée** : tampons des morceaux (chiffrement, déchiffrement, lecture des
+  documents), données JSON et gzip, descriptions brutes et clé effacés (`zeroize`). Restent non
+  effacés, comme pour `PCREXP02` : l'état interne du décompresseur gzip (tampon de 32 Kio et
+  fenêtre), les valeurs JSON intermédiaires (descriptions comprises) et les 8 premiers octets de
+  chaque document (contrôle de son format).
 - **Compatibilité** : l'import lit toujours `PCREXP01` et `PCREXP02` (fixtures gardées, lues en
   entier, 225 Mo au plus comme avant) et `PCREXP03` (fixture `sauvegarde_pcrexp03.pcrexp`,
   base64 du fichier, un document joint). Une 1.7 refuse une sauvegarde `PCREXP03` avec « version

@@ -94,6 +94,12 @@ const CADRE_ABANDON: u8 = b'A';
 const CADRE_FIN: u8 = b'Z';
 /// Description d'un document (JSON de quelques centaines d'octets) : borne de lecture.
 const MAX_CADRE_DOCUMENT: u64 = 64 * 1024;
+/// Toutes les descriptions de documents d'une sauvegarde (gardées en mémoire jusqu'à la fin de
+/// l'import) : borne cumulée, sans quoi 100 000 descriptions de 64 Kio occuperaient plusieurs
+/// Gio (revue sécurité 1, lot S). Une description réelle fait moins de 1 Kio (nom de fichier de
+/// 120 caractères au plus) : 100 000 documents réels tiennent largement dans cette borne,
+/// vérifiée aussi à l'export (`descriptions_dans_les_bornes`).
+pub(crate) const MAX_DESCRIPTIONS: u64 = 128 * 1024 * 1024;
 /// Morceau de contenu d'un document : borne de lecture (l'export écrit des morceaux de 64 Kio).
 const MAX_CADRE_CONTENU: u64 = 1024 * 1024;
 /// Session revérifiée au moins tous les 16 Mio de documents (et à chaque document).
@@ -433,6 +439,23 @@ pub(crate) struct BilanEcriture {
     pub trop_volumineux: Vec<String>,
 }
 
+/// Vrai si les descriptions de `documents`, telles qu'écrites dans la sauvegarde, tiennent dans
+/// la borne cumulée de l'import (`MAX_DESCRIPTIONS`) : jamais un export que l'import refuserait.
+pub(crate) fn descriptions_dans_les_bornes(documents: &[DocumentAExporter]) -> bool {
+    descriptions_dans(documents, MAX_DESCRIPTIONS)
+}
+
+fn descriptions_dans(documents: &[DocumentAExporter], max: u64) -> bool {
+    let mut total = 0u64;
+    for d in documents {
+        total += serde_json::to_vec(&d.meta).map(|v| v.len() as u64).unwrap_or(u64::MAX / 2);
+        if total > max {
+            return false;
+        }
+    }
+    true
+}
+
 /// Source du contenu d'un document : ouverture (lecture, taille annoncée).
 pub(crate) type OuvrirDocument<'a> = dyn Fn(&DocumentAExporter) -> io::Result<(Box<dyn Read + 'a>, u64)> + 'a;
 
@@ -466,7 +489,7 @@ pub(crate) fn ecrire_sauvegarde<W: Write>(
             bilan.abandonnes += 1;
             continue;
         };
-        let meta = serde_json::to_vec(&doc.meta).map_err(|_| ERREUR_CHIFFREMENT.to_string())?;
+        let meta = Zeroizing::new(serde_json::to_vec(&doc.meta).map_err(|_| ERREUR_CHIFFREMENT.to_string())?);
         ecrivain.cadre(CADRE_DOCUMENT, &meta).map_err(erreur_ecriture)?;
         let mut total = 0u64;
         let mut trop_gros = false;
@@ -563,10 +586,21 @@ fn lire_entete_cadre<R: Read>(l: &mut R) -> Result<(u8, u64), String> {
 /// est lu jusqu'à son dernier morceau authentifié : une sauvegarde coupée, modifiée ou complétée
 /// est refusée en entier (`Err`), même si son début était valide.
 pub(crate) fn lire_sauvegarde_v3<R: Read>(
+    source: R,
+    code: &str,
+    recepteur: &mut dyn RecepteurDocuments,
+    controle: &dyn Fn() -> Result<(), String>,
+) -> Result<ExportPayload, String> {
+    lire_sauvegarde_v3_bornee(source, code, recepteur, controle, MAX_DESCRIPTIONS)
+}
+
+/// `lire_sauvegarde_v3` avec la borne cumulée des descriptions en paramètre (tests).
+fn lire_sauvegarde_v3_bornee<R: Read>(
     mut source: R,
     code: &str,
     recepteur: &mut dyn RecepteurDocuments,
     controle: &dyn Fn() -> Result<(), String>,
+    max_descriptions: u64,
 ) -> Result<ExportPayload, String> {
     let mut octets = [0u8; LONGUEUR_EN_TETE_V3];
     if let Err(e) = source.read_exact(&mut octets) {
@@ -578,7 +612,7 @@ pub(crate) fn lire_sauvegarde_v3<R: Read>(
         LecteurChiffre::nouveau(source, &cle, &en_tete)
     };
     controle()?;
-    let resultat = lire_cadres(&mut lecteur, recepteur, controle);
+    let resultat = lire_cadres(&mut lecteur, recepteur, controle, max_descriptions);
     match (resultat, lecteur.erreur()) {
         (Ok(p), None) => Ok(p),
         // Erreur du flux (étiquette, lecture) : sa cause prime sur celle vue par les cadres.
@@ -597,6 +631,7 @@ fn lire_cadres<R: Read>(
     l: &mut LecteurChiffre<R>,
     recepteur: &mut dyn RecepteurDocuments,
     controle: &dyn Fn() -> Result<(), String>,
+    max_descriptions: u64,
 ) -> Result<ExportPayload, String> {
     // Données : premier cadre, JSON gzip borné (anti-bombe de décompression).
     let (type_, longueur) = lire_entete_cadre(l)?;
@@ -636,6 +671,8 @@ fn lire_cadres<R: Read>(
     let mut depuis_controle = 0u64;
     // Tous les documents décrits, abandonnés compris : chacun peut créer un fichier.
     let mut decrits = 0usize;
+    // Octets de descriptions lus (bornés au total : elles restent en mémoire).
+    let mut descriptions = 0u64;
     loop {
         let (type_, longueur) = lire_entete_cadre(l)?;
         match type_ {
@@ -645,7 +682,11 @@ fn lire_cadres<R: Read>(
                     return Err(TROP_DE_DOCUMENTS.to_string());
                 }
                 decrits += 1;
-                let mut meta = vec![0u8; longueur as usize];
+                descriptions += longueur;
+                if descriptions > max_descriptions {
+                    return Err(TROP_DE_DOCUMENTS.to_string());
+                }
+                let mut meta = Zeroizing::new(vec![0u8; longueur as usize]);
                 l.read_exact(&mut meta).map_err(|_| ERREUR_ABIME.to_string())?;
                 let meta: serde_json::Value = serde_json::from_slice(&meta).map_err(|_| ERREUR_JSON_ILLISIBLE.to_string())?;
                 if !meta.is_object() {
@@ -975,6 +1016,22 @@ pub(crate) fn creer_en_cours(base: &Path, sens: Sens, jeton: &str) -> io::Result
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(chemin)
+}
+
+/// Ouvre le fichier en cours `jeton` existant, en lecture ou en ajout à la fin, sans jamais
+/// suivre un lien (vérifié par `chemin_en_cours`, puis `O_NOFOLLOW` à l'ouverture sur macOS :
+/// aucun lien posé entre la vérification et l'ouverture n'est suivi).
+pub(crate) fn ouvrir_en_cours(base: &Path, sens: Sens, jeton: &str, ajout: bool) -> io::Result<fs::File> {
+    let chemin = chemin_en_cours(base, sens, jeton).map_err(io::Error::other)?;
+    let mut options = fs::OpenOptions::new();
+    if ajout {
+        options.append(true);
+    } else {
+        options.read(true);
+    }
+    #[cfg(target_os = "macos")]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
     options.open(chemin)
 }
 
@@ -1452,6 +1509,108 @@ mod tests {
         assert_eq!(bilan.abandonnes, MAX_DOCUMENTS + 1);
         let erreur = lire(&f, CODE).err().unwrap();
         assert_eq!(erreur, TROP_DE_DOCUMENTS);
+    }
+
+    /// Revue sécurité 1 : une sauvegarde `PCREXP03` présentée comme `PCREXP02` ou `PCREXP01`
+    /// n'est jamais lue. Même pour le cas le plus favorable à un attaquant (sel recopié, donc
+    /// même clé qu'en `PCREXP02`, et nonce du morceau recopié), l'étiquette GCM porte sur l'en-tête
+    /// `PCREXP03` complet : l'en-tête `PCREXP02` (autres données associées) ne s'authentifie pas.
+    #[test]
+    fn retour_a_un_ancien_format_refuse() {
+        use aes_gcm::aead::{Aead, Payload};
+        use base64::Engine;
+        let lire_ancien = |f: &[u8]| {
+            crate::commands::export_import::lire_fichier_import(&base64::engine::general_purpose::STANDARD.encode(f), CODE)
+        };
+        let f = sauvegarde(&[]);
+        assert_eq!(morceaux(&f).len(), 1);
+        let en_tete = EnTeteV3::lire(f[..LONGUEUR_EN_TETE_V3].try_into().unwrap()).unwrap();
+        // Version seule réécrite.
+        for v in [b"PCREXP02", b"PCREXP01"] {
+            let mut g = f.clone();
+            g[..8].copy_from_slice(v);
+            assert!(lire_ancien(&g).is_err());
+        }
+        // Fichier `PCREXP02` construit avec le sel, le nonce et le morceau de la sauvegarde.
+        let mut nonce = [0u8; 12];
+        nonce[..LONGUEUR_PREFIXE].copy_from_slice(en_tete.prefixe());
+        nonce[11] = 1; // compteur 0, drapeau « dernier »
+        let morceau = &f[LONGUEUR_EN_TETE_V3..];
+        let mut v2 = b"PCREXP02".to_vec();
+        v2.extend_from_slice(en_tete.sel());
+        v2.extend_from_slice(&nonce);
+        let cle = deriver_cle_v3(CODE, en_tete.sel()).unwrap();
+        let aes = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&cle[..]));
+        let n = aes_gcm::Nonce::from_slice(&nonce);
+        // Contrôle du test : même clé et même nonce, le morceau s'ouvre avec l'en-tête PCREXP03…
+        assert!(aes.decrypt(n, Payload { msg: morceau, aad: en_tete.octets() }).is_ok());
+        // … et jamais avec l'en-tête PCREXP02.
+        assert!(aes.decrypt(n, Payload { msg: morceau, aad: &v2 }).is_err());
+        let mut g = v2.clone();
+        g.extend_from_slice(morceau);
+        assert_eq!(lire_ancien(&g).err().unwrap(), ERREUR_CODE);
+        g[..8].copy_from_slice(b"PCREXP01");
+        assert_eq!(lire_ancien(&g).err().unwrap(), ERREUR_CODE);
+    }
+
+    /// Revue sécurité 1 : descriptions de documents bornées au total (elles restent en
+    /// mémoire) ; au-delà, refus avant de lire la description suivante, sans fichier préparé.
+    #[test]
+    fn descriptions_bornees_au_total() {
+        let en_tete = EnTeteV3::nouveau();
+        let cle = deriver_cle_v3(CODE, en_tete.sel()).unwrap();
+        // Descriptions de 4 Kio environ (nom gonflé), contenu vide puis fin.
+        let gros_nom = "n".repeat(4000);
+        let liste: Vec<DocumentAExporter> = (0..10).map(|i| doc(i, &gros_nom)).collect();
+        let ouvrir = |_: &DocumentAExporter| -> io::Result<(Box<dyn Read>, u64)> { Ok((Box::new(io::empty()), 0)) };
+        let (f, _) = ecrire_sauvegarde(Vec::new(), &cle, &en_tete, &json_gz(&payload()), &liste, &ouvrir, &ok).unwrap();
+        let une = serde_json::to_vec(&liste[0].meta).unwrap().len() as u64;
+        // Neuf descriptions et demie : la dixième dépasse.
+        let mut m = Memoire::default();
+        let borne = une * 9 + une / 2;
+        let erreur = lire_sauvegarde_v3_bornee(io::Cursor::new(&f), CODE, &mut m, &ok, borne).err().unwrap();
+        assert_eq!(erreur, TROP_DE_DOCUMENTS);
+        // Juste à la borne : accepté.
+        let mut m = Memoire::default();
+        let p = lire_sauvegarde_v3_bornee(io::Cursor::new(&f), CODE, &mut m, &ok, une * 10).unwrap();
+        assert_eq!(p.documents.len(), 10);
+        // Même borne à l'export : jamais une sauvegarde que l'import refuserait.
+        assert!(descriptions_dans(&liste, une * 10));
+        assert!(!descriptions_dans(&liste, une * 10 - 1));
+        assert!(descriptions_dans_les_bornes(&liste));
+        // Borne réelle : 100 000 descriptions réelles (nom de 120 caractères sur 4 octets) y tiennent.
+        let reel = DocumentAExporter {
+            meta: json!({"id": i64::MAX, "entity_type": "verification_technique", "entity_id": i64::MAX,
+                "type_document": "rapport_verification_initiale", "nom_fichier": "𝔸".repeat(120),
+                "uploaded_at": "2026-12-07 10:00:00"}),
+            chemin_relatif: String::new(),
+        };
+        let taille_reelle = serde_json::to_vec(&reel.meta).unwrap().len() as u64;
+        assert!(taille_reelle * crate::commands::import_maintenance::MAX_DOCUMENTS as u64 <= MAX_DESCRIPTIONS);
+    }
+
+    /// Fichier en cours ouvert sans suivre de lien ; jamais créé par l'ouverture.
+    #[test]
+    fn fichier_en_cours_ouvert_sans_creation_ni_lien() {
+        let dir = tempfile::tempdir().unwrap();
+        let j = nouveau_jeton();
+        assert!(ouvrir_en_cours(dir.path(), Sens::Import, &j, true).is_err());
+        assert!(!chemin_en_cours(dir.path(), Sens::Import, &j).unwrap().exists());
+        creer_en_cours(dir.path(), Sens::Import, &j).unwrap();
+        ouvrir_en_cours(dir.path(), Sens::Import, &j, true).unwrap().write_all(b"PCREXP03").unwrap();
+        let mut lu = Vec::new();
+        ouvrir_en_cours(dir.path(), Sens::Import, &j, false).unwrap().read_to_end(&mut lu).unwrap();
+        assert_eq!(lu, b"PCREXP03");
+        assert!(ouvrir_en_cours(dir.path(), Sens::Import, "../x", false).is_err());
+        #[cfg(unix)]
+        {
+            let k = nouveau_jeton();
+            fs::write(dir.path().join("cible"), b"hors du dossier").unwrap();
+            std::os::unix::fs::symlink(dir.path().join("cible"), chemin_en_cours(dir.path(), Sens::Import, &k).unwrap()).unwrap();
+            assert!(ouvrir_en_cours(dir.path(), Sens::Import, &k, true).is_err());
+            assert!(ouvrir_en_cours(dir.path(), Sens::Import, &k, false).is_err());
+            assert_eq!(fs::read(dir.path().join("cible")).unwrap(), b"hors du dossier");
+        }
     }
 
     #[test]

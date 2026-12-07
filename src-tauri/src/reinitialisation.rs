@@ -205,8 +205,8 @@ pub fn effacer_tout(
     if supprimer(&dir.join("documents")).is_err() {
         echecs.push(ECHEC_DOCUMENTS);
     }
-    // Sauvegardes chiffrées en cours (lot S) : jamais lisibles sans leur code ; aussi purgées à
-    // l'ouverture de la base suivante.
+    // Sauvegardes chiffrées en cours (lot S) : jamais lisibles sans leur code ; aussi purgées au
+    // démarrage suivant de l'application.
     let _ = supprimer(&dir.join(crate::commands::sauvegarde_flux::DOSSIER_EN_COURS));
     if supprimer_base(dir).is_err() {
         echecs.push(ECHEC_BASE);

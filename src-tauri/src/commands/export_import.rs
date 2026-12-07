@@ -727,7 +727,9 @@ pub async fn data_export_encrypted(
         let grilles_vt_interne = crate::commands::import_maintenance::exporter_grilles(&conn).map_err(|e| e.to_string())?;
         // Documents : liste seule sous le verrou ; chaque fichier est lu pendant l'écriture.
         let documents = crate::commands::import_maintenance::exporter_documents(&conn, &dossier)?;
-        if documents.documents.len() > crate::commands::import_maintenance::MAX_DOCUMENTS {
+        if documents.documents.len() > crate::commands::import_maintenance::MAX_DOCUMENTS
+            || !sauvegarde_flux::descriptions_dans_les_bornes(&documents.documents)
+        {
             return Err(EXPORT_HORS_BORNES.to_string());
         }
         // Lecture de tous les documents : tracée sans donnée.
@@ -920,8 +922,7 @@ pub(crate) fn lire_sauvegarde_en_cours(
     preparer: bool,
     controle: &dyn Fn() -> Result<(), String>,
 ) -> Result<(ExportPayload, Option<sauvegarde_flux::DocumentsPrepares>), String> {
-    let chemin = sauvegarde_flux::chemin_en_cours(base, Sens::Import, fichier)?;
-    let f = fs::File::open(chemin).map_err(|_| sauvegarde_flux::JETON_INVALIDE.to_string())?;
+    let f = sauvegarde_flux::ouvrir_en_cours(base, Sens::Import, fichier, false).map_err(|_| sauvegarde_flux::JETON_INVALIDE.to_string())?;
     let source = std::io::BufReader::with_capacity(sauvegarde_flux::TAILLE_MORCEAU + 16, f);
     if preparer {
         let mut prep = sauvegarde_flux::DocumentsPrepares::nouveau(base);
@@ -4081,8 +4082,8 @@ pub async fn save_export_file(
     }
 
     let dossier = crate::commands::document::dossier_application(&app_handle)?;
-    let source = sauvegarde_flux::chemin_en_cours(&dossier, Sens::Export, &fichier)?;
-    let mut f = fs::File::open(source).map_err(|_| "La sauvegarde à enregistrer est introuvable (fenêtre fermée ou application redémarrée). Relancez l'export.".to_string())?;
+    sauvegarde_flux::chemin_en_cours(&dossier, Sens::Export, &fichier)?;
+    let mut f = sauvegarde_flux::ouvrir_en_cours(&dossier, Sens::Export, &fichier, false).map_err(|_| "La sauvegarde à enregistrer est introuvable (fenêtre fermée ou application redémarrée). Relancez l'export.".to_string())?;
     let dest = dest_path.clone();
     tauri::async_runtime::spawn_blocking(move || ecrire_fichier_atomique_depuis(std::path::Path::new(&dest), &mut f))
         .await
@@ -4151,11 +4152,8 @@ pub async fn data_import_fichier_ajouter(
         .decode(morceau.as_bytes())
         .map_err(|_| ERREUR_TRANSMISSION.to_string())?;
     let dossier = crate::commands::document::dossier_application(&app_handle)?;
-    let chemin = sauvegarde_flux::chemin_en_cours(&dossier, Sens::Import, &fichier)?;
     // Jamais créé ici : seul un fichier commencé par `data_import_fichier_debut` est complété.
-    let mut f = fs::OpenOptions::new()
-        .append(true)
-        .open(chemin)
+    let mut f = sauvegarde_flux::ouvrir_en_cours(&dossier, Sens::Import, &fichier, true)
         .map_err(|_| sauvegarde_flux::JETON_INVALIDE.to_string())?;
     f.write_all(&octets).map_err(|e| {
         eprintln!("[import] fichier en cours: {:?}", e.kind());
