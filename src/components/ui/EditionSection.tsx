@@ -274,7 +274,13 @@ export function SectionEditable({
   useEffect(() => {
     if (enEdition && !etaitEnEdition.current) {
       focusModifierEnAttente.current = false;
-      setTimeout(() => document.getElementById(premierChamp)?.focus(), 0);
+      // Sauf si l'utilisateur a déjà placé le focus ailleurs (clic dans un autre champ juste
+      // après « Modifier ») : la frappe commencée ne doit pas finir dans le premier champ.
+      setTimeout(() => {
+        const actif = document.activeElement;
+        if (actif && actif !== document.body && document.body.contains(actif)) return;
+        document.getElementById(premierChamp)?.focus();
+      }, 0);
     } else if (!enEdition && etaitEnEdition.current) {
       focusModifierEnAttente.current = true;
     }

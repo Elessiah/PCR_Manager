@@ -14,6 +14,7 @@ import {
   fill,
   fillAndBlur,
   goto,
+  ouvrirSection,
   openSession,
   pressEnterIn,
   waitForFieldError,
@@ -40,7 +41,7 @@ describe('Établissement — SIRET et code postal (E2E)', { timeout: 180_000 }, 
 
   it('SIRET à 11 chiffres → message « 14 chiffres … 11 saisis »', async () => {
     // Lot O : chaque section a son propre « Modifier ».
-    await (await page.waitForSelector('#modifier-identification:not([disabled])'))!.click();
+    await ouvrirSection(page, 'identification', 'etab-denomination');
     await fillAndBlur(page, 'Numéro SIRET', '73282932000');
     const err = await waitForFieldError(page, 'Numéro SIRET', '14 chiffres');
     expect(err).toContain('11 saisis');
@@ -68,7 +69,7 @@ describe('Établissement — SIRET et code postal (E2E)', { timeout: 180_000 }, 
   });
 
   it('code postal à 4 chiffres refusé, enregistrement bloqué', async () => {
-    await (await page.waitForSelector('#modifier-adresse:not([disabled])'))!.click();
+    await ouvrirSection(page, 'adresse', 'etab-adresse');
     await fillAndBlur(page, 'Code postal', '7501');
     await waitForFieldError(page, 'Code postal', '5 chiffres');
     await pressEnterIn(page, 'Code postal');
@@ -91,7 +92,7 @@ describe('Établissement — SIRET et code postal (E2E)', { timeout: 180_000 }, 
   });
 
   it('Échap annule la section ouverte', async () => {
-    await (await page.waitForSelector('#modifier-adresse:not([disabled])'))!.click();
+    await ouvrirSection(page, 'adresse', 'etab-adresse');
     await fill(page, 'Ville', 'Ville abandonnée');
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => document.activeElement?.id === 'modifier-adresse');
@@ -99,7 +100,7 @@ describe('Établissement — SIRET et code postal (E2E)', { timeout: 180_000 }, 
   });
 
   it("modifications non enregistrées : confirmation avant d'ouvrir une autre section", async () => {
-    await (await page.waitForSelector('#modifier-adresse:not([disabled])'))!.click();
+    await ouvrirSection(page, 'adresse', 'etab-adresse');
     await fill(page, 'Ville', 'Ville en cours');
     await (await page.waitForSelector('#modifier-coordonnees:not([disabled])'))!.click();
     await waitForText(page, 'Les modifications de « Adresse » ne sont pas enregistrées.');

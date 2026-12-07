@@ -14,6 +14,7 @@ import {
   clickButton,
   clickNav,
   goto,
+  ouvrirSection,
   isoToFr,
   isoToKeys,
   openSession,
@@ -71,14 +72,14 @@ describe('Établissement — numéro d\'enregistrement et inventaire IRSN (E2E)'
 
   it('pré-remplit l\'échéance IRSN à date d\'envoi + 1 an et enregistre', async () => {
     // Lot O : une section à la fois, chacune avec son « Modifier » / « Enregistrer ».
-    await (await page.waitForSelector('#modifier-enregistrement:not([disabled])'))!.click();
+    await ouvrirSection(page, 'enregistrement', 'etab-numero_enregistrement');
     await typeInto(page, 'etab-numero_enregistrement', NUMERO);
     await typeInto(page, 'etab-enregistrement_date_echeance', isoToKeys(ENREGISTREMENT_ECHEANCE), isoToFr(ENREGISTREMENT_ECHEANCE));
     await clickButton(page, 'Enregistrer', { exact: true });
     await waitForText(page, NUMERO);
     await page.waitForFunction(() => document.activeElement?.id === 'modifier-enregistrement');
 
-    await (await page.waitForSelector('#modifier-irsn:not([disabled])'))!.click();
+    await ouvrirSection(page, 'irsn', 'etab-irsn_date_envoi');
     await typeInto(page, 'etab-irsn_date_envoi', isoToKeys(IRSN_ENVOI), isoToFr(IRSN_ENVOI));
     expect(await valueOf(page, 'etab-irsn_date_echeance')).toBe(isoToFr(IRSN_ECHEANCE));
     await clickButton(page, 'Enregistrer', { exact: true });

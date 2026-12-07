@@ -265,6 +265,37 @@ describe('SectionEditable — édition en place', () => {
     expect(screen.getByLabelText('Champ Section deux')).toBeInTheDocument();
   });
 
+  it('EditionSection_open_userFocusedAnotherFieldFirst_focusNotStolen', async () => {
+    // Clic sur « Modifier » puis, avant le placement du focus, clic dans un autre champ de la section.
+    function SectionDeuxChamps() {
+      const { active } = useEditionSections();
+      const enEdition = active === 'deux-champs';
+      const [a, setA] = useState('');
+      const [b, setB] = useState('');
+      return (
+        <SectionEditable id="deux-champs" titre="Deux champs" premierChamp="champ-a" modifie={enEdition && (a !== '' || b !== '')} onEnregistrer={vi.fn()}>
+          {enEdition ? (
+            <>
+              <input id="champ-a" aria-label="Champ A" value={a} onChange={e => setA(e.target.value)} />
+              <input id="champ-b" aria-label="Champ B" value={b} onChange={e => setB(e.target.value)} />
+            </>
+          ) : <span>Lecture</span>}
+        </SectionEditable>
+      );
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      renderWithProviders(<EditionSectionsProvider><SectionDeuxChamps /></EditionSectionsProvider>, { route: '/page' });
+      React.act(() => { modifier('Deux champs').click(); });
+      const champB = screen.getByLabelText('Champ B');
+      champB.focus();
+      React.act(() => { vi.runAllTimers(); });
+      expect(document.activeElement).toBe(champB);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('useEditionSections_withoutProvider_throws', () => {
     function Sans() { useEditionSections(); return null; }
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
