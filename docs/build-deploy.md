@@ -191,8 +191,36 @@ depuis le tag et remplace les fichiers de la release.
 
 ### Builds intermédiaires
 
-Chaque exécution de la CI (PR et `main`) produit aussi un `.dmg` **non signé** téléchargeable dans les
-artefacts du run (*Actions → CI → run → Artifacts*, conservé 90 jours).
+Chaque exécution de la CI (PR et `main`) qui touche du code produit aussi un `.dmg` **non signé**
+téléchargeable dans les artefacts du run (*Actions → CI → run → Artifacts*, conservé 90 jours).
+
+### CI et changements de documentation seule
+
+Le premier job de `ci.yml` (`changes`) liste les fichiers modifiés (PR : depuis la base de
+fusion ; push sur `main` : depuis le commit précédent). Si **tous** sont de la documentation
+(tout fichier sous `docs/`, et les `*.md` à la racine du dépôt ; un `.md` dans un autre
+dossier compte comme du code), les jobs lourds (front, E2E, Rust, diagnostic, build macOS)
+sont sautés ; l'audit des dépendances tourne toujours. Dans le doute (diff impossible, liste
+vide, exécution manuelle, PR dont la base n'est pas `main`, qui pourrait être reciblée
+vers `main` sans nouveau run), tout est lancé ; l'exécution hebdomadaire lance les tests et
+l'audit, sans build macOS ni CI OK (comme avant). Aucun build, test ni lint ne doit lire
+`docs/` (maquettes comprises) ; sinon, le retirer de la liste. Le test
+`src/test/docs-not-bundled.test.ts` échoue si un import, un `import.meta.glob`, une lecture
+de fichier, un `include_str!` (`concat!` compris), une ressource Tauri, un lien symbolique,
+`package.json`, un `Cargo.toml` ou un workflow pointe vers `docs/` ou un `.md` (il tourne
+forcément, puisque cela change du code).
+
+Sur `main`, un push de documentation seule n'est sauté que si le run de `ci.yml` (push sur
+`main`) du commit précédent est terminé et réussi (lu avec la permission `actions: read`) ;
+s'il a échoué, a été annulé, tourne encore ou manque, tout est relancé. On lit le run du
+workflow lui-même, pas un check nommé « CI OK » qu'un autre workflow pourrait porter. Un push de documentation ne peut donc pas masquer un `main` cassé.
+
+On ne filtre pas avec `paths-ignore` : le check obligatoire **CI OK** doit toujours rapporter.
+Il échoue si le tri échoue, si un job échoue ou est annulé, ou si un job est sauté alors que
+le changement touche du code. Si un `.md` venait à être lu au build ou à l'exécution, le
+déplacer hors de la racine et de `docs/`, ou retirer `*.md` de la liste. Le workflow `release.yml` n'est
+pas concerné : un push sur `main` n'y lance que release-please, et le `.dmg` n'est construit
+que quand une release est créée.
 
 ### Configuration du dépôt (une fois)
 
