@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
-import { LectureFichierImpossible, TRANCHE_IMPORT, octetsEnBase64, transmettreFichier } from '../importUpload';
+import { LectureFichierImpossible, TRANCHE_IMPORT, TransmissionAbandonnee, octetsEnBase64, transmettreFichier } from '../importUpload';
 
 const mockInvoke = vi.mocked(invoke);
 const JETON = 'a'.repeat(32);
@@ -68,6 +68,16 @@ describe('importUpload (transmission par morceaux, lot S)', () => {
     } finally {
       FileReader.prototype.readAsArrayBuffer = original;
     }
+    expect(mockInvoke).toHaveBeenCalledWith('data_import_fichier_abandonner', { fichier: JETON });
+  });
+
+  it('transmettreFichier_page_quittee_arrete_la_transmission_et_supprime_le_fichier_partiel', async () => {
+    let monte = true;
+    const contenu = octets(TRANCHE_IMPORT * 3);
+    // Page quittée après la première tranche.
+    const transmission = transmettreFichier(new File([contenu], 'sauvegarde.pcrexp'), p => { if (p > 0) monte = false; }, () => monte);
+    await expect(transmission).rejects.toBeInstanceOf(TransmissionAbandonnee);
+    expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === 'data_import_fichier_ajouter')).toHaveLength(1);
     expect(mockInvoke).toHaveBeenCalledWith('data_import_fichier_abandonner', { fichier: JETON });
   });
 });

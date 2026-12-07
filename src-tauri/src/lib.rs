@@ -33,6 +33,9 @@ pub fn run() {
                 app.path().app_local_data_dir().ok(),
                 Box::new(db::key_opens_db),
             ));
+            // Sauvegardes en cours d'une exécution précédente : supprimées (dossier seul, sans
+            // trousseau ni base).
+            commands::sauvegarde_flux::purger_au_demarrage(app.path().app_local_data_dir().ok().as_deref());
 
             Ok(())
         })

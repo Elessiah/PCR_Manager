@@ -139,6 +139,59 @@ describe('Dashboard - Menu Données', () => {
     await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith('data_export_abandonner', { fichier: 'f'.repeat(32) }));
   });
 
+  it('exportEnregistrementEnCours_echapIgnore_sauvegardePrepareeGardee', async () => {
+    const courant = mockInvoke.getMockImplementation();
+    let finirEnregistrement: (v: string) => void = () => undefined;
+    mockInvoke.mockImplementation(async (cmd, args) => {
+      if (cmd === 'data_export_encrypted') {
+        return { code: 'AB3K-D7XQ-2MPR-9TW4', fichier: 'e'.repeat(32), taille: 1234, documents_manquants: 0, documents_trop_volumineux: 0, documents_exclus: [] };
+      }
+      if (cmd === 'choose_save_path') return '/Users/x/pcr.pcrexp';
+      if (cmd === 'save_export_file') return new Promise<string>(r => { finirEnregistrement = r; });
+      if (cmd === 'data_export_abandonner') return undefined;
+      return courant?.(cmd, args);
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<Dashboard />, { route: '/' });
+    await user.click(await screen.findByRole('button', { name: /Données/i }));
+    await user.click(screen.getByText('Exporter (chiffré)'));
+    await user.click(await screen.findByRole('button', { name: "Générer l'export" }));
+    await screen.findByText('AB3K-D7XQ-2MPR-9TW4');
+    await user.click(screen.getByRole('button', { name: /Télécharger le fichier/i }));
+    await screen.findByRole('button', { name: /Enregistrement du fichier/i });
+
+    // Échap pendant la copie : la fenêtre reste ouverte et la sauvegarde n'est pas supprimée.
+    await user.keyboard('{Escape}');
+    expect(mockInvoke).not.toHaveBeenCalledWith('data_export_abandonner', expect.anything());
+    expect(screen.getByText('AB3K-D7XQ-2MPR-9TW4')).toBeInTheDocument();
+
+    finirEnregistrement('/Users/x/pcr.pcrexp');
+    await screen.findByRole('button', { name: /Télécharger le fichier/i });
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith('data_export_abandonner', { fichier: 'e'.repeat(32) }));
+  });
+
+  it('pageQuitteePendantLExport_sauvegardePrepareeSupprimeeDesSonRetour', async () => {
+    const courant = mockInvoke.getMockImplementation();
+    let finirExport: (v: unknown) => void = () => undefined;
+    mockInvoke.mockImplementation(async (cmd, args) => {
+      if (cmd === 'data_export_encrypted') return new Promise(r => { finirExport = r; });
+      if (cmd === 'data_export_abandonner') return undefined;
+      return courant?.(cmd, args);
+    });
+    const user = userEvent.setup();
+    const { unmount } = renderWithProviders(<Dashboard />, { route: '/' });
+    await user.click(await screen.findByRole('button', { name: /Données/i }));
+    await user.click(screen.getByText('Exporter (chiffré)'));
+    await user.click(await screen.findByRole('button', { name: "Générer l'export" }));
+    await waitFor(() => expect(mockInvoke.mock.calls.some(([c]) => c === 'data_export_encrypted')).toBe(true));
+    expect(mockInvoke).not.toHaveBeenCalledWith('data_export_abandonner', expect.anything());
+
+    unmount();
+    finirExport({ code: 'AB3K-D7XQ-2MPR-9TW4', fichier: 'd'.repeat(32), taille: 1, documents_manquants: 0, documents_trop_volumineux: 0, documents_exclus: [] });
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith('data_export_abandonner', { fichier: 'd'.repeat(32) }));
+  });
+
   it('exportGenere_documentsTropVolumineux_listeChaqueDocumentExclu', async () => {
     const courant = mockInvoke.getMockImplementation();
     mockInvoke.mockImplementation(async (cmd, args) => {

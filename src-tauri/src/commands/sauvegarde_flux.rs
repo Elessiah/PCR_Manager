@@ -423,11 +423,14 @@ pub(crate) struct DocumentAExporter {
 }
 
 /// Bilan de l'écriture : documents écrits, documents abandonnés pendant l'export (fichier devenu
-/// introuvable, illisible ou trop gros depuis la liste prise sous le verrou de la base).
+/// introuvable ou illisible depuis la liste prise sous le verrou de la base), et documents
+/// agrandis au-delà de la taille maximale pendant l'export (signalés par leur nom, comme les
+/// documents trop volumineux exclus à la liste, jamais comptés comme manquants).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct BilanEcriture {
     pub documents: usize,
     pub abandonnes: usize,
+    pub trop_volumineux: Vec<String>,
 }
 
 /// Source du contenu d'un document : ouverture (lecture, taille annoncée).
@@ -466,6 +469,7 @@ pub(crate) fn ecrire_sauvegarde<W: Write>(
         let meta = serde_json::to_vec(&doc.meta).map_err(|_| ERREUR_CHIFFREMENT.to_string())?;
         ecrivain.cadre(CADRE_DOCUMENT, &meta).map_err(erreur_ecriture)?;
         let mut total = 0u64;
+        let mut trop_gros = false;
         let complet = loop {
             let n = match source.read(&mut lu[..]) {
                 Ok(0) => break true,
@@ -476,6 +480,7 @@ pub(crate) fn ecrire_sauvegarde<W: Write>(
             total += n as u64;
             if total > DOCUMENT_MAX as u64 {
                 // Fichier grossi depuis la liste : trop volumineux, abandonné.
+                trop_gros = true;
                 break false;
             }
             ecrivain.cadre(CADRE_CONTENU, &lu[..n]).map_err(erreur_ecriture)?;
@@ -491,7 +496,12 @@ pub(crate) fn ecrire_sauvegarde<W: Write>(
         } else {
             eprintln!("[export] document illisible ou trop volumineux pendant l'écriture, non exporté");
             ecrivain.cadre(CADRE_ABANDON, &[]).map_err(erreur_ecriture)?;
-            bilan.abandonnes += 1;
+            if trop_gros {
+                let nom = doc.meta["nom_fichier"].as_str().unwrap_or("document");
+                bilan.trop_volumineux.push(format!("{nom} (agrandi pendant l'export : plus de 50 Mo à lui seul)"));
+            } else {
+                bilan.abandonnes += 1;
+            }
         }
     }
     ecrivain.cadre(CADRE_FIN, &[]).map_err(erreur_ecriture)?;
@@ -620,14 +630,17 @@ fn lire_cadres<R: Read>(
     let mut prepares: Vec<Option<DocumentPrepare>> = Vec::new();
     let mut morceau = Zeroizing::new(vec![0u8; TAILLE_MORCEAU]);
     let mut depuis_controle = 0u64;
+    // Tous les documents décrits, abandonnés compris : chacun peut créer un fichier.
+    let mut decrits = 0usize;
     loop {
         let (type_, longueur) = lire_entete_cadre(l)?;
         match type_ {
             CADRE_FIN if longueur == 0 => break,
             CADRE_DOCUMENT if longueur <= MAX_CADRE_DOCUMENT => {
-                if payload.documents.len() >= MAX_DOCUMENTS {
+                if decrits >= MAX_DOCUMENTS {
                     return Err(TROP_DE_DOCUMENTS.to_string());
                 }
+                decrits += 1;
                 let mut meta = vec![0u8; longueur as usize];
                 l.read_exact(&mut meta).map_err(|_| ERREUR_ABIME.to_string())?;
                 let meta: serde_json::Value = serde_json::from_slice(&meta).map_err(|_| ERREUR_JSON_ILLISIBLE.to_string())?;
@@ -781,16 +794,34 @@ impl RecepteurDocuments for DocumentsPrepares {
             self.courant_ignore = false;
             return Ok(None);
         }
-        Ok(self.courant.take().map(|(f, chemin)| {
-            drop(f);
-            DocumentPrepare { chemin_relatif: chemin, taille, debut: debut.to_vec() }
-        }))
+        let Some((f, chemin)) = self.courant.take() else { return Ok(None) };
+        // Contenu sur le disque avant la validation de l'import : après une coupure de courant,
+        // jamais une ligne `document` validée vers un fichier vide ou tronqué.
+        let synchro = f.sync_all();
+        drop(f);
+        if let Err(e) = synchro {
+            eprintln!("[import] synchronisation d'un document : {:?}", e.kind());
+            crate::commands::document::supprimer_fichiers_dans(&self.base, std::slice::from_ref(&chemin));
+            return Err(ECHEC_ECRITURE_DOCUMENTS.to_string());
+        }
+        synchroniser_dossier(&self.base.join("documents"));
+        Ok(Some(DocumentPrepare { chemin_relatif: chemin, taille, debut: debut.to_vec() }))
     }
 
     fn abandonner(&mut self) {
         self.supprimer_courant();
         self.courant_ignore = false;
     }
+}
+
+/// Entrée d'un dossier (fichier créé) sur le disque (macOS ; sans effet ailleurs).
+fn synchroniser_dossier(dossier: &Path) {
+    #[cfg(unix)]
+    if let Ok(d) = fs::File::open(dossier) {
+        let _ = d.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dossier;
 }
 
 impl Drop for DocumentsPrepares {
@@ -867,10 +898,20 @@ pub(crate) fn purger(base: &Path, sens: Sens) {
     }
 }
 
-/// Démarrage : plus aucun fichier en cours (tous chiffrés de toute façon).
+/// Plus aucun fichier en cours (tous chiffrés de toute façon).
 pub(crate) fn purger_tout(base: &Path) {
     purger(base, Sens::Export);
     purger(base, Sens::Import);
+}
+
+/// Démarrage de l'application (une seule fois, avant toute fenêtre) : les sauvegardes en cours
+/// d'une exécution précédente (export non enregistré, fichier d'import transmis) sont
+/// supprimées. Jamais à l'ouverture de la base, qui suit chaque connexion. Dossier de données
+/// inconnu : rien (jamais le dossier courant).
+pub(crate) fn purger_au_demarrage(base: Option<&Path>) {
+    if let Some(base) = base {
+        purger_tout(base);
+    }
 }
 
 /// Crée le fichier en cours `jeton` (lisible par le seul utilisateur, jamais un lien suivi).
@@ -1073,7 +1114,7 @@ mod tests {
             Ok((Box::new(io::Cursor::new(c.clone())), c.len() as u64))
         };
         let (f, bilan) = ecrire_sauvegarde(Vec::new(), &cle, &en_tete, &json_gz(&payload()), &liste, &ouvrir, &ok).unwrap();
-        assert_eq!(bilan, BilanEcriture { documents: docs.len(), abandonnes: 0 });
+        assert_eq!(bilan, BilanEcriture { documents: docs.len(), abandonnes: 0, trop_volumineux: vec![] });
         f
     }
 
@@ -1325,6 +1366,48 @@ mod tests {
     }
 
     #[test]
+    fn document_agrandi_au_dela_de_la_borne_pendant_l_export_signale_par_son_nom() {
+        let en_tete = EnTeteV3::nouveau();
+        let cle = deriver_cle_v3(CODE, en_tete.sel()).unwrap();
+        let liste = vec![doc(1, "grossi.pdf"), doc(2, "ok.pdf")];
+        let ouvrir = |d: &DocumentAExporter| -> io::Result<(Box<dyn Read>, u64)> {
+            match d.meta["id"].as_i64() {
+                // Annoncé petit à la liste, devenu plus gros que la borne depuis.
+                Some(1) => Ok((Box::new(io::repeat(b'%').take(DOCUMENT_MAX as u64 + 1)), 10)),
+                _ => Ok((Box::new(io::Cursor::new(b"%PDF-1.4".to_vec())), 8)),
+            }
+        };
+        let (f, bilan) = ecrire_sauvegarde(Vec::new(), &cle, &en_tete, &json_gz(&payload()), &liste, &ouvrir, &ok).unwrap();
+        // Ni écrit ni compté comme manquant : signalé avec les documents trop volumineux.
+        assert_eq!(bilan.documents, 1);
+        assert_eq!(bilan.abandonnes, 0);
+        assert_eq!(bilan.trop_volumineux, vec!["grossi.pdf (agrandi pendant l'export : plus de 50 Mo à lui seul)".to_string()]);
+        let (p, m) = lire(&f, CODE).unwrap();
+        assert_eq!(p.documents.len(), 1);
+        assert_eq!(p.documents[0]["id"], 2);
+        assert_eq!(m.abandons, 1);
+    }
+
+    #[test]
+    fn documents_abandonnes_comptes_dans_la_borne_du_nombre_de_documents() {
+        // MAX_DOCUMENTS + 1 couples « description + abandon » : refusé, sans attendre la fin.
+        let en_tete = EnTeteV3::nouveau();
+        let cle = deriver_cle_v3(CODE, en_tete.sel()).unwrap();
+        let liste: Vec<DocumentAExporter> = (0..=MAX_DOCUMENTS as i64).map(|i| doc(i, "a.pdf")).collect();
+        struct Illisible;
+        impl Read for Illisible {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("illisible"))
+            }
+        }
+        let ouvrir = |_: &DocumentAExporter| -> io::Result<(Box<dyn Read>, u64)> { Ok((Box::new(Illisible), 1)) };
+        let (f, bilan) = ecrire_sauvegarde(Vec::new(), &cle, &en_tete, &json_gz(&payload()), &liste, &ouvrir, &ok).unwrap();
+        assert_eq!(bilan.abandonnes, MAX_DOCUMENTS + 1);
+        let erreur = lire(&f, CODE).err().unwrap();
+        assert_eq!(erreur, TROP_DE_DOCUMENTS);
+    }
+
+    #[test]
     fn document_abandonne_pendant_l_export_ignore_a_l_import() {
         let en_tete = EnTeteV3::nouveau();
         let cle = deriver_cle_v3(CODE, en_tete.sel()).unwrap();
@@ -1348,7 +1431,7 @@ mod tests {
             }
         };
         let (f, bilan) = ecrire_sauvegarde(Vec::new(), &cle, &en_tete, &json_gz(&payload()), &liste, &ouvrir, &ok).unwrap();
-        assert_eq!(bilan, BilanEcriture { documents: 1, abandonnes: 2 });
+        assert_eq!(bilan, BilanEcriture { documents: 1, abandonnes: 2, trop_volumineux: vec![] });
         let (p, m) = lire(&f, CODE).unwrap();
         assert_eq!(p.documents.len(), 1);
         assert_eq!(p.documents[0]["id"], 3);
@@ -1493,6 +1576,21 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path().join(DOSSIER_EN_COURS)).unwrap().count(), 0);
     }
 
+    #[test]
+    fn purge_au_demarrage_seulement_avec_un_dossier_connu() {
+        let dir = tempfile::tempdir().unwrap();
+        let (j, k) = (nouveau_jeton(), nouveau_jeton());
+        creer_en_cours(dir.path(), Sens::Export, &j).unwrap();
+        creer_en_cours(dir.path(), Sens::Import, &k).unwrap();
+        purger_au_demarrage(None);
+        assert!(chemin_en_cours(dir.path(), Sens::Export, &j).unwrap().exists());
+        purger_au_demarrage(Some(dir.path()));
+        assert_eq!(fs::read_dir(dir.path().join(DOSSIER_EN_COURS)).unwrap().count(), 0);
+        // L'ouverture de la base (chaque connexion) ne purge plus : appel retiré de `db.rs`.
+        let source_db = include_str!("../db.rs");
+        assert!(!source_db.contains("sauvegarde_flux::purger"));
+    }
+
     // ── Mémoire bornée ──────────────────────────────────────────────────────
 
     /// Document synthétique de `taille` octets, produit à la demande (rien en mémoire).
@@ -1542,7 +1640,7 @@ mod tests {
             sortie.into_inner().unwrap().sync_all().unwrap();
             bilan
         });
-        assert_eq!(bilan, BilanEcriture { documents: N, abandonnes: 0 });
+        assert_eq!(bilan, BilanEcriture { documents: N, abandonnes: 0, trop_volumineux: vec![] });
         let taille_fichier = fs::metadata(&chemin).unwrap().len();
         assert!(taille_fichier > 300 * 1024 * 1024, "{taille_fichier}");
         assert!(pic_export < BORNE, "pic de l'export : {pic_export} octets");

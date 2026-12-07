@@ -174,10 +174,16 @@ export default function Dashboard() {
     setExportError('');
   };
 
-  // Page quittée : rien ne reste dans le dossier de l'application.
-  useEffect(() => () => {
-    abandonnerExport();
-    abandonnerFichierImport();
+  // Page quittée : rien ne reste dans le dossier de l'application (y compris un export ou une
+  // transmission encore en cours, abandonnés dès leur retour).
+  const monte = useRef(true);
+  useEffect(() => {
+    monte.current = true;
+    return () => {
+      monte.current = false;
+      abandonnerExport();
+      abandonnerFichierImport();
+    };
   }, []);
 
   // Close menu on outside click
@@ -196,7 +202,8 @@ export default function Dashboard() {
     if (!exportModalOpen && !importModalOpen) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (exportModalOpen && !exportLoading) {
+      // Pas pendant l'enregistrement : la sauvegarde préparée est en cours de copie.
+      if (exportModalOpen && !exportLoading && !exportEnregistrement) {
         fermerExport();
       }
       if (importModalOpen && !importLoading) {
@@ -215,7 +222,7 @@ export default function Dashboard() {
     document.addEventListener('keydown', handleKey);
     return () => document.removeEventListener('keydown', handleKey);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [exportModalOpen, importModalOpen, exportLoading, importLoading]);
+  }, [exportModalOpen, importModalOpen, exportLoading, exportEnregistrement, importLoading]);
 
   const { data: travailleurs = [], isLoading: loadingTrav, isError: errorTrav } = useQuery({
     queryKey: ['travailleurs'],
@@ -488,6 +495,11 @@ export default function Dashboard() {
       abandonnerExport();
       const result = await api.data.exportEncrypted();
       exportFichier.current = result.fichier;
+      // Page quittée pendant l'export : la sauvegarde préparée est supprimée aussitôt.
+      if (!monte.current) {
+        abandonnerExport();
+        return;
+      }
       setExportCode(result.code);
       setExportDocumentsManquants(result.documents_manquants ?? 0);
       setExportDocumentsVolumineux(result.documents_trop_volumineux ?? 0);
@@ -666,8 +678,17 @@ export default function Dashboard() {
     try {
       abandonnerFichierImport();
       setImportProgression('Lecture du fichier… 0 %');
-      fichier = await transmettreFichier(importFile, pourcent => setImportProgression(`Lecture du fichier… ${pourcent} %`));
+      fichier = await transmettreFichier(
+        importFile,
+        pourcent => setImportProgression(`Lecture du fichier… ${pourcent} %`),
+        () => monte.current,
+      );
       importFichier.current = fichier;
+      // Page quittée pendant la transmission : le fichier transmis est supprimé aussitôt.
+      if (!monte.current) {
+        abandonnerFichierImport();
+        return;
+      }
     } catch (err) {
       setImportError(err instanceof LectureFichierImpossible
         ? 'Impossible de lire ce fichier. Vérifiez qu\'il n\'est pas ouvert dans une autre application ou stocké sur un disque déconnecté, puis réessayez.'

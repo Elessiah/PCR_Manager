@@ -286,7 +286,10 @@ impl EcrituresEnCours {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new().append(true).open(&self.marqueur)?;
         f.write_all(format!("\n{chemin}").as_bytes())?;
-        f.flush()
+        f.flush()?;
+        // Sur le disque avant la création du fichier : après une coupure de courant, aucun
+        // document en clair sans sa ligne de marqueur (revue de correction lot S).
+        f.sync_data()
     }
 
     /// Transaction validée ou annulée (fichiers déjà supprimés) : marqueur retiré.

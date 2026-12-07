@@ -784,9 +784,13 @@ pub async fn data_export_encrypted(
     .await
     .map_err(|e| {
         eprintln!("[export] chiffrement: {}", e);
+        // Fil interrompu (panique) : le fichier partiel ne reste pas dans le dossier.
+        sauvegarde_flux::supprimer_en_cours(&dossier, Sens::Export, &jeton);
         "Erreur interne lors du chiffrement de l'export. Réessayez.".to_string()
     })?;
     let (taille, bilan) = ecrit?;
+    let mut documents_trop_volumineux = documents_trop_volumineux;
+    documents_trop_volumineux.extend(bilan.trop_volumineux);
     // Déconnexion pendant l'écriture : ni le fichier ni son code ne sont rendus.
     if let Err(e) = auth_totp::ensure_authenticated(&session) {
         sauvegarde_flux::supprimer_en_cours(&dossier, Sens::Export, &jeton);

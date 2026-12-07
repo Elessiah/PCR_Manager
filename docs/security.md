@@ -335,11 +335,21 @@ inversement).
   limite d'un document ajouté dans l'application : un plus gros ne vient pas d'un export),
   100 000 documents (bien au-delà d'une installation réelle, borne le nombre de fichiers créés),
   description d'un document 64 Kio. Un document de plus de 50 Mo n'est pas exporté et il est
-  signalé (nom, élément, taille) ; jamais d'exclusion silencieuse ni de limite totale.
+  signalé (nom, élément, taille) ; jamais d'exclusion silencieuse ni de limite totale. Un
+  document agrandi au-delà de 50 Mo pendant l'export est abandonné dans le flux et signalé de
+  même (par son nom), sans être compté comme manquant. Les documents abandonnés comptent dans
+  la borne des 100 000.
 - **Mémoire bornée** : un morceau de 64 Kio en chiffrement, un tampon de lecture de document ;
   seules les données (sans les documents) sont en mémoire, comme avant. Le test
-  `memoire_bornee_sur_plus_de_300_mo_de_documents` mesure le pic d'allocation (moins de 8 Mio)
-  pour l'export, l'analyse et l'import d'une sauvegarde de plus de 300 Mo.
+  `memoire_bornee_sur_plus_de_300_mo_de_documents` mesure le pic d'allocation pour une
+  sauvegarde de plus de 300 Mo : moins de 8 Mio pour l'écriture des documents, et moins de
+  8 Mio en plus des 64 Mio fixes de la dérivation Argon2id pour l'analyse et l'import. Cette
+  dérivation (la même à l'export) ne dépend pas de la taille de la sauvegarde.
+- **Fichiers en cours** (`sauvegardes-en-cours/`, chiffrés uniquement) : supprimés quand la
+  fenêtre se ferme ou que la page est quittée (même pendant un export ou une transmission), en
+  cas d'échec (y compris un fil interrompu), et au démarrage de l'application pour ceux d'une
+  exécution précédente — jamais à une reconnexion, qui laisserait la fenêtre ouverte sans son
+  fichier.
 - **Import tout ou rien** : le contenu d'un document n'est utilisé qu'une fois son morceau
   authentifié ; les documents sont écrits dans `documents/` pendant la lecture, sous un marqueur
   d'écritures en cours (`.ecritures-en-cours-*`), et supprimés si la suite du fichier est refusée,

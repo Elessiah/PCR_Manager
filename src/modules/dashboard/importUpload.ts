@@ -31,16 +31,24 @@ export function lireTranche(blob: Blob): Promise<Uint8Array> {
 /** Erreur de lecture du fichier choisi (disque retiré, fichier déplacé…). */
 export class LectureFichierImpossible extends Error {}
 
+/** Transmission arrêtée (page quittée) : le fichier partiel est supprimé. */
+export class TransmissionAbandonnee extends Error {}
+
 /**
  * Transmet `file` au backend par tranches ; `onProgression` reçoit le pourcentage transmis.
  * Rend l'identifiant du fichier en cours (à passer à l'analyse et à l'import). En cas d'échec,
- * le fichier partiel est supprimé côté Rust.
+ * ou si `continuer` rend `false` (page quittée), le fichier partiel est supprimé côté Rust.
  */
-export async function transmettreFichier(file: File, onProgression?: (pourcent: number) => void): Promise<string> {
+export async function transmettreFichier(
+  file: File,
+  onProgression?: (pourcent: number) => void,
+  continuer: () => boolean = () => true,
+): Promise<string> {
   const fichier = await api.data.importFichierDebut();
   try {
     onProgression?.(0);
     for (let debut = 0; debut < file.size; debut += TRANCHE_IMPORT) {
+      if (!continuer()) throw new TransmissionAbandonnee();
       let octets: Uint8Array;
       try {
         octets = await lireTranche(file.slice(debut, Math.min(debut + TRANCHE_IMPORT, file.size)));
