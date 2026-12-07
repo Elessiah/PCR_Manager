@@ -156,6 +156,33 @@ Signalé par l'utilisateur le 06/12/2026 : Mac sous macOS Catalina 10.15.x. L'in
 - [x] **L1 · « Code perdu ? Réinitialiser l'application »** depuis l'écran de connexion (décision du 06/12/2026, issue du lot I) : après une confirmation forte (mot à saisir), efface la base, les documents joints, les éléments du trousseau (`secrets_v2` et anciens `db_encryption_key` / `totp_secret`), le marqueur `totp_actif`, les fichiers d'appairage et de clé enveloppée, puis revient à la première configuration.
   - Fait : action discrète sur l'écran de connexion (TOTP, déverrouillage Mac, première configuration / legacy) et sur l'écran de démarrage bloqué ; fenêtre d'avertissement (tout est effacé définitivement, seule une sauvegarde chiffrée antérieure permet de récupérer) avec le mot `EFFACER` à saisir, revérifié côté Rust ; commande `reinitialiser_application` sans authentification (décision : aucune autre protection). Efface, derrière un marqueur `reinitialisation_en_cours` posé d'abord : documents (en clair) en premier, `pcr.db*` et copies `pcr.db.illisible-*`, éléments du trousseau, clé Secure Enclave, fichiers d'état (`totp_actif`, migration, éléments périmés, clés enveloppées, appairages iPhone) ; session, secrets en mémoire et base fermés. Chaque étape est tentée malgré un échec, l'erreur liste ce qui reste ; marqueur retiré seulement si tout a réussi, sinon démarrage bloqué sur « réinitialisation inachevée » avec l'action pour la terminer (jamais silencieux). Puis rechargement → première configuration. Mock : store vidé. Tests Rust (trousseau factice, dossiers temporaires) et Vitest. Doc : `docs/security.md`, `docs/backend.md`.
 
+## Lot P — Saisie depuis le téléphone (feat)
+
+Demande (07/12/2026) : remplir les formulaires (évaluations, validations internes…) depuis le téléphone, sans compte développeur Apple, sans affaiblir la sécurité. Décisions (07/12/2026) : échange local chiffré Mac ↔ téléphone (« Oui, avec chiffrement »), dans le cadre de la règle réseau du 07/12/2026 (appareils vérifiés du système PCR Manager, aucune bibliothèque récupérée en ligne, envois minimaux) ; saisie lancée par le Mac et par le téléphone ; liste des travailleurs abrégée « Ker. H. » + identifiant opaque par session ; téléphone reconnu par un jeton d'appairage (pas l'adresse MAC) ; aucune donnée conservée sur le téléphone après l'envoi. Conception : `docs/saisie-telephone.md` (PWA et API servies par le Mac, Raspberry Pi non utilisé).
+
+- [x] **P0 · Fait : conception (`docs/saisie-telephone.md`)** — architecture, flux, cryptographie (certificat local, chiffrement de bout en bout P-256 / HKDF / AES-GCM, séquences anti-rejeu), installation du profil sur l'iPhone, modèle de menace, minimisation des données, inventaire des formulaires, découpage.
+- [ ] **P1 · Preuve sur le réseau réel** : serveur TLS minimal sans donnée, autorité locale + certificat `.local`, test sur le Mac Catalina et l'iPhone (résolution `.local`, confiance du profil, service worker, Web Crypto, caméra dans la PWA, *Name Constraints*) ; choisit l'option A ou B du certificat. Attend les décisions 2 et 3.
+- [ ] **P2 · Serveur de saisie Mac** : actif seulement session ouverte + mode activé, interface locale, port fixe, limites, bouton d'arrêt, indicateur, clés dans le Trousseau (effacées aussi par la réinitialisation du lot L).
+- [ ] **P3 · Appairage et chiffrement** : table `telephone_appaire`, QR, code de vérification, acceptation, liste / révocation, journal, chiffrement de bout en bout et séquences.
+- [ ] **P4 · PWA coquille** (`mobile/`) : build séparé embarqué dans Tauri (aucune ressource distante), service worker statique, écran d'accueil, scan du QR, aucun stockage des saisies (tests).
+- [ ] **P5 · Évaluation depuis le téléphone** : code partagé, liste abrégée et collisions, saisie lancée par le Mac ou le téléphone, boîte « Saisies reçues ».
+- [ ] **P6 · Grille VT interne depuis le téléphone**.
+- [ ] **P7 · Documentation utilisateur et `docs/security.md`** alignés sur le protocole réel.
+- [ ] **P8 · Tranches 2 et 3** (AR fait, CQ, VT externe, pannes, préventives, formation appareil, habilitation) selon décisions.
+- décision requise (détails dans `docs/saisie-telephone.md` § 11) :
+  1. « Validations internes » = grille de vérification technique interne, ou contrôles qualité internes ?
+  2. Version d'iOS du téléphone.
+  3. Réseau utilisé (box, Wi-Fi de l'établissement avec isolation des clients ?, partage de connexion).
+  4. Collisions « Ker. H. » : suffixe neutre + correction sur le Mac (proposé), fonction abrégée ou prénom allongé ?
+  5. Saisie reçue : validation obligatoire sur le Mac (proposé) ou enregistrement direct ?
+  6. Liste abrégée envoyée seulement après autorisation par session sur le Mac (proposé) ?
+  7. Durée tolérée en arrière-plan sur le téléphone avant effacement (proposé : 60 s).
+  8. Libellé d'un appareil envoyé au téléphone.
+  9. Pièces jointes PDF depuis le téléphone (tranche 2) ?
+  10. Visite médicale exclue du téléphone (proposé) ?
+  11. Un seul téléphone en session à la fois (proposé) ?
+- [ ] **Pour le gestionnaire : `CLAUDE.md` section « iPhone Auth Protocol » obsolète** (code retiré en `71aab32` : `auth_iphone.rs`, `ecies.rs`, serveur HTTP local) ; à retirer ou réécrire.
+
 ## Hors lot
 
 <!-- Problèmes trouvés en dehors du périmètre d'un lot. -->
