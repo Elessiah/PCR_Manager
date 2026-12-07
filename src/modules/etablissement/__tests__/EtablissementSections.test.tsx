@@ -105,8 +105,9 @@ describe('Etablissement — édition section par section', () => {
     expect(calls('etablissement_update')[0][1]).toEqual({ ...PAYLOAD_INCHANGE, email: 'accueil@clinique.fr' });
   });
 
-  it('Etablissement_invalidSavedValueElsewhere_doesNotBlockSection', async () => {
-    // Une valeur enregistrée d'une autre section n'empêche pas d'enregistrer celle-ci.
+  it('Etablissement_invalidSavedValueElsewhere_namesSectionToFix_noCall', async () => {
+    // Valeur enregistrée invalide dans une autre section (donnée ancienne ou importée) : le
+    // backend refuserait tout ; la carte ouverte dit quelle section corriger.
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
       switch (cmd) {
         case 'etablissement_get': return { ...etab, code_postal: '750' };
@@ -117,8 +118,50 @@ describe('Etablissement — édition section par section', () => {
     const user = await rendre();
     await user.click(modifier('Identification'));
     await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+    const identification = screen.getByRole('region', { name: 'Identification' });
+    expect(await within(identification).findByText(/une valeur enregistrée de la section « Adresse » est à corriger/)).toBeInTheDocument();
+    expect(calls('etablissement_update')).toHaveLength(0);
+  });
+
+  it('Etablissement_siretReadMode_formattedInIdentificationAndKbis', async () => {
+    await rendre();
+    expect(within(screen.getByRole('region', { name: 'Identification' })).getByText('732 829 320 00074')).toBeInTheDocument();
+    expect(screen.getAllByText('732 829 320 00074')).toHaveLength(2);
+  });
+
+  it('Etablissement_abandonedInputOfOtherSection_neverSent', async () => {
+    const user = await rendre();
+    await user.click(modifier('Identification'));
+    const denom = screen.getByLabelText(/Dénomination/);
+    await user.clear(denom);
+    await user.type(denom, 'Clinique du Parc');
+    await user.click(modifier('Coordonnées'));
+    await user.click(screen.getByRole('button', { name: 'Abandonner et modifier « Coordonnées »' }));
+    const tel = screen.getByLabelText('Téléphone');
+    await user.clear(tel);
+    await user.type(tel, '04 72 00 00 00{Enter}');
     await waitFor(() => expect(calls('etablissement_update')).toHaveLength(1));
-    expect(calls('etablissement_update')[0][1]).toMatchObject({ codePostal: '750' });
+    expect(calls('etablissement_update')[0][1]).toEqual({ ...PAYLOAD_INCHANGE, telephone: '04 72 00 00 00' });
+  });
+
+  it('Etablissement_savePending_otherModifierButtonsDisabled', async () => {
+    let terminer: () => void = () => {};
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case 'etablissement_get': return etab;
+        case 'document_list_for_entity': return [];
+        case 'etablissement_update': return new Promise<void>(r => { terminer = r; });
+        default: return undefined;
+      }
+    });
+    const user = await rendre();
+    await user.click(modifier('Identification'));
+    await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Enregistrement…/ })).toBeDisabled());
+    expect(modifier('Coordonnées')).toBeDisabled();
+    expect(modifier('Inventaire IRSN')).toBeDisabled();
+    terminer();
+    await waitFor(() => expect(modifier('Coordonnées')).toBeEnabled());
   });
 
   it('Etablissement_dirtySection_guardBeforeOpeningAnother', async () => {
@@ -152,6 +195,24 @@ describe('Etablissement — édition section par section', () => {
     await user.click(modifier('Adresse'));
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Code postal')).toBeInTheDocument();
+  });
+
+  it('Etablissement_delaisConfigLoadedAfterOpening_formFollowsStoredValues', async () => {
+    let charger: (v: unknown) => void = () => {};
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case 'etablissement_get': return etab;
+        case 'document_list_for_entity': return [];
+        case 'habilitation_config_get': return new Promise(r => { charger = r; });
+        default: return undefined;
+      }
+    });
+    const user = await rendre();
+    await user.click(modifier('Rappels des appareils'));
+    expect(screen.getByLabelText(/Contrôle qualité \(mois\)/)).toHaveValue('2');
+    charger([{ item_type: 'controle_qualite', delai_alerte_mois: 3 }]);
+    await waitFor(() => expect(screen.getByLabelText(/Contrôle qualité \(mois\)/)).toHaveValue('3'));
+    expect(screen.getByLabelText(/Contrôle qualité \(mois\)/)).toBeEnabled();
   });
 
   it('Etablissement_delaisAndEtabSections_oneAtATime', async () => {

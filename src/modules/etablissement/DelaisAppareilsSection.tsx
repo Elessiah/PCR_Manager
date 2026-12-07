@@ -43,14 +43,25 @@ export default function DelaisAppareilsSection() {
   const [edition, setEdition] = useState<Valeurs | null>(null);
   const [attempted, setAttempted] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  // L'utilisateur a modifié un délai depuis l'ouverture.
+  const [touche, setTouche] = useState(false);
+  const cleActuels = APPAREIL_DELAI_ITEMS.map(i => actuels[i]).join('|');
 
   // Ouverture : la saisie part des délais enregistrés ; fermeture (annulation, autre section) : remise à zéro.
   useEffect(() => {
     setEdition(enEdition ? actuels : null);
     setAttempted(false);
     setSubmitError(null);
+    setTouche(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enEdition]);
+
+  // Délais enregistrés chargés (ou rechargés) après l'ouverture : la saisie les suit tant que
+  // l'utilisateur n'a rien tapé (sinon un enregistrement remettrait les délais par défaut).
+  useEffect(() => {
+    if (enEdition && !touche) setEdition(actuels);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cleActuels]);
 
   const valeurs = (enEdition ? edition : null) ?? actuels;
   const erreurs = Object.fromEntries(APPAREIL_DELAI_ITEMS.map(i => [i, validateDelaiAppareil(i, valeurs[i])])) as Record<AppareilDelaiItem, string | null>;
@@ -117,7 +128,10 @@ export default function DelaisAppareilsSection() {
               maxLength={2}
               value={valeurs[item]}
               disabled={!enEdition}
-              onChange={e => setEdition({ ...valeurs, [item]: e.target.value.replace(/\D/g, '') })}
+              onChange={e => {
+                setTouche(true);
+                setEdition({ ...valeurs, [item]: e.target.value.replace(/\D/g, '') });
+              }}
             />
           </FormField>
         ))}

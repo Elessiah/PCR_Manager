@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React, { useState } from 'react';
 import userEvent from '@testing-library/user-event';
-import { Link, useLocation } from 'react-router';
+import { Link, useLocation, useNavigate } from 'react-router';
 import { renderWithProviders, screen, waitFor } from '../../../test/test-utils';
-import { EditionSectionsProvider, SectionEditable, useEditionSections } from '../EditionSection';
+import { EditionSectionsProvider, SectionEditable, demanderNavigation, useEditionSections } from '../EditionSection';
 
 // Section de test : un champ texte, valeur enregistrée « A » (ou « B »).
 function SectionTest({ id, titre, initial, onSave }: { id: string; titre: string; initial: string; onSave: (v: string) => void }) {
@@ -30,14 +30,23 @@ function Emplacement() {
   return <div data-testid="emplacement">{useLocation().pathname}</div>;
 }
 
+// Comme les actions de la cloche (Topbar) : navigation par navigate(), hors du fournisseur.
+function BoutonNavigate() {
+  const navigate = useNavigate();
+  return <button type="button" onClick={() => { if (demanderNavigation('/cloche')) navigate('/cloche'); }}>Action cloche</button>;
+}
+
 function Page({ onSave = vi.fn() }: { onSave?: (v: string) => void }) {
   return (
+    <>
+    <BoutonNavigate />
     <EditionSectionsProvider>
       <Link to="/ailleurs">Aller ailleurs</Link>
       <Emplacement />
       <SectionTest id="un" titre="Section un" initial="A" onSave={onSave} />
       <SectionTest id="deux" titre="Section deux" initial="B" onSave={onSave} />
     </EditionSectionsProvider>
+    </>
   );
 }
 
@@ -172,6 +181,26 @@ describe('SectionEditable — édition en place', () => {
     await user.click(screen.getByRole('button', { name: 'Continuer la saisie' }));
     expect(screen.getByTestId('emplacement')).toHaveTextContent('/page');
     expect(screen.getByLabelText('Champ Section un')).toHaveValue('AZ');
+  });
+
+  it('demanderNavigation_whenDirty_guardThenAbandonNavigates', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<Page />, { route: '/page' });
+    await user.click(modifier('Section un'));
+    await user.type(screen.getByLabelText('Champ Section un'), 'Z');
+    await user.click(screen.getByRole('button', { name: 'Action cloche' }));
+    expect(screen.getByTestId('emplacement')).toHaveTextContent('/page');
+    await user.click(screen.getByRole('button', { name: 'Abandonner et quitter la page' }));
+    await waitFor(() => expect(screen.getByTestId('emplacement')).toHaveTextContent('/cloche'));
+  });
+
+  it('demanderNavigation_whenNotDirtyOrNoPage_allows', async () => {
+    expect(demanderNavigation('/ailleurs')).toBe(true);
+    const user = userEvent.setup();
+    renderWithProviders(<Page />, { route: '/page' });
+    await user.click(modifier('Section un'));
+    await user.click(screen.getByRole('button', { name: 'Action cloche' }));
+    expect(screen.getByTestId('emplacement')).toHaveTextContent('/cloche');
   });
 
   it('useEditionSections_withoutProvider_throws', () => {

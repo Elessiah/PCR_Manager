@@ -242,13 +242,22 @@ function EtablissementPage() {
     setFormError(null);
   };
 
-  /** Enregistre la section ouverte : seuls ses champs sont validés (les autres sont ceux enregistrés). */
+  /**
+   * Enregistre la section ouverte : charge utile = valeurs enregistrées (dernier chargement)
+   * + champs de la section ouverte seulement ; une saisie d'une autre section ne part jamais.
+   */
   const handleSave = (section: SectionEtablissement) => {
+    if (!etablissement) return;
     const { champs, echeances: champsEch } = SECTIONS_ETABLISSEMENT[section];
-    const toutes = validateEtablissement(formData);
+    let valeurs: FormValues = fromEtablissement(etablissement);
+    for (const f of champs) valeurs = { ...valeurs, [f]: formData[f] };
+    const ech: EcheancesFormValues = { ...echeancesFromEtablissement(etablissement) };
+    for (const f of champsEch) ech[f] = echeancesRef.current[f];
+
+    const toutes = validateEtablissement(valeurs);
+    const toutesEch = validateEcheances(ech);
     const errs: EtablissementErrors = {};
     for (const f of ETAB_FIELD_ORDER) if (champs.includes(f) && toutes[f]) errs[f] = toutes[f];
-    const toutesEch = validateEcheances(echeancesRef.current);
     const echErrs: EcheancesErrors = {};
     for (const f of ECHEANCE_FIELD_ORDER) if (champsEch.includes(f) && toutesEch[f]) echErrs[f] = toutesEch[f];
     setErrors(errs);
@@ -259,8 +268,19 @@ function EtablissementPage() {
       else document.getElementById(`${ID_PREFIX}${ECHEANCE_FIELD_ORDER.find(f => echErrs[f])}`)?.focus();
       return;
     }
+    // Valeur enregistrée invalide dans une autre section (donnée ancienne ou importée) : le
+    // backend refuserait tout l'enregistrement ; on dit quelle section corriger d'abord.
+    const autres = (Object.keys(SECTIONS_ETABLISSEMENT) as SectionEtablissement[]).filter(s => s !== section && (
+      SECTIONS_ETABLISSEMENT[s].champs.some(f => toutes[f as EtablissementField])
+      || SECTIONS_ETABLISSEMENT[s].echeances.some(f => toutesEch[f])
+    ));
+    if (autres.length > 0) {
+      const noms = autres.map(s => `« ${SECTIONS_ETABLISSEMENT[s].titre} »`).join(', ');
+      setFormError(`Enregistrement impossible : une valeur enregistrée de la section ${noms} est à corriger. Annulez, puis corrigez-la avec le bouton « Modifier » de cette section.`);
+      return;
+    }
     setFormError(null);
-    updateMutation.mutate({ section, values: normalizeEtablissement(formData), ech: echeancesRef.current });
+    updateMutation.mutate({ section, values: normalizeEtablissement(valeurs), ech });
   };
 
   if (isLoading) {

@@ -36,6 +36,19 @@ const Ctx = createContext<EditionSectionsCtx | null>(null);
 export const idBoutonModifier = (id: string) => `modifier-${id}`;
 export const idFormulaireSection = (id: string) => `section-${id}-form`;
 
+/**
+ * Garde de navigation de la page ouverte (une seule page à la fois) : les navigations par
+ * `navigate()` hors de la page (actions de la cloche, `Topbar.tsx`) passent par
+ * `demanderNavigation`, qui rend false et affiche la confirmation si une section a des
+ * modifications non enregistrées.
+ */
+let gardeNavigation: ((href: string) => boolean) | null = null;
+
+/** true : la navigation peut avoir lieu ; false : confirmation affichée dans la section ouverte. */
+export function demanderNavigation(href: string): boolean {
+  return gardeNavigation ? gardeNavigation(href) : true;
+}
+
 /** Lien interne cliqué (barre latérale…) : chemin cible, ou null s'il ne faut pas l'intercepter. */
 export function cibleLienInterne(e: MouseEvent): string | null {
   if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return null;
@@ -107,8 +120,17 @@ export function EditionSectionsProvider({ children }: { children: React.ReactNod
       e.preventDefault();
       setDemande({ kind: 'navigation', href });
     };
+    const garde = (href: string) => {
+      if (href === chemin) return true;
+      setDemande({ kind: 'navigation', href });
+      return false;
+    };
     document.addEventListener('click', surClic, true);
-    return () => document.removeEventListener('click', surClic, true);
+    gardeNavigation = garde;
+    return () => {
+      document.removeEventListener('click', surClic, true);
+      if (gardeNavigation === garde) gardeNavigation = null;
+    };
   }, [active, modifie, chemin]);
 
   const valeur = useMemo<EditionSectionsCtx>(
@@ -178,6 +200,7 @@ interface SectionEditableProps {
   modifie: boolean;
   /** Id du premier champ, qui reçoit le focus à l'ouverture. */
   premierChamp: string;
+  /** Enregistrement en cours (dans la page) : boutons désactivés, « Modifier » compris. */
   enCours?: boolean;
   /** Erreur générale de la section (validation ou backend). */
   erreur?: string | null;
@@ -240,6 +263,7 @@ export function SectionEditable({
             size="sm"
             className="inline-flex items-center"
             aria-label={`Modifier — ${titre}`}
+            disabled={enCours}
             onClick={() => demarrer(id, titre)}
           >
             <Pencil size={13} className="mr-1.5" aria-hidden="true" /> Modifier
