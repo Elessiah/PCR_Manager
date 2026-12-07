@@ -191,8 +191,24 @@ depuis le tag et remplace les fichiers de la release.
 
 ### Builds intermédiaires
 
-Chaque exécution de la CI (PR et `main`) produit aussi un `.dmg` **non signé** téléchargeable dans les
-artefacts du run (*Actions → CI → run → Artifacts*, conservé 90 jours).
+Chaque exécution de la CI (PR et `main`) qui touche du code produit aussi un `.dmg` **non signé**
+téléchargeable dans les artefacts du run (*Actions → CI → run → Artifacts*, conservé 90 jours).
+
+### CI et changements de documentation seule
+
+Le premier job de `ci.yml` (`changes`) liste les fichiers modifiés (PR : depuis la base de
+fusion ; push sur `main` : depuis le commit précédent). Si **tous** sont de la documentation
+(`docs/**` ou `*.md`, sauf sous `src`, `src-tauri`, `public`, `outils`, `e2e`, `scripts`,
+`.github` et `.claude`), les jobs lourds (front, E2E, Rust, diagnostic, build macOS) sont
+sautés ; l'audit des dépendances tourne toujours. Dans le doute (diff impossible, liste vide,
+exécution manuelle ou hebdomadaire), tout est lancé.
+
+On ne filtre pas avec `paths-ignore` : le check obligatoire **CI OK** doit toujours rapporter.
+Il échoue si le tri échoue, si un job échoue ou est annulé, ou si un job est sauté alors que
+le changement touche du code. Si un `.md` venait à être lu au build ou à l'exécution, le
+déplacer sous un dossier exclu ou retirer `*.md` de la liste. Le workflow `release.yml` n'est
+pas concerné : un push sur `main` n'y lance que release-please, et le `.dmg` n'est construit
+que quand une release est créée.
 
 ### Configuration du dépôt (une fois)
 

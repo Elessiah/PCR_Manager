@@ -24,9 +24,78 @@ env:
   TZ: Europe/Paris
 
 jobs:
+  # ── Tri des changements : code ou documentation seule ──────────────────────
+  # Une PR (ou un push sur main) qui ne touche QUE la documentation ne lance pas les jobs
+  # lourds (front, E2E, Rust, diagnostic, build macOS) ; « CI OK » rapporte quand même.
+  # Documentation = `docs/**` et `*.md`, sauf sous src, src-tauri, public, outils, e2e,
+  # scripts, .github et .claude (aucun .md n'y est lu au build ni à l'exécution aujourd'hui,
+  # mais par prudence ces dossiers comptent toujours comme du code). Dans le doute (diff
+  # impossible, liste vide, exécution manuelle ou planifiée), c'est du code.
+  changes:
+    name: Changements · code ou documentation seule
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.detect.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Détecter un changement de documentation seule
+        id: detect
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          set -uo pipefail
+          code=true
+          est_sha() { [[ "$1" =~ ^[0-9a-f]{40}$ ]] && [[ "$1" != 0000000000000000000000000000000000000000 ]]; }
+          est_doc() {
+            case "$1" in
+              src/*|src-tauri/*|public/*|outils/*|e2e/*|scripts/*|.github/*|.claude/*) return 1 ;;
+              docs/*) return 0 ;;
+              *.md) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+          de=''; vers=''
+          case "$EVENT" in
+            pull_request)
+              if est_sha "$PR_BASE" && est_sha "$PR_HEAD"; then
+                de=$(git merge-base "$PR_BASE" "$PR_HEAD" 2>/dev/null) || de=''
+                vers=$PR_HEAD
+              fi ;;
+            push)
+              if est_sha "$PUSH_BEFORE" && est_sha "$PUSH_AFTER"; then
+                de=$PUSH_BEFORE; vers=$PUSH_AFTER
+              fi ;;
+          esac
+          if est_sha "$de" && est_sha "$vers"; then
+            if git -c core.quotepath=off diff --no-renames --name-only -z "$de" "$vers" -- > "$RUNNER_TEMP/fichiers"; then
+              n=0; doc=0
+              while IFS= read -r -d '' f; do
+                n=$((n + 1))
+                if est_doc "$f"; then doc=$((doc + 1)); else echo "Code : $f"; fi
+              done < "$RUNNER_TEMP/fichiers"
+              echo "$n fichier(s) modifié(s), dont $doc de documentation."
+              if [ "$n" -gt 0 ] && [ "$doc" -eq "$n" ]; then code=false; fi
+            else
+              echo "Diff impossible : traité comme du code."
+            fi
+          else
+            echo "Événement $EVENT ou commits inconnus : traité comme du code."
+          fi
+          echo "code=$code"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
   # ── Front : qualité statique + build ───────────────────────────────────────
   frontend-quality:
     name: Front · typecheck, lint, build
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -50,6 +119,8 @@ jobs:
   # que dans certains fuseaux : on exécute la suite dans quatre d'entre eux (en avance et en retard sur UTC).
   frontend-tests:
     name: Front · tests (${{ matrix.tz }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -86,6 +157,8 @@ jobs:
   # `npm run dev` sert le front avec le mock in-memory (pas de backend Rust).
   e2e:
     name: Front · scénarios E2E (Puppeteer)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -126,6 +199,8 @@ jobs:
   # ── Rust : lint ────────────────────────────────────────────────────────────
   rust-lint:
     name: Rust · clippy
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -144,6 +219,8 @@ jobs:
   # ── Rust : tests (macOS = plateforme cible, Linux = garde-fou portable) ────
   rust-tests:
     name: Rust · tests (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -170,6 +247,8 @@ jobs:
   # puis binaire universel pour le Mac Catalina, publié comme artefact du run.
   diagnostic-telephone:
     name: Diagnostic téléphone · tests et binaire macOS
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
     env:
@@ -248,21 +327,34 @@ jobs:
     name: Build · macOS universel
     # On ne construit l'app que si tout le reste est vert. Même build que pour les releases
     # (build-macos.yml) : le .dmg est disponible dans les artefacts du run.
-    needs: [frontend-quality, frontend-tests, e2e, rust-lint, rust-tests]
-    if: github.event_name != 'schedule'
+    needs: [changes, frontend-quality, frontend-tests, e2e, rust-lint, rust-tests]
+    if: github.event_name != 'schedule' && needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/build-macos.yml
     secrets: inherit
 
   # ── Point de contrôle unique pour la protection de branche ─────────────────
-  # À déclarer comme « required status check » sur main : il échoue si un seul
-  # job requis a échoué ou a été annulé.
+  # À déclarer comme « required status check » sur main. Il échoue si le tri des changements
+  # a échoué ou a été annulé, si un job a échoué ou a été annulé, ou si un job a été sauté
+  # alors que le changement touche du code. Pour une documentation seule, il exige l'audit
+  # réussi et tous les autres jobs sautés.
   ci-ok:
     name: CI OK
     runs-on: ubuntu-latest
     if: always() && github.event_name != 'schedule'
-    needs: [frontend-quality, frontend-tests, e2e, rust-lint, rust-tests, audit, build-macos, diagnostic-telephone]
+    needs: [changes, frontend-quality, frontend-tests, e2e, rust-lint, rust-tests, audit, build-macos, diagnostic-telephone]
     steps:
       - name: Vérifier le résultat de tous les jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo '${{ toJSON(needs) }}' | jq -e 'to_entries | all(.value.result == "success")' > /dev/null \
-            || { echo '${{ toJSON(needs) }}' | jq 'map_values(.result)'; exit 1; }
+          echo "$NEEDS" | jq 'map_values(.result)'
+          echo "$NEEDS" | jq -e '
+            .changes.result == "success"
+            and (.changes.outputs.code == "true" or .changes.outputs.code == "false")
+            and (if .changes.outputs.code == "true"
+                 then (to_entries | all(.value.result == "success"))
+                 else (.audit.result == "success"
+                       and ([to_entries[] | select(.key != "changes" and .key != "audit") | .value.result]
+                            | all(. == "skipped")))
+                 end)' > /dev/null \
+            || { echo "::error::CI incomplète ou en échec (code=$(echo "$NEEDS" | jq -r '.changes.outputs.code'))."; exit 1; }
