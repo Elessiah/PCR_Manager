@@ -24,7 +24,7 @@
 
 use crate::auth_totp;
 use crate::commands::etablissement::{valider_echeances, NUMERO_ENREGISTREMENT_MAX};
-use crate::commands::export_import::{lire_fichier_import_hors_verrou, verifier_bornes, IMPORT_FAIL, IMPORT_FAIL_DETAIL};
+use crate::commands::export_import::{lire_fichier_import_hors_verrou, reprendre_base_apres_lecture, verifier_bornes, IMPORT_FAIL, IMPORT_FAIL_DETAIL};
 use crate::db::DbState;
 use serde::{Deserialize, Serialize};
 
@@ -684,7 +684,7 @@ pub async fn data_import_analyser(
     // rendu pendant la lecture (Argon2id), repris pour l'analyse.
     drop(state.get()?);
     let payload = lire_fichier_import_hors_verrou(file_b64, zeroize::Zeroizing::new(code)).await?;
-    let conn = state.get()?;
+    let conn = reprendre_base_apres_lecture(&state, &session)?;
     // Mêmes bornes que l'import : un fichier qui serait refusé l'est dès l'analyse.
     verifier_bornes(&payload)?;
     crate::commands::import_maintenance::verifier_bornes(&payload)?;

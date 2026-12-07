@@ -790,6 +790,19 @@ pub(crate) fn lire_fichier_import(file_b64: &str, code: &str) -> Result<ExportPa
     Ok(payload)
 }
 
+/// Reprend la base après `lire_fichier_import_hors_verrou` : verrou pris d'abord, puis session
+/// revérifiée sous ce verrou. Une déconnexion ou une réinitialisation survenue pendant la
+/// dérivation Argon2id (verrou rendu) annule l'opération : rien n'est écrit dans une base fermée,
+/// rouverte sans session ou recréée entre-temps.
+pub(crate) fn reprendre_base_apres_lecture<'a>(
+    state: &'a DbState,
+    session: &auth_totp::SessionState,
+) -> Result<parking_lot::MappedMutexGuard<'a, rusqlite::Connection>, String> {
+    let conn = state.get()?;
+    auth_totp::ensure_authenticated(session)?;
+    Ok(conn)
+}
+
 /// `lire_fichier_import` sur un fil bloquant, sans tenir le verrou de la base : la dérivation
 /// Argon2id (64 Mio, 3 passes) prend une fraction de seconde sur un Mac ancien et ne doit
 /// bloquer ni les autres commandes ni l'environnement asynchrone.
@@ -872,7 +885,7 @@ pub async fn data_import_encrypted(
     // rendu pendant la lecture (Argon2id), repris pour l'import.
     drop(state.get()?);
     let payload = lire_fichier_import_hors_verrou(file_b64, Zeroizing::new(code)).await?;
-    let mut conn = state.get()?;
+    let mut conn = reprendre_base_apres_lecture(&state, &session)?;
 
     let tx = conn.transaction().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
 
@@ -3760,6 +3773,34 @@ pub async fn choose_save_path(
     Ok(handle.map(|h| h.path().to_string_lossy().to_string()))
 }
 
+/// Écrit `contenu` dans `dest` sans jamais laisser de fichier partiel : fichier temporaire
+/// voisin (même dossier, donc même volume), synchronisé sur disque puis renommé. En cas
+/// d'échec (disque plein, clé USB retirée…), le temporaire est supprimé et un fichier déjà
+/// présent à `dest` (sauvegarde précédente) reste intact.
+fn ecrire_fichier_atomique(dest: &std::path::Path, contenu: &[u8]) -> std::io::Result<()> {
+    let nom = dest
+        .file_name()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "nom de fichier absent"))?;
+    let mut alea = [0u8; 8];
+    OsRng.unwrap_err().fill_bytes(&mut alea);
+    let suffixe: String = alea.iter().map(|b| format!("{:02x}", b)).collect();
+    let mut nom_tmp = std::ffi::OsString::from(".");
+    nom_tmp.push(nom);
+    nom_tmp.push(format!(".{}.tmp", suffixe));
+    let tmp = dest.with_file_name(nom_tmp);
+
+    let ecrire = || -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        f.write_all(contenu)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, dest)
+    };
+    ecrire().inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })
+}
+
 #[tauri::command]
 pub async fn save_export_file(
     session: tauri::State<'_, auth_totp::SessionState>,
@@ -3780,7 +3821,7 @@ pub async fn save_export_file(
         eprintln!("[export] base64: {}", e);
         "Le contenu de l'export est invalide. Relancez l'export.".to_string()
     })?;
-    fs::write(&dest_path, &bytes).map_err(|e| {
+    ecrire_fichier_atomique(std::path::Path::new(&dest_path), &bytes).map_err(|e| {
         eprintln!("[export] écriture {}: {}", dest_path, e);
         "Impossible d'enregistrer le fichier à cet emplacement. Vérifiez que vous avez les droits d'écriture sur ce dossier (ex. Documents ou Bureau) et qu'il reste de l'espace disque.".to_string()
     })?;
@@ -4049,6 +4090,148 @@ mod tests {
         let a = chiffrer_sauvegarde(b"x", "ABCDEFGHJK").unwrap();
         let b = chiffrer_sauvegarde(b"x", "ABCDEFGHJK").unwrap();
         assert_ne!(a[LONGUEUR_VERSION..LONGUEUR_EN_TETE], b[LONGUEUR_VERSION..LONGUEUR_EN_TETE]);
+    }
+
+    // ── Revue data-integrity lot Q, cycle 1 ─────────────────────────────────
+
+    /// Déchiffrement copié mot pour mot de la 1.6.0 (`git show v1.6.0:…/export_import.rs`,
+    /// identique en 1.5.0) : `Argon2::default()`, sans données associées.
+    fn dechiffrer_comme_v1_6_0(fichier: &[u8], code: &str) -> Vec<u8> {
+        assert!(fichier.len() >= 36 && &fichier[..8] == b"PCREXP01");
+        let code_clean: String = code.to_uppercase().chars().filter(|c| c.is_alphanumeric()).collect();
+        let mut key = [0u8; 32];
+        Argon2::default().hash_password_into(code_clean.as_bytes(), &fichier[8..24], &mut key).unwrap();
+        let nonce: [u8; 12] = fichier[24..36].try_into().unwrap();
+        Aes256Gcm::new(&Key::<Aes256Gcm>::from(key))
+            .decrypt(&Nonce::from(nonce), &fichier[36..])
+            .unwrap()
+    }
+
+    /// Chiffrement copié mot pour mot de la 1.6.0 (même format pour la 1.5.x).
+    fn chiffrer_comme_v1_6_0(json_str: &str, code: &str) -> String {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(json_str.as_bytes()).unwrap();
+        let plaintext = encoder.finish().unwrap();
+        let code_clean: String = code.to_uppercase().chars().filter(|c| c.is_alphanumeric()).collect();
+        let mut salt = [0u8; 16];
+        OsRng.unwrap_err().fill_bytes(&mut salt);
+        let mut key = [0u8; 32];
+        Argon2::default().hash_password_into(code_clean.as_bytes(), &salt, &mut key).unwrap();
+        let mut nonce_bytes = [0u8; 12];
+        OsRng.unwrap_err().fill_bytes(&mut nonce_bytes);
+        let ciphertext = Aes256Gcm::new(&Key::<Aes256Gcm>::from(key))
+            .encrypt(&Nonce::from(nonce_bytes), plaintext.as_ref())
+            .unwrap();
+        let mut file_bytes = Vec::new();
+        file_bytes.extend_from_slice(b"PCREXP01");
+        file_bytes.extend_from_slice(&salt);
+        file_bytes.extend_from_slice(&nonce_bytes);
+        file_bytes.extend_from_slice(&ciphertext);
+        general_purpose::STANDARD.encode(&file_bytes)
+    }
+
+    /// Sauvegarde complète (format 4) : toutes les listes, documents joints compris.
+    fn payload_complet_avec_documents() -> ExportPayload {
+        ExportPayload {
+            version: FORMAT_EXPORT,
+            exported_at: "2026-12-07T10:00:00+00:00".to_string(),
+            etablissements: vec![json!({"id": 1, "denomination": "Étab é ü ✓", "siret": null, "logo": "iVBORw0KGgo=", "logo_mime": "image/png"})],
+            travailleurs: vec![json!({"id": 1, "etablissement_id": 1, "nom": "Fictif", "prenom": "Zoé", "numero_securite_sociale": "1 99 99 99 999 999 99", "date_naissance": "1980-01-31"})],
+            appareils: vec![json!({"id": 3, "etablissement_id": 1, "designation": "Arceau", "tension_nominale_kv": 120.5, "utilisation_partagee": 0})],
+            habilitations: vec![json!({"id": 1, "travailleur_id": 1, "visite_medicale_date": "2026-01-15", "visite_medicale_duree_mois": 24})],
+            verifications: vec![json!({"id": 1, "appareil_id": 3, "type_": "VTE", "date_realisation": "2026-03-01"})],
+            controles_qualite: vec![json!({"id": 1, "appareil_id": 3, "type_": "CQI", "date_echeance": "2026-09-01", "statut": "a_faire"})],
+            travailleurs_appareils: vec![json!({"id": 1, "travailleur_id": 1, "appareil_id": 3})],
+            formations_appareils: vec![json!({"travailleur_id": 1, "appareil_id": 3, "date_formation": "2026-02-02"})],
+            evaluations: vec![json!({"id": 1, "travailleur_id": 1, "date": "2026-04-04"})],
+            delais_alerte: vec![json!({"cle": "visite_medicale", "jours": 60})],
+            pannes: vec![json!({"id": 1, "appareil_id": 3, "date_panne": "2026-05-05"})],
+            maintenances_preventives: vec![json!({"id": 1, "appareil_id": 3, "date_realisation": "2026-06-06"})],
+            grilles_vt_interne: vec![json!({"id": 1, "libelle": "Grille"})],
+            documents: vec![json!({"id": 1, "nom": "rapport.pdf", "contenu": general_purpose::STANDARD.encode([0u8, 1, 2, 255, 254, 37, 80, 68, 70])})],
+        }
+    }
+
+    #[test]
+    fn fixture_pcrexp01_dechiffree_par_le_code_de_la_1_6_0() {
+        // La fixture est bien au format des versions publiées : le code de la 1.6.0 l'ouvre.
+        let clair = dechiffrer_comme_v1_6_0(&octets(FIXTURE_PCREXP01), "FIXTR-V1AB2");
+        let mut json = String::new();
+        GzDecoder::new(&clair[..]).read_to_string(&mut json).unwrap();
+        let brut: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let lu = lire_fichier_import(FIXTURE_PCREXP01.trim(), "FIXTR-V1AB2").unwrap();
+        assert_eq!(brut["travailleurs"], serde_json::to_value(&lu.travailleurs).unwrap());
+        assert_eq!(brut["etablissements"], serde_json::to_value(&lu.etablissements).unwrap());
+    }
+
+    #[test]
+    fn sauvegarde_ecrite_par_la_1_6_0_relue_a_l_identique_documents_compris() {
+        let p = payload_complet_avec_documents();
+        let b64 = chiffrer_comme_v1_6_0(&serde_json::to_string(&p).unwrap(), "abcde-fghjk");
+        let lu = lire_fichier_import(&b64, "ABCDE FGHJK").unwrap();
+        assert_eq!(serde_json::to_value(&lu).unwrap(), serde_json::to_value(&p).unwrap());
+    }
+
+    #[test]
+    fn aller_retour_pcrexp02_identique_documents_compris() {
+        let p = payload_complet_avec_documents();
+        let (b64, code) = encrypt_payload(&p, "ABCDE-FGHJK").unwrap();
+        assert!(octets(&b64).starts_with(b"PCREXP02"));
+        let lu = lire_fichier_import(&b64, &code).unwrap();
+        assert_eq!(serde_json::to_value(&lu).unwrap(), serde_json::to_value(&p).unwrap());
+        // Un poste en 1.6 (lecture `PCREXP01` seule) refuse ce fichier sans rien lire.
+        assert_ne!(&octets(&b64)[..8], b"PCREXP01");
+    }
+
+    #[test]
+    fn pcrexp02_tronque_jamais_lu_partiellement() {
+        let (b64, code) = encrypt_payload(&payload_complet_avec_documents(), "ABCDE-FGHJK").unwrap();
+        let f = octets(&b64);
+        for n in [9, LONGUEUR_EN_TETE - 1, LONGUEUR_EN_TETE, LONGUEUR_EN_TETE + 1, f.len() / 2, f.len() - 16, f.len() - 1] {
+            let tronque = general_purpose::STANDARD.encode(&f[..n]);
+            let err = lire_fichier_import(&tronque, &code).unwrap_err();
+            assert!(err == ERREUR_TRONQUE || err == ERREUR_CODE, "{n} octets : {err}");
+        }
+    }
+
+    #[test]
+    fn base_reprise_apres_lecture_exige_base_ouverte_et_session() {
+        let session = auth_totp::SessionState::new();
+        let state = DbState { conn: parking_lot::Mutex::new(Some(db_vide())) };
+        // Déconnexion pendant la dérivation (session fermée, base encore ouverte : mode legacy).
+        assert_eq!(reprendre_base_apres_lecture(&state, &session).err().unwrap(), "Non authentifié");
+        *session.authenticated.lock() = true;
+        assert!(reprendre_base_apres_lecture(&state, &session).is_ok());
+        // Base fermée entre-temps (déconnexion protégée, réinitialisation) : jamais d'écriture.
+        *state.conn.lock() = None;
+        assert!(reprendre_base_apres_lecture(&state, &session).err().unwrap().contains("Base de données non disponible"));
+    }
+
+    #[test]
+    fn ecriture_atomique_remplace_sans_fichier_temporaire() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("pcr-export.pcrexp");
+        ecrire_fichier_atomique(&dest, b"premier").unwrap();
+        ecrire_fichier_atomique(&dest, b"second export").unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"second export");
+        let noms: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(noms, vec![std::ffi::OsString::from("pcr-export.pcrexp")]);
+    }
+
+    #[test]
+    fn ecriture_atomique_en_echec_ne_laisse_rien_et_garde_l_ancien() {
+        let dir = tempfile::tempdir().unwrap();
+        // Destination impossible à remplacer (un dossier non vide) : le renommage échoue.
+        let dest = dir.path().join("sauvegarde.pcrexp");
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("ancien"), b"ancien").unwrap();
+        assert!(ecrire_fichier_atomique(&dest, b"nouveau").is_err());
+        assert_eq!(fs::read(dest.join("ancien")).unwrap(), b"ancien");
+        let noms: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(noms, vec![std::ffi::OsString::from("sauvegarde.pcrexp")]);
+        // Dossier absent : erreur, aucun fichier créé.
+        assert!(ecrire_fichier_atomique(&dir.path().join("absent").join("x.pcrexp"), b"x").is_err());
+        assert!(!dir.path().join("absent").exists());
     }
 
     #[test]
