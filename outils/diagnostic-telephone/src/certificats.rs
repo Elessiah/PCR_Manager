@@ -64,7 +64,8 @@ pub struct JeuCertificats {
     pub nom_autorite: String,
     pub autorite_der: Vec<u8>,
     pub serveur_der: Vec<u8>,
-    /// Clé privée PKCS#8 du certificat serveur, effacée de la mémoire à la libération.
+    /// Clé privée PKCS#8 du certificat serveur : effacée de la mémoire à la libération si elle
+    /// est encore là ; le serveur la déplace vers rustls (voir `serveur::config_tls`).
     pub cle_serveur_pkcs8: Zeroizing<Vec<u8>>,
 }
 

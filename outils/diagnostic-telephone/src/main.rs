@@ -17,7 +17,7 @@ use pcr_diagnostic_telephone::serveur::{
     Config, Evenement, PORT_PRINCIPAL, PORT_PROFIL, Serveur, ServeurProfil, port_de,
 };
 
-const VERSION_CODE: u32 = 1;
+const VERSION_CODE: u32 = 2;
 /// Arrêt automatique : les ports ne restent jamais ouverts sans surveillance.
 const DUREE_MAX: Duration = Duration::from_secs(60 * 60);
 const DUREE_PROFIL: Duration = Duration::from_secs(5 * 60);
@@ -50,9 +50,18 @@ fn bit(v: Option<bool>) -> &'static str {
     }
 }
 
+/// Poignées de main d'un port : réussies, certificat refusé par le téléphone, autres échecs
+/// (fermeture, délai, préconnexion abandonnée).
+#[derive(Default, Clone, Copy)]
+struct Poignees {
+    ok: u32,
+    refus: u32,
+    autre: u32,
+}
+
 #[derive(Default)]
 struct Stats {
-    poignees: BTreeMap<u16, (u32, u32)>,
+    poignees: BTreeMap<u16, Poignees>,
     duree_totale_ms: u128,
     sources_refusees: u32,
     hotes_refuses: u32,
@@ -73,15 +82,15 @@ fn code_mac(
     let hs = adresses
         .iter()
         .any(|a| matches!(a.ip, IpAddr::V4(i) if reseau::est_partage_connexion_iphone(i)));
-    let reussies: u32 = s.poignees.values().map(|p| p.0).sum();
+    let reussies: u32 = s.poignees.values().map(|p| p.ok).sum();
     let tls = if reussies > 0 {
         (s.duree_totale_ms / u128::from(reussies)).to_string()
     } else {
         "-".into()
     };
     let p = |port: u16| {
-        let (ok, ko) = s.poignees.get(&port).copied().unwrap_or((0, 0));
-        format!("{ok}/{ko}")
+        let n = s.poignees.get(&port).copied().unwrap_or_default();
+        format!("{}/{}/{}", n.ok, n.refus, n.autre)
     };
     let macos: String = macos
         .chars()
@@ -146,11 +155,28 @@ fn decrire(e: &Evenement, ports: [u16; 3]) -> Option<String> {
         Evenement::PoigneeEchouee {
             port,
             famille,
+            refus_certificat: true,
             raison,
         } => {
             format!(
-                "Connexion refusée par le téléphone sur le port {} en {famille} : {raison}",
+                "Certificat refusé par le téléphone sur le port {} en {famille} : {raison}",
                 nom_port(*port)
+            )
+        }
+        Evenement::PoigneeEchouee {
+            port,
+            famille,
+            refus_certificat: false,
+            raison,
+        } => {
+            format!(
+                "Connexion interrompue sur le port {} en {famille} (pas un refus de certificat) : {raison}",
+                nom_port(*port)
+            )
+        }
+        Evenement::EcouteIgnoree { port, raison } => {
+            format!(
+                "Écoute IPv6 impossible sur le port {port} (le test continue en IPv4) : {raison}"
             )
         }
         Evenement::SourceRefusee { port, famille } => {
@@ -164,7 +190,9 @@ fn decrire(e: &Evenement, ports: [u16; 3]) -> Option<String> {
         Evenement::OrigineRefusee { port } => {
             format!("Requête refusée sur le port {port} : en-tête Origin inattendu")
         }
-        Evenement::ResultatRecu(code) => format!("\n>>> Code reçu du téléphone :\n{code}\n"),
+        Evenement::ResultatRecu { code, famille } => format!(
+            "\n>>> Code reçu ({famille}) — vérifiez que son ID est celui affiché sur l'iPhone :\n{code}\n"
+        ),
         Evenement::LimiteConnexions => "Trop de connexions simultanées : connexion fermée".into(),
         Evenement::ProfilTelecharge => "Profil envoyé par le partage de connexion.".into(),
         Evenement::ProfilArrete(raison) => format!("Service du profil arrêté ({raison})."),
@@ -175,10 +203,21 @@ fn decrire(e: &Evenement, ports: [u16; 3]) -> Option<String> {
 fn noter(e: &Evenement, s: &mut Stats) {
     match e {
         Evenement::PoigneeReussie { port, duree_ms, .. } => {
-            s.poignees.entry(*port).or_default().0 += 1;
+            s.poignees.entry(*port).or_default().ok += 1;
             s.duree_totale_ms += duree_ms;
         }
-        Evenement::PoigneeEchouee { port, .. } => s.poignees.entry(*port).or_default().1 += 1,
+        Evenement::PoigneeEchouee {
+            port,
+            refus_certificat,
+            ..
+        } => {
+            let p = s.poignees.entry(*port).or_default();
+            if *refus_certificat {
+                p.refus += 1;
+            } else {
+                p.autre += 1;
+            }
+        }
         Evenement::SourceRefusee { .. } => s.sources_refusees += 1,
         Evenement::HoteRefuse { .. } => s.hotes_refuses += 1,
         Evenement::OrigineRefusee { .. } => s.origines_refusees += 1,
@@ -296,7 +335,11 @@ fn main() {
     }
 
     let racine = std::env::temp_dir();
-    let anciens = profil::nettoyer_anciens(&racine);
+    let anciens = profil::nettoyer_anciens(
+        &racine,
+        DUREE_MAX + Duration::from_secs(10 * 60),
+        std::time::SystemTime::now(),
+    );
     if anciens > 0 {
         println!("{anciens} ancien(s) profil(s) de diagnostic effacé(s).");
     }
@@ -346,7 +389,7 @@ fn main() {
         port_de(Contrainte::Incompatible, PORT_PRINCIPAL),
     ];
     let (tx, rx) = mpsc::channel();
-    let mut serveur = Serveur::demarrer(
+    let mut serveur = match Serveur::demarrer(
         Config {
             nom_hote: hote.clone(),
             ipv4_certificat: ipv4.clone(),
@@ -355,8 +398,16 @@ fn main() {
             jeux,
         },
         tx.clone(),
-    )
-    .unwrap_or_else(|e| quitter_erreur(&format!("ouverture des ports impossible : {e}")));
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            // `process::exit` ne libère rien : effacer le profil avant de quitter.
+            drop(fichier_profil);
+            quitter_erreur(&format!(
+                "ouverture des ports impossible (diagnostic déjà lancé ?) : {e}"
+            ))
+        }
+    };
 
     println!("\nDiagnostic démarré. Sur l'iPhone, ouvrez dans Safari :");
     println!("  https://{hote}:{}", ports[0]);
@@ -439,7 +490,9 @@ fn main() {
             }
             "e" => afficher_empreintes(&empreintes),
             "r" => {
-                println!("\nCodes reçus du téléphone :");
+                println!(
+                    "\nCodes reçus du téléphone (à vérifier : même ID que sur l'écran de l'iPhone) :"
+                );
                 for c in serveur.resultats() {
                     println!("  {c}");
                 }
@@ -471,7 +524,9 @@ fn main() {
     if resultats.is_empty() {
         println!("Aucun code reçu du téléphone (recopiez celui affiché sur l'iPhone).");
     } else {
-        println!("Codes reçus du téléphone :");
+        println!(
+            "Codes reçus du téléphone (recopiez de préférence ceux affichés sur l'iPhone ; vérifiez l'ID) :"
+        );
         for c in resultats {
             println!("  {c}");
         }
@@ -536,7 +591,14 @@ mod tests {
             Evenement::PoigneeEchouee {
                 port: 47822,
                 famille: "IPv4",
+                refus_certificat: true,
                 raison: "x".into(),
+            },
+            Evenement::PoigneeEchouee {
+                port: 47822,
+                famille: "IPv4",
+                refus_certificat: false,
+                raison: "fermée".into(),
             },
             Evenement::SourceRefusee {
                 port: 47820,
@@ -556,7 +618,7 @@ mod tests {
         );
         assert_eq!(
             c,
-            "MAC-P1 v1 macOS=10.15.7 V4=1 V6=1 HS=1 PF=1 BA=0 GEN=900 TLS=20 P1=2/0 P2=0/0 P3=0/1 SRC=1 HOTE=0 ORIG=0 HSP=1"
+            "MAC-P1 v2 macOS=10.15.7 V4=1 V6=1 HS=1 PF=1 BA=0 GEN=900 TLS=20 P1=2/0/0 P2=0/0/0 P3=0/1/1 SRC=1 HOTE=0 ORIG=0 HSP=1"
         );
     }
 
@@ -567,12 +629,33 @@ mod tests {
             &Evenement::PoigneeEchouee {
                 port: 47822,
                 famille: "IPv4",
+                refus_certificat: true,
                 raison: "alerte".into(),
             },
             p,
         )
         .unwrap();
-        assert!(t.contains("autorité 3"));
+        assert!(t.contains("autorité 3") && t.contains("Certificat refusé"));
+        let t = decrire(
+            &Evenement::PoigneeEchouee {
+                port: 47822,
+                famille: "IPv4",
+                refus_certificat: false,
+                raison: "fermée".into(),
+            },
+            p,
+        )
+        .unwrap();
+        assert!(t.contains("pas un refus de certificat"));
+        let t = decrire(
+            &Evenement::ResultatRecu {
+                code: "PCR-P1 v2 ID=ab12".into(),
+                famille: "IPv4",
+            },
+            p,
+        )
+        .unwrap();
+        assert!(t.contains("IPv4") && t.contains("ID"));
         assert!(
             decrire(
                 &Evenement::Requete {

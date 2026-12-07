@@ -90,10 +90,13 @@ Le Mac et l'iPhone sont connectés au **Wi-Fi de l'établissement**.
 9. **Écran d'accueil** : dans Safari, *Partager* › *Sur l'écran d'accueil*, puis ouvrez
    **l'icône** « PCR diag ». Les tests se lancent seuls (une quinzaine de secondes).
 10. **Caméra** : touchez « Tester la caméra » et autorisez. L'image s'affiche brièvement.
-11. **Code A1** : recopiez le code affiché (il apparaît aussi dans le Terminal, plus facile à
-    copier).
+11. **Code A1** : recopiez le code affiché **sur l'iPhone**. Il apparaît aussi dans le Terminal
+    (plus facile à copier), mais n'utilisez cette copie que si son `ID=…` est exactement celui
+    affiché sur l'iPhone : un autre appareil du réseau pourrait envoyer un faux code au Mac.
 12. **Clé après fermeture** : fermez l'application (balayez-la vers le haut dans le sélecteur
-    d'applications), rouvrez l'icône : le code doit contenir `IDBP=1`. Recopiez-le (**code A2**).
+    d'applications), rouvrez l'icône : le code doit contenir `IDBP=1` (le bouton « Relancer
+    les tests » sans fermer l'application donne `IDBP=-` : ce n'est pas une preuve). Recopiez-le
+    (**code A2**).
 13. **Contrôle visuel des contraintes** : dans Safari (pas l'icône), ouvrez
     `https://<nom-du-mac>.local:47822`. Notez si Safari affiche une page d'erreur (« Cette
     connexion n'est pas privée » ou équivalent) ou le texte « Connexion sécurisée réussie ».
@@ -154,12 +157,13 @@ Recopiez et complétez ce tableau, puis envoyez-le :
 
 ## 7. Lecture des codes (pour l'équipe)
 
-Code du téléphone : `PCR-P1 v1 iOS=… SAF=… APP=… ORIG=… PWA=… SC=… F=… SHA=… ECDH=… HKDF=…
+Code du téléphone : `PCR-P1 v2 ID=… iOS=… SAF=… APP=… ORIG=… PWA=… SC=… F=… SHA=… ECDH=… HKDF=…
 GCM=… IDB=… IDBP=… SW=… SWC=… HL=… CAM=… LOC=… IP=… NC1=… NC2=… NC2IP=… FAM=… POST=…`
 (`1` = oui, `0` = non, `-` = non testé).
 
 | Clé | Sens | Attendu |
 |-----|------|---------|
+| `ID` | Identifiant tiré au hasard à chaque ouverture de la page : relie un code du Terminal à l'iPhone qui l'a produit | identique à celui de l'iPhone |
 | `iOS`, `SAF`, `APP` | Version d'iOS et de Safari lues dans l'agent utilisateur, type d'appareil. Une application d'écran d'accueil n'annonce pas toujours `SAF`. | `iOS` = ligne 1 du tableau |
 | `ORIG` | Page ouverte par le nom `.local` ou par l'IP | `local` |
 | `PWA` | Ouvert depuis l'icône de l'écran d'accueil | `1` |
@@ -167,8 +171,8 @@ GCM=… IDB=… IDBP=… SW=… SWC=… HL=… CAM=… LOC=… IP=… NC1=… NC
 | `F` | API présentes : `S` Web Crypto, `I` IndexedDB, `W` service worker, `M` caméra, `A` AbortController, `T` TextEncoder ; `b` = BarcodeDetector (information pour le lot P4) ; `-` = absente | `SIWMAT` + `b` ou `-` |
 | `SHA`, `ECDH`, `HKDF`, `GCM` | Primitives du chiffrement de bout en bout (§ 5.3), avec vecteurs de test officiels | `1` |
 | `IDB` | Clé ECDH non extractible rangée puis relue dans IndexedDB | `1` |
-| `IDBP` | Clé retrouvée après fermeture de l'application (`-` au premier lancement) | `1` en A2 |
-| `SW`, `SWC` | Service worker installé, page contrôlée | `1` |
+| `IDBP` | Clé rangée lors d'une ouverture PRÉCÉDENTE de la page et retrouvée (`-` au premier lancement et après « Relancer les tests ») | `1` en A2 |
+| `SW`, `SWC` | Service worker en place (enregistré, ou déjà contrôleur de la page hors ligne), page contrôlée | `1` |
 | `HL` | Page servie par le service worker sans le Mac | `1` en A3 |
 | `CAM` | Image reçue de la caméra dans l'application d'écran d'accueil | `1` |
 | `LOC`, `IP` | Mac joignable en HTTPS par le nom `.local`, par l'IP (option B) | `1` |
@@ -177,12 +181,14 @@ GCM=… IDB=… IDBP=… SW=… SWC=… HL=… CAM=… LOC=… IP=… NC1=… NC
 | `FAM` | Famille d'adresse utilisée par l'iPhone (`4` / `6`) | information (choix IPv6 du § 4.1) |
 | `POST` | Requête `POST` de même origine avec en-tête `Origin` acceptée | `1` |
 
-Code du Mac : `MAC-P1 v1 macOS=… V4=… V6=… HS=… PF=… BA=… GEN=… TLS=… P1=ok/ko P2=ok/ko
-P3=ok/ko SRC=… HOTE=… ORIG=… HSP=…` : nombre d'adresses IPv4 / IPv6 d'écoute, partage de
-connexion détecté, pare-feu activé / « tout bloquer », durée de création des autorités (ms, coût
-sur le Mac), durée moyenne d'une poignée de main TLS (ms), connexions réussies / refusées par
-port (`P3` : refus attendus si *Name Constraints* est appliquée), appareils hors réseau ignorés,
-en-têtes refusés, profil servi par le partage de connexion.
+Code du Mac : `MAC-P1 v2 macOS=… V4=… V6=… HS=… PF=… BA=… GEN=… TLS=… P1=ok/refus/autre
+P2=ok/refus/autre P3=ok/refus/autre SRC=… HOTE=… ORIG=… HSP=…` : nombre d'adresses IPv4 / IPv6
+d'écoute, partage de connexion détecté, pare-feu activé / « tout bloquer », durée de création des
+autorités (ms, coût sur le Mac), durée moyenne d'une poignée de main TLS (ms), puis par port :
+connexions réussies / certificat refusé par le téléphone (alerte TLS de certificat) / autres
+échecs (fermeture, délai, préconnexion abandonnée : ce ne sont PAS des refus). `P3` : refus
+attendus si *Name Constraints* est appliquée. Enfin : appareils hors réseau ignorés, en-têtes
+refusés, profil servi par le partage de connexion.
 
 **Conclusions attendues** :
 
@@ -208,5 +214,13 @@ en-têtes refusés, profil servi par le partage de connexion.
   sans effet sur ce diagnostic local ; à réévaluer pour le serveur du lot P2.
 - Le programme est construit par la CI et non signé par Apple (voir § 2).
 - Les tests de contraintes reposent sur des requêtes « sans CORS » : un refus peut aussi venir
-  d'un délai réseau (8 s). Le Terminal (« Connexion refusée par le téléphone … autorité 3 ») et
-  la page `:47822` (A13) le confirment.
+  d'un délai réseau (8 s). Le Terminal (« Certificat refusé par le téléphone … autorité 3 »,
+  compté dans la 2ᵉ valeur de `P3`) et la page `:47822` (A13) le confirment.
+- Les codes reçus par le Mac peuvent venir de n'importe quel appareil du même réseau : seul le
+  code affiché sur l'iPhone fait foi (vérifier l'`ID`).
+- Chaque connexion dispose de 15 s au total et le Mac en accepte 32 à la fois ; au-delà, la
+  ligne « Trop de connexions simultanées » apparaît dans le Terminal : relancer les tests.
+- Une interruption par Ctrl-C (au lieu de `q`) laisse le dossier du profil (certificats publics
+  seulement, aucune clé) dans le dossier temporaire ; il est effacé au lancement suivant s'il a
+  plus de 70 minutes. La clé du certificat serveur reste aussi en mémoire jusqu'à la fermeture
+  du programme (même limite que ci-dessus).

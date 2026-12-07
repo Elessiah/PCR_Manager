@@ -260,7 +260,10 @@ fn hote_origine_et_methodes_controles() {
         vec!["PCR-P1 v1 iOS=18.1 SC=1".to_string()]
     );
     let ev = b.evenements();
-    assert!(ev.contains(&Evenement::ResultatRecu("PCR-P1 v1 iOS=18.1 SC=1".into())));
+    assert!(ev.contains(&Evenement::ResultatRecu {
+        code: "PCR-P1 v1 iOS=18.1 SC=1".into(),
+        famille: "IPv4",
+    }));
     assert!(ev.contains(&Evenement::HoteRefuse { port: p }));
     assert!(ev.contains(&Evenement::OrigineRefusee { port: p }));
     // Aucun événement ne transporte une adresse ou un chemin reçu.
@@ -309,10 +312,156 @@ fn name_constraints_appliquees_par_un_verificateur_rfc_5280() {
     // Un certificat d'une autre autorité est refusé (pas de confiance croisée).
     assert!(https(&b.autorites[0], ok, &get("/diag/ping", "x")).is_err());
     let ev = b.evenements();
+    // Le refus du téléphone (alerte TLS de certificat) est compté comme tel.
+    assert!(ev.iter().any(|e| matches!(
+        e,
+        Evenement::PoigneeEchouee { port, refus_certificat: true, .. } if *port == ko
+    )));
+}
+
+#[test]
+fn fermeture_sans_poignee_n_est_pas_un_refus_de_certificat() {
+    let b = Banc::nouveau();
+    let p = b.port(Contrainte::Incompatible);
+    // Préconnexion abandonnée : connexion TCP ouverte puis fermée sans TLS.
+    drop(TcpStream::connect(("127.0.0.1", p)).unwrap());
+    thread::sleep(Duration::from_millis(300));
+    let ev = b.evenements();
+    assert!(ev.iter().any(|e| matches!(
+        e,
+        Evenement::PoigneeEchouee { port, refus_certificat: false, .. } if *port == p
+    )));
+    assert!(!ev.iter().any(|e| matches!(
+        e,
+        Evenement::PoigneeEchouee {
+            refus_certificat: true,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn page_ouverte_par_ip_reconnue_exactement() {
+    let b = Banc::nouveau();
+    let p = b.port(Contrainte::Aucune);
+    for (hote, attendu) in [
+        (format!("{NOM}.local:{p}"), "local"),
+        (format!("{IP_CERT}:{p}"), "ip"),
+    ] {
+        let o = format!("https://{hote}");
+        let r = https(
+            &b.autorites[0],
+            p,
+            &post("/diag/connexion", &hote, Some(&o), ""),
+        )
+        .unwrap();
+        assert!(
+            r.contains(&format!("\"hote\":\"{attendu}\"")),
+            "{hote} : {r}"
+        );
+    }
+    assert_eq!(hote_sans_port("mac.local:47820"), "mac.local");
+    assert_eq!(hote_sans_port("192.168.1.20:47820"), "192.168.1.20");
+    assert_eq!(hote_sans_port("[fe80::1]:47820"), "fe80::1");
+    assert_eq!(hote_sans_port("mac.local"), "mac.local");
+    // Un nom tout en chiffres ne doit plus être confondu avec un préfixe d'adresse IP.
+    assert_ne!(hote_sans_port("192.168.1.20:47820"), "192.local");
+}
+
+#[test]
+fn connexion_muette_liberee_a_l_arret_et_limite_signalee() {
+    let mut b = Banc::nouveau();
+    let p = b.port(Contrainte::Aucune);
+    let muettes: Vec<TcpStream> = (0..CONNEXIONS_MAX + 2)
+        .map(|_| TcpStream::connect(("127.0.0.1", p)).unwrap())
+        .collect();
+    thread::sleep(Duration::from_millis(400));
+    assert!(b.serveur.contexte.actives.load(Ordering::SeqCst) <= CONNEXIONS_MAX);
+    let ev = b.evenements();
+    assert!(ev.contains(&Evenement::LimiteConnexions));
+    let debut = Instant::now();
+    b.serveur.arreter();
+    // Les fils de connexion voient l'arrêt en moins d'une tranche de `FluxBorne`.
+    while b.serveur.contexte.actives.load(Ordering::SeqCst) > 0 {
+        assert!(
+            debut.elapsed() < Duration::from_secs(3),
+            "connexions encore actives"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    drop(muettes);
+}
+
+#[test]
+fn ecoute_ipv6_impossible_ignoree_mais_pas_ipv4() {
+    let v6 = AdresseLocale {
+        interface: "absente".into(),
+        ip: "fe80::dead:beef:1".parse().unwrap(),
+        prefixe: 64,
+        index: 0,
+    };
+    let (tx, rx) = mpsc::channel();
+    let s = Serveur::lancer(
+        Config {
+            nom_hote: format!("{NOM}.local"),
+            ipv4_certificat: vec![IP_CERT],
+            adresses: vec![boucle(), v6.clone()],
+            port_principal: 0,
+            jeux: jeux(),
+        },
+        tx,
+    )
+    .expect("IPv4 suffit");
+    assert!(s.ecoutes.iter().all(|e| e.0.ip.is_ipv4()));
     assert!(
-        ev.iter()
-            .any(|e| matches!(e, Evenement::PoigneeEchouee { port, .. } if *port == ko))
+        rx.try_iter()
+            .any(|e| matches!(e, Evenement::EcouteIgnoree { .. }))
     );
+    drop(s);
+    // Sans aucune écoute ouverte : erreur.
+    let (tx, _rx) = mpsc::channel();
+    assert!(
+        Serveur::lancer(
+            Config {
+                nom_hote: format!("{NOM}.local"),
+                ipv4_certificat: vec![IP_CERT],
+                adresses: vec![v6],
+                port_principal: 0,
+                jeux: jeux(),
+            },
+            tx,
+        )
+        .is_err()
+    );
+    // Une IPv4 qui ne s'ouvre pas reste une erreur.
+    let absente = AdresseLocale {
+        interface: "absente".into(),
+        ip: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 77)),
+        prefixe: 24,
+        index: 0,
+    };
+    let (tx, _rx) = mpsc::channel();
+    assert!(
+        Serveur::lancer(
+            Config {
+                nom_hote: format!("{NOM}.local"),
+                ipv4_certificat: vec![IP_CERT],
+                adresses: vec![boucle(), absente],
+                port_principal: 0,
+                jeux: jeux(),
+            },
+            tx,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn cle_serveur_deplacee_vers_rustls() {
+    let mut j = jeux().remove(0);
+    assert!(!j.cle_serveur_pkcs8.is_empty());
+    config_tls(&mut j).unwrap();
+    assert!(j.cle_serveur_pkcs8.is_empty(), "aucune copie gardée");
 }
 
 #[test]
@@ -422,6 +571,43 @@ fn profil_servi_une_seule_fois_puis_arret() {
     let ev: Vec<_> = rx.try_iter().collect();
     assert!(ev.contains(&Evenement::ProfilTelecharge));
     s.arreter();
+}
+
+#[test]
+fn profil_client_lent_ne_bloque_ni_l_arret_ni_le_delai() {
+    // Arrêt demandé pendant qu'un client muet occupe le service : retour rapide.
+    let (tx, _rx) = mpsc::channel();
+    let mut s =
+        ServeurProfil::lancer(&boucle(), 0, Arc::new(vec![]), Duration::from_secs(60), tx).unwrap();
+    let mut lent = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    lent.write_all(b"GET /pro").unwrap();
+    thread::sleep(Duration::from_millis(200));
+    let debut = Instant::now();
+    s.arreter();
+    assert!(debut.elapsed() < Duration::from_secs(2), "arrêt immédiat");
+
+    // Sans arrêt : le service s'éteint à la fin du délai même avec un client qui traîne.
+    let (tx, rx) = mpsc::channel();
+    let s = ServeurProfil::lancer(
+        &boucle(),
+        0,
+        Arc::new(vec![]),
+        Duration::from_millis(500),
+        tx,
+    )
+    .unwrap();
+    let mut lent2 = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    for _ in 0..8 {
+        let _ = lent2.write_all(b"G");
+        thread::sleep(Duration::from_millis(150));
+    }
+    thread::sleep(Duration::from_millis(400));
+    assert!(!s.actif(), "délai respecté malgré le client lent");
+    assert!(
+        rx.try_iter()
+            .any(|e| e == Evenement::ProfilArrete("délai écoulé"))
+    );
+    drop(lent);
 }
 
 #[test]

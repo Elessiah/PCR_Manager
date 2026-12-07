@@ -2,7 +2,8 @@
 //!
 //! - n'écoute que sur les adresses données (jamais `0.0.0.0` / `::`), seulement après
 //!   `Serveur::demarrer`, et ferme tous ses ports à `arreter` (ou à la libération) ;
-//! - une requête par connexion, délais de 10 s, 8 connexions simultanées au plus ;
+//! - une requête par connexion, 15 s au total par connexion (`borne::FluxBorne`), 32
+//!   connexions simultanées au plus ;
 //! - contrôle `Host` (421) puis, pour les routes `POST`, `Origin` (403) ;
 //! - aucun en-tête CORS, `Cache-Control: no-store` sur `/diag/*`, CSP en en-tête ;
 //! - n'écrit rien sur la sortie : il émet des `Evenement` (sans adresse IP ni contenu de
@@ -19,6 +20,7 @@ use std::time::{Duration, Instant};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
+use crate::borne::FluxBorne;
 use crate::certificats::{Contrainte, JeuCertificats};
 use crate::http::{self, Reponse, Requete};
 use crate::reseau::{self, AdresseLocale};
@@ -26,8 +28,9 @@ use crate::web;
 
 pub const PORT_PRINCIPAL: u16 = 47820;
 pub const PORT_PROFIL: u16 = 47823;
-pub const CONNEXIONS_MAX: usize = 8;
-pub const DELAI_ES: Duration = Duration::from_secs(10);
+pub const CONNEXIONS_MAX: usize = 32;
+/// Durée TOTALE accordée à une connexion (poignée de main, requête et réponse comprises).
+pub const DELAI_CONNEXION: Duration = Duration::from_secs(15);
 pub const RESULTATS_MAX: usize = 20;
 pub const LONGUEUR_MAX_RESULTAT: usize = 512;
 
@@ -46,6 +49,14 @@ pub enum Evenement {
     PoigneeEchouee {
         port: u16,
         famille: &'static str,
+        /// Vrai seulement si le téléphone a refusé le certificat (alerte TLS de certificat) ;
+        /// faux pour une fermeture, un délai dépassé ou une autre erreur.
+        refus_certificat: bool,
+        raison: String,
+    },
+    /// Adresse IPv6 sur laquelle l'écoute n'a pas pu s'ouvrir (le diagnostic continue en IPv4).
+    EcouteIgnoree {
+        port: u16,
         raison: String,
     },
     Requete {
@@ -60,7 +71,10 @@ pub enum Evenement {
     OrigineRefusee {
         port: u16,
     },
-    ResultatRecu(String),
+    ResultatRecu {
+        code: String,
+        famille: &'static str,
+    },
     LimiteConnexions,
     ProfilTelecharge,
     ProfilArrete(&'static str),
@@ -93,6 +107,7 @@ struct Contexte {
     config_json: String,
     resultats: Mutex<Vec<String>>,
     actives: AtomicUsize,
+    arret: Arc<AtomicBool>,
     evenements: Mutex<Sender<Evenement>>,
 }
 
@@ -128,13 +143,16 @@ pub fn fournisseur() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
-fn config_tls(jeu: &JeuCertificats) -> io::Result<Arc<ServerConfig>> {
+/// La clé du certificat serveur est DÉPLACÉE vers rustls (aucune copie) ; `ring` la garde
+/// ensuite sous sa propre forme jusqu'à la fin du programme (voir les limites du guide).
+fn config_tls(jeu: &mut JeuCertificats) -> io::Result<Arc<ServerConfig>> {
     let fournisseur = fournisseur();
     let chaine = vec![
         CertificateDer::from(jeu.serveur_der.clone()),
         CertificateDer::from(jeu.autorite_der.clone()),
     ];
-    let cle = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(jeu.cle_serveur_pkcs8.to_vec()));
+    let der = std::mem::take(&mut *jeu.cle_serveur_pkcs8);
+    let cle = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(der));
     let mut c = ServerConfig::builder_with_provider(fournisseur)
         .with_safe_default_protocol_versions()
         .and_then(|b| b.with_no_client_auth().with_single_cert(chaine, cle))
@@ -197,22 +215,40 @@ impl Serveur {
         Self::lancer(config, evenements)
     }
 
-    fn lancer(config: Config, evenements: Sender<Evenement>) -> io::Result<Serveur> {
+    fn lancer(mut config: Config, evenements: Sender<Evenement>) -> io::Result<Serveur> {
         let mut ecoutes = Vec::new();
-        for jeu in &config.jeux {
+        for jeu in &mut config.jeux {
             let tls = config_tls(jeu)?;
+            let port = port_de(jeu.contrainte, config.port_principal);
+            let mut ouvertes = 0;
             for a in &config.adresses {
-                let port = port_de(jeu.contrainte, config.port_principal);
-                let ecouteur = TcpListener::bind(adresse_socket(a, port))?;
-                ecouteur.set_nonblocking(true)?;
-                let port = ecouteur.local_addr()?.port();
-                ecoutes.push(Ecoute {
-                    ecouteur,
-                    locale: a.clone(),
-                    port,
-                    contrainte: jeu.contrainte,
-                    tls: tls.clone(),
-                });
+                match ouvrir(a, port) {
+                    Ok((ecouteur, port)) => {
+                        ouvertes += 1;
+                        ecoutes.push(Ecoute {
+                            ecouteur,
+                            locale: a.clone(),
+                            port,
+                            contrainte: jeu.contrainte,
+                            tls: tls.clone(),
+                        });
+                    }
+                    // Une adresse IPv6 lien local encore « provisoire » (ou dupliquée) ne doit
+                    // pas empêcher le diagnostic en IPv4.
+                    Err(e) if a.ip.is_ipv6() => {
+                        let _ = evenements.send(Evenement::EcouteIgnoree {
+                            port,
+                            raison: e.to_string(),
+                        });
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            if ouvertes == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrNotAvailable,
+                    format!("aucune écoute ouverte sur le port {port}"),
+                ));
             }
         }
         let mut hotes = vec![config.nom_hote.clone()];
@@ -229,19 +265,20 @@ impl Serveur {
             port_reel(Contrainte::Compatible),
             port_reel(Contrainte::Incompatible),
         ];
+        let arret = Arc::new(AtomicBool::new(false));
         let contexte = Arc::new(Contexte {
             csp: construire_csp(&hotes, &ports),
             config_json: construire_config_json(&config.nom_hote, &config.ipv4_certificat, ports),
             hotes,
             resultats: Mutex::new(Vec::new()),
             actives: AtomicUsize::new(0),
+            arret: arret.clone(),
             evenements: Mutex::new(evenements),
         });
         let resume = ecoutes
             .iter()
             .map(|e| (e.locale.clone(), e.port, e.contrainte))
             .collect();
-        let arret = Arc::new(AtomicBool::new(false));
         let fil = {
             let arret = arret.clone();
             let contexte = contexte.clone();
@@ -279,6 +316,34 @@ impl Drop for Serveur {
     fn drop(&mut self) {
         self.arreter();
     }
+}
+
+fn ouvrir(a: &AdresseLocale, port: u16) -> io::Result<(TcpListener, u16)> {
+    let ecouteur = TcpListener::bind(adresse_socket(a, port))?;
+    ecouteur.set_nonblocking(true)?;
+    let port = ecouteur.local_addr()?.port();
+    Ok((ecouteur, port))
+}
+
+/// Le téléphone a-t-il refusé le certificat (alerte TLS de la famille « certificat ») ?
+/// Une fermeture, un délai dépassé ou une préconnexion abandonnée ne comptent pas.
+pub fn est_refus_certificat(e: &io::Error) -> bool {
+    use rustls::AlertDescription as A;
+    let Some(rustls::Error::AlertReceived(alerte)) =
+        e.get_ref().and_then(|i| i.downcast_ref::<rustls::Error>())
+    else {
+        return false;
+    };
+    matches!(
+        alerte,
+        A::BadCertificate
+            | A::UnsupportedCertificate
+            | A::CertificateRevoked
+            | A::CertificateExpired
+            | A::CertificateUnknown
+            | A::UnknownCA
+            | A::AccessDenied
+    )
 }
 
 fn boucle_acceptation(ecoutes: Vec<Ecoute>, arret: Arc<AtomicBool>, ctx: Arc<Contexte>) {
@@ -336,14 +401,10 @@ fn traiter_connexion(
         ctx.emettre(Evenement::SourceRefusee { port, famille });
         return;
     }
-    // Sur macOS, la socket acceptée hérite du mode non bloquant de l'écouteur.
-    if flux.set_nonblocking(false).is_err()
-        || flux.set_read_timeout(Some(DELAI_ES)).is_err()
-        || flux.set_write_timeout(Some(DELAI_ES)).is_err()
-    {
+    let echeance = Instant::now() + DELAI_CONNEXION;
+    let Ok(mut flux) = FluxBorne::nouveau(flux, echeance, Some(ctx.arret.clone())) else {
         return;
-    }
-    let mut flux = flux;
+    };
     let Ok(mut conn) = ServerConnection::new(tls) else {
         return;
     };
@@ -354,6 +415,7 @@ fn traiter_connexion(
                 ctx.emettre(Evenement::PoigneeEchouee {
                     port,
                     famille,
+                    refus_certificat: false,
                     raison: "connexion fermée par le téléphone".into(),
                 });
                 return;
@@ -363,6 +425,7 @@ fn traiter_connexion(
                 ctx.emettre(Evenement::PoigneeEchouee {
                     port,
                     famille,
+                    refus_certificat: est_refus_certificat(&e),
                     raison: e.to_string(),
                 });
                 return;
@@ -404,6 +467,14 @@ fn securiser(rep: Reponse, csp: &str, cache: &'static str) -> Reponse {
         .avec("X-Content-Type-Options", "nosniff")
         .avec("Referrer-Policy", "no-referrer")
         .avec("Cache-Control", cache)
+}
+
+/// Partie hôte d'un en-tête `Host` (`nom:port`, `[v6]:port` ou sans port).
+fn hote_sans_port(h: &str) -> &str {
+    if let Some(reste) = h.strip_prefix('[') {
+        return reste.split(']').next().unwrap_or("");
+    }
+    h.rsplit_once(':').map(|(a, _)| a).unwrap_or(h)
 }
 
 /// Réponse à une requête déjà lue (sans TLS : testable directement).
@@ -474,7 +545,7 @@ fn repondre(
             let par_ip = req
                 .hote
                 .as_deref()
-                .map(|h| !h.to_ascii_lowercase().starts_with(&ctx.hotes[0]))
+                .map(|h| hote_sans_port(h).to_ascii_lowercase() != ctx.hotes[0])
                 .unwrap_or(false);
             let json = format!(
                 "{{\"famille\":\"{}\",\"hote\":\"{}\"}}",
@@ -494,7 +565,10 @@ fn repondre(
                     }
                     r.push(code.to_string());
                 }
-                ctx.emettre(Evenement::ResultatRecu(code.to_string()));
+                ctx.emettre(Evenement::ResultatRecu {
+                    code: code.to_string(),
+                    famille: reseau::famille(&pair.ip()),
+                });
                 (Reponse::vide(204), "resultat")
             }
             _ => (Reponse::vide(400), "resultat-refuse"),
@@ -574,13 +648,12 @@ impl ServeurProfil {
                         });
                         continue;
                     }
-                    let mut flux = flux;
-                    if flux.set_nonblocking(false).is_err()
-                        || flux.set_read_timeout(Some(DELAI_ES)).is_err()
-                        || flux.set_write_timeout(Some(DELAI_ES)).is_err()
-                    {
+                    // Échéance totale bornée par la fin du service : un client lent ne peut
+                    // ni le prolonger au-delà de `duree`, ni retarder l'arrêt demandé.
+                    let echeance = (Instant::now() + DELAI_CONNEXION).min(fin);
+                    let Ok(mut flux) = FluxBorne::nouveau(flux, echeance, Some(a2.clone())) else {
                         continue;
-                    }
+                    };
                     let Ok(req) = http::lire_requete(&mut flux) else {
                         continue;
                     };

@@ -5,6 +5,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use base64::Engine;
 
@@ -78,8 +79,10 @@ impl Drop for ProfilEcrit {
     }
 }
 
-/// Supprime les dossiers laissés par un lancement précédent interrompu (Ctrl-C, panne).
-pub fn nettoyer_anciens(racine: &Path) -> usize {
+/// Supprime les dossiers laissés par un lancement précédent interrompu (Ctrl-C, panne), à
+/// condition qu'ils datent d'au moins `age_minimal` : le profil d'une autre instance encore en
+/// marche (qui s'arrête seule au bout de 60 min) n'est jamais effacé.
+pub fn nettoyer_anciens(racine: &Path, age_minimal: Duration, maintenant: SystemTime) -> usize {
     let Ok(entrees) = fs::read_dir(racine) else {
         return 0;
     };
@@ -90,7 +93,15 @@ pub fn nettoyer_anciens(racine: &Path) -> usize {
             .file_type()
             .map(|t| t.is_dir() && !t.is_symlink())
             .unwrap_or(false);
+        let assez_ancien = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| maintenant.duration_since(t).ok())
+            .map(|age| age >= age_minimal)
+            .unwrap_or(false);
         if est_dossier
+            && assez_ancien
             && nom.to_string_lossy().starts_with(PREFIXE_DOSSIER)
             && fs::remove_dir_all(e.path()).is_ok()
         {
@@ -196,7 +207,18 @@ mod tests {
         fs::create_dir(racine.path().join(format!("{PREFIXE_DOSSIER}ancien"))).unwrap();
         fs::create_dir(racine.path().join("autre-dossier")).unwrap();
         fs::write(racine.path().join(format!("{PREFIXE_DOSSIER}fichier")), "x").unwrap();
-        assert_eq!(nettoyer_anciens(racine.path()), 1);
+        let heure = Duration::from_secs(3600);
+        // Dossier récent (autre instance en marche) : conservé.
+        assert_eq!(nettoyer_anciens(racine.path(), heure, SystemTime::now()), 0);
+        assert!(
+            racine
+                .path()
+                .join(format!("{PREFIXE_DOSSIER}ancien"))
+                .exists()
+        );
+        // Deux heures plus tard : effacé.
+        let plus_tard = SystemTime::now() + 2 * heure;
+        assert_eq!(nettoyer_anciens(racine.path(), heure, plus_tard), 1);
         assert!(racine.path().join("autre-dossier").exists());
         assert!(
             racine

@@ -9,6 +9,12 @@ export function testerSha256(subtle: SubtleCrypto): Promise<boolean>
 export function testerHkdf(subtle: SubtleCrypto): Promise<boolean>
 export function testerAesGcm(subtle: SubtleCrypto): Promise<boolean>
 export function testerEcdh(subtle: SubtleCrypto): Promise<boolean>
+export function identifiantSession(octets: ArrayLike<number>): string
+export function originePersistance(
+  entree: { session?: string } | null | undefined,
+  session: string,
+): 'nouvelle' | 'meme-session' | 'precedente'
+export function serviceWorkerEnPlace(enregistre: boolean, controleur: boolean): boolean
 export function construireCode(resultats: Record<string, unknown>): string
 export function sonder(
   fetchFn: (url: string, init: RequestInit) => Promise<unknown>,

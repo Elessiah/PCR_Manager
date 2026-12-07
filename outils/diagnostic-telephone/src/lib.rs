@@ -4,6 +4,7 @@
 //! dossier de l'application). Il crée des autorités locales jetables, sert une page de tests
 //! techniques au téléphone et s'arrête à la demande.
 
+pub mod borne;
 pub mod certificats;
 pub mod http;
 pub mod profil;

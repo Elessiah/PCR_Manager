@@ -9,6 +9,9 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   CLES_CODE,
   construireCode,
+  identifiantSession,
+  originePersistance,
+  serviceWorkerEnPlace,
   deHex,
   hex,
   presenceFonctions,
@@ -94,8 +97,8 @@ describe('vecteurs cryptographiques', () => {
 
 describe('construireCode', () => {
   it('produit un code stable, dans l’ordre documenté, avec « - » pour les tests non faits', () => {
-    const code = construireCode({ iOS: '18.1', SC: true, NC2: false, F: 'SIWMAT-', FAM: '4' })
-    expect(code.startsWith('PCR-P1 v1 iOS=18.1 SAF=- APP=- ORIG=- PWA=- SC=1 F=SIWMAT- ')).toBe(true)
+    const code = construireCode({ ID: 'a1b2c3', iOS: '18.1', SC: true, NC2: false, F: 'SIWMAT-', FAM: '4' })
+    expect(code.startsWith('PCR-P1 v2 ID=a1b2c3 iOS=18.1 SAF=- APP=- ORIG=- PWA=- SC=1 F=SIWMAT- ')).toBe(true)
     expect(code).toContain(' NC2=0 ')
     expect(code.split(' ')).toHaveLength(2 + CLES_CODE.length)
   })
@@ -154,5 +157,27 @@ describe('fichiers servis au téléphone', () => {
     const sw = lire('sw.js')
     expect(sw).not.toContain("'/diag/")
     expect(sw).toMatch(/COQUILLE\.indexOf\(url\.pathname\) === -1\) return/)
+  })
+})
+
+describe('identifiant, persistance et service worker', () => {
+  it('identifiant de session en hexadécimal sur 2 caractères par octet', () => {
+    expect(identifiantSession([0, 15, 16, 255])).toBe('000f10ff')
+    expect(identifiantSession(new Uint8Array(3))).toHaveLength(6)
+  })
+
+  it('IDBP ne compte que la clé rangée par un chargement précédent', () => {
+    expect(originePersistance(undefined, 'abc')).toBe('nouvelle')
+    expect(originePersistance(null, 'abc')).toBe('nouvelle')
+    // « Relancer les tests » sans fermer l'application : même chargement, rien de prouvé.
+    expect(originePersistance({ session: 'abc' }, 'abc')).toBe('meme-session')
+    expect(originePersistance({ session: 'def' }, 'abc')).toBe('precedente')
+    expect(originePersistance({}, 'abc')).toBe('precedente')
+  })
+
+  it('service worker en place hors ligne s’il contrôle déjà la page', () => {
+    expect(serviceWorkerEnPlace(false, true)).toBe(true)
+    expect(serviceWorkerEnPlace(true, false)).toBe(true)
+    expect(serviceWorkerEnPlace(false, false)).toBe(false)
   })
 })

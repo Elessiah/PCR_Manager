@@ -2,15 +2,17 @@
 // Seul stockage : une clé de test non extractible dans IndexedDB (base « pcr-diagnostic »),
 // effaçable par le bouton « Effacer les clés de test ».
 import {
-  construireCode, presenceFonctions, sonder, testerAesGcm, testerEcdh, testerHkdf, testerSha256,
-  versionsDepuisUA,
+  construireCode, identifiantSession, originePersistance, presenceFonctions, serviceWorkerEnPlace,
+  sonder, testerAesGcm, testerEcdh, testerHkdf, testerSha256, versionsDepuisUA,
 } from './diag-lib.js'
 
 const DELAI_SONDE_MS = 8000
 const BASE = 'pcr-diagnostic'
 const MAGASIN = 'cles'
 
-const resultats = {}
+// Un identifiant par chargement de page (getRandomValues existe même hors contexte sécurisé).
+const SESSION = identifiantSession(crypto.getRandomValues(new Uint8Array(3)))
+const resultats = { ID: SESSION }
 
 const LIBELLES = {
   SC: 'Contexte sécurisé (HTTPS approuvé)',
@@ -102,14 +104,18 @@ async function testerIndexedDb() {
   const base = await ouvrirBase()
   try {
     const precedente = await operation(base, 'readonly', function (m) { return m.get('persistance') })
-    if (precedente) {
+    const origine = originePersistance(precedente, SESSION)
+    if (origine === 'precedente') {
       resultats.IDBP = await cleUtilisable(precedente)
     } else {
+      // Rien, ou clé rangée par ce même chargement (« Relancer les tests ») : non prouvé.
       resultats.IDBP = null
-      const p = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits'])
-      await operation(base, 'readwrite', function (m) {
-        return m.put({ privee: p.privateKey, publique: p.publicKey }, 'persistance')
-      })
+      if (origine === 'nouvelle') {
+        const p = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits'])
+        await operation(base, 'readwrite', function (m) {
+          return m.put({ privee: p.privateKey, publique: p.publicKey, session: SESSION }, 'persistance')
+        })
+      }
     }
     const paire = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits'])
     await operation(base, 'readwrite', function (m) {
@@ -138,13 +144,16 @@ async function testerServiceWorker() {
     resultats.SWC = false
     return
   }
+  let enregistre = false
   try {
     await navigator.serviceWorker.register('/sw.js', { scope: '/' })
     await navigator.serviceWorker.ready
-    resultats.SW = true
+    enregistre = true
   } catch (_e) {
-    resultats.SW = false
+    // Hors ligne (Mac arrêté), la mise à jour du script échoue alors que le service worker
+    // déjà installé sert la page : il est bien en place s'il contrôle la page.
   }
+  resultats.SW = serviceWorkerEnPlace(enregistre, !!navigator.serviceWorker.controller)
   resultats.SWC = !!navigator.serviceWorker.controller
   if (!resultats.SWC) {
     navigator.serviceWorker.addEventListener('controllerchange', function () {

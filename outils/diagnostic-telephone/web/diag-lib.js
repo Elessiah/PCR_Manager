@@ -1,7 +1,7 @@
 // Fonctions pures du diagnostic (testées par Vitest : src/test/diagnostic-telephone.test.ts).
 // Aucune donnée, aucun stockage, aucun appel réseau ici.
 
-export const VERSION_CODE = 1
+export const VERSION_CODE = 2
 
 /** Version d'iOS et de Safari lues dans l'agent utilisateur (null si absentes). */
 export function versionsDepuisUA(ua) {
@@ -138,9 +138,34 @@ export async function testerEcdh(subtle) {
 
 /** Ordre et clés du code de résultat (documentés dans docs/saisie-telephone-diagnostic.md). */
 export const CLES_CODE = [
-  'iOS', 'SAF', 'APP', 'ORIG', 'PWA', 'SC', 'F', 'SHA', 'ECDH', 'HKDF', 'GCM', 'IDB', 'IDBP',
+  'ID', 'iOS', 'SAF', 'APP', 'ORIG', 'PWA', 'SC', 'F', 'SHA', 'ECDH', 'HKDF', 'GCM', 'IDB', 'IDBP',
   'SW', 'SWC', 'HL', 'CAM', 'LOC', 'IP', 'NC1', 'NC2', 'NC2IP', 'FAM', 'POST',
 ]
+
+/**
+ * Identifiant de ce chargement de page (6 caractères hexadécimaux), affiché dans le code : il
+ * permet de vérifier que le code lu dans le Terminal vient bien de CET iPhone.
+ */
+export function identifiantSession(octets) {
+  let s = ''
+  for (let i = 0; i < octets.length; i++) s += (octets[i] < 16 ? '0' : '') + octets[i].toString(16)
+  return s
+}
+
+/**
+ * Clé de persistance relue dans IndexedDB : « nouvelle » (aucune), « meme-session » (rangée
+ * par ce même chargement de page, ex. « Relancer les tests » : ne prouve rien) ou
+ * « precedente » (rangée avant la fermeture de l'application : c'est ce que mesure IDBP).
+ */
+export function originePersistance(entree, session) {
+  if (!entree) return 'nouvelle'
+  return entree.session === session ? 'meme-session' : 'precedente'
+}
+
+/** Service worker en place : enregistré maintenant, OU déjà contrôleur (cas hors ligne). */
+export function serviceWorkerEnPlace(enregistre, controleur) {
+  return !!enregistre || !!controleur
+}
 
 function valeur(v) {
   if (v === true) return '1'
