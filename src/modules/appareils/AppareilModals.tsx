@@ -85,6 +85,7 @@ export function ModalShell({ title, onClose, children, wide, dirty }: {
     <div
       ref={fondRef}
       data-modal-fond
+      style={{ marginTop: 0 }}
       className="fixed inset-0 bg-black/50 z-50 overflow-y-auto"
       onMouseDown={surPression}
       onClick={surClic}

@@ -46,6 +46,12 @@ describe('AppShell', () => {
     enfants.forEach(enfant => expect(enfant).toHaveClass('shrink-0'));
   });
 
+  it('Lot M : la ligne de la grille et la colonne défilante sont bornées à la fenêtre', () => {
+    const { container } = renderWithProviders(<AppShellWrapper />, { route: '/' });
+    expect(container.querySelector('.grid')).toHaveClass('grid-rows-[minmax(0,1fr)]', 'h-screen');
+    expect(screen.getByRole('main')).toHaveClass('min-h-0');
+  });
+
   it('should render brand name in sidebar', () => {
     renderWithProviders(<AppShellWrapper />, { route: '/' });
 

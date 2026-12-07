@@ -180,7 +180,7 @@ function AddTravailleurModal({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 overflow-y-auto py-8" onClick={onClose}>
+    <div style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 overflow-y-auto py-8" onClick={onClose}>
       <div
         className="bg-surface border border-border rounded-lg shadow-lg w-full max-w-md p-6 m-auto"
         onClick={(e) => e.stopPropagation()}

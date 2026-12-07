@@ -184,7 +184,7 @@ export default function TravailleurFiche() {
       )}
 
       {deleteOpen && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={() => setDeleteOpen(false)}>
+        <div style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={() => setDeleteOpen(false)}>
           <div className="bg-surface border border-border rounded-lg shadow-lg w-full max-w-sm p-6" onClick={e => e.stopPropagation()}>
             <h2 className="text-lg font-semibold mb-2">Supprimer le travailleur</h2>
             <p className="text-sm text-textMuted mb-6">
@@ -240,7 +240,7 @@ function EditTravailleurModal({ travailleur, onClose, onSaved }: {
   };
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 overflow-y-auto py-8" onClick={onClose}>
+    <div style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 overflow-y-auto py-8" onClick={onClose}>
       <div className="bg-surface border border-border rounded-lg shadow-lg w-full max-w-2xl p-6 m-auto" onClick={e => e.stopPropagation()}>
         <h2 className="text-lg font-semibold mb-1">Modifier le travailleur</h2>
         <p className="text-xs text-textSoft mb-4">

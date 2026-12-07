@@ -648,7 +648,7 @@ export function EditModalDosimetrie({
   };
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex z-50 overflow-y-auto p-4">
+    <div style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex z-50 overflow-y-auto p-4">
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} className="bg-surface rounded-lg shadow-lg w-96 p-6 m-auto">
         <div className="flex items-center justify-between mb-4">
           <h2 id={titleId} className="text-lg font-semibold">{config.title}</h2>
@@ -768,7 +768,7 @@ function EditModalDateItem({
   };
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex z-50 overflow-y-auto p-4">
+    <div style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex z-50 overflow-y-auto p-4">
       <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="bg-surface rounded-lg shadow-lg w-96 p-6 m-auto">
         <div className="flex items-center justify-between mb-4">
           <h2 id={titleId} className="text-lg font-semibold">{config.title}</h2>
@@ -1007,7 +1007,7 @@ function EditModalVisiteMedicale({ isOpen, habilitation, onClose, onSave, isLoad
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex z-50 overflow-y-auto p-4">
+    <div style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex z-50 overflow-y-auto p-4">
       <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="bg-surface rounded-lg shadow-lg w-[480px] p-6 m-auto">
         <div className="flex items-center justify-between mb-4">
           <h2 id={titleId} className="text-lg font-semibold">Éditer Visite médicale</h2>
@@ -1091,7 +1091,7 @@ function AlerteDelaiConfirmModal({
   if (!pending) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex z-[60] overflow-y-auto p-4">
+    <div style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex z-[60] overflow-y-auto p-4">
       <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="bg-surface rounded-lg shadow-lg w-[480px] p-6 m-auto">
         <div className="flex items-center justify-between mb-4">
           <h2 id={titleId} className="text-lg font-semibold">Délai d'alerte modifié</h2>

@@ -191,3 +191,32 @@ describe('Lot M — fenêtres travailleur : fond défilant, fenêtre centrée pa
     }
   });
 });
+
+// Lot M (revue UI cycle 1) : `space-y-*` d'une page ajoute `margin-top` à tout enfant sauf le
+// premier, y compris un fond `position: fixed` : le fond décalé de 16 px laissait une bande non
+// assombrie en haut de l'écran. Chaque fond plein écran neutralise cette marge.
+describe('Lot M — fond plein écran sans marge héritée de space-y', () => {
+  it('ModalShell : marge haute nulle sur le fond', () => {
+    renderWithProviders(<ModalShell title="Test" onClose={vi.fn()}><p>x</p></ModalShell>);
+    const fond = screen.getByRole('dialog').closest('[data-modal-fond]') as HTMLElement;
+    expect(fond.style.marginTop).toBe('0px');
+  });
+
+  it('tous les fonds `fixed inset-0` du code source ont marginTop: 0', () => {
+    const racine = resolve(__dirname, '../../..');
+    const fichiers = [
+      'components/layout/FirstSetupModal.tsx', 'modules/appareils/AppareilFiche.tsx',
+      'modules/appareils/AppareilModals.tsx', 'modules/auth/ReinitialisationApplication.tsx',
+      'modules/dashboard/Dashboard.tsx', 'modules/travailleurs/HabilitationTab.tsx',
+      'modules/travailleurs/TravailleurFiche.tsx', 'modules/travailleurs/TravailleursList.tsx',
+    ];
+    for (const f of fichiers) {
+      const lignes = readFileSync(resolve(racine, f), 'utf8').split(/\r?\n/);
+      lignes.forEach((ligne, i) => {
+        if (!ligne.includes('fixed inset-0')) return;
+        const contexte = lignes.slice(Math.max(0, i - 2), i + 1).join(' ');
+        expect(contexte, `${f}:${i + 1}`).toContain('marginTop: 0');
+      });
+    }
+  });
+});
