@@ -220,6 +220,19 @@ export interface VtInterneGrille {
   items: VtInterneItem[];
 }
 
+/** Historique des contrôles (lot R, commande `historique_controles`) : tout en un appel, lecture
+ *  seule. Listes triées par appareil puis du plus récent au plus ancien ; appareils par
+ *  désignation. `documents` : seulement les rapports PDF des lignes renvoyées. */
+export interface HistoriqueControles {
+  appareils: Appareil[];
+  controles: ControleQualite[];
+  verifications: VerificationTechnique[];
+  grilles: VtInterneGrille[];
+  pannes: Panne[];
+  preventives: MaintenancePreventive[];
+  documents: Document[];
+}
+
 /** Grille saisie (commande vt_interne_grille_create / update). */
 export interface GrilleVtSaisie {
   date_realisation: string;

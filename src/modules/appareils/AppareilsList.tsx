@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router';
 import { api } from '../../lib/api';
 import { statusToBadgeVariant, type StatusColor } from '../../lib/status';
-import { useAppareilsEcheances, type EcheanceKind } from '../../lib/appareilEcheances';
+import { LIBELLE_STATUT_GLOBAL, prioriteEcheances, useAppareilsEcheances, type AppareilGlobalStatus, type EcheanceKind } from '../../lib/appareilEcheances';
 import { useTodayIso } from '../../hooks/useMidnightRefresh';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
@@ -51,30 +51,22 @@ export default function AppareilsList() {
   const resume = (appareilId: number, kinds: EcheanceKind[]): { status: string; deadline: string | null } => {
     const liste = (echeancesAppareils.get(appareilId) ?? []).filter(e => kinds.includes(e.kind));
     const deadline = liste.map(e => e.deadline).filter((d): d is string => Boolean(d)).sort()[0] ?? null;
-    const statuts = liste.map(e => e.status);
     if (liste.length === 0) return { status: 'non_applicable', deadline };
-    if (statuts.includes('en_retard')) return { status: 'en_retard', deadline };
-    if (statuts.includes('a_prevoir')) return { status: 'a_prevoir', deadline };
-    // Une échéance jamais renseignée empêche d'afficher « À jour ».
-    if (statuts.includes('non_applicable')) return { status: statuts.every(x => x === 'non_applicable') ? 'non_applicable' : 'incomplet', deadline };
-    return { status: 'valide', deadline };
+    // Même priorité que le statut global (décision du 07/12/2026) : une échéance jamais
+    // renseignée empêche « À jour » ; un élément jamais réalisé donne « À venir ».
+    const p = prioriteEcheances(liste, e => e.status === 'non_applicable');
+    if (p === 'non_renseigne') return { status: liste.every(e => e.status === 'non_applicable') ? 'non_applicable' : 'incomplet', deadline };
+    return { status: p, deadline };
   };
   const nombreAr = (appareilId: number) => (echeancesAppareils.get(appareilId) ?? []).filter(e => e.kind === 'ar').length;
 
   const statusLabel = (status: string) => {
     switch (status) {
-      case 'valide':
-        return 'À jour';
-      case 'a_prevoir':
-        return 'À prévoir';
-      case 'en_retard':
-        return 'En retard';
       case 'non_applicable':
         return 'Non saisi';
-      case 'incomplet':
-        return 'À compléter';
       default:
-        return status;
+        // Mêmes libellés que l'en-tête de la fiche (À jour, À venir, À prévoir, En retard, À compléter).
+        return LIBELLE_STATUT_GLOBAL[status as AppareilGlobalStatus] ?? status;
     }
   };
 
@@ -126,7 +118,7 @@ export default function AppareilsList() {
             {filtered.map(a => {
               const verif = resume(a.id, ['vt_interne', 'vt_externe']);
               const cq = resume(a.id, ['cq_interne', 'cq_externe']);
-              const variante = (st: string) => (st === 'incomplet' ? 'neutral' : statusToBadgeVariant[st as StatusColor]);
+              const variante = (st: string) => (st === 'incomplet' ? 'neutral' : st === 'a_venir' ? 'accent' : statusToBadgeVariant[st as StatusColor]);
               const ar = nombreAr(a.id);
 
               return (
@@ -162,13 +154,13 @@ export default function AppareilsList() {
                     )}
                   </TD>
                   <TD>
-                    <Badge variant={variante(verif.status)}>{statusLabel(verif.status)}</Badge>
+                    <Badge variant={variante(verif.status)} icon={verif.status === 'a_venir' ? null : undefined}>{statusLabel(verif.status)}</Badge>
                     <div className="text-textSoft font-mono text-[11.5px] mt-1">
                       Échéance {formatDateFr(verif.deadline)}
                     </div>
                   </TD>
                   <TD>
-                    <Badge variant={variante(cq.status)}>{statusLabel(cq.status)}</Badge>
+                    <Badge variant={variante(cq.status)} icon={cq.status === 'a_venir' ? null : undefined}>{statusLabel(cq.status)}</Badge>
                     <div className="text-textSoft font-mono text-[11.5px] mt-1">
                       Prochain {formatDateFr(cq.deadline)}
                     </div>

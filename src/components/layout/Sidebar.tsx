@@ -1,4 +1,4 @@
-import { LayoutDashboard, Building2, Users, Wrench, ListChecks, BookOpen, LogOut } from 'lucide-react';
+import { LayoutDashboard, Building2, Users, Wrench, ListChecks, BookOpen, History, LogOut } from 'lucide-react';
 import { NavLink, useNavigate } from 'react-router';
 import { useQuery, useQueries } from '@tanstack/react-query';
 import { useAuth } from '../../context/AuthContext';
@@ -150,6 +150,7 @@ export default function Sidebar() {
     { to: '/appareils', icon: <Wrench size={16} strokeWidth={1.75} />, label: 'Appareils', count: appareils.length, countVariant: 'accent' },
     { to: '/evaluations', icon: <BookOpen size={16} strokeWidth={1.75} />, label: 'Évaluations' },
     { to: '/actions', icon: <ListChecks size={16} strokeWidth={1.75} />, label: 'Actions', count: actionsCounter.count, countVariant: actionsCounter.variant },
+    { to: '/historique', icon: <History size={16} strokeWidth={1.75} />, label: 'Historique' },
   ];
 
   return (

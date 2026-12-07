@@ -38,6 +38,7 @@ Dépendances clés avec versions exactes :
 | `commands/verification.rs` | CRUD vérifications techniques |
 | `commands/controle_qualite.rs` | CRUD contrôles qualité |
 | `commands/document.rs` | Listing, upload, suppression documents |
+| `commands/historique.rs` | Historique des contrôles (lot R) : lecture en un appel, enregistrement du PDF |
 
 ## État partagé
 
@@ -214,6 +215,15 @@ fermeture, à l'opération suivante, au démarrage et par la réinitialisation. 
 
 Toutes commencent par `ensure_authenticated` ; la dérivation Argon2id et la lecture se font sur un
 fil bloquant sans le verrou de la base, la session est revérifiée ensuite et pendant la lecture.
+
+### Historique des contrôles (lot R)
+
+| Commande | Entrée | Sortie |
+|----------|--------|--------|
+| `historique_controles` | `appareil_id: Option<i64>` (`null` : tous) | `Result<HistoriqueControles, String>` : appareils (par désignation), CQ, VT, grilles, pannes, préventives (par appareil puis du plus récent au plus ancien) et les seuls documents de ces lignes, en un appel (lecture seule) ; pour un appareil, grilles et documents sont filtrés en SQL (`vt_interne::lister_grilles_appareil`) |
+| `historique_pdf_enregistrer` | `nom_fichier`, `file_b64` | `Result<bool, String>` (boîte d'enregistrement ; `false` si annulée ; en-tête `%PDF-` et 20 Mo au plus vérifiés ; aucun fichier temporaire ; journal : `LECTURE historique_pdf`, sans contenu) |
+
+Les deux commencent par `ensure_authenticated` et passent par `state.get()?`. Un appareil supprimé n'a plus d'historique (ON DELETE CASCADE). Aucune migration.
 
 ### Formation aux appareils (lot G)
 

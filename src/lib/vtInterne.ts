@@ -37,6 +37,12 @@ export const VT_DOSES: ReadonlyArray<{ champ: 'dose_1m' | 'dose_paravent' | 'dos
   { champ: 'dose_salle_reveil', libelle: 'Salle de réveil' },
 ];
 
+/** Résumé des cotations d'une grille : « 6 C · 1 NC · 1 AR » (fiche et historique). */
+export function resumeGrille(g: Pick<VtInterneGrille, 'items'>): string {
+  const n = (c: CotationVt) => g.items.filter(i => i.cotation === c).length;
+  return `${n('C')} C · ${n('NC')} NC · ${n('AR')} AR`;
+}
+
 /** Grille la plus récente d'un appareil (date de réalisation, puis id). */
 export function derniereGrille(grilles: VtInterneGrille[], appareilId: number): VtInterneGrille | undefined {
   return grilles

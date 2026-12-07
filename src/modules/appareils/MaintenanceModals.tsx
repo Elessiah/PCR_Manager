@@ -25,7 +25,7 @@ export function validatePanne(v: { typePanne: string; datePanne: string; constat
   const e: PanneErrors = {};
   if (!v.typePanne.trim()) e.typePanne = 'Le type de panne est obligatoire. Ex. Défaut du générateur.';
   else if (v.typePanne.trim().length > 100) e.typePanne = 'Le type de panne : 100 caractères au maximum.';
-  const d = erreurDate('La date de la panne', v.datePanne);
+  const d = erreurDate('La date de la réparation', v.datePanne);
   if (d) e.datePanne = d;
   if (!v.constat.trim()) e.constat = 'Le constat est obligatoire. Ex. Message d\'erreur E12, appareil arrêté.';
   else if (v.constat.trim().length > 2000) e.constat = 'Le constat : 2000 caractères au maximum.';
@@ -87,7 +87,7 @@ export function PanneModal({ appareilId, panne, onClose }: { appareilId: number;
         <datalist id="panne-types">
           {suggestions.map(s => <option key={s} value={s} />)}
         </datalist>
-        <FormField label="Date de la panne" required hint="Ex. 15/03/2025. Ne peut pas être dans le futur." error={shown('datePanne')}>
+        <FormField label="Date de la réparation" required hint="Ex. 15/03/2025. Ne peut pas être dans le futur." error={shown('datePanne')}>
           <DateInput id="panne-datePanne" value={datePanne} onChange={setDatePanne} max={todayIso()} />
         </FormField>
         <FormField label="Constat" required hint="Ce qui a été observé et fait." error={shown('constat')}>

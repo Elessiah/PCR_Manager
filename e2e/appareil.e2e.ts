@@ -270,21 +270,22 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
     await fillDate(page, 'Date de réalisation', ancien);
     await pressEnterIn(page, 'Date de réalisation');
     await waitForModalClosed(page);
-    await waitForText(page, 'Historique (1 cycle précédent)');
+    // Lot R : l'ancien cycle (externe + 3 internes) est dans l'onglet « Historique ».
+    await waitForText(page, "Voir tout l'historique (4 plus anciennes)");
     const avant = await compteurActions(page);
 
     await page.evaluate((label: string) => {
       (document.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement).click();
     }, `Supprimer le contrôle qualité externe du ${isoToFr(TODAY)}`);
     await waitForText(page, 'Ses 2 contrôles internes non réalisés seront supprimés.');
-    await waitForText(page, "Son contrôle interne réalisé sera conservé dans l'historique");
+    await waitForText(page, "Son contrôle interne réalisé sera conservé, détaché, dans l'onglet « Historique »");
     await waitForText(page, `Le contrôle externe du ${isoToFr(ancien)} redevient la référence du cycle`);
     await page.evaluate(() => {
       Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Confirmer la suppression')!.click();
     });
 
     await waitForText(page, `Dernier contrôle externe : ${isoToFr(ancien)}`);
-    await waitForText(page, 'Historique (1 contrôle détaché)');
+    await waitForText(page, "Voir tout l'historique (1 plus ancienne)");
     expect(await internesAffiches(page)).toHaveLength(3);
     // Les internes de l'ancien cycle (en retard + à prévoir) comptent à nouveau.
     await page.waitForFunction(
@@ -340,7 +341,8 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
     // 1re VT interne à +1 an, VT externe à +3 ans, 1er CQ externe à +12 mois.
     await waitForText(page, isoToFr(addMonthsIso(MISE_EN_SERVICE, 12)));
     await waitForText(page, isoToFr(addMonthsIso(MISE_EN_SERVICE, 36)));
-    await waitForHeaderBadge(page, 'À jour');
+    // Rien n'a encore été réalisé, échéances lointaines : « À venir », pas « À jour » (07/12/2026).
+    await waitForHeaderBadge(page, 'À venir');
   });
 
   it('VT interne par la grille : un élément « À réaliser » devient une action, puis « Marquer comme fait »', async () => {
@@ -383,7 +385,8 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
     await pressEnterIn(page, 'Date de réalisation');
     await waitForModalClosed(page);
     await page.waitForFunction(() => !document.querySelector('button[aria-label^="Marquer comme fait :"]'));
-    await waitForHeaderBadge(page, 'À jour');
+    // AR fait ; VT externe et CQ jamais réalisés : « À venir » (décision du 07/12/2026).
+    await waitForHeaderBadge(page, 'À venir');
     await page.waitForFunction(
       (n: number) => {
         const lien = Array.from(document.querySelectorAll('nav a')).find(a => a.textContent?.includes('Actions'));

@@ -148,6 +148,28 @@ describe('AppareilsList', () => {
     }
   });
 
+  it('VT jamais réalisée, échéance lointaine depuis la mise en service : « À venir » (décision du 07/12/2026)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 2, 1, 10, 0, 0));
+    try {
+      const base = vi.mocked(invoke).getMockImplementation()!;
+      vi.mocked(invoke).mockImplementation((command: string, args?: unknown) => {
+        if (command === 'appareil_list') return Promise.resolve([{ ...mockAppareils[1], date_mise_en_service: '2025-12-01' }]);
+        if (command === 'verification_list') return Promise.resolve([{ ...mockVerifications[0], appareil_id: 2, date_realisation: '2026-02-01' }]);
+        return base(command, args as never);
+      });
+      renderWithProviders(<AppareilsList />, { route: '/appareils' });
+      const row = (await screen.findByText('Panoramique Digital')).closest('tr')!;
+      // VT : la triennale n'a jamais été faite (échéance 01/12/2028) ; CQ jamais fait (01/12/2026).
+      const badges = within(row).getAllByText('À venir');
+      expect(badges).toHaveLength(2);
+      expect(badges[0].closest('span,div')).toHaveClass('bg-accentSoft');
+      expect(within(row).queryByText('À jour')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('colonne CQ : seul le cycle courant compte (ancien interne en retard et orphelin ignorés)', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date(2026, 2, 1, 10, 0, 0));

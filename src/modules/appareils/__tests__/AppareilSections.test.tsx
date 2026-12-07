@@ -225,6 +225,18 @@ describe('AppareilFiche — édition section par section', () => {
     expect(screen.queryByLabelText(/Tension nominale/)).not.toBeInTheDocument();
   });
 
+  it('AppareilFiche_dirtySection_guardBeforeHistoriqueTab', async () => {
+    // Lot R : le nouvel onglet « Historique » passe par le même garde (lot O2).
+    const user = await rendre();
+    await user.click(modifier('Informations générales'));
+    await user.type(screen.getByLabelText('Marque'), 'X');
+    await user.click(screen.getByRole('tab', { name: /Historique/ }));
+    expect(screen.getByTestId('emplacement')).toHaveTextContent(/^\/appareils\/1$/);
+    await user.click(screen.getByRole('button', { name: "Abandonner et ouvrir l'onglet « Historique »" }));
+    await waitFor(() => expect(screen.getByTestId('emplacement')).toHaveTextContent('/appareils/1?onglet=historique'));
+    expect(calls('appareil_update')).toHaveLength(0);
+  });
+
   it('AppareilFiche_dirtySection_guardBeforeBackAndAssignedWorkerLink', async () => {
     const user = await rendre();
     await user.click(modifier('Informations générales'));

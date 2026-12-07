@@ -2,30 +2,34 @@ use crate::db::DbState;
 use crate::models::ControleQualite;
 use crate::auth_totp;
 
+pub(crate) const COLONNES_CQ: &str = "id, appareil_id, type, date_realisation, date_echeance, controle_externe_id, organisme, realise_par, statut, observations, created_at";
+
+pub(crate) fn ligne_controle(row: &rusqlite::Row) -> rusqlite::Result<ControleQualite> {
+    Ok(ControleQualite {
+        id: row.get(0)?,
+        appareil_id: row.get(1)?,
+        type_: row.get(2)?,
+        date_realisation: row.get(3)?,
+        date_echeance: row.get(4)?,
+        controle_externe_id: row.get(5)?,
+        organisme: row.get(6)?,
+        realise_par: row.get(7)?,
+        statut: row.get(8)?,
+        observations: row.get(9)?,
+        created_at: row.get(10)?,
+    })
+}
+
 #[tauri::command]
 pub async fn controle_qualite_list(session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<Vec<ControleQualite>, String> {
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
     let mut stmt = conn
-        .prepare("SELECT id, appareil_id, type, date_realisation, date_echeance, controle_externe_id, organisme, realise_par, statut, observations, created_at FROM controle_qualite ORDER BY id")
+        .prepare(&format!("SELECT {COLONNES_CQ} FROM controle_qualite ORDER BY id"))
         .map_err(|e| e.to_string())?;
 
     let controles = stmt
-        .query_map([], |row| {
-            Ok(ControleQualite {
-                id: row.get(0)?,
-                appareil_id: row.get(1)?,
-                type_: row.get(2)?,
-                date_realisation: row.get(3)?,
-                date_echeance: row.get(4)?,
-                controle_externe_id: row.get(5)?,
-                organisme: row.get(6)?,
-                realise_par: row.get(7)?,
-                statut: row.get(8)?,
-                observations: row.get(9)?,
-                created_at: row.get(10)?,
-            })
-        })
+        .query_map([], ligne_controle)
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;

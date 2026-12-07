@@ -110,6 +110,8 @@ pub fn run() {
             commands::vt_interne::vt_interne_grille_update,
             commands::vt_interne::vt_interne_ar_fait,
             commands::vt_interne::vt_interne_pdf_enregistrer,
+            commands::historique::historique_controles,
+            commands::historique::historique_pdf_enregistrer,
             commands::export_import::data_export_encrypted,
             commands::export_import::data_import_encrypted,
             commands::import_etablissement::data_import_analyser,
