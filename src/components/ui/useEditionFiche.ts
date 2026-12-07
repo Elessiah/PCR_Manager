@@ -78,6 +78,8 @@ export function useEditionFiche<T, V, F extends keyof V & string, S extends stri
 
   const [valeurs, setValeurs] = useState<V | null>(null);
   const [touches, setTouches] = useState<Partial<Record<F, boolean>>>({});
+  // Champs saisis par l'utilisateur depuis l'ouverture (bloc de corrections compris).
+  const [saisis, setSaisis] = useState<Partial<Record<F, boolean>>>({});
   const [tente, setTente] = useState(false);
   const [erreur, setErreur] = useState<string | null>(null);
 
@@ -90,6 +92,7 @@ export function useEditionFiche<T, V, F extends keyof V & string, S extends stri
     if (sectionActive === null || sectionActive !== precedente.current) {
       setValeurs(opts.current.versValeurs(donnees));
       setTouches({});
+      setSaisis({});
       setTente(false);
       setErreur(null);
     }
@@ -146,13 +149,17 @@ export function useEditionFiche<T, V, F extends keyof V & string, S extends stri
   /**
    * Champs d'autres sections à corriger dans la section ouverte : invalides avec leur valeur
    * enregistrée, compte tenu de la saisie de la section (liste stable pendant leur correction).
+   * Un champ déjà corrigé par l'utilisateur y reste même si la saisie de la section rend de
+   * nouveau valide sa valeur enregistrée : sa correction n'est jamais écartée sans être vue.
    */
   const corrections = (section: S): F[] => {
     const { champs } = o.sections[section];
     const base = fusion(champs);
-    if (!base) return [];
+    if (!base || !saisie || !enregistrees) return [];
     const errs = o.valider(base);
-    return o.ordre.filter(f => champs.indexOf(f) < 0 && !!errs[f]);
+    const a = o.normaliser(saisie);
+    const b = o.normaliser(enregistrees);
+    return o.ordre.filter(f => champs.indexOf(f) < 0 && (!!errs[f] || (!!saisis[f] && !egal(a[f], b[f]))));
   };
 
   const champsEnvoyes = (section: S): F[] => [...o.sections[section].champs, ...corrections(section)];
@@ -171,6 +178,7 @@ export function useEditionFiche<T, V, F extends keyof V & string, S extends stri
   const erreurAffichee = erreur ?? (tente && aDesErreurs ? MSG_CHAMPS_A_CORRIGER : null);
 
   const setChamp = (f: F, valeur: V[F]) => {
+    setSaisis(s => (s[f] ? s : { ...s, [f]: true }));
     setValeurs(prev => {
       const base = prev ?? enregistrees;
       return base ? { ...base, [f]: valeur } : prev;

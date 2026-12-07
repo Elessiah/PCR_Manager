@@ -226,6 +226,27 @@ describe('TravailleurFiche — édition section par section', () => {
     expect(calls('travailleur_update')[0][1]).toEqual({ ...PAYLOAD_INCHANGE, dateNaissance: '2000-01-15', dateDebutActivite: '2020-09-01' });
   });
 
+  it('TravailleurFiche_correctionTypedThenOwnInputFixed_correctionStaysVisibleAndSent', async () => {
+    // Revue sécurité O2 : la naissance saisie rend le début enregistré invalide, l'utilisateur
+    // corrige le début, puis rectifie la naissance (le début enregistré redevient valide) : la
+    // correction saisie ne disparaît pas de l'écran sans être envoyée.
+    const user = await rendre();
+    await user.click(modifier('Identité'));
+    const identite = screen.getByRole('region', { name: 'Identité' });
+    const naissance = screen.getByLabelText(/Date de naissance/);
+    await user.clear(naissance);
+    await user.type(naissance, '15/01/2000');
+    const debut = await within(identite).findByLabelText(/Date de début d'activité \(section « Activité professionnelle »\)/);
+    await user.clear(debut);
+    await user.type(debut, '01/09/2020');
+    await user.clear(naissance);
+    await user.type(naissance, '15/01/1981');
+    expect(within(identite).getByLabelText(/Date de début d'activité \(section « Activité professionnelle »\)/)).toBeInTheDocument();
+    await user.click(within(identite).getByRole('button', { name: /Enregistrer/ }));
+    await waitFor(() => expect(calls('travailleur_update')).toHaveLength(1));
+    expect(calls('travailleur_update')[0][1]).toEqual({ ...PAYLOAD_INCHANGE, dateNaissance: '1981-01-15', dateDebutActivite: '2020-09-01' });
+  });
+
   it('TravailleurFiche_abandonedInputOfOtherSection_neverSent', async () => {
     const user = await rendre();
     await user.click(modifier('Identité'));
