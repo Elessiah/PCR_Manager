@@ -1,6 +1,7 @@
 import { useRef, useEffect, useState, useMemo } from 'react';
 import { Bell } from 'lucide-react';
 import { useLocation, useParams, useNavigate } from 'react-router';
+import { demanderNavigation } from '../ui/EditionSection';
 import { useQuery, useQueries } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import { statusFromDate } from '../../lib/status';
@@ -197,7 +198,7 @@ export default function Topbar() {
                 {retardActions.map((action, i) => (
                   <button
                     key={i}
-                    onClick={() => { navigate(action.path); setPanelOpen(false); }}
+                    onClick={() => { if (demanderNavigation(action.path)) navigate(action.path); setPanelOpen(false); }}
                     className="w-full text-left px-4 py-3 hover:bg-surface2 border-b border-border last:border-b-0 transition-colors"
                   >
                     <div className="text-[13px] font-medium text-text">{action.label}</div>
