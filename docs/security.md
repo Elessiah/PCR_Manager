@@ -12,7 +12,7 @@ PCR Manager est une application entièrement locale, sans transmission réseau. 
 |--------|-----------|
 | Accès non autorisé à l'application | Passkey WebAuthn avec biométrie ou PIN système |
 | Lecture du fichier `.db` en cas d'accès physique au disque | Chiffrement AES-256 via SQLCipher |
-| Fuite réseau ou interception des données | Application purement locale, aucune connectivité réseau |
+| Fuite réseau ou interception des données | Règle réseau (07/12/2026) : aucune bibliothèque récupérée sur le réseau, aucune donnée sensible envoyée, fonctionnement hors ligne ; réseau limité à la communication avec des appareils vérifiés utilisant les applications du système PCR Manager (envois réduits au minimum) et à l'authentification. Aujourd'hui aucun port n'est ouvert ; seul usage prévu : la saisie depuis le téléphone (lot P, conçu, pas encore implémenté), voir [saisie-telephone.md](./saisie-telephone.md) |
 | Perte de données utilisateur | Sauvegardes manuelles du répertoire AppData ou export chiffré (Phase 2) |
 | Accès physique au Mac sans le code (réinitialisation, lot L) | Peut **effacer** toutes les données (« Code perdu ? Réinitialiser l'application », mot `EFFACER`), jamais les **lire** ; décision de l'utilisateur (06/12/2026) : aucune autre protection, la confirmation évite seulement une erreur de manipulation |
 
@@ -227,7 +227,7 @@ L'application expose les commandes Tauri suivantes à la couche frontend :
 - `passkey_auth_finish` : complète une authentification
 - `init_db` : exécute les migrations de base de données
 
-Les paramètres et réponses de ces commandes sont validés par `webauthn-rs` avant d'être traités. Aucun port réseau n'est ouvert. La communication inter-processus se limite à l'appel de commandes Tauri depuis le webview vers le backend Rust, sans exposition à la surface d'attaque réseau. Pour une documentation complète des commandes, consulter [backend.md](./backend.md).
+Les paramètres et réponses de ces commandes sont validés par `webauthn-rs` avant d'être traités. Aucun port réseau n'est ouvert aujourd'hui (le serveur de saisie depuis le téléphone, lot P, n'en ouvrira un que pendant une session active : voir [saisie-telephone.md](./saisie-telephone.md)). La communication inter-processus se limite à l'appel de commandes Tauri depuis le webview vers le backend Rust, sans exposition à la surface d'attaque réseau. Pour une documentation complète des commandes, consulter [backend.md](./backend.md).
 
 ## Content Security Policy (webview)
 
