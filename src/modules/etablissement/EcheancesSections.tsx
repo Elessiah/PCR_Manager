@@ -45,6 +45,8 @@ interface SectionProps {
   onChange: (field: EcheanceField, value: string) => void;
   onBlur: (field: EcheanceField) => void;
   doc: Document | null;
+  /** Valeurs enregistrées d'autres sections à corriger (en édition seulement). */
+  corrections?: React.ReactNode;
 }
 
 function ReadValue({ children, mono }: { children: React.ReactNode; mono?: boolean }) {
@@ -82,7 +84,7 @@ function EcheanceStatut({ etablissement, type, rappel, isEditing }: { etablissem
   );
 }
 
-export function EnregistrementSection({ etablissement, section, values, errors, onChange, onBlur, doc }: SectionProps) {
+export function EnregistrementSection({ etablissement, section, values, errors, onChange, onBlur, doc, corrections }: SectionProps) {
   const isEditing = useEnEdition(section.id);
   return (
     <SectionEditable
@@ -150,11 +152,12 @@ export function EnregistrementSection({ etablissement, section, values, errors, 
             </Field>
           )}
         </div>
+        {corrections}
     </SectionEditable>
   );
 }
 
-export function InventaireIrsnSection({ etablissement, section, values, errors, onChange, onBlur, doc }: SectionProps) {
+export function InventaireIrsnSection({ etablissement, section, values, errors, onChange, onBlur, doc, corrections }: SectionProps) {
   const isEditing = useEnEdition(section.id);
   return (
     <SectionEditable
@@ -215,6 +218,7 @@ export function InventaireIrsnSection({ etablissement, section, values, errors, 
             </Field>
           )}
         </div>
+        {corrections}
     </SectionEditable>
   );
 }

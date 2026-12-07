@@ -5,6 +5,7 @@ import { Card, CardBody, CardHead, CardTitle } from '../../components/ui/Card';
 import { Badge } from '../../components/ui/Badge';
 import { PageHead } from '../../components/ui/PageHead';
 import { Field, Label, Input, Select, FormField } from '../../components/ui/FormField';
+import { DateInput } from '../../components/ui/DateInput';
 import { EditionSectionsProvider, SectionEditable, useEditionSections } from '../../components/ui/EditionSection';
 import { api } from '../../lib/api';
 import { getErrorMessage } from '../../lib/errors';
@@ -61,6 +62,45 @@ export const SECTIONS_ETABLISSEMENT: Readonly<Record<SectionEtablissement, {
 
 const estSectionEtablissement = (id: string | null): id is SectionEtablissement =>
   id !== null && Object.prototype.hasOwnProperty.call(SECTIONS_ETABLISSEMENT, id);
+
+/** Section qui contient un champ (identité ou échéance). */
+const sectionDuChamp = (f: EtablissementField | EcheanceField): SectionEtablissement =>
+  (Object.keys(SECTIONS_ETABLISSEMENT) as SectionEtablissement[]).find(s =>
+    (SECTIONS_ETABLISSEMENT[s].champs as readonly string[]).indexOf(f) >= 0
+    || (SECTIONS_ETABLISSEMENT[s].echeances as readonly string[]).indexOf(f) >= 0,
+  ) as SectionEtablissement;
+
+/**
+ * Valeurs ENREGISTRÉES invalides hors de la section ouverte (donnée ancienne, restaurée ou
+ * importée) : `etablissement_update` valide toute la fiche et refuserait l'enregistrement.
+ * Ces champs sont proposés à la correction dans la section ouverte et partent avec elle : on
+ * n'est jamais bloqué, même quand plusieurs sections ont une valeur invalide.
+ */
+export function champsACorrigerAilleurs(
+  e: EtablissementType,
+  section: SectionEtablissement,
+): { champs: EtablissementField[]; echeances: EcheanceField[] } {
+  const errs = validateEtablissement(fromEtablissement(e));
+  const echErrs = validateEcheances(echeancesFromEtablissement(e));
+  const { champs, echeances } = SECTIONS_ETABLISSEMENT[section];
+  return {
+    champs: ETAB_FIELD_ORDER.filter(f => errs[f] && champs.indexOf(f) < 0),
+    echeances: ECHEANCE_FIELD_ORDER.filter(f => echErrs[f] && echeances.indexOf(f) < 0),
+  };
+}
+
+const LIBELLES_CORRECTION: Record<EtablissementField | EcheanceField, string> = {
+  denomination: 'Dénomination / raison sociale',
+  siret: 'Numéro SIRET',
+  telephone: 'Téléphone',
+  email: 'Email',
+  site_internet: 'Site internet',
+  code_postal: 'Code postal',
+  numero_enregistrement: "Numéro d'enregistrement",
+  enregistrement_date_echeance: "Date d'échéance du numéro d'enregistrement",
+  irsn_date_envoi: "Date d'envoi de l'inventaire IRSN",
+  irsn_date_echeance: "Date d'échéance de l'inventaire IRSN",
+};
 
 function fromEtablissement(e: EtablissementType): FormValues {
   return {
@@ -124,7 +164,7 @@ function EtablissementPage() {
     setEcheances(v);
   };
 
-  const { data: etablissement, isLoading } = useQuery({
+  const { data: etablissement, isLoading, dataUpdatedAt } = useQuery({
     queryKey: ['etablissement', 1],
     queryFn: () => api.etablissement.get(1),
     staleTime: 5 * 60 * 1000,
@@ -153,6 +193,10 @@ function EtablissementPage() {
     sectionPrecedente.current = sectionActive;
   }, [etablissement, sectionActive]);
 
+  // Heure du dernier enregistrement réussi : une charge utile ne part jamais de données
+  // chargées avant lui (rechargement échoué), sinon elle effacerait la section enregistrée.
+  const enregistreA = React.useRef(0);
+
   const updateMutation = useMutation({
     mutationFn: async ({ values, ech }: { section: SectionEtablissement; values: FormValues; ech: EcheancesFormValues }) => {
       // Une seule commande, une seule transaction : la fiche n'est jamais enregistrée à moitié.
@@ -170,6 +214,7 @@ function EtablissementPage() {
         siteInternet: values.site_internet,
         echeances: normalizeEcheances(ech),
       });
+      enregistreA.current = Date.now();
     },
     onSuccess: async (_r, { section }) => {
       // Attendre le rechargement : sinon le formulaire repart des anciennes valeurs en cache.
@@ -248,7 +293,16 @@ function EtablissementPage() {
    */
   const handleSave = (section: SectionEtablissement) => {
     if (!etablissement) return;
-    const { champs, echeances: champsEch } = SECTIONS_ETABLISSEMENT[section];
+    if (dataUpdatedAt < enregistreA.current) {
+      // Données d'avant le dernier enregistrement : rechargées d'abord (jamais de valeur périmée envoyée).
+      setFormError("Les données de l'établissement n'ont pas pu être rechargées après le dernier enregistrement. Réessayez dans un instant.");
+      void queryClient.invalidateQueries({ queryKey: ['etablissement'] });
+      return;
+    }
+    // Champs de la section + valeurs enregistrées invalides d'autres sections, corrigées ici.
+    const corrections = champsACorrigerAilleurs(etablissement, section);
+    const champs: readonly (keyof FormValues)[] = [...SECTIONS_ETABLISSEMENT[section].champs, ...corrections.champs];
+    const champsEch: readonly EcheanceField[] = [...SECTIONS_ETABLISSEMENT[section].echeances, ...corrections.echeances];
     let valeurs: FormValues = fromEtablissement(etablissement);
     for (const f of champs) valeurs = { ...valeurs, [f]: formData[f] };
     const ech: EcheancesFormValues = { ...echeancesFromEtablissement(etablissement) };
@@ -257,26 +311,15 @@ function EtablissementPage() {
     const toutes = validateEtablissement(valeurs);
     const toutesEch = validateEcheances(ech);
     const errs: EtablissementErrors = {};
-    for (const f of ETAB_FIELD_ORDER) if (champs.includes(f) && toutes[f]) errs[f] = toutes[f];
+    for (const f of ETAB_FIELD_ORDER) if (champs.indexOf(f) >= 0 && toutes[f]) errs[f] = toutes[f];
     const echErrs: EcheancesErrors = {};
-    for (const f of ECHEANCE_FIELD_ORDER) if (champsEch.includes(f) && toutesEch[f]) echErrs[f] = toutesEch[f];
+    for (const f of ECHEANCE_FIELD_ORDER) if (champsEch.indexOf(f) >= 0 && toutesEch[f]) echErrs[f] = toutesEch[f];
     setErrors(errs);
     setEcheanceErrors(echErrs);
     if (Object.keys(errs).length > 0 || Object.keys(echErrs).length > 0) {
       setFormError('Certains champs sont à corriger : voir les messages en rouge sous les champs.');
       if (Object.keys(errs).length > 0) focusFirstError(errs, ID_PREFIX);
       else document.getElementById(`${ID_PREFIX}${ECHEANCE_FIELD_ORDER.find(f => echErrs[f])}`)?.focus();
-      return;
-    }
-    // Valeur enregistrée invalide dans une autre section (donnée ancienne ou importée) : le
-    // backend refuserait tout l'enregistrement ; on dit quelle section corriger d'abord.
-    const autres = (Object.keys(SECTIONS_ETABLISSEMENT) as SectionEtablissement[]).filter(s => s !== section && (
-      SECTIONS_ETABLISSEMENT[s].champs.some(f => toutes[f as EtablissementField])
-      || SECTIONS_ETABLISSEMENT[s].echeances.some(f => toutesEch[f])
-    ));
-    if (autres.length > 0) {
-      const noms = autres.map(s => `« ${SECTIONS_ETABLISSEMENT[s].titre} »`).join(', ');
-      setFormError(`Enregistrement impossible : une valeur enregistrée de la section ${noms} est à corriger. Annulez, puis corrigez-la avec le bouton « Modifier » de cette section.`);
       return;
     }
     setFormError(null);
@@ -305,12 +348,59 @@ function EtablissementPage() {
   const savedEch = normalizeEcheances(echeancesFromEtablissement(etablissement));
   const formNorm = normalizeEtablissement(formData);
   const echNorm = normalizeEcheances(echeances);
+  const corrections = sectionActive ? champsACorrigerAilleurs(etablissement, sectionActive) : { champs: [], echeances: [] };
   const modifie = (section: SectionEtablissement) =>
     sectionActive === section && (
-      SECTIONS_ETABLISSEMENT[section].champs.some(f => (formNorm[f] ?? null) !== (savedNorm[f] ?? null))
-      || SECTIONS_ETABLISSEMENT[section].echeances.some(f => echNorm[cleEcheance[f]] !== savedEch[cleEcheance[f]])
+      [...SECTIONS_ETABLISSEMENT[section].champs, ...corrections.champs].some(f => (formNorm[f] ?? null) !== (savedNorm[f] ?? null))
+      || [...SECTIONS_ETABLISSEMENT[section].echeances, ...corrections.echeances].some(f => echNorm[cleEcheance[f]] !== savedEch[cleEcheance[f]])
     );
   const edition = (section: SectionEtablissement) => sectionActive === section;
+
+  // Champs d'autres sections à corriger (valeur enregistrée invalide), dans la section ouverte.
+  const blocCorrections = (section: SectionEtablissement) => {
+    if (!edition(section) || corrections.champs.length + corrections.echeances.length === 0) return null;
+    const suffixe = (f: EtablissementField | EcheanceField) => `${LIBELLES_CORRECTION[f]} (section « ${SECTIONS_ETABLISSEMENT[sectionDuChamp(f)].titre} »)`;
+    return (
+      <div role="group" aria-labelledby="etab-corrections-titre" className="p-3 rounded border border-warnBorder bg-warnBg space-y-3.5">
+        <p id="etab-corrections-titre" className="text-sm text-warn leading-snug">
+          Valeurs enregistrées à corriger dans d'autres sections : elles empêchent l'enregistrement et partiront avec cette section.
+        </p>
+        {corrections.champs.map(f => (
+          <FormField key={f} label={suffixe(f)} error={errors[f]}>
+            <Input
+              id={`${ID_PREFIX}${f}`}
+              value={(f === 'denomination' ? formData.denomination : formData[f]) || ''}
+              onChange={e => {
+                const v = f === 'siret' || f === 'code_postal' ? e.target.value.replace(/[^\d\s]/g, '') : e.target.value;
+                handleChange(f, f === 'denomination' ? v : v || null);
+              }}
+              onBlur={() => handleBlur(f)}
+            />
+          </FormField>
+        ))}
+        {corrections.echeances.map(f => (
+          <FormField key={f} label={suffixe(f)} error={echeanceErrors[f]}>
+            {f === 'numero_enregistrement' ? (
+              <Input
+                id={`${ID_PREFIX}${f}`}
+                value={echeances[f]}
+                onChange={e => handleEcheanceChange(f, e.target.value)}
+                onBlur={() => handleEcheanceBlur(f)}
+                className="font-mono"
+              />
+            ) : (
+              <DateInput
+                id={`${ID_PREFIX}${f}`}
+                value={echeances[f]}
+                onChange={v => handleEcheanceChange(f, v)}
+                onBlur={() => handleEcheanceBlur(f)}
+              />
+            )}
+          </FormField>
+        ))}
+      </div>
+    );
+  };
   const propsSection = (section: SectionEtablissement) => ({
     id: section,
     titre: SECTIONS_ETABLISSEMENT[section].titre,
@@ -404,6 +494,7 @@ function EtablissementPage() {
               </Field>
             )}
           </div>
+          {blocCorrections('identification')}
         </SectionEditable>
 
         {/* Coordonnées */}
@@ -470,6 +561,7 @@ function EtablissementPage() {
               </Field>
             )}
           </div>
+          {blocCorrections('coordonnees')}
         </SectionEditable>
 
         {/* Adresse */}
@@ -530,6 +622,7 @@ function EtablissementPage() {
               </Field>
             )}
           </div>
+          {blocCorrections('adresse')}
         </SectionEditable>
 
         {/* K-Bis */}
@@ -575,6 +668,7 @@ function EtablissementPage() {
         <EnregistrementSection
           etablissement={etablissement}
           section={propsSection('enregistrement')}
+          corrections={blocCorrections('enregistrement')}
           values={echeances}
           errors={echeanceErrors}
           onChange={handleEcheanceChange}
@@ -584,6 +678,7 @@ function EtablissementPage() {
         <InventaireIrsnSection
           etablissement={etablissement}
           section={propsSection('irsn')}
+          corrections={blocCorrections('irsn')}
           values={echeances}
           errors={echeanceErrors}
           onChange={handleEcheanceChange}

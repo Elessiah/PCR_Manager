@@ -105,9 +105,9 @@ describe('Etablissement — édition section par section', () => {
     expect(calls('etablissement_update')[0][1]).toEqual({ ...PAYLOAD_INCHANGE, email: 'accueil@clinique.fr' });
   });
 
-  it('Etablissement_invalidSavedValueElsewhere_namesSectionToFix_noCall', async () => {
-    // Valeur enregistrée invalide dans une autre section (donnée ancienne ou importée) : le
-    // backend refuserait tout ; la carte ouverte dit quelle section corriger.
+  it('Etablissement_invalidSavedValueElsewhere_correctedInOpenSection', async () => {
+    // Valeur enregistrée invalide dans une autre section (donnée ancienne, restaurée ou importée) :
+    // le backend refuserait tout ; elle est proposée à la correction dans la section ouverte.
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
       switch (cmd) {
         case 'etablissement_get': return { ...etab, code_postal: '750' };
@@ -117,10 +117,115 @@ describe('Etablissement — édition section par section', () => {
     });
     const user = await rendre();
     await user.click(modifier('Identification'));
-    await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
     const identification = screen.getByRole('region', { name: 'Identification' });
-    expect(await within(identification).findByText(/une valeur enregistrée de la section « Adresse » est à corriger/)).toBeInTheDocument();
+    const cp = within(identification).getByLabelText('Code postal (section « Adresse »)');
+    expect(cp).toHaveValue('750');
+    // Non corrigée : message sous le champ, aucun appel.
+    await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+    await waitFor(() => expect(document.activeElement).toBe(cp));
     expect(calls('etablissement_update')).toHaveLength(0);
+    await user.clear(cp);
+    await user.type(cp, '75002{Enter}');
+    await waitFor(() => expect(calls('etablissement_update')).toHaveLength(1));
+    expect(calls('etablissement_update')[0][1]).toEqual({ ...PAYLOAD_INCHANGE, codePostal: '75002' });
+  });
+
+  it('Etablissement_invalidSavedValuesInTwoSections_neverTrapped', async () => {
+    // Avant : chaque section renvoyait vers l'autre, plus rien ne s'enregistrait (IRSN compris).
+    let stocke: EtablissementT = { ...etab, siret: '123', code_postal: '750' };
+    vi.mocked(invoke).mockImplementation(async (cmd: string, a?: unknown) => {
+      switch (cmd) {
+        case 'etablissement_get': return stocke;
+        case 'document_list_for_entity': return [];
+        case 'etablissement_update': {
+          const p = a as Record<string, unknown>;
+          stocke = { ...stocke, siret: p.siret as string, code_postal: p.codePostal as string };
+          return undefined;
+        }
+        default: return undefined;
+      }
+    });
+    const user = await rendre();
+    await user.click(modifier('Inventaire IRSN'));
+    const irsn = screen.getByRole('region', { name: 'Inventaire IRSN' });
+    const siret = within(irsn).getByLabelText('Numéro SIRET (section « Identification »)');
+    const cp = within(irsn).getByLabelText('Code postal (section « Adresse »)');
+    await user.clear(siret);
+    await user.type(siret, '73282932000074');
+    await user.clear(cp);
+    await user.type(cp, '75002');
+    await user.click(within(irsn).getByRole('button', { name: /Enregistrer/ }));
+    await waitFor(() => expect(calls('etablissement_update')).toHaveLength(1));
+    expect(calls('etablissement_update')[0][1]).toEqual(PAYLOAD_INCHANGE);
+    // Plus rien à corriger : les sections s'ouvrent sans bloc de correction.
+    await waitFor(() => expect(modifier('Identification')).toBeEnabled());
+    await user.click(modifier('Identification'));
+    expect(screen.queryByText(/Valeurs enregistrées à corriger/)).not.toBeInTheDocument();
+  });
+
+  it('Etablissement_invalidSavedValueInOwnSection_noCorrectionBlock', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case 'etablissement_get': return { ...etab, code_postal: '750' };
+        case 'document_list_for_entity': return [];
+        default: return undefined;
+      }
+    });
+    const user = await rendre();
+    await user.click(modifier('Adresse'));
+    expect(screen.queryByText(/Valeurs enregistrées à corriger/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Code postal')).toHaveValue('750');
+  });
+
+  it('Etablissement_reloadFailedAfterSave_nextSaveNeverSendsStaleValues', async () => {
+    // Rechargement échoué après un enregistrement : le cache garde l'ancienne dénomination ;
+    // enregistrer une autre section ne doit pas la renvoyer (elle effacerait la nouvelle).
+    let getEchoue = false;
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case 'etablissement_get':
+          if (getEchoue) throw 'database is locked';
+          return etab;
+        case 'document_list_for_entity': return [];
+        case 'etablissement_update': getEchoue = true; return undefined;
+        default: return undefined;
+      }
+    });
+    const user = await rendre();
+    await user.click(modifier('Identification'));
+    const denom = screen.getByLabelText(/Dénomination/);
+    await user.clear(denom);
+    await user.type(denom, 'Clinique du Parc{Enter}');
+    await waitFor(() => expect(calls('etablissement_update')).toHaveLength(1));
+    await waitFor(() => expect(modifier('Coordonnées')).toBeEnabled());
+    await user.click(modifier('Coordonnées'));
+    await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+    const coord = screen.getByRole('region', { name: 'Coordonnées' });
+    expect(await within(coord).findByText(/n'ont pas pu être rechargées/)).toBeInTheDocument();
+    expect(calls('etablissement_update')).toHaveLength(1);
+  });
+
+  it('Etablissement_delaisConfigLoadedAfterTyping_untouchedDelaysNotOverwritten', async () => {
+    let charger: (v: unknown) => void = () => {};
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case 'etablissement_get': return etab;
+        case 'document_list_for_entity': return [];
+        case 'habilitation_config_get': return new Promise(r => { charger = r; });
+        default: return undefined;
+      }
+    });
+    const user = await rendre();
+    await user.click(modifier('Rappels des appareils'));
+    const vti = screen.getByLabelText(/Vérification technique interne \(mois\)/);
+    await user.clear(vti);
+    await user.type(vti, '2');
+    // Délai CQ enregistré (1 mois) chargé APRÈS la frappe : le formulaire garde 2 (défaut).
+    charger([{ item_type: 'controle_qualite', delai_alerte_mois: 1 }]);
+    await waitFor(() => expect(calls('habilitation_config_get').length).toBeGreaterThan(0));
+    await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+    await waitFor(() => expect(calls('habilitation_alerte_propagate')).toHaveLength(1));
+    expect(calls('habilitation_alerte_propagate')[0][1]).toMatchObject({ itemType: 'vt_interne', delaiMois: 2 });
   });
 
   it('Etablissement_siretReadMode_formattedInIdentificationAndKbis', async () => {

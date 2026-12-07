@@ -41,6 +41,10 @@ export default function DelaisAppareilsSection() {
   const enEdition = active === SECTION_DELAIS;
   const actuels = Object.fromEntries(APPAREIL_DELAI_ITEMS.map(i => [i, String(appareilAlertDelay(i, config))])) as Valeurs;
   const [edition, setEdition] = useState<Valeurs | null>(null);
+  // Délais affichés à l'ouverture (ou au dernier rechargement avant toute frappe) : seuls les
+  // délais que l'utilisateur a changés par rapport à eux sont enregistrés. Un délai non touché
+  // n'écrase jamais la valeur enregistrée, même chargée ou rechargée après la frappe.
+  const [base, setBase] = useState<Valeurs | null>(null);
   const [attempted, setAttempted] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   // L'utilisateur a modifié un délai depuis l'ouverture.
@@ -50,6 +54,7 @@ export default function DelaisAppareilsSection() {
   // Ouverture : la saisie part des délais enregistrés ; fermeture (annulation, autre section) : remise à zéro.
   useEffect(() => {
     setEdition(enEdition ? actuels : null);
+    setBase(enEdition ? actuels : null);
     setAttempted(false);
     setSubmitError(null);
     setTouche(false);
@@ -59,19 +64,23 @@ export default function DelaisAppareilsSection() {
   // Délais enregistrés chargés (ou rechargés) après l'ouverture : la saisie les suit tant que
   // l'utilisateur n'a rien tapé (sinon un enregistrement remettrait les délais par défaut).
   useEffect(() => {
-    if (enEdition && !touche) setEdition(actuels);
+    if (enEdition && !touche) {
+      setEdition(actuels);
+      setBase(actuels);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cleActuels]);
 
   const valeurs = (enEdition ? edition : null) ?? actuels;
   const erreurs = Object.fromEntries(APPAREIL_DELAI_ITEMS.map(i => [i, validateDelaiAppareil(i, valeurs[i])])) as Record<AppareilDelaiItem, string | null>;
-  const modifie = enEdition && APPAREIL_DELAI_ITEMS.some(i => valeurs[i].trim() !== actuels[i]);
+  const reference = base ?? actuels;
+  const modifie = enEdition && APPAREIL_DELAI_ITEMS.some(i => valeurs[i].trim() !== reference[i]);
 
   const mutation = useMutation({
-    mutationFn: async (v: Valeurs) => {
+    mutationFn: async ({ v, ref }: { v: Valeurs; ref: Valeurs }) => {
       for (const item of APPAREIL_DELAI_ITEMS) {
         const n = Number(v[item].trim());
-        if (n !== appareilAlertDelay(item, config)) {
+        if (n !== Number(ref[item]) && n !== appareilAlertDelay(item, config)) {
           await api.habilitation.propagateAlerte({ itemType: item, delaiMois: n, scope: 'default' });
         }
       }
@@ -96,7 +105,7 @@ export default function DelaisAppareilsSection() {
       return;
     }
     setSubmitError(null);
-    mutation.mutate(edition);
+    mutation.mutate({ v: edition, ref: reference });
   };
 
   return (
