@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Edit, Save } from 'lucide-react';
-import { Button } from '../../components/ui/Button';
 import { Card, CardBody, CardHead, CardTitle } from '../../components/ui/Card';
 import { Badge } from '../../components/ui/Badge';
 import { PageHead } from '../../components/ui/PageHead';
-import { Field, Label, Input, Select, FormField, FormError } from '../../components/ui/FormField';
+import { Field, Label, Input, Select, FormField } from '../../components/ui/FormField';
+import { DateInput } from '../../components/ui/DateInput';
+import { EditionSectionsProvider, SectionEditable, useEditionSections } from '../../components/ui/EditionSection';
 import { api } from '../../lib/api';
 import { getErrorMessage } from '../../lib/errors';
 import { irsnEcheanceParDefaut } from '../../lib/etablissementEcheances';
@@ -14,8 +14,8 @@ import { formatSiret, normalizeEmail, normalizePhone, validatePhone, validateSir
 import type { Etablissement as EtablissementType } from '../../types/domain';
 import {
   ETAB_EXAMPLES,
+  ETAB_FIELD_ORDER,
   STATUTS_JURIDIQUES,
-  focusFirstError,
   normalizeEtablissement,
   validateEtablissement,
   validateEtablissementField,
@@ -43,6 +43,94 @@ const ID_PREFIX = 'etab-';
 
 type FormValues = EtablissementFormValues & { site_internet: string | null };
 
+/** Sections éditables en place (lot O) : chacune enregistre ses champs, les autres gardent leur valeur enregistrée. */
+export type SectionEtablissement = 'identification' | 'coordonnees' | 'adresse' | 'enregistrement' | 'irsn';
+
+export const SECTIONS_ETABLISSEMENT: Readonly<Record<SectionEtablissement, {
+  titre: string;
+  champs: readonly (keyof FormValues)[];
+  echeances: readonly EcheanceField[];
+  premierChamp: string;
+}>> = {
+  identification: { titre: 'Identification', champs: ['denomination', 'statut_juridique', 'siret'], echeances: [], premierChamp: `${ID_PREFIX}denomination` },
+  coordonnees: { titre: 'Coordonnées', champs: ['telephone', 'email', 'site_internet'], echeances: [], premierChamp: `${ID_PREFIX}telephone` },
+  adresse: { titre: 'Adresse', champs: ['adresse', 'code_postal', 'ville'], echeances: [], premierChamp: `${ID_PREFIX}adresse` },
+  enregistrement: { titre: "Numéro d'enregistrement", champs: [], echeances: ['numero_enregistrement', 'enregistrement_date_echeance'], premierChamp: `${ID_PREFIX}numero_enregistrement` },
+  irsn: { titre: 'Inventaire IRSN', champs: [], echeances: ['irsn_date_envoi', 'irsn_date_echeance'], premierChamp: `${ID_PREFIX}irsn_date_envoi` },
+};
+
+const estSectionEtablissement = (id: string | null): id is SectionEtablissement =>
+  id !== null && Object.prototype.hasOwnProperty.call(SECTIONS_ETABLISSEMENT, id);
+
+/** Champs d'identité à corriger avant l'envoi (le statut juridique est contrôlé par le backend : liste fermée). */
+type ChampCorrigeable = EtablissementField | 'statut_juridique';
+type ErreursFiche = EtablissementErrors & { statut_juridique?: string };
+
+const MSG_CHAMPS_A_CORRIGER = 'Certains champs sont à corriger : voir les messages en rouge sous les champs.';
+const STATUT_MSG = 'Statut juridique non pris en charge : choisissez une valeur de la liste.';
+
+/** Statut enregistré hors de la liste (donnée ancienne, restaurée ou importée) : refusé par `etablissement_update`. */
+export const statutInvalide = (s: string | null | undefined): boolean => {
+  const t = (s ?? '').trim();
+  return t !== '' && STATUTS_JURIDIQUES.indexOf(t) < 0;
+};
+
+/** Section qui contient un champ (identité ou échéance). */
+const sectionDuChamp = (f: ChampCorrigeable | EcheanceField): SectionEtablissement =>
+  (Object.keys(SECTIONS_ETABLISSEMENT) as SectionEtablissement[]).find(s =>
+    (SECTIONS_ETABLISSEMENT[s].champs as readonly string[]).indexOf(f) >= 0
+    || (SECTIONS_ETABLISSEMENT[s].echeances as readonly string[]).indexOf(f) >= 0,
+  ) as SectionEtablissement;
+
+/**
+ * Valeurs ENREGISTRÉES invalides hors de la section ouverte (donnée ancienne, restaurée ou
+ * importée) : `etablissement_update` valide toute la fiche et refuserait l'enregistrement.
+ * Ces champs sont proposés à la correction dans la section ouverte et partent avec elle : on
+ * n'est jamais bloqué, même quand plusieurs sections ont une valeur invalide.
+ */
+export function champsACorrigerAilleurs(
+  e: EtablissementType,
+  section: SectionEtablissement,
+): { champs: ChampCorrigeable[]; echeances: EcheanceField[] } {
+  const errs = validateEtablissement(fromEtablissement(e));
+  const echErrs = validateEcheances(echeancesFromEtablissement(e));
+  const { champs, echeances } = SECTIONS_ETABLISSEMENT[section];
+  const aCorriger: ChampCorrigeable[] = ETAB_FIELD_ORDER.filter(f => errs[f] && champs.indexOf(f) < 0);
+  if (statutInvalide(e.statut_juridique) && champs.indexOf('statut_juridique') < 0) aCorriger.unshift('statut_juridique');
+  const ech = ECHEANCE_FIELD_ORDER.filter(f => echErrs[f] && echeances.indexOf(f) < 0);
+  // Date d'envoi IRSN à corriger : l'échéance (pré-remplie à envoi + 1 an, contrôlée par rapport
+  // à l'envoi) l'accompagne, sinon elle resterait cachée, non enregistrée ou refusée par le backend.
+  if (ech.indexOf('irsn_date_envoi') >= 0 && ech.indexOf('irsn_date_echeance') < 0 && echeances.indexOf('irsn_date_echeance') < 0) {
+    ech.push('irsn_date_echeance');
+  }
+  return { champs: aCorriger, echeances: ech };
+}
+
+/** Focus sur le premier champ en erreur dans l'ordre de la page (champs de la section avant le bloc de corrections). */
+function focusPremiereErreur(champs: string[]) {
+  let premier: HTMLElement | null = null;
+  for (const f of champs) {
+    const el = document.getElementById(`${ID_PREFIX}${f}`);
+    if (!el) continue;
+    if (!premier || (premier.compareDocumentPosition(el) & 2) !== 0) premier = el; // 2 = el précède premier
+  }
+  premier?.focus();
+}
+
+const LIBELLES_CORRECTION: Record<ChampCorrigeable | EcheanceField, string> = {
+  denomination: 'Dénomination / raison sociale',
+  statut_juridique: 'Statut juridique',
+  siret: 'Numéro SIRET',
+  telephone: 'Téléphone',
+  email: 'Email',
+  site_internet: 'Site internet',
+  code_postal: 'Code postal',
+  numero_enregistrement: "Numéro d'enregistrement",
+  enregistrement_date_echeance: "Date d'échéance du numéro d'enregistrement",
+  irsn_date_envoi: "Date d'envoi de l'inventaire IRSN",
+  irsn_date_echeance: "Date d'échéance de l'inventaire IRSN",
+};
+
 function fromEtablissement(e: EtablissementType): FormValues {
   return {
     denomination: e.denomination,
@@ -66,9 +154,18 @@ function ReadValue({ children, mono }: { children: React.ReactNode; mono?: boole
 }
 
 export default function Etablissement() {
+  return (
+    <EditionSectionsProvider>
+      <EtablissementPage />
+    </EditionSectionsProvider>
+  );
+}
+
+function EtablissementPage() {
   const queryClient = useQueryClient();
-  const [isEditing, setIsEditing] = useState(false);
-  const [errors, setErrors] = useState<EtablissementErrors>({});
+  const { active, terminer } = useEditionSections();
+  const sectionActive = estSectionEtablissement(active) ? active : null;
+  const [errors, setErrors] = useState<ErreursFiche>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [formData, setFormData] = useState<FormValues>({
     denomination: '',
@@ -96,7 +193,7 @@ export default function Etablissement() {
     setEcheances(v);
   };
 
-  const { data: etablissement, isLoading } = useQuery({
+  const { data: etablissement, isLoading, dataUpdatedAt } = useQuery({
     queryKey: ['etablissement', 1],
     queryFn: () => api.etablissement.get(1),
     staleTime: 5 * 60 * 1000,
@@ -110,17 +207,29 @@ export default function Etablissement() {
   });
   const docOf = (type: string) => (etabDocs ?? []).find(d => d.type_document === type) ?? null;
 
-  // Hors édition seulement : un rechargement des données ne doit pas effacer une saisie en cours.
+  // La saisie repart des valeurs enregistrées à chaque ouverture (ou fermeture) d'une section,
+  // et suit les données rechargées hors édition ; pendant l'édition, un rechargement ne l'efface pas.
+  const sectionPrecedente = React.useRef<SectionEtablissement | null>(null);
   React.useEffect(() => {
-    if (etablissement && !isEditing) {
+    if (!etablissement) return;
+    if (sectionActive === null || sectionActive !== sectionPrecedente.current) {
       setFormData(fromEtablissement(etablissement));
       resetEcheances(etablissement);
+      setErrors({});
+      setEcheanceErrors({});
+      setFormError(null);
     }
-  }, [etablissement, isEditing]);
+    sectionPrecedente.current = sectionActive;
+  }, [etablissement, sectionActive]);
+
+  // Heure du dernier enregistrement réussi : une charge utile ne part jamais de données
+  // chargées avant lui (rechargement échoué), sinon elle effacerait la section enregistrée.
+  const enregistreA = React.useRef(0);
 
   const updateMutation = useMutation({
-    mutationFn: async ({ values, ech }: { values: FormValues; ech: EcheancesFormValues }) => {
+    mutationFn: async ({ values, ech }: { section: SectionEtablissement; values: FormValues; ech: EcheancesFormValues }) => {
       // Une seule commande, une seule transaction : la fiche n'est jamais enregistrée à moitié.
+      // Les champs des autres sections gardent leur valeur enregistrée (saisie remise à zéro à l'ouverture).
       await api.etablissement.update({
         id: 1,
         denomination: values.denomination,
@@ -134,12 +243,13 @@ export default function Etablissement() {
         siteInternet: values.site_internet,
         echeances: normalizeEcheances(ech),
       });
+      enregistreA.current = Date.now();
     },
-    onSuccess: async () => {
+    onSuccess: async (_r, { section }) => {
       // Attendre le rechargement : sinon le formulaire repart des anciennes valeurs en cache.
       await queryClient.invalidateQueries({ queryKey: ['etablissement'] });
-      setIsEditing(false);
       setFormError(null);
+      terminer(section);
       toast.success('Établissement mis à jour avec succès');
     },
     onError: err => {
@@ -148,6 +258,11 @@ export default function Etablissement() {
       toast.error(msg);
     },
   });
+
+  // Le message « champs à corriger » disparaît dès que plus aucune erreur n'est affichée.
+  React.useEffect(() => {
+    if (formError === MSG_CHAMPS_A_CORRIGER && !Object.values(errors).some(Boolean) && !Object.values(echeanceErrors).some(Boolean)) setFormError(null);
+  }, [formError, errors, echeanceErrors]);
 
   const handleChange = (field: keyof FormValues, value: string | null) => {
     const next = { ...formData, [field]: value };
@@ -201,34 +316,50 @@ export default function Etablissement() {
     setEcheanceErrors(prev => ({ ...prev, [field]: msg ?? undefined }));
   };
 
+  // Annulation : l'effet de remise à zéro s'exécute quand la section se ferme.
   const handleCancel = () => {
-    if (etablissement) {
-      setFormData(fromEtablissement(etablissement));
-      resetEcheances(etablissement);
-    }
-    setEcheanceErrors({});
-    setErrors({});
     setFormError(null);
-    setIsEditing(false);
   };
 
-  const handleSave = (e?: React.FormEvent) => {
-    e?.preventDefault();
-    const errs = validateEtablissement(formData);
-    const echErrs = validateEcheances(echeances);
+  /**
+   * Enregistre la section ouverte : charge utile = valeurs enregistrées (dernier chargement)
+   * + champs de la section ouverte seulement ; une saisie d'une autre section ne part jamais.
+   */
+  const handleSave = (section: SectionEtablissement) => {
+    if (!etablissement) return;
+    // Données d'avant le dernier enregistrement, ou invalidées (import, restauration…) sans
+    // rechargement réussi : rechargées d'abord, jamais de valeur périmée envoyée.
+    if (dataUpdatedAt < enregistreA.current || queryClient.getQueryState(['etablissement', 1])?.isInvalidated) {
+      setFormError("Les données de l'établissement n'ont pas pu être rechargées (ou sont en cours de rechargement). Réessayez dans un instant.");
+      void queryClient.invalidateQueries({ queryKey: ['etablissement'] });
+      return;
+    }
+    // Champs de la section + valeurs enregistrées invalides d'autres sections, corrigées ici.
+    const corrections = champsACorrigerAilleurs(etablissement, section);
+    const champs: readonly (keyof FormValues)[] = [...SECTIONS_ETABLISSEMENT[section].champs, ...corrections.champs];
+    const champsEch: readonly EcheanceField[] = [...SECTIONS_ETABLISSEMENT[section].echeances, ...corrections.echeances];
+    let valeurs: FormValues = fromEtablissement(etablissement);
+    for (const f of champs) valeurs = { ...valeurs, [f]: formData[f] };
+    const ech: EcheancesFormValues = { ...echeancesFromEtablissement(etablissement) };
+    for (const f of champsEch) ech[f] = echeancesRef.current[f];
+
+    const toutes = validateEtablissement(valeurs);
+    const toutesEch = validateEcheances(ech);
+    const errs: ErreursFiche = {};
+    if (champs.indexOf('statut_juridique') >= 0 && statutInvalide(valeurs.statut_juridique)) errs.statut_juridique = STATUT_MSG;
+    for (const f of ETAB_FIELD_ORDER) if (champs.indexOf(f) >= 0 && toutes[f]) errs[f] = toutes[f];
+    const echErrs: EcheancesErrors = {};
+    for (const f of ECHEANCE_FIELD_ORDER) if (champsEch.indexOf(f) >= 0 && toutesEch[f]) echErrs[f] = toutesEch[f];
     setErrors(errs);
     setEcheanceErrors(echErrs);
     if (Object.keys(errs).length > 0 || Object.keys(echErrs).length > 0) {
-      setFormError('Certains champs sont à corriger : voir les messages en rouge sous les champs.');
-      if (Object.keys(errs).length > 0) focusFirstError(errs, ID_PREFIX);
-      else document.getElementById(`${ID_PREFIX}${ECHEANCE_FIELD_ORDER.find(f => echErrs[f])}`)?.focus();
+      setFormError(MSG_CHAMPS_A_CORRIGER);
+      focusPremiereErreur([...Object.keys(errs), ...Object.keys(echErrs)].filter(f => (errs as Record<string, string | undefined>)[f] || (echErrs as Record<string, string | undefined>)[f]));
       return;
     }
     setFormError(null);
-    updateMutation.mutate({ values: normalizeEtablissement(formData), ech: echeances });
+    updateMutation.mutate({ section, values: normalizeEtablissement(valeurs), ech });
   };
-
-  const siretValid = !!formData.siret && validateSiret(formData.siret) === null;
 
   if (isLoading) {
     return (
@@ -246,57 +377,94 @@ export default function Etablissement() {
     );
   }
 
+  // Lecture : valeurs enregistrées (jamais la saisie d'une section abandonnée).
+  const saved = fromEtablissement(etablissement);
+  const savedNorm = normalizeEtablissement(saved);
+  const savedEch = normalizeEcheances(echeancesFromEtablissement(etablissement));
+  const formNorm = normalizeEtablissement(formData);
+  const echNorm = normalizeEcheances(echeances);
+  const corrections = sectionActive ? champsACorrigerAilleurs(etablissement, sectionActive) : { champs: [], echeances: [] };
+  const modifie = (section: SectionEtablissement) =>
+    sectionActive === section && (
+      [...SECTIONS_ETABLISSEMENT[section].champs, ...corrections.champs].some(f => (formNorm[f] ?? null) !== (savedNorm[f] ?? null))
+      || [...SECTIONS_ETABLISSEMENT[section].echeances, ...corrections.echeances].some(f => echNorm[cleEcheance[f]] !== savedEch[cleEcheance[f]])
+    );
+  const edition = (section: SectionEtablissement) => sectionActive === section;
+
+  // Champs d'autres sections à corriger (valeur enregistrée invalide), dans la section ouverte.
+  const blocCorrections = (section: SectionEtablissement) => {
+    if (!edition(section) || corrections.champs.length + corrections.echeances.length === 0) return null;
+    const suffixe = (f: ChampCorrigeable | EcheanceField) => `${LIBELLES_CORRECTION[f]} (section « ${SECTIONS_ETABLISSEMENT[sectionDuChamp(f)].titre} »)`;
+    return (
+      <div role="group" aria-labelledby="etab-corrections-titre" className="p-3 rounded border border-warnBorder bg-warnBg space-y-3.5">
+        <p id="etab-corrections-titre" className="text-sm text-warn leading-snug">
+          Valeurs enregistrées à corriger dans d'autres sections : elles empêchent l'enregistrement et partiront avec cette section.
+        </p>
+        {corrections.champs.map(f => f === 'statut_juridique' ? (
+          <FormField key={f} label={suffixe(f)} error={errors.statut_juridique}>
+            <SelectStatut id={`${ID_PREFIX}${f}`} value={formData.statut_juridique} onChange={v => handleChange('statut_juridique', v)} />
+          </FormField>
+        ) : (
+          <FormField key={f} label={suffixe(f)} error={errors[f]}>
+            <Input
+              id={`${ID_PREFIX}${f}`}
+              value={(f === 'denomination' ? formData.denomination : formData[f]) || ''}
+              onChange={e => {
+                const v = f === 'siret' || f === 'code_postal' ? e.target.value.replace(/[^\d\s]/g, '') : e.target.value;
+                handleChange(f, f === 'denomination' ? v : v || null);
+              }}
+              onBlur={() => handleBlur(f)}
+            />
+          </FormField>
+        ))}
+        {corrections.echeances.map(f => (
+          <FormField key={f} label={suffixe(f)} error={echeanceErrors[f]}>
+            {f === 'numero_enregistrement' ? (
+              <Input
+                id={`${ID_PREFIX}${f}`}
+                value={echeances[f]}
+                onChange={e => handleEcheanceChange(f, e.target.value)}
+                onBlur={() => handleEcheanceBlur(f)}
+                className="font-mono"
+              />
+            ) : (
+              <DateInput
+                id={`${ID_PREFIX}${f}`}
+                value={echeances[f]}
+                onChange={v => handleEcheanceChange(f, v)}
+                onBlur={() => handleEcheanceBlur(f)}
+              />
+            )}
+          </FormField>
+        ))}
+      </div>
+    );
+  };
+  const propsSection = (section: SectionEtablissement) => ({
+    id: section,
+    titre: SECTIONS_ETABLISSEMENT[section].titre,
+    premierChamp: SECTIONS_ETABLISSEMENT[section].premierChamp,
+    modifie: modifie(section),
+    enCours: updateMutation.isPending,
+    erreur: edition(section) ? formError : null,
+    onAnnuler: handleCancel,
+    onEnregistrer: () => handleSave(section),
+  });
+
+  const siretValid = !!saved.siret && validateSiret(saved.siret) === null;
+
   return (
     <div className="space-y-4">
       <PageHead
         title="Établissement"
         sub="Informations administratives et documents réglementaires"
-        actions={
-          isEditing ? (
-            <>
-              <Button
-                variant="ghost"
-                type="button"
-                onClick={handleCancel}
-                disabled={updateMutation.isPending}
-              >
-                Annuler
-              </Button>
-              <Button
-                variant="primary"
-                type="submit"
-                form="etablissement-form"
-                disabled={updateMutation.isPending}
-                className="inline-flex gap-2"
-              >
-                <Save size={14} />
-                {updateMutation.isPending ? 'Enregistrement…' : 'Enregistrer'}
-              </Button>
-            </>
-          ) : (
-            <Button
-              variant="default"
-              type="button"
-              onClick={() => setIsEditing(true)}
-              className="inline-flex gap-2"
-            >
-              <Edit size={14} />
-              Modifier
-            </Button>
-          )
-        }
       />
 
-      {isEditing && formError && <FormError>{formError}</FormError>}
-
-      <form id="etablissement-form" noValidate onSubmit={handleSave} className="grid grid-cols-1 xl:grid-cols-2 gap-3.5">
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-3.5">
         {/* Identification */}
-        <Card>
-          <CardHead>
-            <CardTitle>Identification</CardTitle>
-          </CardHead>
-          <CardBody className="grid grid-cols-2 gap-y-3.5 gap-x-5">
-            {isEditing ? (
+        <SectionEditable {...propsSection('identification')}>
+          <div className="grid grid-cols-2 gap-y-3.5 gap-x-5">
+            {edition('identification') ? (
               <FormField
                 className="col-span-2"
                 label="Dénomination / raison sociale"
@@ -310,39 +478,31 @@ export default function Etablissement() {
                   onChange={e => handleChange('denomination', e.target.value)}
                   onBlur={() => handleBlur('denomination')}
                   placeholder="Ex. Clinique Saint-Louis"
-                  autoFocus
                 />
               </FormField>
             ) : (
               <Field className="col-span-2">
                 <Label>Dénomination / raison sociale</Label>
-                <ReadValue>{formData.denomination}</ReadValue>
+                <ReadValue>{saved.denomination}</ReadValue>
               </Field>
             )}
 
-            {isEditing ? (
-              <FormField label="Statut juridique" hint="Forme juridique indiquée sur le Kbis">
-                <Select
+            {edition('identification') ? (
+              <FormField label="Statut juridique" hint="Forme juridique indiquée sur le Kbis" error={errors.statut_juridique}>
+                <SelectStatut
                   id={`${ID_PREFIX}statut_juridique`}
-                  value={formData.statut_juridique || ''}
-                  onChange={e => handleChange('statut_juridique', e.target.value || null)}
-                >
-                  <option value="">Sélectionner…</option>
-                  {STATUTS_JURIDIQUES.map(statut => (
-                    <option key={statut} value={statut}>
-                      {statut}
-                    </option>
-                  ))}
-                </Select>
+                  value={formData.statut_juridique}
+                  onChange={v => handleChange('statut_juridique', v)}
+                />
               </FormField>
             ) : (
               <Field>
                 <Label>Statut juridique</Label>
-                <ReadValue>{formData.statut_juridique}</ReadValue>
+                <ReadValue>{saved.statut_juridique}</ReadValue>
               </Field>
             )}
 
-            {isEditing ? (
+            {edition('identification') ? (
               <FormField
                 label="Numéro SIRET"
                 hint={`14 chiffres, espaces acceptés. ${ETAB_EXAMPLES.siret}`}
@@ -362,19 +522,17 @@ export default function Etablissement() {
             ) : (
               <Field>
                 <Label>Numéro SIRET</Label>
-                <ReadValue mono>{formData.siret ? formatSiret(formData.siret) : null}</ReadValue>
+                <ReadValue mono>{saved.siret}</ReadValue>
               </Field>
             )}
-          </CardBody>
-        </Card>
+          </div>
+          {blocCorrections('identification')}
+        </SectionEditable>
 
         {/* Coordonnées */}
-        <Card>
-          <CardHead>
-            <CardTitle>Coordonnées</CardTitle>
-          </CardHead>
-          <CardBody className="grid grid-cols-2 gap-y-3.5 gap-x-5">
-            {isEditing ? (
+        <SectionEditable {...propsSection('coordonnees')}>
+          <div className="grid grid-cols-2 gap-y-3.5 gap-x-5">
+            {edition('coordonnees') ? (
               <FormField label="Téléphone" hint={ETAB_EXAMPLES.telephone} error={errors.telephone}>
                 <Input
                   id={`${ID_PREFIX}telephone`}
@@ -389,11 +547,11 @@ export default function Etablissement() {
             ) : (
               <Field>
                 <Label>Téléphone</Label>
-                <ReadValue>{formData.telephone}</ReadValue>
+                <ReadValue>{saved.telephone}</ReadValue>
               </Field>
             )}
 
-            {isEditing ? (
+            {edition('coordonnees') ? (
               <FormField label="Email" hint={ETAB_EXAMPLES.email} error={errors.email}>
                 <Input
                   id={`${ID_PREFIX}email`}
@@ -408,11 +566,11 @@ export default function Etablissement() {
             ) : (
               <Field>
                 <Label>Email</Label>
-                <ReadValue>{formData.email}</ReadValue>
+                <ReadValue>{saved.email}</ReadValue>
               </Field>
             )}
 
-            {isEditing ? (
+            {edition('coordonnees') ? (
               <FormField
                 className="col-span-2"
                 label="Site internet"
@@ -431,19 +589,17 @@ export default function Etablissement() {
             ) : (
               <Field className="col-span-2">
                 <Label>Site internet</Label>
-                <ReadValue>{formData.site_internet}</ReadValue>
+                <ReadValue>{saved.site_internet}</ReadValue>
               </Field>
             )}
-          </CardBody>
-        </Card>
+          </div>
+          {blocCorrections('coordonnees')}
+        </SectionEditable>
 
         {/* Adresse */}
-        <Card className="xl:col-span-2">
-          <CardHead>
-            <CardTitle>Adresse</CardTitle>
-          </CardHead>
-          <CardBody className="grid grid-cols-2 gap-y-3.5 gap-x-5">
-            {isEditing ? (
+        <SectionEditable {...propsSection('adresse')} className="xl:col-span-2">
+          <div className="grid grid-cols-2 gap-y-3.5 gap-x-5">
+            {edition('adresse') ? (
               <FormField className="col-span-2" label="Adresse" hint={`Numéro et voie. ${ETAB_EXAMPLES.adresse}`}>
                 <Input
                   id={`${ID_PREFIX}adresse`}
@@ -456,11 +612,11 @@ export default function Etablissement() {
             ) : (
               <Field className="col-span-2">
                 <Label>Adresse</Label>
-                <ReadValue>{formData.adresse}</ReadValue>
+                <ReadValue>{saved.adresse}</ReadValue>
               </Field>
             )}
 
-            {isEditing ? (
+            {edition('adresse') ? (
               <FormField label="Code postal" hint={`5 chiffres. ${ETAB_EXAMPLES.codePostal}`} error={errors.code_postal}>
                 <Input
                   id={`${ID_PREFIX}code_postal`}
@@ -477,11 +633,11 @@ export default function Etablissement() {
             ) : (
               <Field>
                 <Label>Code postal</Label>
-                <ReadValue mono>{formData.code_postal}</ReadValue>
+                <ReadValue mono>{saved.code_postal}</ReadValue>
               </Field>
             )}
 
-            {isEditing ? (
+            {edition('adresse') ? (
               <FormField label="Ville" hint={ETAB_EXAMPLES.ville}>
                 <Input
                   id={`${ID_PREFIX}ville`}
@@ -494,14 +650,12 @@ export default function Etablissement() {
             ) : (
               <Field>
                 <Label>Ville</Label>
-                <ReadValue>{formData.ville}</ReadValue>
+                <ReadValue>{saved.ville}</ReadValue>
               </Field>
             )}
-          </CardBody>
-        </Card>
-
-        {/* Bouton invisible : Entrée dans un champ texte soumet le formulaire. */}
-        <button type="submit" hidden aria-hidden="true" tabIndex={-1} />
+          </div>
+          {blocCorrections('adresse')}
+        </SectionEditable>
 
         {/* K-Bis */}
         <Card className="xl:col-span-2">
@@ -515,11 +669,11 @@ export default function Etablissement() {
                 SIRET
               </div>
               <div className="flex-1 bg-white border border-borderStrong rounded px-3 py-2 font-mono text-base tracking-[0.08em] font-medium">
-                {formData.siret ? (
-                  formatSiret(formData.siret)
+                {saved.siret ? (
+                  saved.siret
                 ) : (
                   <span className="text-textSoft text-sm tracking-normal font-sans font-normal">
-                    Non renseigné — cliquez sur « Modifier » pour le saisir
+                    Non renseigné — à saisir dans la section « Identification » (bouton « Modifier »)
                   </span>
                 )}
               </div>
@@ -538,14 +692,15 @@ export default function Etablissement() {
           </CardBody>
         </Card>
 
-        {etablissement && <LogoSection etablissementId={etablissement.id} />}
+        <LogoSection etablissementId={etablissement.id} />
 
-        {etablissement && <DelaisAppareilsSection />}
+        <DelaisAppareilsSection />
 
         {/* Numéro d'enregistrement et inventaire IRSN (rappels : 6 mois / 1 mois avant l'échéance) */}
         <EnregistrementSection
           etablissement={etablissement}
-          isEditing={isEditing}
+          section={propsSection('enregistrement')}
+          corrections={blocCorrections('enregistrement')}
           values={echeances}
           errors={echeanceErrors}
           onChange={handleEcheanceChange}
@@ -554,14 +709,46 @@ export default function Etablissement() {
         />
         <InventaireIrsnSection
           etablissement={etablissement}
-          isEditing={isEditing}
+          section={propsSection('irsn')}
+          corrections={blocCorrections('irsn')}
           values={echeances}
           errors={echeanceErrors}
           onChange={handleEcheanceChange}
           onBlur={handleEcheanceBlur}
           doc={docOf('inventaire_irsn')}
         />
-      </form>
+      </div>
     </div>
   );
 }
+
+/**
+ * Liste des statuts juridiques. Un statut enregistré hors liste reste affiché (option
+ * désactivée) au lieu d'un « Sélectionner… » trompeur : il est à remplacer avant d'enregistrer.
+ */
+function SelectStatut({ id, value, onChange }: { id: string; value: string | null; onChange: (v: string | null) => void }) {
+  const horsListe = statutInvalide(value);
+  return (
+    <Select id={id} value={value || ''} onChange={e => onChange(e.target.value || null)}>
+      <option value="">Sélectionner…</option>
+      {horsListe && (
+        <option value={value as string} disabled>
+          {`${value} (non pris en charge)`}
+        </option>
+      )}
+      {STATUTS_JURIDIQUES.map(statut => (
+        <option key={statut} value={statut}>
+          {statut}
+        </option>
+      ))}
+    </Select>
+  );
+}
+
+/** Champ du formulaire → clé de `normalizeEcheances` (comparaison avec les valeurs enregistrées). */
+const cleEcheance: Record<EcheanceField, keyof ReturnType<typeof normalizeEcheances>> = {
+  numero_enregistrement: 'numeroEnregistrement',
+  enregistrement_date_echeance: 'enregistrementDateEcheance',
+  irsn_date_envoi: 'irsnDateEnvoi',
+  irsn_date_echeance: 'irsnDateEcheance',
+};

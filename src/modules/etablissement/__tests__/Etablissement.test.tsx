@@ -69,18 +69,19 @@ describe('Etablissement', () => {
       expect(screen.getByText('Clinique Saint-Louis')).toBeInTheDocument();
     });
 
-    // Click on "Modifier" button
-    const modifierButton = screen.getByText('Modifier');
-    fireEvent.click(modifierButton);
-
-    // Check that input fields are pre-filled
+    // « Modifier » de la section Identification : seule cette section passe en édition.
+    fireEvent.click(screen.getByRole('button', { name: 'Modifier — Identification' }));
     await waitFor(() => {
-      const denominationInput = screen.getByDisplayValue('Clinique Saint-Louis');
-      expect(denominationInput).toBeInTheDocument();
-
-      const emailInput = screen.getByDisplayValue('contact@clinique.fr');
-      expect(emailInput).toBeInTheDocument();
+      expect(screen.getByDisplayValue('Clinique Saint-Louis')).toBeInTheDocument();
     });
+    expect(screen.queryByDisplayValue('contact@clinique.fr')).not.toBeInTheDocument();
+
+    // Puis la section Coordonnées (rien n'a changé : pas de confirmation).
+    fireEvent.click(screen.getByRole('button', { name: 'Modifier — Coordonnées' }));
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('contact@clinique.fr')).toBeInTheDocument();
+    });
+    expect(screen.queryByDisplayValue('Clinique Saint-Louis')).not.toBeInTheDocument();
   });
 
   it('should display K-Bis section with "Charger le PDF" button when no document', async () => {
@@ -142,37 +143,54 @@ describe('Etablissement', () => {
       });
     };
 
-    it("bloque l'envoi et explique quoi corriger (SIRET, email, code postal)", async () => {
+    const ouvrir = async (user: ReturnType<typeof userEvent.setup>, titre: string) =>
+      user.click(await screen.findByRole('button', { name: `Modifier — ${titre}` }));
+
+    it("bloque l'envoi et explique quoi corriger (SIRET)", async () => {
       setupMock();
       const user = userEvent.setup();
       renderWithProviders(<Etablissement />, { route: '/etablissement' });
-      await user.click(await screen.findByText('Modifier'));
+      await ouvrir(user, 'Identification');
 
       const siret = screen.getByLabelText('Numéro SIRET');
       await user.clear(siret);
       await user.type(siret, '123 456');
-      const email = screen.getByLabelText('Email');
-      await user.clear(email);
-      await user.type(email, 'contact.clinique.fr');
-      const cp = screen.getByLabelText('Code postal');
-      await user.clear(cp);
-      await user.type(cp, '750');
-
       await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
 
       expect(await screen.findByText(/14 chiffres .*6 saisis/)).toBeInTheDocument();
-      expect(screen.getByText(/Il manque le « @ »/)).toBeInTheDocument();
-      expect(screen.getByText(/5 chiffres\. Ex\. 75015\./)).toBeInTheDocument();
       expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'etablissement_update')).toBe(false);
       // Le focus est placé sur le premier champ en erreur
       expect(document.activeElement).toBe(siret);
+    });
+
+    it("bloque l'envoi et explique quoi corriger (email, code postal)", async () => {
+      setupMock();
+      const user = userEvent.setup();
+      renderWithProviders(<Etablissement />, { route: '/etablissement' });
+      await ouvrir(user, 'Coordonnées');
+      const email = screen.getByLabelText('Email');
+      await user.clear(email);
+      await user.type(email, 'contact.clinique.fr');
+      await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+      expect(await screen.findByText(/Il manque le « @ »/)).toBeInTheDocument();
+      expect(document.activeElement).toBe(email);
+
+      // Annuler puis la section Adresse.
+      await user.click(screen.getByRole('button', { name: 'Annuler' }));
+      await ouvrir(user, 'Adresse');
+      const cp = screen.getByLabelText('Code postal');
+      await user.clear(cp);
+      await user.type(cp, '750');
+      await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+      expect(await screen.findByText(/5 chiffres\. Ex\. 75015\./)).toBeInTheDocument();
+      expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'etablissement_update')).toBe(false);
     });
 
     it('SIRET à 11 chiffres : message « 14 chiffres … 11 saisis » + bandeau récapitulatif, exemple valide affiché', async () => {
       setupMock();
       const user = userEvent.setup();
       renderWithProviders(<Etablissement />, { route: '/etablissement' });
-      await user.click(await screen.findByText('Modifier'));
+      await ouvrir(user, 'Identification');
 
       expect(screen.getByText('14 chiffres, espaces acceptés. Ex. 732 829 320 00074')).toBeInTheDocument();
 
@@ -193,7 +211,7 @@ describe('Etablissement', () => {
       setupMock();
       const user = userEvent.setup();
       renderWithProviders(<Etablissement />, { route: '/etablissement' });
-      await user.click(await screen.findByText('Modifier'));
+      await ouvrir(user, 'Identification');
 
       const siret = screen.getByLabelText('Numéro SIRET');
       await user.clear(siret);
@@ -213,7 +231,7 @@ describe('Etablissement', () => {
       setupMock();
       const user = userEvent.setup();
       renderWithProviders(<Etablissement />, { route: '/etablissement' });
-      await user.click(await screen.findByText('Modifier'));
+      await ouvrir(user, 'Identification');
 
       const denom = screen.getByLabelText(/Dénomination/);
       await user.clear(denom);
@@ -230,7 +248,7 @@ describe('Etablissement', () => {
       setupMock();
       const user = userEvent.setup();
       renderWithProviders(<Etablissement />, { route: '/etablissement' });
-      await user.click(await screen.findByText('Modifier'));
+      await ouvrir(user, 'Coordonnées');
 
       const email = screen.getByLabelText('Email');
       await user.clear(email);
@@ -263,7 +281,7 @@ describe('Etablissement', () => {
       });
       const user = userEvent.setup();
       renderWithProviders(<Etablissement />, { route: '/etablissement' });
-      await user.click(await screen.findByText('Modifier'));
+      await ouvrir(user, 'Identification');
       await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
       expect(await screen.findByText(/Impossible d'enregistrer l'établissement : la base de données est occupée/)).toBeInTheDocument();
     });

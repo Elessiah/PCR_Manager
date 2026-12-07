@@ -14,6 +14,7 @@ import {
   fill,
   fillAndBlur,
   goto,
+  ouvrirSection,
   openSession,
   pressEnterIn,
   waitForFieldError,
@@ -39,7 +40,8 @@ describe('Établissement — SIRET et code postal (E2E)', { timeout: 180_000 }, 
   });
 
   it('SIRET à 11 chiffres → message « 14 chiffres … 11 saisis »', async () => {
-    await clickButton(page, 'Modifier', { exact: true });
+    // Lot O : chaque section a son propre « Modifier ».
+    await ouvrirSection(page, 'identification', 'etab-denomination');
     await fillAndBlur(page, 'Numéro SIRET', '73282932000');
     const err = await waitForFieldError(page, 'Numéro SIRET', '14 chiffres');
     expect(err).toContain('11 saisis');
@@ -50,7 +52,24 @@ describe('Établissement — SIRET et code postal (E2E)', { timeout: 180_000 }, 
     await waitForFieldError(page, 'Numéro SIRET', "n'existe pas");
   });
 
+  it('enregistre avec le SIRET « 732 829 320 00074 » (Entrée dans la section Identification)', async () => {
+    await fillAndBlur(page, 'Numéro SIRET', '73282932000074');
+    await waitForNoFieldError(page, 'Numéro SIRET');
+    // Mise en forme à la sortie du champ.
+    await waitForFieldValue(page, 'Numéro SIRET', '732 829 320 00074');
+    await pressEnterIn(page, 'Numéro SIRET');
+
+    await waitForText(page, 'Établissement mis à jour avec succès');
+    await waitForText(page, 'SIRET valide');
+    await waitForText(page, '732 829 320 00074');
+    // Barre latérale : SIRET groupé.
+    await waitForText(page, 'SIRET 732 829 320 00074');
+    // Section refermée : le focus revient à son bouton « Modifier ».
+    await page.waitForFunction(() => document.activeElement?.id === 'modifier-identification');
+  });
+
   it('code postal à 4 chiffres refusé, enregistrement bloqué', async () => {
+    await ouvrirSection(page, 'adresse', 'etab-adresse');
     await fillAndBlur(page, 'Code postal', '7501');
     await waitForFieldError(page, 'Code postal', '5 chiffres');
     await pressEnterIn(page, 'Code postal');
@@ -61,23 +80,37 @@ describe('Établissement — SIRET et code postal (E2E)', { timeout: 180_000 }, 
     );
   });
 
-  it('enregistre avec le SIRET « 732 829 320 00074 » et un code postal valide', async () => {
-    await fillAndBlur(page, 'Numéro SIRET', '73282932000074');
-    await waitForNoFieldError(page, 'Numéro SIRET');
-    // Mise en forme à la sortie du champ.
-    await waitForFieldValue(page, 'Numéro SIRET', '732 829 320 00074');
+  it('enregistre un code postal valide', async () => {
     await fill(page, 'Code postal', '75015');
     await waitForNoFieldError(page, 'Code postal');
     await pressEnterIn(page, 'Code postal');
 
     await waitForText(page, 'Établissement mis à jour avec succès');
     await waitForNoText(page, 'Certains champs sont à corriger');
-    await waitForText(page, 'SIRET valide');
-    await waitForText(page, '732 829 320 00074');
-    // Barre latérale : SIRET groupé.
-    await waitForText(page, 'SIRET 732 829 320 00074');
     // Lecture : code postal enregistré.
     await waitForText(page, '75015');
+  });
+
+  it('Échap annule la section ouverte', async () => {
+    await ouvrirSection(page, 'adresse', 'etab-adresse');
+    await fill(page, 'Ville', 'Ville abandonnée');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.activeElement?.id === 'modifier-adresse');
+    await waitForNoText(page, 'Ville abandonnée');
+  });
+
+  it("modifications non enregistrées : confirmation avant d'ouvrir une autre section", async () => {
+    await ouvrirSection(page, 'adresse', 'etab-adresse');
+    await fill(page, 'Ville', 'Ville en cours');
+    await (await page.waitForSelector('#modifier-coordonnees:not([disabled])'))!.click();
+    await waitForText(page, 'Les modifications de « Adresse » ne sont pas enregistrées.');
+    await clickButton(page, 'Continuer la saisie', { exact: true });
+    await waitForFieldValue(page, 'Ville', 'Ville en cours');
+    await (await page.waitForSelector('#modifier-coordonnees:not([disabled])'))!.click();
+    await clickButton(page, 'Abandonner et modifier « Coordonnées »', { exact: true });
+    await page.waitForFunction(() => document.activeElement?.id === 'etab-telephone');
+    await waitForNoText(page, 'Ville en cours');
+    await clickButton(page, 'Annuler', { exact: true });
   });
 
   it('la saisie persiste après rechargement', async () => {

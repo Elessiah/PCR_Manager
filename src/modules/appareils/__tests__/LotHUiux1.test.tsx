@@ -5,6 +5,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { renderWithProviders, screen, waitFor } from '../../../test/test-utils';
 import { ModalShell } from '../AppareilModals';
 import VerificationTechniqueCard from '../VerificationsTechniques';
+import { EditionSectionsProvider } from '../../../components/ui/EditionSection';
 import DelaisAppareilsSection from '../../etablissement/DelaisAppareilsSection';
 import type { Appareil, VerificationTechnique, VtInterneGrille } from '../../../types/domain';
 
@@ -119,10 +120,10 @@ describe('VerificationTechniqueCard — historique', () => {
 describe('DelaisAppareilsSection — focus', () => {
   it('modifierLesRappels_donneLeFocusAuPremierChamp_etLeRendAuBoutonALAnnulation', async () => {
     const user = userEvent.setup();
-    renderWithProviders(<DelaisAppareilsSection />);
-    await user.click(screen.getByRole('button', { name: 'Modifier les rappels' }));
+    renderWithProviders(<EditionSectionsProvider><DelaisAppareilsSection /></EditionSectionsProvider>);
+    await user.click(screen.getByRole('button', { name: 'Modifier — Rappels des appareils' }));
     await waitFor(() => expect(document.getElementById('delai-appareil-controle_qualite')).toHaveFocus());
     await user.click(screen.getByRole('button', { name: 'Annuler' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Modifier les rappels' })).toHaveFocus());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Modifier — Rappels des appareils' })).toHaveFocus());
   });
 });

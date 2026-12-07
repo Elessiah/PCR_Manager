@@ -307,6 +307,16 @@ export async function fieldValue(page: Page, label: string): Promise<string> {
 }
 
 /**
+ * Ouvre une section éditable en place (bouton « Modifier » de son en-tête, lot O) et attend que
+ * le focus soit sur son premier champ : il y est placé après le rendu, une saisie commencée avant
+ * finirait en partie dans ce premier champ sur un runner CI lent.
+ */
+export async function ouvrirSection(page: Page, section: string, premierChamp: string, timeout = WAIT_TIMEOUT): Promise<void> {
+  await (await page.waitForSelector(`#modifier-${section}:not([disabled])`, { timeout }))!.click();
+  await page.waitForFunction((id: string) => document.activeElement?.id === id, { timeout }, premierChamp);
+}
+
+/**
  * Attend qu'un champ ait la valeur attendue (préremplissage, mise en forme au blur…).
  * Lire la valeur une seule fois juste après l'ouverture d'une modale est fragile :
  * le champ se synchronise un rendu plus tard, ce qui échoue sur un runner CI lent.

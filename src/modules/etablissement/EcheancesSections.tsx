@@ -1,8 +1,8 @@
 import React from 'react';
-import { Card, CardBody, CardHead, CardTitle } from '../../components/ui/Card';
 import { Badge } from '../../components/ui/Badge';
 import { DateInput } from '../../components/ui/DateInput';
 import { Field, FormField, Input, Label } from '../../components/ui/FormField';
+import { SectionEditable, useEditionSections } from '../../components/ui/EditionSection';
 import { formatDateFr } from '../../lib/dates';
 import {
   ALERTE_MOIS_ENREGISTREMENT,
@@ -24,15 +24,29 @@ import {
 
 export const ECHEANCE_ID_PREFIX = 'etab-';
 
+/** Propriétés de la carte éditable en place (voir SectionEditable). */
+export interface SectionEditableEtab {
+  id: string;
+  titre: string;
+  premierChamp: string;
+  modifie: boolean;
+  enCours: boolean;
+  erreur: string | null;
+  onAnnuler: () => void;
+  onEnregistrer: () => void;
+}
+
 interface SectionProps {
   /** Établissement enregistré : le statut affiché est celui des données sauvegardées. */
   etablissement: Etablissement;
-  isEditing: boolean;
+  section: SectionEditableEtab;
   values: EcheancesFormValues;
   errors: EcheancesErrors;
   onChange: (field: EcheanceField, value: string) => void;
   onBlur: (field: EcheanceField) => void;
   doc: Document | null;
+  /** Valeurs enregistrées d'autres sections à corriger (en édition seulement). */
+  corrections?: React.ReactNode;
 }
 
 function ReadValue({ children, mono }: { children: React.ReactNode; mono?: boolean }) {
@@ -41,6 +55,10 @@ function ReadValue({ children, mono }: { children: React.ReactNode; mono?: boole
       {children || '—'}
     </div>
   );
+}
+
+function useEnEdition(id: string): boolean {
+  return useEditionSections().active === id;
 }
 
 /** Statut de l'échéance (« À jour », « À prévoir », « Échu », « Non renseigné ») et rappel. */
@@ -66,13 +84,31 @@ function EcheanceStatut({ etablissement, type, rappel, isEditing }: { etablissem
   );
 }
 
-export function EnregistrementSection({ etablissement, isEditing, values, errors, onChange, onBlur, doc }: SectionProps) {
+export function EnregistrementSection({ etablissement, section, values, errors, onChange, onBlur, doc, corrections }: SectionProps) {
+  const isEditing = useEnEdition(section.id);
   return (
-    <Card>
-      <CardHead>
-        <CardTitle>Numéro d'enregistrement</CardTitle>
-      </CardHead>
-      <CardBody className="space-y-3.5">
+    <SectionEditable
+      {...section}
+      apres={
+        <>
+          <EcheanceStatut
+            isEditing={isEditing}
+            etablissement={etablissement}
+            type="enregistrement"
+            rappel={`rappel ${ALERTE_MOIS_ENREGISTREMENT} mois avant`}
+          />
+          <DocumentPdfRow
+            doc={doc}
+            typeDocument="enregistrement"
+            emptyHint="Décision ou récépissé d'enregistrement au format PDF (ex. enregistrement-2024.pdf)."
+            successMessage="Document d'enregistrement enregistré"
+            uploadErrorMessage="Impossible de charger le document d'enregistrement (un fichier PDF est attendu)"
+            openErrorMessage="Impossible d'ouvrir le document d'enregistrement"
+            ariaLabel="numéro d'enregistrement"
+          />
+        </>
+      }
+    >
         <div className="grid grid-cols-2 gap-y-3.5 gap-x-5">
           {isEditing ? (
             <FormField
@@ -116,33 +152,36 @@ export function EnregistrementSection({ etablissement, isEditing, values, errors
             </Field>
           )}
         </div>
-        <EcheanceStatut
-          isEditing={isEditing}
-          etablissement={etablissement}
-          type="enregistrement"
-          rappel={`rappel ${ALERTE_MOIS_ENREGISTREMENT} mois avant`}
-        />
-        <DocumentPdfRow
-          doc={doc}
-          typeDocument="enregistrement"
-          emptyHint="Décision ou récépissé d'enregistrement au format PDF (ex. enregistrement-2024.pdf)."
-          successMessage="Document d'enregistrement enregistré"
-          uploadErrorMessage="Impossible de charger le document d'enregistrement (un fichier PDF est attendu)"
-          openErrorMessage="Impossible d'ouvrir le document d'enregistrement"
-          ariaLabel="numéro d'enregistrement"
-        />
-      </CardBody>
-    </Card>
+        {corrections}
+    </SectionEditable>
   );
 }
 
-export function InventaireIrsnSection({ etablissement, isEditing, values, errors, onChange, onBlur, doc }: SectionProps) {
+export function InventaireIrsnSection({ etablissement, section, values, errors, onChange, onBlur, doc, corrections }: SectionProps) {
+  const isEditing = useEnEdition(section.id);
   return (
-    <Card>
-      <CardHead>
-        <CardTitle>Inventaire IRSN</CardTitle>
-      </CardHead>
-      <CardBody className="space-y-3.5">
+    <SectionEditable
+      {...section}
+      apres={
+        <>
+          <EcheanceStatut
+            isEditing={isEditing}
+            etablissement={etablissement}
+            type="inventaire_irsn"
+            rappel={`rappel ${ALERTE_MOIS_IRSN} mois avant`}
+          />
+          <DocumentPdfRow
+            doc={doc}
+            typeDocument="inventaire_irsn"
+            emptyHint="Inventaire IRSN envoyé, au format PDF (ex. inventaire-irsn-2026.pdf)."
+            successMessage="Inventaire IRSN enregistré"
+            uploadErrorMessage="Impossible de charger l'inventaire IRSN (un fichier PDF est attendu)"
+            openErrorMessage="Impossible d'ouvrir l'inventaire IRSN"
+            ariaLabel="inventaire IRSN"
+          />
+        </>
+      }
+    >
         <div className="grid grid-cols-2 gap-y-3.5 gap-x-5">
           {isEditing ? (
             <FormField label="Date d'envoi" hint="JJ/MM/AAAA. Ex. 15/01/2026" error={errors.irsn_date_envoi}>
@@ -179,22 +218,7 @@ export function InventaireIrsnSection({ etablissement, isEditing, values, errors
             </Field>
           )}
         </div>
-        <EcheanceStatut
-          isEditing={isEditing}
-          etablissement={etablissement}
-          type="inventaire_irsn"
-          rappel={`rappel ${ALERTE_MOIS_IRSN} mois avant`}
-        />
-        <DocumentPdfRow
-          doc={doc}
-          typeDocument="inventaire_irsn"
-          emptyHint="Inventaire IRSN envoyé, au format PDF (ex. inventaire-irsn-2026.pdf)."
-          successMessage="Inventaire IRSN enregistré"
-          uploadErrorMessage="Impossible de charger l'inventaire IRSN (un fichier PDF est attendu)"
-          openErrorMessage="Impossible d'ouvrir l'inventaire IRSN"
-          ariaLabel="inventaire IRSN"
-        />
-      </CardBody>
-    </Card>
+        {corrections}
+    </SectionEditable>
   );
 }
