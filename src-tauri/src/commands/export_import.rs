@@ -4619,6 +4619,132 @@ mod tests {
         assert_ne!(&octets(&b64)[..8], b"PCREXP01");
     }
 
+    /// Lot S (revue data-integrity 1) : les mêmes documents importés depuis une sauvegarde
+    /// `PCREXP02` (contenus en base64 dans le JSON, comme avant le lot S) et depuis une sauvegarde
+    /// `PCREXP03` (par morceaux) donnent les mêmes lignes et les mêmes fichiers : document
+    /// d'exactement 50 Mo, document vide, nom en unicode, noms en double ; le document de plus de
+    /// 50 Mo est signalé à l'export, jamais exclu en silence. Aucun fichier sans ligne ni ligne
+    /// sans fichier, aucun marqueur laissé.
+    #[test]
+    fn documents_importes_identiques_depuis_pcrexp02_et_pcrexp03() {
+        let src_dir = tempfile::tempdir().unwrap();
+        let src = db_vide();
+        src.execute_batch("INSERT INTO etablissement (id, denomination) VALUES (1, 'Etab');").unwrap();
+        let mut gros = b"%PDF-1.7 ".to_vec();
+        gros.resize(crate::commands::import_maintenance::DOCUMENT_MAX, b'a');
+        let mut trop_gros = gros.clone();
+        trop_gros.push(b'b');
+        let fichiers: Vec<(i64, &str, Vec<u8>)> = vec![
+            (10, "exact.pdf", gros),
+            (11, "vide.pdf", Vec::new()),
+            (12, "Rapport été ✓ №1 — Œuvre.pdf", b"%PDF-1.4 unicode".to_vec()),
+            (13, "doublon.pdf", b"%PDF-1.4 premier".to_vec()),
+            (14, "doublon.pdf", b"%PDF-1.4 second".to_vec()),
+            (15, "photo.png", b"\x89PNG\r\n\x1a\n image".to_vec()),
+            (16, "gros.pdf", trop_gros),
+        ];
+        fs::create_dir_all(src_dir.path().join("documents")).unwrap();
+        let mut appareils = Vec::new();
+        for (id, nom, contenu) in &fichiers {
+            src.execute("INSERT INTO appareil (id, etablissement_id, designation) VALUES (?1, 1, ?2)", rusqlite::params![id, format!("Appareil {id}")]).unwrap();
+            let chemin = format!("documents/src-{id}.bin");
+            fs::write(src_dir.path().join(&chemin), contenu).unwrap();
+            src.execute(
+                "INSERT INTO document (entity_type, entity_id, type_document, nom_fichier, chemin_relatif) VALUES ('appareil', ?1, 'notice', ?2, ?3)",
+                rusqlite::params![id, nom, chemin],
+            )
+            .unwrap();
+            appareils.push(json!({"id": id, "etablissement_id": 1, "designation": format!("Appareil {id}"), "utilisation_partagee": 0}));
+        }
+        let bilan = crate::commands::import_maintenance::exporter_documents(&src, src_dir.path()).unwrap();
+        assert_eq!(bilan.documents.len(), 6);
+        assert_eq!(bilan.manquants, 0);
+        assert_eq!(bilan.trop_volumineux.len(), 1);
+        assert!(bilan.trop_volumineux[0].starts_with("gros.pdf — "), "{:?}", bilan.trop_volumineux);
+        let donnees = ExportPayload {
+            version: FORMAT_EXPORT,
+            etablissements: vec![json!({"id": 1, "denomination": "Etab"})],
+            appareils,
+            ..payload_vide()
+        };
+
+        // PCREXP02 : contenus en base64 dans le JSON (même liste de documents).
+        let mut v2 = ExportPayload { ..donnees.clone() };
+        v2.documents = bilan
+            .documents
+            .iter()
+            .map(|d| {
+                let mut m = d.meta.clone();
+                m["contenu"] = json!(general_purpose::STANDARD.encode(fs::read(src_dir.path().join(&d.chemin_relatif)).unwrap()));
+                m
+            })
+            .collect();
+        let (b64, code_v2) = encrypt_payload(&v2, "ABCDE-FGHJK").unwrap();
+        drop(v2);
+        let fichier_v2 = octets(&b64);
+        drop(b64);
+        assert!(fichier_v2.starts_with(b"PCREXP02"));
+
+        // PCREXP03 : documents lus au fil de l'eau depuis leurs fichiers.
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(serde_json::to_string(&donnees).unwrap().as_bytes()).unwrap();
+        let gz = gz.finish().unwrap();
+        let jeton = sauvegarde_flux::nouveau_jeton();
+        let (_, bilan_ecriture) =
+            sauvegarde_flux::ecrire_export_en_cours(src_dir.path(), &jeton, "AB3KD7XQ2MPR9TW4", &gz, &bilan.documents, &|| Ok(())).unwrap();
+        assert_eq!((bilan_ecriture.documents, bilan_ecriture.abandonnes), (6, 0));
+        assert!(bilan_ecriture.trop_volumineux.is_empty());
+        let fichier_v3 = fs::read(sauvegarde_flux::chemin_en_cours(src_dir.path(), Sens::Export, &jeton).unwrap()).unwrap();
+        assert!(fichier_v3.starts_with(b"PCREXP03"));
+
+        type Ligne = (i64, String, String, Vec<u8>);
+        let importer_fichier = |fichier: &[u8], code: &str| -> (Vec<Ligne>, usize) {
+            let dir = tempfile::tempdir().unwrap();
+            let jeton = deposer_import(dir.path(), fichier);
+            let (payload, mut prep) = lire_sauvegarde_en_cours(dir.path(), &jeton, code, true, &|| Ok(())).unwrap();
+            let mut dst = db_vide();
+            let tx = dst.transaction().unwrap();
+            let r = super::importer_payload(&tx, &payload, &[], None, &Default::default(), &Default::default(), &Default::default(), "2026-12-08").unwrap();
+            let ecrits = crate::commands::import_maintenance::ecrire_documents(dir.path(), &payload, &r.documents_a_ecrire).unwrap();
+            tx.commit().unwrap();
+            if let Some(p) = prep.as_mut() {
+                p.garder(&ecrits);
+            }
+            drop(prep);
+            drop(payload);
+            let lignes: Vec<(i64, String, String, String)> = dst
+                .prepare("SELECT entity_id, type_document, nom_fichier, chemin_relatif FROM document ORDER BY entity_id")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            // Exactement un fichier par ligne : ni fichier sans ligne, ni marqueur laissé.
+            let mut sur_disque: Vec<String> = fs::read_dir(dir.path().join("documents"))
+                .unwrap()
+                .map(|e| format!("documents/{}", e.unwrap().file_name().to_string_lossy()))
+                .collect();
+            sur_disque.sort();
+            let mut references: Vec<String> = lignes.iter().map(|l| l.3.clone()).collect();
+            references.sort();
+            assert_eq!(sur_disque, references);
+            let lignes = lignes.into_iter().map(|(id, t, nom, chemin)| (id, t, nom, fs::read(dir.path().join(chemin)).unwrap())).collect();
+            (lignes, r.documents_non_importes)
+        };
+        let (lignes_v2, non_importes_v2) = importer_fichier(&fichier_v2, &code_v2);
+        drop(fichier_v2);
+        let (lignes_v3, non_importes_v3) = importer_fichier(&fichier_v3, "ab3k-d7xq-2mpr-9tw4");
+        assert_eq!(lignes_v2, lignes_v3);
+        // Document vide : non importé, dans les deux formats.
+        assert_eq!((non_importes_v2, non_importes_v3), (1, 1));
+        let attendus: Vec<(i64, &[u8])> =
+            fichiers.iter().filter(|(id, _, c)| !c.is_empty() && *id != 16).map(|(id, _, c)| (*id, c.as_slice())).collect();
+        assert_eq!(lignes_v3.iter().map(|l| (l.0, l.3.as_slice())).collect::<Vec<_>>(), attendus);
+        assert_eq!(lignes_v3[0].3.len(), crate::commands::import_maintenance::DOCUMENT_MAX);
+        assert_eq!(lignes_v3[1].2, crate::commands::document::nom_fichier_sur("Rapport été ✓ №1 — Œuvre.pdf", "document.pdf"));
+        assert_eq!((lignes_v3[2].2.as_str(), lignes_v3[3].2.as_str()), ("doublon.pdf", "doublon.pdf"));
+    }
+
     #[test]
     fn pcrexp02_tronque_jamais_lu_partiellement() {
         let (b64, code) = encrypt_payload(&payload_complet_avec_documents(), "ABCDE-FGHJK").unwrap();

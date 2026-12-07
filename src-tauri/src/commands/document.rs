@@ -268,6 +268,18 @@ pub(crate) struct EcrituresEnCours {
     marqueur: PathBuf,
 }
 
+/// Noms des marqueurs encore tenus par une écriture de ce processus (`EcrituresEnCours` non
+/// encore disparue) : `nettoyer_ecritures_interrompues` ne les touche pas. Sans cela, une
+/// reconnexion (déconnexion automatique puis nouvelle authentification, base rouverte) pendant
+/// la lecture d'une longue sauvegarde supprimerait les documents déjà préparés, et l'import
+/// validé ensuite laisserait des lignes sans fichier (revue data-integrity 1, lot S).
+static MARQUEURS_TENUS: std::sync::Mutex<Vec<std::ffi::OsString>> = std::sync::Mutex::new(Vec::new());
+
+fn marqueurs_tenus() -> std::sync::MutexGuard<'static, Vec<std::ffi::OsString>> {
+    // Verrou empoisonné (panique d'un autre fil) : la liste reste utilisable.
+    MARQUEURS_TENUS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 impl EcrituresEnCours {
     pub(crate) fn commencer(base: &Path, chemins: &[String]) -> std::io::Result<Self> {
         let dossier = base.join("documents");
@@ -275,17 +287,25 @@ impl EcrituresEnCours {
         if dossier_documents_lien(base) {
             return Err(std::io::Error::other("dossier des documents invalide"));
         }
-        let marqueur = dossier.join(format!("{PREFIXE_MARQUEUR}{}", Uuid::new_v4()));
-        std::fs::write(&marqueur, chemins.join("\n"))?;
-        Ok(Self { marqueur })
+        let nom = std::ffi::OsString::from(format!("{PREFIXE_MARQUEUR}{}", Uuid::new_v4()));
+        let marqueur = dossier.join(&nom);
+        // Tenu AVANT sa création : un nettoyage concurrent ne le voit jamais sans protection
+        // (retiré de la liste par `Drop`, y compris si l'écriture du marqueur échoue).
+        marqueurs_tenus().push(nom);
+        let ecritures = Self { marqueur };
+        std::fs::write(&ecritures.marqueur, chemins.join("\n"))?;
+        Ok(ecritures)
     }
 
-    /// Ajoute `chemin` au marqueur AVANT la création de son fichier (documents d'une sauvegarde
-    /// par morceaux, écrits au fil de la lecture : lot S).
-    pub(crate) fn ajouter(&mut self, chemin: &str) -> std::io::Result<()> {
+    /// Ajoute `chemins` au marqueur AVANT la création de leurs fichiers (documents d'une
+    /// sauvegarde par morceaux, écrits au fil de la lecture : lot S). Plusieurs chemins peuvent
+    /// être réservés d'un coup (une seule synchronisation du disque) : un chemin noté dont le
+    /// fichier n'est jamais créé est sans effet au nettoyage.
+    pub(crate) fn ajouter(&mut self, chemins: &[String]) -> std::io::Result<()> {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new().append(true).open(&self.marqueur)?;
-        f.write_all(format!("\n{chemin}").as_bytes())?;
+        let lignes: String = chemins.iter().map(|c| format!("\n{c}")).collect();
+        f.write_all(lignes.as_bytes())?;
         f.flush()?;
         // Sur le disque avant la création du fichier : après une coupure de courant, aucun
         // document en clair sans sa ligne de marqueur (revue de correction lot S).
@@ -295,6 +315,19 @@ impl EcrituresEnCours {
     /// Transaction validée ou annulée (fichiers déjà supprimés) : marqueur retiré.
     pub(crate) fn terminer(self) {
         let _ = std::fs::remove_file(&self.marqueur);
+    }
+}
+
+impl Drop for EcrituresEnCours {
+    /// Plus tenu : un marqueur resté sur le disque (écriture non terminée) est de nouveau traité
+    /// par `nettoyer_ecritures_interrompues`.
+    fn drop(&mut self) {
+        if let Some(nom) = self.marqueur.file_name() {
+            let mut tenus = marqueurs_tenus();
+            if let Some(i) = tenus.iter().position(|n| n.as_os_str() == nom) {
+                tenus.swap_remove(i);
+            }
+        }
     }
 }
 
@@ -310,6 +343,11 @@ pub(crate) fn nettoyer_ecritures_interrompues(base: &Path, conn: &rusqlite::Conn
     for entree in entrees.flatten() {
         let nom = entree.file_name();
         if !nom.to_string_lossy().starts_with(PREFIXE_MARQUEUR) || !entree.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        // Écriture encore en cours dans ce processus (import long, base rouverte entre-temps) :
+        // ses fichiers ne sont pas abandonnés.
+        if marqueurs_tenus().contains(&nom) {
             continue;
         }
         let marqueur = entree.path();
@@ -1082,7 +1120,7 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let conn = db_documents();
         let chemins = vec!["documents/garde.pdf".to_string(), "documents/orphelin.pdf".to_string()];
-        let _interrompue = EcrituresEnCours::commencer(base.path(), &chemins).unwrap();
+        drop(EcrituresEnCours::commencer(base.path(), &chemins).unwrap());
         std::fs::write(base.path().join("documents/garde.pdf"), b"%PDF-").unwrap();
         std::fs::write(base.path().join("documents/orphelin.pdf"), b"%PDF-").unwrap();
         inserer(&conn, "etablissement", 1, "kbis", "documents/garde.pdf");
@@ -1091,6 +1129,27 @@ mod tests {
 
         assert!(base.path().join("documents/garde.pdf").exists());
         assert!(!base.path().join("documents/orphelin.pdf").exists());
+        assert_eq!(marqueurs(base.path()), 0);
+    }
+
+    /// Base rouverte (reconnexion) pendant une écriture encore en cours de ce processus : son
+    /// marqueur et ses fichiers sont laissés ; une fois l'écriture disparue sans `terminer`
+    /// (arrêt), le nettoyage suivant les traite.
+    #[test]
+    fn nettoyer_ecritures_interrompues_laisse_une_ecriture_encore_tenue() {
+        let base = tempfile::tempdir().unwrap();
+        let conn = db_documents();
+        let mut tenue = EcrituresEnCours::commencer(base.path(), &[]).unwrap();
+        tenue.ajouter(&["documents/prepare.pdf".to_string()]).unwrap();
+        std::fs::write(base.path().join("documents/prepare.pdf"), b"%PDF-").unwrap();
+
+        nettoyer_ecritures_interrompues(base.path(), &conn);
+        assert!(base.path().join("documents/prepare.pdf").exists());
+        assert_eq!(marqueurs(base.path()), 1);
+
+        drop(tenue);
+        nettoyer_ecritures_interrompues(base.path(), &conn);
+        assert!(!base.path().join("documents/prepare.pdf").exists());
         assert_eq!(marqueurs(base.path()), 0);
     }
 
@@ -1108,7 +1167,7 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let conn = db_documents();
         std::fs::write(base.path().join("dehors.pdf"), b"x").unwrap();
-        let _interrompue = EcrituresEnCours::commencer(base.path(), &["documents/../dehors.pdf".to_string()]).unwrap();
+        drop(EcrituresEnCours::commencer(base.path(), &["documents/../dehors.pdf".to_string()]).unwrap());
 
         nettoyer_ecritures_interrompues(base.path(), &conn);
 

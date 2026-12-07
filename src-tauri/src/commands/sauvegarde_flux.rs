@@ -528,6 +528,10 @@ pub(crate) trait RecepteurDocuments {
     /// Document complet : le fichier préparé, s'il est gardé.
     fn terminer(&mut self, taille: u64, debut: &[u8]) -> Result<Option<DocumentPrepare>, String>;
     fn abandonner(&mut self);
+    /// Flux entier lu et authentifié, avant tout usage des documents (validation de l'import).
+    fn finir(&mut self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Analyse : le contenu des documents est vérifié (authentifié) puis oublié.
@@ -695,6 +699,7 @@ fn lire_cadres<R: Read>(
         Ok(0) => {}
         _ => return Err(ERREUR_ABIME.to_string()),
     }
+    recepteur.finir()?;
     payload.documents_prepares = Some(prepares);
     Ok(payload)
 }
@@ -714,11 +719,26 @@ pub(crate) struct DocumentsPrepares {
     courant: Option<(fs::File, String)>,
     /// Le document courant dépasse `DOCUMENT_MAX` : son fichier est supprimé, la suite ignorée.
     courant_ignore: bool,
+    /// Chemins déjà notés (sur le disque) dans le marqueur et pas encore utilisés, par
+    /// extension : réservés par lots de `RESERVATION_CHEMINS`, une synchronisation du disque
+    /// par lot au lieu d'une par document (Mac ancien à disque dur, milliers de documents).
+    reserves: Vec<(String, Vec<String>)>,
 }
+
+/// Chemins notés d'un coup dans le marqueur d'écriture, par extension.
+const RESERVATION_CHEMINS: usize = 32;
 
 impl DocumentsPrepares {
     pub(crate) fn nouveau(base: &Path) -> Self {
-        Self { base: base.to_path_buf(), marqueur: None, chemins: Vec::new(), gardes: HashSet::new(), courant: None, courant_ignore: false }
+        Self {
+            base: base.to_path_buf(),
+            marqueur: None,
+            chemins: Vec::new(),
+            gardes: HashSet::new(),
+            courant: None,
+            courant_ignore: false,
+            reserves: Vec::new(),
+        }
     }
 
     /// Fichiers enregistrés par l'import validé : gardés.
@@ -733,14 +753,33 @@ impl DocumentsPrepares {
         }
     }
 
-    fn ouvrir(&mut self, ext: &str) -> std::io::Result<()> {
-        let chemin = format!("documents/{}.{}", uuid::Uuid::new_v4(), ext);
+    /// Chemin libre pour un document d'extension `ext`, déjà noté sur le disque dans le marqueur.
+    fn chemin_reserve(&mut self, ext: &str) -> std::io::Result<String> {
         if self.marqueur.is_none() {
             self.marqueur = Some(crate::commands::document::EcrituresEnCours::commencer(&self.base, &[])?);
+            // Entrée du marqueur sur le disque avant celle du premier document.
+            synchroniser_dossier(&self.base.join("documents"));
         }
-        if let Some(m) = self.marqueur.as_mut() {
-            m.ajouter(&chemin)?;
+        let i = match self.reserves.iter().position(|(e, _)| e == ext) {
+            Some(i) => i,
+            None => {
+                self.reserves.push((ext.to_string(), Vec::new()));
+                self.reserves.len() - 1
+            }
+        };
+        if self.reserves[i].1.is_empty() {
+            let lot: Vec<String> =
+                (0..RESERVATION_CHEMINS).map(|_| format!("documents/{}.{}", uuid::Uuid::new_v4(), ext)).collect();
+            if let Some(m) = self.marqueur.as_mut() {
+                m.ajouter(&lot)?;
+            }
+            self.reserves[i].1 = lot;
         }
+        self.reserves[i].1.pop().ok_or_else(|| io::Error::other("réservation vide"))
+    }
+
+    fn ouvrir(&mut self, ext: &str) -> std::io::Result<()> {
+        let chemin = self.chemin_reserve(ext)?;
         let abs = crate::commands::document::resolve_safe_document_path(&self.base, &chemin).map_err(io::Error::other)?;
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -804,8 +843,16 @@ impl RecepteurDocuments for DocumentsPrepares {
             crate::commands::document::supprimer_fichiers_dans(&self.base, std::slice::from_ref(&chemin));
             return Err(ECHEC_ECRITURE_DOCUMENTS.to_string());
         }
-        synchroniser_dossier(&self.base.join("documents"));
+        // Entrée du fichier dans `documents/` : synchronisée une seule fois pour tous les
+        // documents, à la fin du flux (`finir`), toujours avant la validation de l'import.
         Ok(Some(DocumentPrepare { chemin_relatif: chemin, taille, debut: debut.to_vec() }))
+    }
+
+    fn finir(&mut self) -> Result<(), String> {
+        if !self.chemins.is_empty() {
+            synchroniser_dossier(&self.base.join("documents"));
+        }
+        Ok(())
     }
 
     fn abandonner(&mut self) {
@@ -1504,6 +1551,41 @@ mod tests {
         prep.garder(std::slice::from_ref(&a.chemin_relatif));
         drop(prep);
         assert_eq!(fichiers_documents(dir.path()), vec![a.chemin_relatif.trim_start_matches("documents/").to_string()]);
+    }
+
+    /// Chemins réservés par lots dans le marqueur (une synchronisation par lot) : chaque fichier
+    /// préparé y est noté, quelle que soit son extension et au-delà d'un lot. Base rouverte
+    /// pendant l'import (reconnexion) : le nettoyage laisse les documents préparés ; arrêt
+    /// brutal (préparation disparue sans retrait du marqueur) : il les supprime.
+    #[test]
+    fn documents_prepares_notes_dans_le_marqueur_et_proteges_pendant_l_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut docs: Vec<(DocumentAExporter, Vec<u8>)> =
+            (0..RESERVATION_CHEMINS as i64 + 5).map(|i| (doc(i, &format!("d{i}.pdf")), contenu(i, 10))).collect();
+        docs.push((doc(99, "photo.png"), contenu(9, 10)));
+        let f = sauvegarde(&docs);
+        let mut prep = DocumentsPrepares::nouveau(dir.path());
+        let p = lire_sauvegarde_v3(io::Cursor::new(&f), CODE, &mut prep, &ok).unwrap();
+        let chemins: Vec<String> = p.documents_prepares.unwrap().into_iter().map(|d| d.unwrap().chemin_relatif).collect();
+        assert_eq!(chemins.len(), docs.len());
+        assert!(chemins.last().unwrap().ends_with(".png"));
+        let marqueur = fichiers_documents(dir.path()).into_iter().find(|n| n.starts_with(".ecritures-en-cours-")).unwrap();
+        let notes = fs::read_to_string(dir.path().join("documents").join(&marqueur)).unwrap();
+        let notes: HashSet<&str> = notes.lines().filter(|l| !l.is_empty()).collect();
+        for c in &chemins {
+            assert!(notes.contains(c.as_str()), "{c} absent du marqueur");
+        }
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE document (chemin_relatif TEXT)").unwrap();
+        crate::commands::document::nettoyer_ecritures_interrompues(dir.path(), &conn);
+        assert_eq!(fichiers_documents(dir.path()).len(), chemins.len() + 1);
+        // Arrêt brutal simulé : la préparation disparaît sans supprimer ses fichiers ni son
+        // marqueur ; le nettoyage de l'ouverture suivante supprime tout.
+        drop(prep.marqueur.take());
+        prep.chemins.clear();
+        drop(prep);
+        crate::commands::document::nettoyer_ecritures_interrompues(dir.path(), &conn);
+        assert!(fichiers_documents(dir.path()).is_empty(), "{:?}", fichiers_documents(dir.path()));
     }
 
     #[test]
