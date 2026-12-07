@@ -185,6 +185,25 @@ describe('HistoriquePage', () => {
     expect(autres).toHaveLength(1);
   });
 
+  it("export PDF : en-tête avec l'établissement des appareils exportés seulement (revue sécurité cycle 1)", async () => {
+    const user = userEvent.setup();
+    const enregistrer = vi.fn(() => true);
+    const d = donneesMultiAnnees();
+    d.appareils = [{ ...d.appareils[0], etablissement_id: 7 }, { ...d.appareils[1], etablissement_id: 8 }];
+    mockHistorique(d, { historique_pdf_enregistrer: enregistrer });
+    renderWithProviders(<HistoriquePage />, { route: '/historique' });
+    await bouton('Arceau A');
+    // Deux établissements : aucun nom d'établissement lu.
+    await user.click(screen.getByRole('button', { name: 'Exporter en PDF' }));
+    await waitFor(() => expect(enregistrer).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === 'etablissement_get')).toHaveLength(0);
+    // Filtre sur la maintenance : seul Mobile B (établissement 8) est exporté.
+    await user.selectOptions(screen.getByLabelText('Type'), 'panne');
+    await user.click(screen.getByRole('button', { name: 'Exporter en PDF' }));
+    await waitFor(() => expect(enregistrer).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith('etablissement_get', { id: 8 });
+  });
+
   it("beaucoup d'entrées : les premières seulement, puis « Afficher les suivantes »", async () => {
     const user = userEvent.setup();
     const total = LIGNES_PAR_PAGE * 2 + 7;

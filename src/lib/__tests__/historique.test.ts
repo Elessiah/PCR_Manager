@@ -14,6 +14,7 @@ import {
   estFiltreType,
   compareDesignation,
   libelleFiltreType,
+  etablissementUnique,
 } from '../historique';
 import { historiquePdfInput, buildHistoriquePdf, nomFichierHistorique } from '../pdf/historiquePdf';
 import { donneesMultiAnnees, appareil, cq, vt, panne, grille } from './historiqueFixtures';
@@ -229,5 +230,16 @@ describe('intervenant d’une VT interne', () => {
   it('grille sans intervenant (vide ou espaces) : celui de la vérification', () => {
     expect(avec('')).toBe('M. Durand');
     expect(avec('   ')).toBe('M. Durand');
+  });
+});
+
+describe('etablissementUnique (revue sécurité cycle 1)', () => {
+  const section = (id: number, etab: number) => ({ appareil: appareil(id, `A${id}`, { etablissement_id: etab }), entrees: [] });
+  it("l'établissement commun des sections exportées", () => {
+    expect(etablissementUnique([section(1, 3), section(2, 3)])).toBe(3);
+  });
+  it("plusieurs établissements ou aucune section : aucun (en-tête générique, jamais celui d'un autre)", () => {
+    expect(etablissementUnique([section(1, 3), section(2, 4)])).toBeNull();
+    expect(etablissementUnique([])).toBeNull();
   });
 });

@@ -380,6 +380,14 @@ export function correspond(e: EntreeHistorique, f: FiltresHistorique): boolean {
 }
 
 /** Sections filtrées ; un appareil sans entrée correspondante disparaît (sauf sans filtre). */
+/** Établissement commun aux sections exportées en PDF, ou null (aucune section, ou plusieurs
+ *  établissements : l'en-tête reste alors générique, jamais le nom d'un autre établissement que
+ *  celui des lignes du PDF). */
+export function etablissementUnique(sections: SectionHistorique[]): number | null {
+  const ids = new Set(sections.map(s => s.appareil.etablissement_id));
+  return ids.size === 1 ? sections[0].appareil.etablissement_id : null;
+}
+
 export function filtrerSections(sections: SectionHistorique[], f: FiltresHistorique): SectionHistorique[] {
   const sansFiltre = f.type === 'tous' && f.anneeMin === null && f.anneeMax === null;
   return sections

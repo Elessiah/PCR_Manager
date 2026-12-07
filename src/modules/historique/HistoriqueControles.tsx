@@ -20,6 +20,7 @@ import {
   anneesDisponibles,
   comptes,
   estFiltreType,
+  etablissementUnique,
   filtrerSections,
   libelleFiltreType,
   parAnnee,
@@ -461,8 +462,9 @@ export default function HistoriqueControles({ donnees, ouvrirInitial = null }: {
     if (exportEnCours || !data) return;
     setExportEnCours(true);
     try {
-      const etabId = data.appareils[0]?.etablissement_id ?? 1;
-      const etablissement = await api.etablissement.get(etabId).catch(() => null);
+      // En-tête : l'établissement des appareils exportés, seulement s'il est unique.
+      const etabId = etablissementUnique(visibles);
+      const etablissement = etabId === null ? null : await api.etablissement.get(etabId).catch(() => null);
       const appareilChoisi = dansLaFiche ? data.appareils[0] : toutes.find(s => s.appareil.id === appareilFiltre)?.appareil;
       const jour = todayIso();
       const infos = [
