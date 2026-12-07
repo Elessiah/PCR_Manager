@@ -41,7 +41,7 @@ function longueurSaisie(raw: string): number {
 export function importCodeTruncationNotice(raw: string): string | null {
   const n = longueurSaisie(raw);
   return n > IMPORT_CODE_LENGTH
-    ? `Seuls les ${IMPORT_CODE_LENGTH} premiers caractères sont gardés : le texte collé en comptait ${n}. Vérifiez le code.`
+    ? `Seuls les ${IMPORT_CODE_LENGTH} premiers caractères sont gardés : le texte saisi ou collé en comptait ${n}. Vérifiez le code.`
     : null;
 }
 

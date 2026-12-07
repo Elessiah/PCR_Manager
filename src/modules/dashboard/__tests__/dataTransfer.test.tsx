@@ -53,7 +53,7 @@ describe('dataTransfer helpers', () => {
   });
 
   it('avertit sans bloquer sur la longueur du code', () => {
-    expect(importCodeTruncationNotice('AB3K-D7XQ-2MPR-9TW4X')).toMatch(/16 premiers caractères.*en comptait 17/);
+    expect(importCodeTruncationNotice('AB3K-D7XQ-2MPR-9TW4X')).toMatch(/16 premiers caractères.*saisi ou collé en comptait 17/);
     expect(importCodeTruncationNotice('AB3K-D7XQ-2MPR-9TW4')).toBeNull();
     expect(importCodeLengthNotice('AB3K-D7XQ-2MPR-9TW4')).toBeNull();
     expect(importCodeLengthNotice('AB3KD-7XQ2M')).toBeNull();
@@ -193,7 +193,7 @@ describe('Dashboard — modale d\'import', () => {
     await user.click(code);
     await user.paste('AB3K-D7XQ-2MPR-9TW4X');
     expect(code).toHaveValue('AB3K-D7XQ-2MPR-9TW4');
-    expect(screen.getByTestId('import-code-avis')).toHaveTextContent('le texte collé en comptait 17');
+    expect(screen.getByTestId('import-code-avis')).toHaveTextContent('le texte saisi ou collé en comptait 17');
     await user.clear(code);
     await user.type(code, 'AB3KD7XQ2MPR9TW');
     expect(screen.queryByTestId('import-code-avis')).not.toBeInTheDocument();
