@@ -26,6 +26,8 @@ import {
   exportErrorMessage,
   formatExportCode,
   formatImportCode,
+  importCodeLengthNotice,
+  importCodeTruncationNotice,
   importErrorMessage,
   estEtablissementModifie,
   messageAnalysePerimee,
@@ -127,6 +129,8 @@ export default function Dashboard() {
   const [importSuccess, setImportSuccess] = useState<ImportResultExtended | null>(null);
   const [importFileError, setImportFileError] = useState<string | null>(null);
   const [importCodeError, setImportCodeError] = useState<string | null>(null);
+  // Avis non bloquant sur la longueur du code (collage coupé, longueur inattendue).
+  const [importCodeAvis, setImportCodeAvis] = useState<string | null>(null);
   // Étape « conflits » : fichier déjà lu et analysé, en attente des choix de l'utilisateur.
   const [importConflits, setImportConflits] = useState<{
     fileB64: string;
@@ -497,8 +501,11 @@ export default function Dashboard() {
   const handleImportCodeChange = (value: string) => {
     const formatted = formatImportCode(value);
     setImportCode(formatted);
+    setImportCodeAvis(importCodeTruncationNotice(value));
     setImportError('');
-    if (importCodeError) setImportCodeError(validateImportCode(formatted));
+    // Un caractère interdit (0, O, 1, I, L) est signalé dès la frappe ; la longueur ne l'est jamais.
+    const err = validateImportCode(formatted);
+    if (importCodeError || (formatted && err)) setImportCodeError(err);
   };
 
   const resetImportForm = () => {
@@ -1071,6 +1078,10 @@ export default function Dashboard() {
                   </button>
                 </div>
 
+                <p className="text-xs text-textMuted" data-testid="export-version-requise">
+                  Le poste qui importera cette sauvegarde doit avoir une version à jour de PCR Manager : une version plus ancienne la refuse comme « pas un export valide ».
+                </p>
+
                 <div>
                   <button
                     onClick={handleDownloadExportFile}
@@ -1163,7 +1174,11 @@ export default function Dashboard() {
                     type="text"
                     value={importCode}
                     onChange={(e) => handleImportCodeChange(e.target.value)}
-                    onBlur={() => { if (importCode) setImportCodeError(validateImportCode(importCode)); }}
+                    onBlur={() => {
+                      if (!importCode) return;
+                      setImportCodeError(validateImportCode(importCode));
+                      setImportCodeAvis(avis => avis ?? importCodeLengthNotice(importCode));
+                    }}
                     placeholder={IMPORT_CODE_EXAMPLE}
                     autoComplete="off"
                     autoCapitalize="characters"
@@ -1176,7 +1191,11 @@ export default function Dashboard() {
                     <FieldError id="import-code-error">{importCodeError}</FieldError>
                   ) : (
                     <FieldHint id="import-code-hint">
+                      {importCode && importCodeAvis ? (
+                        <span data-testid="import-code-avis" className="text-orange-800">{importCodeAvis}</span>
+                      ) : (<>
                       Code affiché au moment de l'export, ex. {IMPORT_CODE_EXAMPLE}. Une sauvegarde plus ancienne a un code de 10 caractères, accepté aussi. Les tirets, les espaces et les minuscules sont acceptés.
+                      </>)}
                     </FieldHint>
                   )}
                 </div>

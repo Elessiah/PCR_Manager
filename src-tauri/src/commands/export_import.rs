@@ -720,12 +720,7 @@ pub async fn data_export_encrypted(
     // Générer le code, dériver la clé et chiffrer (format `FORMAT_CHIFFREMENT_ECRIT`).
     let code = generate_short_code();
     let code_chiffrement = code.clone();
-    let file_bytes = tauri::async_runtime::spawn_blocking(move || chiffrer_sauvegarde(&plaintext, &code_chiffrement))
-        .await
-        .map_err(|e| {
-            eprintln!("[export] chiffrement: {}", e);
-            "Erreur interne lors du chiffrement de l'export. Réessayez.".to_string()
-        })??;
+    let file_bytes = chiffrer_sauvegarde_hors_verrou(plaintext, code_chiffrement, &session).await?;
 
     let file_b64 = general_purpose::STANDARD.encode(&file_bytes);
     if file_b64.len() > MAX_B64 {
@@ -810,6 +805,24 @@ pub(crate) fn reprendre_base_apres_lecture<'a>(
     let conn = state.get()?;
     auth_totp::ensure_authenticated(session)?;
     Ok(conn)
+}
+
+/// `chiffrer_sauvegarde` sur un fil bloquant, sans tenir le verrou de la base. La session est
+/// revérifiée après la dérivation Argon2id : après une déconnexion pendant ce temps, ni le
+/// fichier chiffré ni son code ne sont rendus à la fenêtre (le code permettrait de le lire).
+pub(crate) async fn chiffrer_sauvegarde_hors_verrou(
+    plaintext: Vec<u8>,
+    code: Zeroizing<String>,
+    session: &auth_totp::SessionState,
+) -> Result<Vec<u8>, String> {
+    let file_bytes = tauri::async_runtime::spawn_blocking(move || chiffrer_sauvegarde(&plaintext, &code))
+        .await
+        .map_err(|e| {
+            eprintln!("[export] chiffrement: {}", e);
+            "Erreur interne lors du chiffrement de l'export. Réessayez.".to_string()
+        })??;
+    auth_totp::ensure_authenticated(session)?;
+    Ok(file_bytes)
 }
 
 /// `lire_fichier_import` sur un fil bloquant, sans tenir le verrou de la base : la dérivation
@@ -3786,7 +3799,32 @@ pub async fn choose_save_path(
 /// voisin (même dossier, donc même volume), synchronisé sur disque puis renommé. En cas
 /// d'échec (disque plein, clé USB retirée…), le temporaire est supprimé et un fichier déjà
 /// présent à `dest` (sauvegarde précédente) reste intact.
+///
+/// Comme l'ancienne écriture directe (`fs::write`) : un fichier existant en lecture seule est
+/// refusé (jamais remplacé), un lien symbolique est suivi (son fichier cible est remplacé, pas
+/// le lien), et un dossier où l'on peut modifier le fichier sans pouvoir y créer d'entrée
+/// (dossier partagé) est encore accepté par une écriture directe.
 fn ecrire_fichier_atomique(dest: &std::path::Path, contenu: &[u8]) -> std::io::Result<()> {
+    // Lien symbolique : écrire à côté du fichier qu'il désigne. Lien cassé : écriture directe,
+    // comme `fs::write` (qui crée la cible).
+    let dest_reel = match fs::symlink_metadata(dest) {
+        Ok(m) if m.file_type().is_symlink() => match fs::canonicalize(dest) {
+            Ok(cible) => cible,
+            Err(_) => return fs::write(dest, contenu),
+        },
+        _ => dest.to_path_buf(),
+    };
+    let dest = dest_reel.as_path();
+    if let Ok(m) = fs::metadata(dest)
+        && m.is_file()
+        && m.permissions().readonly()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "fichier existant en lecture seule",
+        ));
+    }
+
     let nom = dest
         .file_name()
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "nom de fichier absent"))?;
@@ -3798,16 +3836,28 @@ fn ecrire_fichier_atomique(dest: &std::path::Path, contenu: &[u8]) -> std::io::R
     nom_tmp.push(format!(".{}.tmp", suffixe));
     let tmp = dest.with_file_name(nom_tmp);
 
-    let ecrire = || -> std::io::Result<()> {
-        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        f.write_all(contenu)?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&tmp, dest)
+    let mut f = match fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+        Ok(f) => f,
+        // Aucune entrée ne peut être créée dans ce dossier : écriture directe, comme avant
+        // (refusée à son tour si le fichier lui-même n'est pas modifiable).
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return fs::write(dest, contenu),
+        Err(e) => return Err(e),
     };
-    ecrire().inspect_err(|_| {
+    let resultat = f.write_all(contenu).and_then(|_| f.sync_all());
+    drop(f);
+    let resultat = resultat.and_then(|_| fs::rename(&tmp, dest));
+    if resultat.is_err() {
         let _ = fs::remove_file(&tmp);
-    })
+        return resultat;
+    }
+    // Le renommage lui-même rendu durable (macOS : synchronisation du dossier parent).
+    #[cfg(unix)]
+    if let Some(dossier) = dest.parent()
+        && let Ok(d) = fs::File::open(if dossier.as_os_str().is_empty() { std::path::Path::new(".") } else { dossier })
+    {
+        let _ = d.sync_all();
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -4214,6 +4264,74 @@ mod tests {
         // Base fermée entre-temps (déconnexion protégée, réinitialisation) : jamais d'écriture.
         *state.conn.lock() = None;
         assert!(reprendre_base_apres_lecture(&state, &session).err().unwrap().contains("Base de données non disponible"));
+    }
+
+    #[test]
+    fn chiffrement_hors_verrou_rien_rendu_apres_deconnexion() {
+        let session = auth_totp::SessionState::new();
+        let chiffrer = |s: &auth_totp::SessionState| {
+            tauri::async_runtime::block_on(chiffrer_sauvegarde_hors_verrou(
+                b"contenu".to_vec(),
+                Zeroizing::new("AB3KD7XQ2MPR9TW4".to_string()),
+                s,
+            ))
+        };
+        // Session fermée pendant la dérivation : ni fichier ni code rendus.
+        assert_eq!(chiffrer(&session).unwrap_err(), "Non authentifié");
+        *session.authenticated.lock() = true;
+        let f = chiffrer(&session).unwrap();
+        assert!(f.starts_with(b"PCREXP02"));
+        assert_eq!(dechiffrer_sauvegarde(&f, "ab3k-d7xq-2mpr-9tw4").unwrap().as_slice(), b"contenu");
+    }
+
+    #[test]
+    fn ecriture_atomique_refuse_un_fichier_en_lecture_seule() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("sauvegarde.pcrexp");
+        fs::write(&dest, b"ancien").unwrap();
+        let mut perms = fs::metadata(&dest).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&dest, perms.clone()).unwrap();
+        let err = ecrire_fichier_atomique(&dest, b"nouveau").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(&dest).unwrap(), b"ancien");
+        let noms: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(noms, vec![std::ffi::OsString::from("sauvegarde.pcrexp")]);
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        fs::set_permissions(&dest, perms).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ecriture_atomique_suit_un_lien_symbolique() {
+        let dir = tempfile::tempdir().unwrap();
+        let cible = dir.path().join("reel.pcrexp");
+        let lien = dir.path().join("lien.pcrexp");
+        fs::write(&cible, b"ancien").unwrap();
+        std::os::unix::fs::symlink(&cible, &lien).unwrap();
+        ecrire_fichier_atomique(&lien, b"nouveau").unwrap();
+        assert!(fs::symlink_metadata(&lien).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(&cible).unwrap(), b"nouveau");
+    }
+
+    /// Dossier où le fichier est modifiable mais où aucune entrée ne peut être créée : écriture
+    /// directe, comme avant l'écriture atomique (sans effet si les tests tournent en root).
+    #[cfg(unix)]
+    #[test]
+    fn ecriture_atomique_dossier_sans_creation_ecrit_directement() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let sous = dir.path().join("partage");
+        fs::create_dir(&sous).unwrap();
+        let dest = sous.join("sauvegarde.pcrexp");
+        fs::write(&dest, b"ancien").unwrap();
+        fs::set_permissions(&sous, fs::Permissions::from_mode(0o555)).unwrap();
+        let r = ecrire_fichier_atomique(&dest, b"nouveau");
+        fs::set_permissions(&sous, fs::Permissions::from_mode(0o755)).unwrap();
+        r.unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"nouveau");
+        assert_eq!(fs::read_dir(&sous).unwrap().count(), 1);
     }
 
     #[test]

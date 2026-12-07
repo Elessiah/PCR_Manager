@@ -12,6 +12,8 @@ import {
   ETABLISSEMENT_MODIFIE,
   ETABLISSEMENTS_MODIFIES_PENDANT_IMPORT,
   estEtablissementModifie,
+  importCodeLengthNotice,
+  importCodeTruncationNotice,
   importErrorMessage,
   validateImportCode,
   validateImportFile,
@@ -25,8 +27,9 @@ describe('dataTransfer helpers', () => {
     expect(cleanImportCode('AB3KD7XQ2MPR9TW4XYZ')).toBe('AB3KD7XQ2MPR9TW4');
     expect(formatImportCode('ab3kd7xq2mpr9tw4')).toBe('AB3K-D7XQ-2MPR-9TW4');
     expect(formatImportCode('AB3K D7XQ 2MPR 9TW4')).toBe('AB3K-D7XQ-2MPR-9TW4');
-    // Ancien code de 10 caractères : accepté, mis en forme par groupes de 4 pendant la frappe.
-    expect(formatImportCode('ab3kd-7xq2m')).toBe('AB3K-D7XQ-2M');
+    // Ancien code de 10 caractères : accepté, dans son format d'origine 5-5.
+    expect(formatImportCode('ab3kd-7xq2m')).toBe('AB3KD-7XQ2M');
+    expect(formatImportCode('ab3kd7xq2mp')).toBe('AB3K-D7XQ-2MP');
     expect(formatImportCode('ab3')).toBe('AB3');
     expect(formatImportCode('')).toBe('');
   });
@@ -47,6 +50,16 @@ describe('dataTransfer helpers', () => {
     expect(validateImportCode('AB3KD')).toBeNull();
     expect(validateImportCode('')).toMatch(/16 caractères.*ou de 10 caractères/);
     expect(validateImportCode('AB3KD-7XQ20')).toMatch(/0, O, 1, I ni L/);
+  });
+
+  it('avertit sans bloquer sur la longueur du code', () => {
+    expect(importCodeTruncationNotice('AB3K-D7XQ-2MPR-9TW4X')).toMatch(/16 premiers caractères.*en comptait 17/);
+    expect(importCodeTruncationNotice('AB3K-D7XQ-2MPR-9TW4')).toBeNull();
+    expect(importCodeLengthNotice('AB3K-D7XQ-2MPR-9TW4')).toBeNull();
+    expect(importCodeLengthNotice('AB3KD-7XQ2M')).toBeNull();
+    expect(importCodeLengthNotice('')).toBeNull();
+    expect(importCodeLengthNotice('AB3K-D7XQ-2MPR-9TW')).toMatch(/^15 caractères saisis : un code compte 16 caractères \(10 pour une sauvegarde plus ancienne\)/);
+    expect(importCodeLengthNotice('A')).toMatch(/^1 caractère saisi :/);
   });
 
   it('valide le fichier (extension, vide, taille)', () => {
@@ -163,6 +176,33 @@ describe('Dashboard — modale d\'import', () => {
     });
     const call = vi.mocked(invoke).mock.calls.find(([cmd]) => cmd === 'data_import_analyser');
     expect((call?.[1] as { code: string }).code).toBe('AB3KD');
+  });
+
+  it('signale un caractère interdit dès la frappe, puis le retire une fois corrigé', async () => {
+    const user = await openImport();
+    const code = screen.getByLabelText(/Code d'export/);
+    await user.type(code, 'ab3ko');
+    expect(screen.getByRole('alert')).toHaveTextContent('0, O, 1, I ni L');
+    await user.type(code, '{Backspace}');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('signale un collage trop long et une longueur inattendue sans bloquer', async () => {
+    const user = await openImport();
+    const code = screen.getByLabelText(/Code d'export/);
+    await user.click(code);
+    await user.paste('AB3K-D7XQ-2MPR-9TW4X');
+    expect(code).toHaveValue('AB3K-D7XQ-2MPR-9TW4');
+    expect(screen.getByTestId('import-code-avis')).toHaveTextContent('le texte collé en comptait 17');
+    await user.clear(code);
+    await user.type(code, 'AB3KD7XQ2MPR9TW');
+    expect(screen.queryByTestId('import-code-avis')).not.toBeInTheDocument();
+    await user.tab();
+    expect(screen.getByTestId('import-code-avis')).toHaveTextContent('15 caractères saisis');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await user.click(code);
+    await user.type(code, '4');
+    expect(screen.queryByTestId('import-code-avis')).not.toBeInTheDocument();
   });
 });
 
@@ -373,7 +413,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
     expect(await screen.findByText(/modifiés depuis l'analyse du fichier/)).toBeInTheDocument();
     expect(screen.queryByTestId('import-conflits')).not.toBeInTheDocument();
-    expect(screen.getByLabelText(/Code d'export/)).toHaveValue('AB3K-D7XQ-2M');
+    expect(screen.getByLabelText(/Code d'export/)).toHaveValue('AB3KD-7XQ2M');
     await user.click(screen.getByRole('button', { name: 'Importer' }));
     expect(await screen.findByTestId('import-conflits')).toBeInTheDocument();
     expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'data_import_analyser')).toHaveLength(2);

@@ -67,7 +67,7 @@ describe('Import chiffré — validation du formulaire (E2E)', { timeout: 180_00
 
   it('ancien code de 10 caractères → accepté, sans message sur sa longueur', async () => {
     await fill(page, CODE_LABEL, 'AB3KD-7XQ2M');
-    await waitForFieldValue(page, CODE_LABEL, 'AB3K-D7XQ-2M');
+    await waitForFieldValue(page, CODE_LABEL, 'AB3KD-7XQ2M');
     await waitForNoFieldError(page, CODE_LABEL);
     // Le message « fichier » reste affiché tant qu'aucun fichier n'est choisi.
     await waitForFieldError(page, FILE_LABEL, "Choisissez le fichier d'export");

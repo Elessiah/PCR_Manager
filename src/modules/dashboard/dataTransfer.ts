@@ -23,10 +23,36 @@ export function cleanImportCode(raw: string): string {
   return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, IMPORT_CODE_LENGTH);
 }
 
-/** Mise en forme pendant la frappe, par groupes de 4 : « AB3KD7XQ2MPR9TW4 » → « AB3K-D7XQ-2MPR-9TW4 ». */
+/**
+ * Mise en forme pendant la frappe, comme à l'export : par groupes de 4
+ * (« AB3KD7XQ2MPR9TW4 » → « AB3K-D7XQ-2MPR-9TW4 »), et un code de 10 caractères exactement
+ * dans son format d'origine (« AB3KD7XQ2M » → « AB3KD-7XQ2M »).
+ */
 export function formatImportCode(raw: string): string {
-  const groupes = cleanImportCode(raw).match(/.{1,4}/g);
-  return groupes ? groupes.join('-') : '';
+  return formatExportCode(cleanImportCode(raw));
+}
+
+/** Nombre de caractères utiles saisis ou collés (avant la coupure à 16). */
+function longueurSaisie(raw: string): number {
+  return raw.replace(/[^A-Za-z0-9]/g, '').length;
+}
+
+/** Avis immédiat quand un collage dépasse 16 caractères (la suite est ignorée). */
+export function importCodeTruncationNotice(raw: string): string | null {
+  const n = longueurSaisie(raw);
+  return n > IMPORT_CODE_LENGTH
+    ? `Seuls les ${IMPORT_CODE_LENGTH} premiers caractères sont gardés : le texte collé en comptait ${n}. Vérifiez le code.`
+    : null;
+}
+
+/**
+ * Avis non bloquant à la sortie du champ quand la longueur n'est ni 16 ni 10 : l'import reste
+ * possible (le déchiffrement décide), mais une faute de frappe est probable.
+ */
+export function importCodeLengthNotice(raw: string): string | null {
+  const n = longueurSaisie(raw);
+  if (n === 0 || n === IMPORT_CODE_LENGTH || n === IMPORT_CODE_LEGACY_LENGTH) return null;
+  return `${n} caractère${n > 1 ? 's' : ''} saisi${n > 1 ? 's' : ''} : un code compte ${IMPORT_CODE_LENGTH} caractères (${IMPORT_CODE_LEGACY_LENGTH} pour une sauvegarde plus ancienne). Vérifiez-le.`;
 }
 
 /**

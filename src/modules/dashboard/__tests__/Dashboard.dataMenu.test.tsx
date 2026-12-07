@@ -131,6 +131,7 @@ describe('Dashboard - Menu Données', () => {
 
     // Code de 16 caractères affiché par groupes de 4.
     expect(await screen.findByText('AB3K-D7XQ-2MPR-9TW4')).toBeInTheDocument();
+    expect(screen.getByTestId('export-version-requise')).toHaveTextContent('version à jour de PCR Manager');
     const alerte = await screen.findByTestId('export-documents-volumineux');
     expect(alerte).toHaveTextContent('2 document(s) joint(s) trop volumineux');
     const lignes = screen.getAllByRole('listitem');
