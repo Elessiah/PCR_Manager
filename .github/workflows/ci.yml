@@ -27,24 +27,25 @@ jobs:
   # ── Tri des changements : code ou documentation seule ──────────────────────
   # Une PR (ou un push sur main) qui ne touche QUE la documentation ne lance pas les jobs
   # lourds (front, E2E, Rust, diagnostic, build macOS) ; « CI OK » rapporte quand même.
-  # Documentation = `docs/**` et `*.md`, sauf sous src, src-tauri, public, outils, e2e,
-  # scripts, ios, .github et .claude (aucun .md n'y est lu au build ni à l'exécution
-  # aujourd'hui, mais par prudence ces dossiers comptent toujours comme du code). Aucun
-  # build, test ni lint ne doit lire `docs/` (maquettes comprises) : sinon, le retirer de la
-  # liste. Dans le doute (diff impossible, liste vide, SHA inconnu, exécution manuelle ou
-  # planifiée, PR dont la base n'est pas main), c'est du code. Une erreur imprévue du script
-  # fait échouer ce job, donc « CI OK » : jamais de saut silencieux. Les noms de fichiers sont
-  # affichés échappés (%q) : un nom piégé ne peut pas injecter de commande de workflow.
-  # Sur main, un push de documentation seule n'est sauté que si « CI OK » du commit précédent
-  # est vert : sinon (échec, en cours, absent), tout est relancé. `src/test/docs-not-bundled`
-  # vérifie qu'aucun code ne charge `docs/` ni un `.md`.
+  # Documentation = tout fichier sous `docs/`, et les `*.md` à la racine du dépôt. Un `.md`
+  # dans un autre dossier (src, ios, outils, .github…) compte comme du code. Aucun build, test
+  # ni lint ne doit lire `docs/` (maquettes comprises) : sinon, le retirer de la liste. Dans le
+  # doute (diff impossible, liste vide, SHA inconnu, exécution manuelle ou planifiée, PR dont
+  # la base n'est pas main), c'est du code. Une erreur imprévue du script fait échouer ce job,
+  # donc « CI OK » : jamais de saut silencieux. Les noms de fichiers sont affichés échappés
+  # (%q) : un nom piégé ne peut pas injecter de commande de workflow.
+  # Sur main, un push de documentation seule n'est sauté que si le run de ce workflow (push
+  # sur main) du commit précédent est terminé et réussi : sinon (échec, annulé, en cours,
+  # absent), tout est relancé. On lit le run de ci.yml, pas un check « CI OK » qu'un autre
+  # workflow pourrait porter. `src/test/docs-not-bundled` vérifie qu'aucun code ne charge
+  # `docs/` ni un `.md`.
   changes:
     name: Changements · code ou documentation seule
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
-      checks: read
+      actions: read
     outputs:
       code: ${{ steps.detect.outputs.code }}
     steps:
@@ -69,8 +70,8 @@ jobs:
           est_sha() { [[ "$1" =~ ^[0-9a-f]{40}$ ]] && [[ "$1" != 0000000000000000000000000000000000000000 ]]; }
           est_doc() {
             case "$1" in
-              src/*|src-tauri/*|public/*|outils/*|e2e/*|scripts/*|ios/*|.github/*|.claude/*) return 1 ;;
               docs/*) return 0 ;;
+              */*) return 1 ;;
               *.md) return 0 ;;
               *) return 1 ;;
             esac
@@ -104,11 +105,11 @@ jobs:
             echo "Événement $EVENT, base ou commits inconnus : traité comme du code."
           fi
           if [ "$EVENT" = push ] && [ "$code" = false ]; then
-            etat=$(gh api "repos/$REPO/commits/$PUSH_BEFORE/check-runs?check_name=CI%20OK&filter=latest" \
-              --jq '[.check_runs[] | select(.app.slug == "github-actions") | .conclusion]
-                    | if length > 0 and all(. == "success") then "vert" else "autre" end' 2>/dev/null) || etat=''
+            # Dernier run de ci.yml (push sur main) du commit précédent ; tentatives relancées comprises.
+            etat=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$PUSH_BEFORE&event=push&branch=main&per_page=1"               --jq '.workflow_runs[0] // {}
+                    | if .status == "completed" and .conclusion == "success" then "vert" else "autre" end' 2>/dev/null) || etat=''
             if [ "$etat" != vert ]; then
-              echo "CI OK du commit précédent absent, en cours ou en échec : traité comme du code."
+              echo "CI du commit précédent absente, en cours, annulée ou en échec : traité comme du code."
               code=true
             fi
           fi
