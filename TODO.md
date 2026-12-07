@@ -220,6 +220,16 @@ Décision de l'utilisateur (07/12/2026) : l'application doit être prête pour l
   - Pour le gestionnaire : notes de version à compléter (« mettez à jour les deux postes avant d'échanger une sauvegarde » : une 1.6 refuse une sauvegarde `PCREXP02` comme « pas un export valide »). Revue de correction : déchiffrement et chiffrement des sauvegardes faits hors du verrou de la base, sur un fil bloquant.
   - [x] Décision du 07/12/2026 : TOTP gardé en SHA-1, choix délibéré écrit dans `docs/security.md` (authentification seulement, aucune donnée stockée, compatibilité des applications d'authentification).
 
+## Lot R — Historique des contrôles des appareils (feat)
+
+Demande (07/12/2026) : « Structurer un historique pour les contrôles qualités et vérifications techniques dans une page qui regroupe tout sur potentiellement des années. » Aujourd'hui l'historique n'existe que fiche par fiche (`CqHistorique.tsx`, `VerificationsTechniques.tsx`, maintenances).
+
+- [ ] **R1 · Page « Historique »** (entrée de la barre latérale) qui regroupe, pour tous les appareils : contrôles qualité (externes, internes partiels / complets, manqués, non réalisés de cycle clos), vérifications techniques (internes avec grille ou saisie simple, externes) et maintenances (pannes, préventives), avec leur rapport PDF joint. Lecture seule ; chaque ligne mène à la fiche de l'appareil. Doit rester rapide et lisible avec des années de données (sections repliées par défaut, chargement par appareil ou requête dédiée côté Rust plutôt que N appels).
+  - Décision du 07/12/2026 : **contenu CQ + VT + maintenances**.
+  - Décision du 07/12/2026 : **organisation par appareil** (une section repliable par appareil, puis ses entrées par date, la plus récente en premier) ; filtres par type et par période (années).
+  - Décision du 07/12/2026 : **appareil supprimé = historique supprimé, laissé tel quel** (pas de statut « retiré »).
+  - Décision du 07/12/2026 : **export PDF de l'historique** (filtres appliqués), exception confirmée par l'utilisateur à la règle « jamais de donnée en clair hors de la base » : données d'appareils et de contrôles seulement (aucune donnée de santé ni identifiant de travailleur ; noms d'intervenant / organisme seulement s'ils figurent déjà dans les contrôles), fichier écrit seulement à l'emplacement choisi par l'utilisateur, comme les PDF de grille VT existants.
+
 ## Hors lot
 
 <!-- Problèmes trouvés en dehors du périmètre d'un lot. -->
