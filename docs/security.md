@@ -271,9 +271,9 @@ maintenant ; **(c)** limite acceptée, avec la raison.
 |-------|-------------|--------|-------------|
 | Base SQLCipher (`pcr.db`) | AES-256-CBC, HMAC-SHA512 par page, PBKDF2-HMAC-SHA512 (256 000 itérations) sur une clé aléatoire de 256 bits | (a) | La clé n'est pas un mot de passe : sa dérivation n'a pas à être lente. Format SQLCipher 4 : en-tête et paramètres gérés par SQLCipher (version portée par la bibliothèque, base 1.0.0 toujours lue). |
 | Clé de la base, modes legacy et TOTP (trousseau, `secrets_v2` ; anciens éléments `db_encryption_key`, `totp_secret`) | Rangement par macOS (trousseau de session) | (c) | Algorithmes du trousseau choisis par macOS, hors de portée de l'application (à vérifier : chiffrement du fichier de trousseau sous Catalina). Le contenu JSON porte sa version dans le nom du compte (`secrets_v2`). |
-| Clé de la base, mode Mac (`mac_wrapped_db_key.bin`) | ECIES d'Apple `kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM` avec une clé **P-256 du trousseau** (`com.pcrmanager.mac.db-wrap`, Touch ID ou mot de passe macOS) | (b) → **décision requise** | Seul usage **actuel** d'asymétrique sur une donnée stockée. Malgré son nom dans le code (« Secure Enclave »), la clé est créée sans `kSecAttrTokenIDSecureEnclave` : c'est une clé logicielle du trousseau (compatible avec tous les Mac). Un attaquant qui copie le disque (fichier enveloppé + base + trousseau) et disposera d'un ordinateur quantique pourrait retrouver la clé de la base. Selon l'en-tête `SecKey.h` d'Apple, cette variante ECIES utilise AES-GCM **128 bits** avec une clé P-256 (à vérifier sur le Mac) : sous la règle AES-256. Le fichier ne porte pas de version, mais il est reconnaissable (sortie ECIES d'Apple : point éphémère non compressé de 65 octets commençant par `0x04`) : une future version pourra le relire et le remplacer sans perte. Voir « Décisions requises ». |
-| Sauvegarde chiffrée `.pcrexp` (`export_import.rs`) | Argon2id v1.3 (code de 10 caractères) → AES-256-GCM, sel 128 bits, nonce 96 bits aléatoires | (a) | Corrigé par le lot Q (Q2) : format versionné `PCREXP02` (voir ci-dessous). Le maillon faible n'est ni AES ni le quantique, mais l'entropie du code (≈ 49,5 bits). |
-| Secret TOTP | HMAC-SHA1 (RFC 6238, 6 chiffres, 30 s), secret de 160 bits aléatoires dans le trousseau | (c) | Authentification seulement (aucune donnée chiffrée) : un code expire en 30 s, rien à déchiffrer plus tard ; HMAC-SHA1 reste sûr comme fonction pseudo-aléatoire. SHA-1 imposé par la compatibilité des applications d'authentification (`algorithm=SHA1` dans le QR) ; passer à SHA-256 obligerait à reconfigurer le TOTP, et sa prise en charge par chaque application est à vérifier : **décision requise** si l'on veut le changer. |
+| Clé de la base, mode Mac (`mac_wrapped_db_key.bin`) | ECIES d'Apple `kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM` avec une clé **P-256 du trousseau** (`com.pcrmanager.mac.db-wrap`, Touch ID ou mot de passe macOS) | (c) **limite acceptée** (décision du 07/12/2026) | Seul usage **actuel** d'asymétrique sur une donnée stockée. Malgré son nom dans le code (« Secure Enclave »), la clé est créée sans `kSecAttrTokenIDSecureEnclave` : c'est une clé logicielle du trousseau (compatible avec tous les Mac). Un attaquant qui copie le disque (fichier enveloppé + base + trousseau) et disposera d'un ordinateur quantique pourrait retrouver la clé de la base. Selon l'en-tête `SecKey.h` d'Apple, cette variante ECIES utilise AES-GCM **128 bits** avec une clé P-256 (à vérifier sur le Mac) : sous la règle AES-256. Le fichier ne porte pas de version, mais il est reconnaissable (sortie ECIES d'Apple : point éphémère non compressé de 65 octets commençant par `0x04`) : une future version pourra le relire et le remplacer sans perte. Laissé tel quel : voir « Limites acceptées ». |
+| Sauvegarde chiffrée `.pcrexp` (`export_import.rs`) | Argon2id v1.3 (code de 16 caractères, 10 pour une sauvegarde plus ancienne) → AES-256-GCM, sel 128 bits, nonce 96 bits aléatoires | (a) | Corrigé par le lot Q (Q2) : format versionné `PCREXP02` (voir ci-dessous). Le maillon faible n'est ni AES ni le quantique, mais l'entropie du code : ≈ 79 bits avec 16 caractères (décision du 07/12/2026), contre ≈ 49,5 bits avec 10. |
+| Secret TOTP | HMAC-SHA1 (RFC 6238, 6 chiffres, 30 s), secret de 160 bits aléatoires dans le trousseau | (c) | Authentification seulement (aucune donnée chiffrée) : un code expire en 30 s, rien à déchiffrer plus tard ; HMAC-SHA1 reste sûr comme fonction pseudo-aléatoire. SHA-1 imposé par la compatibilité des applications d'authentification (`algorithm=SHA1` dans le QR) ; **SHA-1 gardé par choix** (décision du 07/12/2026) : voir « Limites acceptées ». |
 | Réinitialisation (lot L) | Aucune cryptographie | — | Efface seulement (base, documents, éléments du trousseau, clé du mode Mac, fichiers d'état). |
 | Logo de l'établissement | Dans la base SQLCipher | (a) | Jamais en fichier en clair. |
 | Documents joints et rapports (`documents/`) | **Aucun chiffrement par l'application** | (c) | En clair sur le disque par décision de l'utilisateur (05/12/2026) ; protection laissée au chiffrement du disque de macOS (FileVault). Chiffrés dans la sauvegarde `.pcrexp`. |
@@ -302,8 +302,8 @@ démesurée).
 - Une sauvegarde `PCREXP02` n'est pas lisible par une version antérieure au lot Q (refus « pas un
   export valide », aucune donnée modifiée) : mettre à jour les deux postes.
 - Pourquoi ces paramètres : l'OWASP (*Password Storage Cheat Sheet*) donne 19 Mio / 2 passes comme
-  **minimum** pour le hachage de mots de passe d'un serveur ; ici le secret est un code de 10
-  caractères et le fichier peut être attaqué hors ligne sans limite d'essais. Le jeu de la RFC 9106
+  **minimum** pour le hachage de mots de passe d'un serveur ; ici le secret est un code de 16
+  caractères (10 pour une sauvegarde plus ancienne) et le fichier peut être attaqué hors ligne sans limite d'essais. Le jeu de la RFC 9106
   coûte environ 5 fois plus de calcul à l'attaquant (64 Mio × 3 passes au lieu de 19 Mio × 2) en
   restant supportable sur un Mac ancien (64 Mio de mémoire, de l'ordre d'une fraction de seconde ;
   0,1 s mesuré sur un PC de développement récent, à mesurer sur le Mac de l'utilisateur). La
@@ -314,7 +314,19 @@ démesurée).
 - Effet du quantique : aucun échange de clés asymétrique ; l'algorithme de Grover appliqué au code
   devrait évaluer Argon2id (64 Mio de mémoire) dans un circuit quantique, ce qui n'apporte pas de
   menace pratique supérieure au calcul classique. Le vrai levier est la longueur du code (voir
-  « Décisions requises »).
+  ci-dessous).
+
+### Code des sauvegardes : 16 caractères (décision du 07/12/2026)
+
+- Les **nouvelles** sauvegardes ont un code de **16 caractères** (≈ 79 bits : 16 × log2 31), au
+  lieu de 10 (≈ 49,5 bits) : même alphabet de 31 symboles (sans 0, O, 1, I, L), même tirage par
+  rejet. Affiché par groupes de 4 : `XXXX-XXXX-XXXX-XXXX`.
+- L'**import accepte toujours les anciens codes de 10 caractères** (`XXXXX-XXXXX`) : sauvegardes
+  `PCREXP01`, et `PCREXP02` faites avec un code de 10 caractères avant ce changement (fixture
+  `sauvegarde_pcrexp02.pcrexp`). La longueur saisie n'est jamais refusée, ni par l'écran ni par
+  le Rust : c'est le déchiffrement qui dit si le code correspond au fichier. Tirets, espaces et
+  minuscules sont ignorés à la saisie.
+- Le format du fichier ne change pas (`PCREXP02`) : seul le générateur du code change.
 
 ### Limites acceptées
 
@@ -324,27 +336,34 @@ démesurée).
   MSRV et compilation pour macOS 10.15 vérifiées, `cargo audit` propre).
 - **Trousseau de macOS** : algorithmes choisis par macOS, hors de portée de l'application.
 - **Documents joints en clair** (décision du 05/12/2026) : seul FileVault les protège sur le disque.
-- **TOTP en HMAC-SHA1** : authentification seulement, rien à déchiffrer après coup.
+- **Mode Mac (`mac_wrapped_db_key.bin`) laissé tel quel** (décision du 07/12/2026). La clé de la
+  base reste enveloppée par l'ECIES d'Apple avec une clé P-256 logicielle du trousseau.
+  Raison : changer ce format touche à la clé de la base et ne se teste que sur un vrai Mac ; une
+  erreur rendrait la base illisible. Risque restant : une personne qui copie aujourd'hui le disque
+  entier (fichier enveloppé, base et trousseau) et qui disposera un jour d'un ordinateur quantique
+  capable de casser P-256 pourrait retrouver la clé de la base, donc lire les données. Il faut
+  pour cela la copie du disque **et** un tel ordinateur, qui n'existe pas aujourd'hui ;
+  FileVault protège la copie d'un disque éteint. Selon l'en-tête `SecKey.h` d'Apple, cette
+  variante ECIES chiffre en AES-GCM 128 bits avec une clé P-256 (à vérifier sur le Mac : l'en-tête
+  n'est pas consultable depuis le poste de développement). Le fichier reste reconnaissable (premier
+  octet `0x04`) : une version future pourra le relire et le remplacer sans perte si la décision
+  change.
+- **TOTP en HMAC-SHA1, gardé par choix** (décision du 07/12/2026) : le TOTP sert seulement à
+  l'authentification, il ne chiffre aucune donnée stockée (un code expire en 30 s, rien à
+  déchiffrer après coup), et SHA-1 est l'algorithme que toutes les applications
+  d'authentification acceptent (`algorithm=SHA1` dans le QR). HMAC-SHA1 reste sûr comme fonction
+  pseudo-aléatoire. Pas de passage à SHA-256.
 - **Signatures ECDSA** (certificats du lot P) : une signature ne se casse pas après coup pour lire
   des données ; ML-DSA en hybride seulement si iOS l'accepte (à vérifier en P2/P3).
 
-### Décisions requises
+### Décisions de l'utilisateur (07/12/2026)
 
-1. **Mode Mac (`mac_wrapped_db_key.bin`)** : seul usage actuel d'asymétrique sur une donnée stockée
-   (P-256 classique, et AES-GCM 128 bits selon `SecKey.h`, à vérifier). Proposition : nouveau
-   format versionné du fichier enveloppé, avec la clé de la base enveloppée par un hybride
-   (ECIES actuel ‖ ML-KEM-768 dont la clé privée serait rangée dans le trousseau avec le même
-   contrôle d'accès, combinées par HKDF-SHA-256 → AES-256-GCM), relecture de l'ancien format
-   (reconnaissable par son premier octet `0x04`) et migration au premier déverrouillage. Touche à
-   la clé de la base et ne se teste que sur un vrai Mac : **pas implémenté sans accord**.
-   Alternative plus simple à évaluer : ranger la clé de la base dans le trousseau comme les modes
-   legacy et TOTP (aucun asymétrique), en gardant Touch ID par le contrôle d'accès.
-2. **Longueur du code de sauvegarde** : 10 caractères ≈ 49,5 bits. Passer à 16 caractères
-   (≈ 79 bits, format `XXXX-XXXX-XXXX-XXXX`) rendrait la force brute hors de portée pour très
-   longtemps, au prix d'un code plus long à recopier. Changement visible (écran d'export, aide,
-   exemples) : décision de l'utilisateur.
-3. **TOTP en SHA-256** : seulement si l'utilisateur le souhaite (reconfiguration de l'application
-   d'authentification, compatibilité à vérifier).
+1. **Mode Mac (`mac_wrapped_db_key.bin`)** : laissé tel quel, limite acceptée (voir « Limites
+   acceptées »). L'enveloppe hybride ECIES + ML-KEM-768 et le rangement simple dans le trousseau
+   ne sont pas faits.
+2. **Code de sauvegarde** : 16 caractères pour les nouvelles sauvegardes, anciens codes de 10
+   caractères toujours acceptés à l'import (voir « Code des sauvegardes : 16 caractères »).
+3. **TOTP** : reste en SHA-1, par choix (voir « Limites acceptées »).
 
 ### Ce que le lot P3 doit faire
 

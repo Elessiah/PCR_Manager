@@ -116,7 +116,7 @@ describe('Dashboard - Menu Données', () => {
     mockInvoke.mockImplementation(async (cmd, args) => {
       if (cmd === 'data_export_encrypted') {
         return {
-          code: 'AB3KD7XQ2M', file_b64: 'eA==', documents_manquants: 0, documents_trop_volumineux: 2,
+          code: 'AB3K-D7XQ-2MPR-9TW4', file_b64: 'eA==', documents_manquants: 0, documents_trop_volumineux: 2,
           documents_exclus: ['notice.pdf — Appareil Arceau (Bloc 2) (60,0 Mo)', 'rapport.pdf — Contrôle qualité du 31/03/2026 — Arceau (Bloc 2) (12,5 Mo)'],
         };
       }
@@ -129,6 +129,8 @@ describe('Dashboard - Menu Données', () => {
 
     await user.click(await screen.findByRole('button', { name: "Générer l'export" }));
 
+    // Code de 16 caractères affiché par groupes de 4.
+    expect(await screen.findByText('AB3K-D7XQ-2MPR-9TW4')).toBeInTheDocument();
     const alerte = await screen.findByTestId('export-documents-volumineux');
     expect(alerte).toHaveTextContent('2 document(s) joint(s) trop volumineux');
     const lignes = screen.getAllByRole('listitem');

@@ -183,15 +183,20 @@ pub struct ExportEncryptedResult {
 // Export chiffré (v2 complet)
 // ────────────────────────────────────────────────────────────────────────────
 
-/// Code de 10 caractères tirés uniformément dans `CODE_ALPHABET` (31 symboles, ≈ 49,5 bits).
+/// Longueur du code des nouvelles sauvegardes (décision du 07/12/2026 : 16 caractères au lieu
+/// de 10). L'import ne vérifie jamais la longueur : les anciens codes de 10 caractères restent
+/// acceptés, le déchiffrement seul décide.
+const CODE_LONGUEUR: usize = 16;
+
+/// Code de 16 caractères tirés uniformément dans `CODE_ALPHABET` (31 symboles, ≈ 79 bits).
 /// Tirage par rejet : un octet ≥ 248 (plus grand multiple de 31 ≤ 256) est retiré, sinon les
 /// 8 premiers symboles de l'alphabet sortiraient plus souvent que les autres.
 fn generate_short_code() -> Zeroizing<String> {
     let n = CODE_ALPHABET.len();
     let limite = 256 - (256 % n);
-    let mut code = Zeroizing::new(String::with_capacity(10));
+    let mut code = Zeroizing::new(String::with_capacity(CODE_LONGUEUR));
     let mut octet = [0u8; 1];
-    while code.len() < 10 {
+    while code.len() < CODE_LONGUEUR {
         OsRng.unwrap_err().fill_bytes(&mut octet);
         let b = octet[0] as usize;
         if b < limite {
@@ -201,16 +206,20 @@ fn generate_short_code() -> Zeroizing<String> {
     code
 }
 
+/// Code affiché : groupes de 4 séparés par des tirets (`XXXX-XXXX-XXXX-XXXX`) ; un ancien code de
+/// 10 caractères garde son affichage d'origine `XXXXX-XXXXX`.
 fn format_short_code(code: &str) -> String {
-    let code_upper = code.to_uppercase();
-    let code_clean: String = code_upper.chars()
+    let code_clean: Vec<char> = code
+        .chars()
+        .flat_map(char::to_uppercase)
         .filter(|c| c.is_alphanumeric())
         .collect();
-    if code_clean.len() >= 10 {
-        format!("{}-{}", &code_clean[..5], &code_clean[5..10])
-    } else {
-        code_clean
-    }
+    let taille = if code_clean.len() == 10 { 5 } else { 4 };
+    code_clean
+        .chunks(taille)
+        .map(|g| g.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 /// Code saisi normalisé (majuscules, tirets et espaces retirés), tel que passé à la dérivation.
@@ -290,7 +299,7 @@ const ERREUR_DERIVATION: &str = "Erreur interne lors de la préparation du chiff
 const ERREUR_PAS_UN_EXPORT: &str = "Ce fichier n'est pas un export PCR Manager valide. Choisissez le fichier .pcrexp produit par « Exporter les données » (sans l'ouvrir ni le modifier).";
 const ERREUR_VERSION_RECENTE: &str = "Ce fichier d'export a été chiffré par une version plus récente de PCR Manager. Mettez à jour PCR Manager sur ce poste puis réessayez.";
 const ERREUR_TRONQUE: &str = "Le fichier d'export est incomplet (tronqué). Refaites l'export sur le poste d'origine et transférez-le à nouveau.";
-const ERREUR_CODE: &str = "Code incorrect ou fichier modifié. Vérifiez le code à 10 caractères affiché lors de l'export (format XXXXX-XXXXX, les tirets et la casse sont ignorés) et que le fichier .pcrexp est bien celui correspondant à ce code.";
+const ERREUR_CODE: &str = "Code incorrect ou fichier modifié. Vérifiez le code affiché lors de l'export (16 caractères, format XXXX-XXXX-XXXX-XXXX ; 10 caractères, format XXXXX-XXXXX, pour une sauvegarde plus ancienne ; les tirets, les espaces et la casse sont ignorés) et que le fichier .pcrexp est bien celui correspondant à ce code.";
 
 /// Clé AES-256 dérivée du code normalisé et du sel, selon le format.
 fn deriver_cle(format: FormatChiffrement, code: &str, sel: &[u8]) -> Result<Zeroizing<[u8; 32]>, String> {
@@ -4239,16 +4248,16 @@ mod tests {
         let mut compte = [0usize; 256];
         for _ in 0..2000 {
             let c = generate_short_code();
-            assert_eq!(c.len(), 10);
+            assert_eq!(c.len(), CODE_LONGUEUR);
             for b in c.bytes() {
                 assert!(CODE_ALPHABET.contains(&b), "{}", c.as_str());
                 compte[b as usize] += 1;
             }
         }
-        // 20 000 tirages sur 31 symboles : ≈ 645 chacun ; tous présents, aucun écart grossier.
+        // 32 000 tirages sur 31 symboles : ≈ 1 032 chacun ; tous présents, aucun écart grossier.
         for &s in CODE_ALPHABET {
             let n = compte[s as usize];
-            assert!((450..=850).contains(&n), "{} tiré {n} fois", s as char);
+            assert!((780..=1300).contains(&n), "{} tiré {n} fois", s as char);
         }
     }
 
@@ -4278,6 +4287,33 @@ mod tests {
 
         assert_eq!(formatted1, formatted2);
         assert_eq!(formatted1, "AAAAB-BBBCC");
+    }
+
+    #[test]
+    fn code_de_16_caracteres_affiche_par_groupes_de_4() {
+        assert_eq!(format_short_code("ab3kd7xq2mpr9tw4"), "AB3K-D7XQ-2MPR-9TW4");
+        assert_eq!(format_short_code("AB3K D7XQ-2MPR 9TW4"), "AB3K-D7XQ-2MPR-9TW4");
+        let c = generate_short_code();
+        let f = format_short_code(&c);
+        assert_eq!(f.len(), 19);
+        assert_eq!(f.split('-').map(str::len).collect::<Vec<_>>(), vec![4, 4, 4, 4]);
+        assert_eq!(f.replace('-', ""), c.as_str());
+    }
+
+    /// Nouvelle sauvegarde avec un code généré de 16 caractères : relue avec le code affiché,
+    /// collé sans tirets, en minuscules ou avec des espaces ; refusée avec 15 caractères.
+    #[test]
+    fn sauvegarde_code_16_caracteres_relue_sous_toutes_ses_formes() {
+        let code = generate_short_code();
+        let json = r#"{"version":4,"exported_at":"2026-12-07T10:00:00+00:00","etablissements":[{"id":1,"denomination":"Établissement fictif (fixture)"}],"travailleurs":[{"id":1,"etablissement_id":1,"nom":"Fictif","prenom":"Alice"}],"appareils":[],"habilitations":[],"verifications":[],"controles_qualite":[],"travailleurs_appareils":[]}"#;
+        let (b64, affiche) = encrypt_json(json, &code).unwrap();
+        assert_eq!(affiche.len(), 19);
+        assert!(octets(&b64).starts_with(b"PCREXP02"));
+        let espaces: String = affiche.replace('-', " ");
+        for saisi in [affiche.clone(), code.to_string(), affiche.to_lowercase(), espaces] {
+            verifier_contenu_fixture(&lire_fichier_import(&b64, &saisi).unwrap());
+        }
+        assert_eq!(lire_fichier_import(&b64, &code[..15]).unwrap_err(), ERREUR_CODE);
     }
 
     #[test]

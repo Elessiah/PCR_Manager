@@ -66,7 +66,7 @@ describe('Import — conflits avec l\'établissement existant (E2E)', { timeout:
     await waitForModalOpen(page);
     const input = (await page.$('#import-file')) as ElementHandle<HTMLInputElement>;
     await input.uploadFile(fichier);
-    await fill(page, "Code d'export (10 caractères)", 'AB3KD7XQ2M');
+    await fill(page, "Code d'export (16 caractères)", 'AB3KD7XQ2MPR9TW4');
     await clickButton(page, 'Importer', { exact: true });
 
     await page.waitForSelector('[data-testid="import-conflits"]');

@@ -24,6 +24,7 @@ import {
   IMPORT_MAX_LABEL,
   cleanImportCode,
   exportErrorMessage,
+  formatExportCode,
   formatImportCode,
   importErrorMessage,
   estEtablissementModifie,
@@ -1057,9 +1058,9 @@ export default function Dashboard() {
                 </div>
 
                 <div>
-                  <label className="text-xs font-semibold text-textMuted block mb-2">Code (sans tirets)</label>
+                  <label className="text-xs font-semibold text-textMuted block mb-2">Code (16 caractères ; les tirets facilitent seulement la lecture)</label>
                   <div className="p-3 bg-surface2 border border-border rounded-md font-mono text-lg tracking-widest text-center">
-                    {exportCode.replace(/-/g, '').match(/.{1,5}/g)?.join('-') || exportCode}
+                    {formatExportCode(exportCode)}
                   </div>
                   <button
                     onClick={handleCopyExportCode}
@@ -1155,7 +1156,7 @@ export default function Dashboard() {
 
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="import-code" className="text-xs font-semibold text-textMuted">
-                    Code d'export (10 caractères)<span className="text-danger ml-0.5" aria-hidden="true">*</span>
+                    Code d'export (16 caractères)<span className="text-danger ml-0.5" aria-hidden="true">*</span>
                   </label>
                   <input
                     id="import-code"
@@ -1175,7 +1176,7 @@ export default function Dashboard() {
                     <FieldError id="import-code-error">{importCodeError}</FieldError>
                   ) : (
                     <FieldHint id="import-code-hint">
-                      Code affiché au moment de l'export, ex. {IMPORT_CODE_EXAMPLE}. Le tiret et les minuscules sont acceptés.
+                      Code affiché au moment de l'export, ex. {IMPORT_CODE_EXAMPLE}. Une sauvegarde plus ancienne a un code de 10 caractères, accepté aussi. Les tirets, les espaces et les minuscules sont acceptés.
                     </FieldHint>
                   )}
                 </div>

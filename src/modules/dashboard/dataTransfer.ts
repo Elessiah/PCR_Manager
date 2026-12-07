@@ -3,8 +3,11 @@ import { getErrorMessage } from '../../lib/errors';
 
 /** Alphabet du code d'export (backend : sans 0/O, 1/I/L pour éviter les confusions). */
 const CODE_ALPHABET_RE = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]+$/;
-export const IMPORT_CODE_LENGTH = 10;
-export const IMPORT_CODE_EXAMPLE = 'AB3KD-7XQ2M';
+/** Longueur du code des sauvegardes depuis le 07/12/2026 (décision : 16 au lieu de 10). */
+export const IMPORT_CODE_LENGTH = 16;
+/** Longueur du code des sauvegardes plus anciennes, toujours acceptée à l'import. */
+export const IMPORT_CODE_LEGACY_LENGTH = 10;
+export const IMPORT_CODE_EXAMPLE = 'AB3K-D7XQ-2MPR-9TW4';
 
 /**
  * Le backend (export_import::lire_fichier_import) refuse un fichier dont l'encodage base64
@@ -15,27 +18,39 @@ export const IMPORT_MAX_BYTES = Math.floor((300 * 1024 * 1024 * 3) / 4);
 export const IMPORT_MAX_LABEL = '225 Mo';
 const IMPORT_EXTENSIONS = ['.pcrexp', '.bin'];
 
-/** Majuscules, sans espaces ni tirets, 10 caractères max. */
+/** Majuscules, sans espaces ni tirets, 16 caractères max. */
 export function cleanImportCode(raw: string): string {
   return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, IMPORT_CODE_LENGTH);
 }
 
-/** Mise en forme pendant la frappe : « AB3KD7XQ2M » → « AB3KD-7XQ2M ». */
+/** Mise en forme pendant la frappe, par groupes de 4 : « AB3KD7XQ2MPR9TW4 » → « AB3K-D7XQ-2MPR-9TW4 ». */
 export function formatImportCode(raw: string): string {
-  const c = cleanImportCode(raw);
-  return c.length > 5 ? `${c.slice(0, 5)}-${c.slice(5)}` : c;
+  const groupes = cleanImportCode(raw).match(/.{1,4}/g);
+  return groupes ? groupes.join('-') : '';
 }
 
+/**
+ * Code de l'export affiché par groupes : 4 caractères (`XXXX-XXXX-XXXX-XXXX`), ou 5 pour un code
+ * de 10 caractères (format d'origine `XXXXX-XXXXX`).
+ */
+export function formatExportCode(code: string): string {
+  const c = code.replace(/[^A-Za-z0-9]/g, '');
+  const groupes = c.match(c.length === IMPORT_CODE_LEGACY_LENGTH ? /.{1,5}/g : /.{1,4}/g);
+  return groupes ? groupes.join('-') : code;
+}
+
+/**
+ * La longueur n'est jamais refusée ici (décision du 07/12/2026) : un code de 16 caractères
+ * (sauvegarde récente) ou de 10 (sauvegarde plus ancienne) est valable, et c'est le
+ * déchiffrement qui dit si le code correspond au fichier.
+ */
 export function validateImportCode(raw: string): string | null {
   const c = cleanImportCode(raw);
   if (!c) {
-    return `Saisissez le code de 10 caractères affiché lors de l'export (ex. ${IMPORT_CODE_EXAMPLE}).`;
+    return `Saisissez le code de 16 caractères affiché lors de l'export (ex. ${IMPORT_CODE_EXAMPLE}), ou de 10 caractères pour une sauvegarde plus ancienne.`;
   }
   if (!CODE_ALPHABET_RE.test(c)) {
     return 'Le code ne contient jamais les caractères 0, O, 1, I ni L : relisez-le attentivement ou copiez-collez-le.';
-  }
-  if (c.length !== IMPORT_CODE_LENGTH) {
-    return `Le code comporte 10 caractères — ${c.length} saisi${c.length > 1 ? 's' : ''}. Ex. ${IMPORT_CODE_EXAMPLE}.`;
   }
   return null;
 }
@@ -107,7 +122,7 @@ export function messageAnalysePerimee(err: unknown): string | null {
 export function importErrorMessage(err: unknown): string {
   const m = rawMessage(err);
   if (/code incorrect/i.test(m)) {
-    return `Code incorrect pour ce fichier. Vérifiez les 10 caractères (ex. ${IMPORT_CODE_EXAMPLE}) : il doit s'agir du code affiché lors de CET export précis. `
+    return `Code incorrect pour ce fichier. Vérifiez les 16 caractères (ex. ${IMPORT_CODE_EXAMPLE}), ou les 10 d'une sauvegarde plus ancienne : il doit s'agir du code affiché lors de CET export précis. `
       + 'Si le code est correct, le fichier a pu être abîmé pendant la copie : refaites l\'export depuis le Mac d\'origine.';
   }
   if (/trop volumineux/i.test(m)) {
