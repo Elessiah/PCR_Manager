@@ -152,8 +152,11 @@ export default function Topbar() {
     return 'PCR Manager';
   };
 
+  // `shrink-0` : dans la colonne flex défilante de AppShell, une page longue comprimait l'en-tête
+  // (56 px → 37 px dans Chromium, davantage dans le WebKit de macOS Catalina, où le chemin et la
+  // cloche, centrés, débordaient au-dessus et étaient rognés sous la barre de la fenêtre, lot M).
   return (
-    <header className="sticky top-0 z-10 h-14 bg-surface border-b border-border flex items-center gap-4 px-6">
+    <header className="sticky top-0 z-10 h-14 shrink-0 bg-surface border-b border-border flex items-center gap-4 px-6">
       {/* Breadcrumb */}
       <div className="flex items-center gap-2 text-[13px] text-textSoft">
         <span>{etablissement?.denomination ?? 'PCR Manager'}</span>

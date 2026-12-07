@@ -56,13 +56,17 @@ export function ModalShell({ title, onClose, children, wide, dirty }: {
       }, 0);
     };
   }, [declencheur]);
+  // Le défilement est porté par le fond plein écran, jamais par la fenêtre arrondie : dans le
+  // WebKit de macOS Catalina (Safari 13), une boîte arrondie qui défile rogne ses descendants
+  // `position: fixed`, et le calendrier des champs date (DateInput) y était invisible (lot M).
+  // Même structure que les fenêtres des fiches travailleur, où le calendrier fonctionne.
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={dirty ? undefined : onClose}>
+    <div data-modal-fond className="fixed inset-0 bg-black/50 flex z-50 overflow-y-auto p-4" onClick={dirty ? undefined : onClose}>
       <div
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`bg-surface rounded-xl shadow-xl w-full ${wide ? 'max-w-lg' : 'max-w-md'} p-6 space-y-4 max-h-[90vh] overflow-y-auto`}
+        className={`bg-surface rounded-xl shadow-xl w-full ${wide ? 'max-w-lg' : 'max-w-md'} p-6 space-y-4 m-auto`}
         onClick={e => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">

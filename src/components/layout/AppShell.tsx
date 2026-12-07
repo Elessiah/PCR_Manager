@@ -9,7 +9,7 @@ export default function AppShell() {
       <Sidebar />
       <main className="overflow-auto flex flex-col">
         <Topbar />
-        <div className="px-8 pt-7 pb-14 max-w-[1320px] mx-auto w-full">
+        <div className="shrink-0 px-8 pt-7 pb-14 max-w-[1320px] mx-auto w-full">
           <Outlet />
         </div>
       </main>

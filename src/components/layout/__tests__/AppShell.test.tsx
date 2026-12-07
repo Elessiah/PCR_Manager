@@ -35,6 +35,17 @@ describe('AppShell', () => {
     expect(mainDiv).toHaveClass('grid-cols-[240px_1fr]');
   });
 
+  // Lot M (M2) : dans la colonne flex défilante <main>, une page longue comprimait l'en-tête
+  // (chemin + cloche) ; sur macOS Catalina il passait à moitié sous la barre de la fenêtre.
+  it('Lot M : ni l’en-tête ni le contenu ne se compriment dans la colonne défilante', () => {
+    renderWithProviders(<AppShellWrapper />, { route: '/' });
+    const main = screen.getByRole('main');
+    expect(main).toHaveClass('flex', 'flex-col', 'overflow-auto');
+    const enfants = Array.from(main.children);
+    expect(enfants[0].tagName).toBe('HEADER');
+    enfants.forEach(enfant => expect(enfant).toHaveClass('shrink-0'));
+  });
+
   it('should render brand name in sidebar', () => {
     renderWithProviders(<AppShellWrapper />, { route: '/' });
 
