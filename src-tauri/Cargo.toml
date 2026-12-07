@@ -47,8 +47,18 @@ serial_test = "3"
 security-framework = "2"
 security-framework-sys = "2"
 core-foundation-sys = "0.8"
+# fsync simple en repli quand F_FULLFSYNC est refusé (partage réseau…), comme SQLite.
+libc = "0.2"
 
 [lints.clippy]
 # Les commandes Tauri reçoivent chaque champ du formulaire comme argument nommé
 # (contrat IPC avec src/lib/api.ts) : la limite de 7 arguments n'a pas de sens ici.
 too_many_arguments = "allow"
+
+# Argon2id des sauvegardes chiffrées (64 Mio, 3 passes) : optimisé aussi en développement et en
+# tests, sinon chaque dérivation prend plusieurs secondes en profil debug.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

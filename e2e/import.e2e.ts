@@ -3,7 +3,8 @@
  *
  *  - envoi sans fichier ni code → message sous chacun des deux champs ;
  *  - code contenant un caractère interdit (« O ») → message dédié ;
- *  - code trop court → nombre de caractères saisis ;
+ *  - ancien code de 10 caractères → accepté (la longueur n'est jamais refusée, le
+ *    déchiffrement décide) ;
  *  - Échap / Fermer ferme la modale.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -15,6 +16,7 @@ import {
   goto,
   openSession,
   waitForFieldError,
+  waitForNoFieldError,
   waitForModalClosed,
   waitForModalOpen,
   waitForText,
@@ -22,7 +24,7 @@ import {
 } from './helpers';
 
 const FILE_LABEL = "Fichier d'export (.pcrexp)";
-const CODE_LABEL = "Code d'export (10 caractères)";
+const CODE_LABEL = "Code d'export (16 caractères)";
 
 async function openImport(page: Page) {
   await clickButton(page, 'Données', { exact: true });
@@ -50,22 +52,23 @@ describe('Import chiffré — validation du formulaire (E2E)', { timeout: 180_00
     await openImport(page);
     await clickButton(page, 'Importer', { exact: true });
     await waitForFieldError(page, FILE_LABEL, "Choisissez le fichier d'export");
-    await waitForFieldError(page, CODE_LABEL, 'Saisissez le code de 10 caractères');
+    await waitForFieldError(page, CODE_LABEL, 'Saisissez le code de 16 caractères');
     // Toujours ouverte.
     await waitForText(page, 'Importer les données');
   });
 
   it('code avec un « O » → message sur les caractères interdits', async () => {
-    await fill(page, CODE_LABEL, 'ab3ko7xq2m');
-    // Majuscules + tiret automatiques.
-    await waitForFieldValue(page, CODE_LABEL, 'AB3KO-7XQ2M');
+    await fill(page, CODE_LABEL, 'ab3ko7xq2mpr9tw4');
+    // Majuscules + tirets automatiques, par groupes de 4.
+    await waitForFieldValue(page, CODE_LABEL, 'AB3K-O7XQ-2MPR-9TW4');
     const err = await waitForFieldError(page, CODE_LABEL, 'ne contient jamais les caractères 0, O, 1, I ni L');
     expect(err).not.toContain('Saisissez');
   });
 
-  it('code trop court → nombre de caractères saisis', async () => {
-    await fill(page, CODE_LABEL, 'AB3KD');
-    await waitForFieldError(page, CODE_LABEL, '5 saisis');
+  it('ancien code de 10 caractères → accepté, sans message sur sa longueur', async () => {
+    await fill(page, CODE_LABEL, 'AB3KD-7XQ2M');
+    await waitForFieldValue(page, CODE_LABEL, 'AB3KD-7XQ2M');
+    await waitForNoFieldError(page, CODE_LABEL);
     // Le message « fichier » reste affiché tant qu'aucun fichier n'est choisi.
     await waitForFieldError(page, FILE_LABEL, "Choisissez le fichier d'export");
   });

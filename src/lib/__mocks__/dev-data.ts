@@ -2024,7 +2024,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     // aux appareils comprises) sont couvertes par les tests Rust ; en mode navigateur, l'import
     // n'ajoute que les établissements.
     case 'data_export_encrypted':
-      return { code: 'DEV-0000', file_b64: btoa('{}'), documents_manquants: 0, documents_trop_volumineux: 0, documents_exclus: [] } as T;
+      return { code: 'DEVM-XXXX-XXXX-XXXX', file_b64: btoa('{}'), documents_manquants: 0, documents_trop_volumineux: 0, documents_exclus: [] } as T;
     case 'data_import_analyser': {
       const fichier = lireFichierImportMock(a?.fileB64);
       return {

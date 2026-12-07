@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use crate::commands::controle_qualite::{date_trim, non_realise};
 use aes_gcm::{Aes256Gcm, Key, Nonce};
-use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::aead::{Aead, KeyInit, Payload};
 use argon2::Argon2;
 use base64::{engine::general_purpose, Engine};
 use flate2::Compression;
@@ -15,6 +15,7 @@ use rand::{RngCore, TryRngCore};
 use rand::rngs::OsRng;
 use std::fs;
 use std::io::{Read, Write};
+use zeroize::Zeroizing;
 
 /// Désignation de l'appareil `a` dans les libellés « à vérifier », suivie de son n° de série
 /// (sinon de son lieu d'utilisation) pour distinguer deux appareils de même désignation.
@@ -27,7 +28,6 @@ macro_rules! libelle_appareil {
 /// Libellé SQL d'un appareil (alias `a`), pour les autres modules.
 pub(crate) const LIBELLE_APPAREIL_SQL: &str = libelle_appareil!();
 
-const MAGIC: &[u8] = b"PCREXP01";
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -167,8 +167,10 @@ pub struct ImportResultExtended {
     pub(crate) documents_a_ecrire: Vec<crate::commands::import_maintenance::DocumentAEcrire>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct ExportEncryptedResult {
+    /// Code de la sauvegarde : effacé de la mémoire après l'envoi à la fenêtre (`Drop`), jamais
+    /// affiché par `Debug`.
     pub code: String,
     pub file_b64: String,
     /// Documents dont le fichier est introuvable dans l'application : non exportés (lot H).
@@ -179,28 +181,241 @@ pub struct ExportEncryptedResult {
     pub documents_exclus: Vec<String>,
 }
 
+impl Drop for ExportEncryptedResult {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.code.zeroize();
+    }
+}
+
+impl std::fmt::Debug for ExportEncryptedResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExportEncryptedResult")
+            .field("code", &"<masqué>")
+            .field("file_b64_len", &self.file_b64.len())
+            .field("documents_manquants", &self.documents_manquants)
+            .field("documents_trop_volumineux", &self.documents_trop_volumineux)
+            .field("documents_exclus", &self.documents_exclus)
+            .finish()
+    }
+}
+
 // ────────────────────────────────────────────────────────────────────────────
 // Export chiffré (v2 complet)
 // ────────────────────────────────────────────────────────────────────────────
 
-fn generate_short_code() -> String {
-    let mut code = [0u8; 10];
-    OsRng.unwrap_err().fill_bytes(&mut code);
-    code.iter()
-        .map(|&b| CODE_ALPHABET[(b as usize) % CODE_ALPHABET.len()] as char)
-        .collect::<String>()
+/// Longueur du code des nouvelles sauvegardes (décision du 07/12/2026 : 16 caractères au lieu
+/// de 10). L'import ne vérifie jamais la longueur : les anciens codes de 10 caractères restent
+/// acceptés, le déchiffrement seul décide.
+const CODE_LONGUEUR: usize = 16;
+
+/// Code de 16 caractères tirés uniformément dans `CODE_ALPHABET` (31 symboles, ≈ 79 bits).
+/// Tirage par rejet : un octet ≥ 248 (plus grand multiple de 31 ≤ 256) est retiré, sinon les
+/// 8 premiers symboles de l'alphabet sortiraient plus souvent que les autres.
+fn generate_short_code() -> Zeroizing<String> {
+    let n = CODE_ALPHABET.len();
+    let limite = 256 - (256 % n);
+    let mut code = Zeroizing::new(String::with_capacity(CODE_LONGUEUR));
+    let mut octet = [0u8; 1];
+    while code.len() < CODE_LONGUEUR {
+        OsRng.unwrap_err().fill_bytes(&mut octet);
+        let b = octet[0] as usize;
+        if b < limite {
+            code.push(CODE_ALPHABET[b % n] as char);
+        }
+    }
+    code
 }
 
+/// Code affiché : groupes de 4 séparés par des tirets (`XXXX-XXXX-XXXX-XXXX`) ; un ancien code de
+/// 10 caractères garde son affichage d'origine `XXXXX-XXXXX`.
+/// Aucune copie intermédiaire du code n'est laissée en mémoire (code normalisé effacé, résultat
+/// écrit directement à sa taille finale).
 fn format_short_code(code: &str) -> String {
-    let code_upper = code.to_uppercase();
-    let code_clean: String = code_upper.chars()
-        .filter(|c| c.is_alphanumeric())
-        .collect();
-    if code_clean.len() >= 10 {
-        format!("{}-{}", &code_clean[..5], &code_clean[5..10])
-    } else {
-        code_clean
+    let code_clean = code_normalise(code);
+    let n = code_clean.chars().count();
+    let taille = if n == 10 { 5 } else { 4 };
+    let mut affiche = String::with_capacity(code_clean.len() + n / taille);
+    for (i, c) in code_clean.chars().enumerate() {
+        if i > 0 && i % taille == 0 {
+            affiche.push('-');
+        }
+        affiche.push(c);
     }
+    affiche
+}
+
+/// Code saisi normalisé (majuscules, tirets et espaces retirés), tel que passé à la dérivation.
+fn code_normalise(code: &str) -> Zeroizing<String> {
+    let code_upper = Zeroizing::new(code.to_uppercase());
+    Zeroizing::new(code_upper.chars().filter(|c| c.is_alphanumeric()).collect())
+}
+
+// ── Format chiffré des sauvegardes (`.pcrexp`) ──────────────────────────────
+//
+// Fichier = base64( en-tête ‖ chiffré AES-256-GCM avec son étiquette de 16 octets ),
+// en-tête = version (8 octets) ‖ sel (16 octets) ‖ nonce (12 octets).
+// La version désigne à elle seule tous les algorithmes et paramètres : le fichier ne choisit
+// jamais ses paramètres de dérivation (un fichier piégé ne peut pas imposer un coût énorme).
+// - `PCREXP01` (jusqu'à la 1.6) : Argon2id v1.3, m = 19 Mio, t = 2, p = 1 (paramètres par défaut
+//   de la crate `argon2` 0.5, figés ici pour toujours relire ces fichiers) ; pas de données
+//   associées.
+// - `PCREXP02` (lot Q, 07/12/2026) : Argon2id v1.3, m = 64 Mio, t = 3, p = 4 (second jeu
+//   recommandé par la RFC 9106 § 4 quand la mémoire est limitée) ; l'en-tête complet est
+//   authentifié (données associées AES-GCM).
+// Une sauvegarde `PCREXP02` n'est pas lisible par une version antérieure au lot Q (refus
+// « pas un export valide », aucune donnée modifiée). Toute nouvelle version garde la lecture
+// des précédentes.
+
+/// Longueur de la version en tête de fichier.
+const LONGUEUR_VERSION: usize = 8;
+const LONGUEUR_SEL: usize = 16;
+const LONGUEUR_NONCE: usize = 12;
+/// Version + sel + nonce.
+const LONGUEUR_EN_TETE: usize = LONGUEUR_VERSION + LONGUEUR_SEL + LONGUEUR_NONCE;
+/// Préfixe commun à toutes les versions (reconnaît un fichier d'une version plus récente).
+const PREFIXE_VERSION: &[u8] = b"PCREXP";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FormatChiffrement {
+    V1,
+    V2,
+}
+
+/// Format écrit par l'export.
+const FORMAT_CHIFFREMENT_ECRIT: FormatChiffrement = FormatChiffrement::V2;
+/// Numéro de la dernière version connue (`PCREXP02`).
+const VERSION_CHIFFREMENT_MAX: u32 = 2;
+
+impl FormatChiffrement {
+    fn version(self) -> &'static [u8; LONGUEUR_VERSION] {
+        match self {
+            FormatChiffrement::V1 => b"PCREXP01",
+            FormatChiffrement::V2 => b"PCREXP02",
+        }
+    }
+
+    fn depuis_version(octets: &[u8]) -> Option<Self> {
+        [FormatChiffrement::V1, FormatChiffrement::V2]
+            .into_iter()
+            .find(|f| f.version().as_slice() == octets)
+    }
+
+    /// (mémoire en Kio, passes, parallélisme) d'Argon2id v1.3.
+    fn parametres_argon2(self) -> (u32, u32, u32) {
+        match self {
+            FormatChiffrement::V1 => (19 * 1024, 2, 1),
+            FormatChiffrement::V2 => (64 * 1024, 3, 4),
+        }
+    }
+
+    /// Données associées AES-GCM : l'en-tête complet à partir de la v2.
+    fn donnees_associees(self, en_tete: &[u8]) -> &[u8] {
+        match self {
+            FormatChiffrement::V1 => &[],
+            FormatChiffrement::V2 => en_tete,
+        }
+    }
+}
+
+const ERREUR_DERIVATION: &str = "Erreur interne lors de la préparation du chiffrement. Réessayez ; si le problème persiste, redémarrez l'application.";
+const ERREUR_PAS_UN_EXPORT: &str = "Ce fichier n'est pas un export PCR Manager valide. Choisissez le fichier .pcrexp produit par « Exporter les données » (sans l'ouvrir ni le modifier).";
+const ERREUR_VERSION_RECENTE: &str = "Ce fichier d'export a été chiffré par une version plus récente de PCR Manager. Mettez à jour PCR Manager sur ce poste puis réessayez.";
+const ERREUR_TRONQUE: &str = "Le fichier d'export est incomplet (tronqué). Refaites l'export sur le poste d'origine et transférez-le à nouveau.";
+const ERREUR_CODE: &str = "Code incorrect ou fichier modifié. Vérifiez le code affiché lors de l'export (16 caractères, format XXXX-XXXX-XXXX-XXXX ; 10 caractères, format XXXXX-XXXXX, pour une sauvegarde plus ancienne ; les tirets, les espaces et la casse sont ignorés) et que le fichier .pcrexp est bien celui correspondant à ce code.";
+
+/// Clé AES-256 dérivée du code normalisé et du sel, selon le format.
+fn deriver_cle(format: FormatChiffrement, code: &str, sel: &[u8]) -> Result<Zeroizing<[u8; 32]>, String> {
+    let (m, t, p) = format.parametres_argon2();
+    let params = argon2::Params::new(m, t, p, Some(32)).map_err(|e| {
+        eprintln!("[export/import] argon2: {}", e);
+        ERREUR_DERIVATION.to_string()
+    })?;
+    let mut cle = Zeroizing::new([0u8; 32]);
+    Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+        .hash_password_into(code.as_bytes(), sel, cle.as_mut())
+        .map_err(|e| {
+            eprintln!("[export/import] argon2: {}", e);
+            ERREUR_DERIVATION.to_string()
+        })?;
+    Ok(cle)
+}
+
+/// Chiffre `clair` (JSON compressé) avec `code` dans le format `format` : octets du fichier.
+fn chiffrer_sauvegarde_format(format: FormatChiffrement, clair: &[u8], code: &str) -> Result<Vec<u8>, String> {
+    let code = code_normalise(code);
+    let mut en_tete = Vec::with_capacity(LONGUEUR_EN_TETE);
+    en_tete.extend_from_slice(format.version());
+    let mut sel = [0u8; LONGUEUR_SEL];
+    OsRng.unwrap_err().fill_bytes(&mut sel);
+    en_tete.extend_from_slice(&sel);
+    let mut nonce = [0u8; LONGUEUR_NONCE];
+    OsRng.unwrap_err().fill_bytes(&mut nonce);
+    en_tete.extend_from_slice(&nonce);
+
+    let cle = deriver_cle(format, &code, &sel)?;
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(cle.as_ref()));
+    let chiffre = cipher
+        .encrypt(
+            &Nonce::from(nonce),
+            Payload { msg: clair, aad: format.donnees_associees(&en_tete) },
+        )
+        .map_err(|e| {
+            eprintln!("[export] chiffrement: {}", e);
+            "Erreur interne lors du chiffrement de l'export. Réessayez.".to_string()
+        })?;
+
+    let mut fichier = en_tete;
+    fichier.extend_from_slice(&chiffre);
+    Ok(fichier)
+}
+
+/// Chiffre une sauvegarde dans le format actuel (`FORMAT_CHIFFREMENT_ECRIT`).
+fn chiffrer_sauvegarde(clair: &[u8], code: &str) -> Result<Vec<u8>, String> {
+    chiffrer_sauvegarde_format(FORMAT_CHIFFREMENT_ECRIT, clair, code)
+}
+
+/// Vrai si `version` est `PCREXP` suivi de deux chiffres au-delà de la dernière version connue
+/// (fichier d'une version plus récente de PCR Manager). Une version abîmée (`PCREXP0\0`…) ou
+/// inférieure n'en est pas une : mettre à jour n'y changerait rien.
+fn version_plus_recente(version: &[u8]) -> bool {
+    let Some(chiffres) = version.strip_prefix(PREFIXE_VERSION) else { return false };
+    if chiffres.len() != 2 || !chiffres.iter().all(u8::is_ascii_digit) {
+        return false;
+    }
+    let numero = u32::from(chiffres[0] - b'0') * 10 + u32::from(chiffres[1] - b'0');
+    numero > VERSION_CHIFFREMENT_MAX
+}
+
+/// Déchiffre les octets d'un fichier `.pcrexp` de n'importe quelle version connue.
+fn dechiffrer_sauvegarde(fichier: &[u8], code: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+    if fichier.len() < LONGUEUR_VERSION {
+        return Err(ERREUR_PAS_UN_EXPORT.to_string());
+    }
+    let format = match FormatChiffrement::depuis_version(&fichier[..LONGUEUR_VERSION]) {
+        Some(f) => f,
+        None if version_plus_recente(&fichier[..LONGUEUR_VERSION]) => return Err(ERREUR_VERSION_RECENTE.to_string()),
+        None => return Err(ERREUR_PAS_UN_EXPORT.to_string()),
+    };
+    if fichier.len() < LONGUEUR_EN_TETE {
+        return Err(ERREUR_TRONQUE.to_string());
+    }
+    let (en_tete, chiffre) = fichier.split_at(LONGUEUR_EN_TETE);
+    let sel = &en_tete[LONGUEUR_VERSION..LONGUEUR_VERSION + LONGUEUR_SEL];
+    let nonce: [u8; LONGUEUR_NONCE] = en_tete[LONGUEUR_VERSION + LONGUEUR_SEL..]
+        .try_into()
+        .expect("nonce de 12 octets");
+
+    let code = code_normalise(code);
+    let cle = deriver_cle(format, &code, sel)?;
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(cle.as_ref()));
+    cipher
+        .decrypt(
+            &Nonce::from(nonce),
+            Payload { msg: chiffre, aad: format.donnees_associees(en_tete) },
+        )
+        .map(Zeroizing::new)
+        .map_err(|_| ERREUR_CODE.to_string())
 }
 
 #[cfg(test)]
@@ -215,37 +430,9 @@ fn encrypt_json(json_str: &str, code: &str) -> Result<(String, String), String> 
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(json_str.as_bytes()).map_err(|e| e.to_string())?;
     let plaintext = encoder.finish().map_err(|e| e.to_string())?;
-
-    let code_upper = code.to_uppercase();
-    let code_clean: String = code_upper.chars()
-        .filter(|c| c.is_alphanumeric())
-        .collect();
-    let code_formatted = format_short_code(&code_clean);
-
-    let mut salt = [0u8; 16];
-    OsRng.unwrap_err().fill_bytes(&mut salt);
-
-    let mut key = [0u8; 32];
-    Argon2::default()
-        .hash_password_into(code_clean.as_bytes(), &salt, &mut key)
-        .map_err(|e| { eprintln!("[export/import] argon2: {}", e); "Erreur interne lors de la préparation du chiffrement. Réessayez ; si le problème persiste, redémarrez l'application.".to_string() })?;
-
-    let mut nonce_bytes = [0u8; 12];
-    OsRng.unwrap_err().fill_bytes(&mut nonce_bytes);
-    let nonce = Nonce::from(nonce_bytes);
-    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(key));
-    let ciphertext = cipher
-        .encrypt(&nonce, plaintext.as_ref())
-        .map_err(|e| { eprintln!("[export] chiffrement: {}", e); "Erreur interne lors du chiffrement de l'export. Réessayez.".to_string() })?;
-
-    let mut file_bytes = Vec::new();
-    file_bytes.extend_from_slice(MAGIC);
-    file_bytes.extend_from_slice(&salt);
-    file_bytes.extend_from_slice(&nonce_bytes);
-    file_bytes.extend_from_slice(&ciphertext);
-
+    let file_bytes = chiffrer_sauvegarde(&plaintext, code)?;
     let file_b64 = general_purpose::STANDARD.encode(&file_bytes);
-    Ok((file_b64, code_formatted))
+    Ok((file_b64, format_short_code(&code_normalise(code))))
 }
 
 #[cfg(test)]
@@ -254,34 +441,7 @@ fn decrypt_payload(file_b64: &str, code: &str) -> Result<ExportPayload, String> 
         .decode(file_b64)
         .map_err(|e| { eprintln!("[import] base64: {}", e); "Ce fichier n'est pas un export PCR Manager valide (encodage incorrect). Choisissez le fichier .pcrexp produit par « Exporter les données ».".to_string() })?;
 
-    if file_bytes.len() < 8 || &file_bytes[..8] != MAGIC {
-        return Err("Ce fichier n'est pas un export PCR Manager valide. Choisissez le fichier .pcrexp produit par « Exporter les données » (sans l'ouvrir ni le modifier).".to_string());
-    }
-
-    if file_bytes.len() < 36 {
-        return Err("Le fichier d'export est incomplet (tronqué). Refaites l'export sur le poste d'origine et transférez-le à nouveau.".to_string());
-    }
-
-    let salt = &file_bytes[8..24];
-    let nonce_bytes = &file_bytes[24..36];
-    let ciphertext = &file_bytes[36..];
-
-    let code_upper = code.to_uppercase();
-    let code_clean: String = code_upper.chars()
-        .filter(|c| c.is_alphanumeric())
-        .collect();
-
-    let mut key = [0u8; 32];
-    Argon2::default()
-        .hash_password_into(code_clean.as_bytes(), salt, &mut key)
-        .map_err(|e| { eprintln!("[export/import] argon2: {}", e); "Erreur interne lors de la préparation du chiffrement. Réessayez ; si le problème persiste, redémarrez l'application.".to_string() })?;
-
-    let nonce_arr: [u8; 12] = nonce_bytes.try_into().expect("nonce 12 bytes");
-    let nonce = Nonce::from(nonce_arr);
-    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(key));
-    let plaintext = cipher
-        .decrypt(&nonce, ciphertext)
-        .map_err(|_| "Code incorrect ou fichier modifié. Vérifiez le code à 10 caractères affiché lors de l'export (format XXXXX-XXXXX, les tirets et la casse sont ignorés) et que le fichier .pcrexp est bien celui correspondant à ce code.".to_string())?;
+    let plaintext = dechiffrer_sauvegarde(&file_bytes, code)?;
 
     let mut decoder = GzDecoder::new(&plaintext[..]);
     let mut json_str = String::new();
@@ -319,286 +479,273 @@ pub async fn data_export_encrypted(
 ) -> Result<ExportEncryptedResult, String> {
     auth_totp::ensure_authenticated(&session)?;
     let dossier = crate::commands::document::dossier_application(&app_handle)?;
-    let conn = state.get()?;
+    // Lecture de la base sous son verrou, rendu avant la compression et le chiffrement
+    // (Argon2id : une fraction de seconde sur un Mac ancien, fait sur un fil bloquant).
+    let (payload, documents_manquants, documents_trop_volumineux) = {
+        let conn = state.get()?;
 
-    // Établissements
-    let mut stmt = conn
-        .prepare("SELECT id, denomination, statut_juridique, siret, adresse, code_postal, ville, telephone, email, site_internet, kbis_chemin, \
-                  numero_enregistrement, enregistrement_date_echeance, irsn_date_envoi, irsn_date_echeance, logo, logo_mime FROM etablissement")
-        .map_err(|e| e.to_string())?;
+        // Établissements
+        let mut stmt = conn
+            .prepare("SELECT id, denomination, statut_juridique, siret, adresse, code_postal, ville, telephone, email, site_internet, kbis_chemin, \
+                      numero_enregistrement, enregistrement_date_echeance, irsn_date_envoi, irsn_date_echeance, logo, logo_mime FROM etablissement")
+            .map_err(|e| e.to_string())?;
 
-    let etablissements: Vec<serde_json::Value> = stmt
-        .query_map([], |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "denomination": row.get::<_, String>(1)?,
-                "statut_juridique": row.get::<_, Option<String>>(2)?,
-                "siret": row.get::<_, Option<String>>(3)?,
-                "adresse": row.get::<_, Option<String>>(4)?,
-                "code_postal": row.get::<_, Option<String>>(5)?,
-                "ville": row.get::<_, Option<String>>(6)?,
-                "telephone": row.get::<_, Option<String>>(7)?,
-                "email": row.get::<_, Option<String>>(8)?,
-                "site_internet": row.get::<_, Option<String>>(9)?,
-                "kbis_chemin": row.get::<_, Option<String>>(10)?,
-                "numero_enregistrement": row.get::<_, Option<String>>(11)?,
-                "enregistrement_date_echeance": row.get::<_, Option<String>>(12)?,
-                "irsn_date_envoi": row.get::<_, Option<String>>(13)?,
-                "irsn_date_echeance": row.get::<_, Option<String>>(14)?,
-                // Logo de l'en-tête des PDF (lot F) : dans la sauvegarde chiffrée seulement.
-                "logo": row.get::<_, Option<Vec<u8>>>(15)?.map(|o| {
-                    use base64::{engine::general_purpose, Engine};
-                    general_purpose::STANDARD.encode(o)
-                }),
-                "logo_mime": row.get::<_, Option<String>>(16)?,
-            }))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+        let etablissements: Vec<serde_json::Value> = stmt
+            .query_map([], |row| {
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "denomination": row.get::<_, String>(1)?,
+                    "statut_juridique": row.get::<_, Option<String>>(2)?,
+                    "siret": row.get::<_, Option<String>>(3)?,
+                    "adresse": row.get::<_, Option<String>>(4)?,
+                    "code_postal": row.get::<_, Option<String>>(5)?,
+                    "ville": row.get::<_, Option<String>>(6)?,
+                    "telephone": row.get::<_, Option<String>>(7)?,
+                    "email": row.get::<_, Option<String>>(8)?,
+                    "site_internet": row.get::<_, Option<String>>(9)?,
+                    "kbis_chemin": row.get::<_, Option<String>>(10)?,
+                    "numero_enregistrement": row.get::<_, Option<String>>(11)?,
+                    "enregistrement_date_echeance": row.get::<_, Option<String>>(12)?,
+                    "irsn_date_envoi": row.get::<_, Option<String>>(13)?,
+                    "irsn_date_echeance": row.get::<_, Option<String>>(14)?,
+                    // Logo de l'en-tête des PDF (lot F) : dans la sauvegarde chiffrée seulement.
+                    "logo": row.get::<_, Option<Vec<u8>>>(15)?.map(|o| {
+                        use base64::{engine::general_purpose, Engine};
+                        general_purpose::STANDARD.encode(o)
+                    }),
+                    "logo_mime": row.get::<_, Option<String>>(16)?,
+                }))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
 
-    // Travailleurs
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, etablissement_id, nom, prenom, sexe, date_naissance, \
-             lieu_naissance, pays_naissance, fonction, date_debut_activite, \
-             categorie_reglementaire, numero_adeli_rpps, email, telephone, \
-             numero_securite_sociale, numero_porteur_dosimetrie_passive, \
-             numero_suivi_medical, created_at, numero_dosimetrie_operationnelle FROM travailleur",
-        )
-        .map_err(|e| e.to_string())?;
+        // Travailleurs
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, etablissement_id, nom, prenom, sexe, date_naissance, \
+                 lieu_naissance, pays_naissance, fonction, date_debut_activite, \
+                 categorie_reglementaire, numero_adeli_rpps, email, telephone, \
+                 numero_securite_sociale, numero_porteur_dosimetrie_passive, \
+                 numero_suivi_medical, created_at, numero_dosimetrie_operationnelle FROM travailleur",
+            )
+            .map_err(|e| e.to_string())?;
 
-    let travailleurs: Vec<serde_json::Value> = stmt
-        .query_map([], |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "etablissement_id": row.get::<_, i64>(1)?,
-                "nom": row.get::<_, String>(2)?,
-                "prenom": row.get::<_, String>(3)?,
-                "sexe": row.get::<_, Option<String>>(4)?,
-                "date_naissance": row.get::<_, Option<String>>(5)?,
-                "lieu_naissance": row.get::<_, Option<String>>(6)?,
-                "pays_naissance": row.get::<_, Option<String>>(7)?,
-                "fonction": row.get::<_, Option<String>>(8)?,
-                "date_debut_activite": row.get::<_, Option<String>>(9)?,
-                "categorie_reglementaire": row.get::<_, Option<String>>(10)?,
-                "numero_adeli_rpps": row.get::<_, Option<String>>(11)?,
-                "email": row.get::<_, Option<String>>(12)?,
-                "telephone": row.get::<_, Option<String>>(13)?,
-                "numero_securite_sociale": row.get::<_, Option<String>>(14)?,
-                "numero_porteur_dosimetrie_passive": row.get::<_, Option<String>>(15)?,
-                "numero_suivi_medical": row.get::<_, Option<String>>(16)?,
-                "created_at": row.get::<_, Option<String>>(17)?,
-                "numero_dosimetrie_operationnelle": row.get::<_, Option<String>>(18)?,
-            }))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+        let travailleurs: Vec<serde_json::Value> = stmt
+            .query_map([], |row| {
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "etablissement_id": row.get::<_, i64>(1)?,
+                    "nom": row.get::<_, String>(2)?,
+                    "prenom": row.get::<_, String>(3)?,
+                    "sexe": row.get::<_, Option<String>>(4)?,
+                    "date_naissance": row.get::<_, Option<String>>(5)?,
+                    "lieu_naissance": row.get::<_, Option<String>>(6)?,
+                    "pays_naissance": row.get::<_, Option<String>>(7)?,
+                    "fonction": row.get::<_, Option<String>>(8)?,
+                    "date_debut_activite": row.get::<_, Option<String>>(9)?,
+                    "categorie_reglementaire": row.get::<_, Option<String>>(10)?,
+                    "numero_adeli_rpps": row.get::<_, Option<String>>(11)?,
+                    "email": row.get::<_, Option<String>>(12)?,
+                    "telephone": row.get::<_, Option<String>>(13)?,
+                    "numero_securite_sociale": row.get::<_, Option<String>>(14)?,
+                    "numero_porteur_dosimetrie_passive": row.get::<_, Option<String>>(15)?,
+                    "numero_suivi_medical": row.get::<_, Option<String>>(16)?,
+                    "created_at": row.get::<_, Option<String>>(17)?,
+                    "numero_dosimetrie_operationnelle": row.get::<_, Option<String>>(18)?,
+                }))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
 
-    // Appareils
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, etablissement_id, designation, marque, modele, numero_serie, \
-             type, annee_mise_en_service, lieu_utilisation, utilisation_partagee, \
-             tension_nominale_kv, intensite_maximale_ma, created_at, date_mise_en_service FROM appareil",
-        )
-        .map_err(|e| e.to_string())?;
+        // Appareils
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, etablissement_id, designation, marque, modele, numero_serie, \
+                 type, annee_mise_en_service, lieu_utilisation, utilisation_partagee, \
+                 tension_nominale_kv, intensite_maximale_ma, created_at, date_mise_en_service FROM appareil",
+            )
+            .map_err(|e| e.to_string())?;
 
-    let appareils: Vec<serde_json::Value> = stmt
-        .query_map([], |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "etablissement_id": row.get::<_, i64>(1)?,
-                "designation": row.get::<_, String>(2)?,
-                "marque": row.get::<_, Option<String>>(3)?,
-                "modele": row.get::<_, Option<String>>(4)?,
-                "numero_serie": row.get::<_, Option<String>>(5)?,
-                "type_": row.get::<_, Option<String>>(6)?,
-                "annee_mise_en_service": row.get::<_, Option<i64>>(7)?,
-                "lieu_utilisation": row.get::<_, Option<String>>(8)?,
-                "utilisation_partagee": row.get::<_, i64>(9)?,
-                "tension_nominale_kv": row.get::<_, Option<f64>>(10)?,
-                "intensite_maximale_ma": row.get::<_, Option<f64>>(11)?,
-                "created_at": row.get::<_, Option<String>>(12)?,
-                "date_mise_en_service": row.get::<_, Option<String>>(13)?,
-            }))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+        let appareils: Vec<serde_json::Value> = stmt
+            .query_map([], |row| {
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "etablissement_id": row.get::<_, i64>(1)?,
+                    "designation": row.get::<_, String>(2)?,
+                    "marque": row.get::<_, Option<String>>(3)?,
+                    "modele": row.get::<_, Option<String>>(4)?,
+                    "numero_serie": row.get::<_, Option<String>>(5)?,
+                    "type_": row.get::<_, Option<String>>(6)?,
+                    "annee_mise_en_service": row.get::<_, Option<i64>>(7)?,
+                    "lieu_utilisation": row.get::<_, Option<String>>(8)?,
+                    "utilisation_partagee": row.get::<_, i64>(9)?,
+                    "tension_nominale_kv": row.get::<_, Option<f64>>(10)?,
+                    "intensite_maximale_ma": row.get::<_, Option<f64>>(11)?,
+                    "created_at": row.get::<_, Option<String>>(12)?,
+                    "date_mise_en_service": row.get::<_, Option<String>>(13)?,
+                }))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
 
-    // Habilitations
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, travailleur_id, dosimetrie_passive_date, \
-             dosimetrie_operationnelle_date, formation_rp_travailleurs_date, \
-             formation_rp_patients_date, visite_medicale_date, \
-             visite_medicale_date_peremption, visite_medicale_duree_mois, \
-             delai_alerte_formation_rp_trav, delai_alerte_formation_rp_pat, delai_alerte_visite_med FROM habilitation",
-        )
-        .map_err(|e| e.to_string())?;
+        // Habilitations
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, travailleur_id, dosimetrie_passive_date, \
+                 dosimetrie_operationnelle_date, formation_rp_travailleurs_date, \
+                 formation_rp_patients_date, visite_medicale_date, \
+                 visite_medicale_date_peremption, visite_medicale_duree_mois, \
+                 delai_alerte_formation_rp_trav, delai_alerte_formation_rp_pat, delai_alerte_visite_med FROM habilitation",
+            )
+            .map_err(|e| e.to_string())?;
 
-    let habilitations: Vec<serde_json::Value> = stmt
-        .query_map([], |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "travailleur_id": row.get::<_, i64>(1)?,
-                "dosimetrie_passive_date": row.get::<_, Option<String>>(2)?,
-                "dosimetrie_operationnelle_date": row.get::<_, Option<String>>(3)?,
-                "formation_rp_travailleurs_date": row.get::<_, Option<String>>(4)?,
-                "formation_rp_patients_date": row.get::<_, Option<String>>(5)?,
-                "visite_medicale_date": row.get::<_, Option<String>>(6)?,
-                "visite_medicale_date_peremption": row.get::<_, Option<String>>(7)?,
-                "visite_medicale_duree_mois": row.get::<_, Option<i64>>(8)?,
-                "delai_alerte_formation_rp_trav": row.get::<_, Option<i64>>(9)?,
-                "delai_alerte_formation_rp_pat": row.get::<_, Option<i64>>(10)?,
-                "delai_alerte_visite_med": row.get::<_, Option<i64>>(11)?,
-            }))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+        let habilitations: Vec<serde_json::Value> = stmt
+            .query_map([], |row| {
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "travailleur_id": row.get::<_, i64>(1)?,
+                    "dosimetrie_passive_date": row.get::<_, Option<String>>(2)?,
+                    "dosimetrie_operationnelle_date": row.get::<_, Option<String>>(3)?,
+                    "formation_rp_travailleurs_date": row.get::<_, Option<String>>(4)?,
+                    "formation_rp_patients_date": row.get::<_, Option<String>>(5)?,
+                    "visite_medicale_date": row.get::<_, Option<String>>(6)?,
+                    "visite_medicale_date_peremption": row.get::<_, Option<String>>(7)?,
+                    "visite_medicale_duree_mois": row.get::<_, Option<i64>>(8)?,
+                    "delai_alerte_formation_rp_trav": row.get::<_, Option<i64>>(9)?,
+                    "delai_alerte_formation_rp_pat": row.get::<_, Option<i64>>(10)?,
+                    "delai_alerte_visite_med": row.get::<_, Option<i64>>(11)?,
+                }))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
 
-    // Vérifications
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, appareil_id, type, date_realisation, realise_par, organisme, observations, created_at \
-             FROM verification_technique",
-        )
-        .map_err(|e| e.to_string())?;
+        // Vérifications
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, appareil_id, type, date_realisation, realise_par, organisme, observations, created_at \
+                 FROM verification_technique",
+            )
+            .map_err(|e| e.to_string())?;
 
-    let verifications: Vec<serde_json::Value> = stmt
-        .query_map([], |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "appareil_id": row.get::<_, i64>(1)?,
-                "type_": row.get::<_, String>(2)?,
-                "date_realisation": row.get::<_, String>(3)?,
-                "realise_par": row.get::<_, Option<String>>(4)?,
-                "organisme": row.get::<_, Option<String>>(5)?,
-                "observations": row.get::<_, Option<String>>(6)?,
-                "created_at": row.get::<_, Option<String>>(7)?,
-            }))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+        let verifications: Vec<serde_json::Value> = stmt
+            .query_map([], |row| {
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "appareil_id": row.get::<_, i64>(1)?,
+                    "type_": row.get::<_, String>(2)?,
+                    "date_realisation": row.get::<_, String>(3)?,
+                    "realise_par": row.get::<_, Option<String>>(4)?,
+                    "organisme": row.get::<_, Option<String>>(5)?,
+                    "observations": row.get::<_, Option<String>>(6)?,
+                    "created_at": row.get::<_, Option<String>>(7)?,
+                }))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
 
-    // Contrôles qualité
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, appareil_id, type, date_realisation, date_echeance, \
-             controle_externe_id, organisme, realise_par, statut, observations \
-             FROM controle_qualite",
-        )
-        .map_err(|e| e.to_string())?;
+        // Contrôles qualité
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, appareil_id, type, date_realisation, date_echeance, \
+                 controle_externe_id, organisme, realise_par, statut, observations \
+                 FROM controle_qualite",
+            )
+            .map_err(|e| e.to_string())?;
 
-    let controles_qualite: Vec<serde_json::Value> = stmt
-        .query_map([], |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "appareil_id": row.get::<_, i64>(1)?,
-                "type_": row.get::<_, String>(2)?,
-                "date_realisation": row.get::<_, Option<String>>(3)?,
-                "date_echeance": row.get::<_, String>(4)?,
-                "controle_externe_id": row.get::<_, Option<i64>>(5)?,
-                "organisme": row.get::<_, Option<String>>(6)?,
-                "realise_par": row.get::<_, Option<String>>(7)?,
-                "statut": row.get::<_, String>(8)?,
-                "observations": row.get::<_, Option<String>>(9)?,
-            }))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+        let controles_qualite: Vec<serde_json::Value> = stmt
+            .query_map([], |row| {
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "appareil_id": row.get::<_, i64>(1)?,
+                    "type_": row.get::<_, String>(2)?,
+                    "date_realisation": row.get::<_, Option<String>>(3)?,
+                    "date_echeance": row.get::<_, String>(4)?,
+                    "controle_externe_id": row.get::<_, Option<i64>>(5)?,
+                    "organisme": row.get::<_, Option<String>>(6)?,
+                    "realise_par": row.get::<_, Option<String>>(7)?,
+                    "statut": row.get::<_, String>(8)?,
+                    "observations": row.get::<_, Option<String>>(9)?,
+                }))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
 
-    // Travailleurs appareils
-    let mut stmt = conn
-        .prepare("SELECT id, travailleur_id, appareil_id FROM travailleur_appareil")
-        .map_err(|e| e.to_string())?;
+        // Travailleurs appareils
+        let mut stmt = conn
+            .prepare("SELECT id, travailleur_id, appareil_id FROM travailleur_appareil")
+            .map_err(|e| e.to_string())?;
 
-    let travailleurs_appareils: Vec<serde_json::Value> = stmt
-        .query_map([], |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "travailleur_id": row.get::<_, i64>(1)?,
-                "appareil_id": row.get::<_, i64>(2)?,
-            }))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+        let travailleurs_appareils: Vec<serde_json::Value> = stmt
+            .query_map([], |row| {
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "travailleur_id": row.get::<_, i64>(1)?,
+                    "appareil_id": row.get::<_, i64>(2)?,
+                }))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
 
-    // Formations aux appareils (toutes, y compris celles d'un appareil retiré au travailleur)
-    let formations_appareils = crate::commands::formation::exporter(&conn).map_err(|e| e.to_string())?;
+        // Formations aux appareils (toutes, y compris celles d'un appareil retiré au travailleur)
+        let formations_appareils = crate::commands::formation::exporter(&conn).map_err(|e| e.to_string())?;
 
-    let evaluations = crate::commands::evaluation::exporter(&conn).map_err(|e| e.to_string())?;
-    let delais_alerte = crate::commands::import_delais::exporter_config(&conn).map_err(|e| e.to_string())?;
-    let pannes = crate::commands::import_maintenance::exporter_pannes(&conn).map_err(|e| e.to_string())?;
-    let maintenances_preventives = crate::commands::import_maintenance::exporter_preventives(&conn).map_err(|e| e.to_string())?;
-    let grilles_vt_interne = crate::commands::import_maintenance::exporter_grilles(&conn).map_err(|e| e.to_string())?;
-    let documents = crate::commands::import_maintenance::exporter_documents(&conn, &dossier)?;
-    // Lecture de tous les documents : tracée sans donnée.
-    crate::db::log_acces(&conn, "LECTURE", "document", None, false);
+        let evaluations = crate::commands::evaluation::exporter(&conn).map_err(|e| e.to_string())?;
+        let delais_alerte = crate::commands::import_delais::exporter_config(&conn).map_err(|e| e.to_string())?;
+        let pannes = crate::commands::import_maintenance::exporter_pannes(&conn).map_err(|e| e.to_string())?;
+        let maintenances_preventives = crate::commands::import_maintenance::exporter_preventives(&conn).map_err(|e| e.to_string())?;
+        let grilles_vt_interne = crate::commands::import_maintenance::exporter_grilles(&conn).map_err(|e| e.to_string())?;
+        let documents = crate::commands::import_maintenance::exporter_documents(&conn, &dossier)?;
+        // Lecture de tous les documents : tracée sans donnée.
+        crate::db::log_acces(&conn, "LECTURE", "document", None, false);
 
-    let payload = ExportPayload {
-        version: FORMAT_EXPORT,
-        exported_at: Utc::now().to_rfc3339(),
-        etablissements,
-        travailleurs,
-        appareils,
-        habilitations,
-        verifications,
-        controles_qualite,
-        travailleurs_appareils,
-        formations_appareils,
-        evaluations,
-        delais_alerte,
-        pannes,
-        maintenances_preventives,
-        grilles_vt_interne,
-        documents: documents.documents,
+        let payload = ExportPayload {
+            version: FORMAT_EXPORT,
+            exported_at: Utc::now().to_rfc3339(),
+            etablissements,
+            travailleurs,
+            appareils,
+            habilitations,
+            verifications,
+            controles_qualite,
+            travailleurs_appareils,
+            formations_appareils,
+            evaluations,
+            delais_alerte,
+            pannes,
+            maintenances_preventives,
+            grilles_vt_interne,
+            documents: documents.documents,
+        };
+
+        // Bornes de l'import (nombre de lignes, de documents…) : une sauvegarde que l'import
+        // refuserait n'est jamais présentée comme réussie.
+        verifier_exportable(&payload)?;
+
+        (payload, documents.manquants, documents.trop_volumineux)
     };
 
-    // Bornes de l'import (nombre de lignes, de documents…) : une sauvegarde que l'import
-    // refuserait n'est jamais présentée comme réussie.
-    verifier_exportable(&payload)?;
-
-    // Sérialiser et compresser
-    let json_str = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+    // Sérialiser et compresser (contenu en clair effacé de la mémoire après usage).
+    let json_str = Zeroizing::new(serde_json::to_string(&payload).map_err(|e| e.to_string())?);
+    drop(payload);
     if json_str.len() as u64 > MAX_JSON_DEC {
         return Err(EXPORT_TROP_VOLUMINEUX.to_string());
     }
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(json_str.as_bytes()).map_err(|e| e.to_string())?;
-    let plaintext = encoder.finish().map_err(|e| e.to_string())?;
+    drop(json_str);
+    let plaintext = Zeroizing::new(encoder.finish().map_err(|e| e.to_string())?);
 
-    // Générer code et dériver clé
+    // Générer le code, dériver la clé et chiffrer (format `FORMAT_CHIFFREMENT_ECRIT`).
     let code = generate_short_code();
-    let mut salt = [0u8; 16];
-    OsRng.unwrap_err().fill_bytes(&mut salt);
-
-    let mut key = [0u8; 32];
-    Argon2::default()
-        .hash_password_into(code.as_bytes(), &salt, &mut key)
-        .map_err(|e| { eprintln!("[export/import] argon2: {}", e); "Erreur interne lors de la préparation du chiffrement. Réessayez ; si le problème persiste, redémarrez l'application.".to_string() })?;
-
-    // Chiffrer
-    let mut nonce_bytes = [0u8; 12];
-    OsRng.unwrap_err().fill_bytes(&mut nonce_bytes);
-    let nonce = Nonce::from(nonce_bytes);
-    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(key));
-    let ciphertext = cipher
-        .encrypt(&nonce, plaintext.as_ref())
-        .map_err(|e| { eprintln!("[export] chiffrement: {}", e); "Erreur interne lors du chiffrement de l'export. Réessayez.".to_string() })?;
-
-    // Construire fichier
-    let mut file_bytes = Vec::new();
-    file_bytes.extend_from_slice(MAGIC);
-    file_bytes.extend_from_slice(&salt);
-    file_bytes.extend_from_slice(&nonce_bytes);
-    file_bytes.extend_from_slice(&ciphertext);
+    let code_chiffrement = code.clone();
+    let file_bytes = chiffrer_sauvegarde_hors_verrou(plaintext, code_chiffrement, &session).await?;
 
     let file_b64 = general_purpose::STANDARD.encode(&file_bytes);
     if file_b64.len() > MAX_B64 {
@@ -608,9 +755,9 @@ pub async fn data_export_encrypted(
     Ok(ExportEncryptedResult {
         code: format_short_code(&code),
         file_b64,
-        documents_manquants: documents.manquants,
-        documents_trop_volumineux: documents.trop_volumineux.len(),
-        documents_exclus: documents.trop_volumineux,
+        documents_manquants,
+        documents_trop_volumineux: documents_trop_volumineux.len(),
+        documents_exclus: documents_trop_volumineux,
     })
 }
 
@@ -649,41 +796,13 @@ pub(crate) fn lire_fichier_import(file_b64: &str, code: &str) -> Result<ExportPa
         .decode(file_b64)
         .map_err(|e| { eprintln!("[import] base64: {}", e); "Ce fichier n'est pas un export PCR Manager valide (encodage incorrect). Choisissez le fichier .pcrexp produit par « Exporter les données ».".to_string() })?;
 
-    // Vérifier magic
-    if file_bytes.len() < 8 || &file_bytes[..8] != MAGIC {
-        return Err("Ce fichier n'est pas un export PCR Manager valide. Choisissez le fichier .pcrexp produit par « Exporter les données » (sans l'ouvrir ni le modifier).".to_string());
-    }
-
-    if file_bytes.len() < 36 {
-        return Err("Le fichier d'export est incomplet (tronqué). Refaites l'export sur le poste d'origine et transférez-le à nouveau.".to_string());
-    }
-
-    let salt = &file_bytes[8..24];
-    let nonce_bytes = &file_bytes[24..36];
-    let ciphertext = &file_bytes[36..];
-
-    // Normaliser et dériver clé
-    let code_upper = code.to_uppercase();
-    let code_clean: String = code_upper.chars()
-        .filter(|c| c.is_alphanumeric())
-        .collect();
-
-    let mut key = [0u8; 32];
-    Argon2::default()
-        .hash_password_into(code_clean.as_bytes(), salt, &mut key)
-        .map_err(|e| { eprintln!("[export/import] argon2: {}", e); "Erreur interne lors de la préparation du chiffrement. Réessayez ; si le problème persiste, redémarrez l'application.".to_string() })?;
-
-    // Déchiffrer
-    let nonce_arr: [u8; 12] = nonce_bytes.try_into().expect("nonce 12 bytes");
-    let nonce = Nonce::from(nonce_arr);
-    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(key));
-    let plaintext = cipher
-        .decrypt(&nonce, ciphertext)
-        .map_err(|_| "Code incorrect ou fichier modifié. Vérifiez le code à 10 caractères affiché lors de l'export (format XXXXX-XXXXX, les tirets et la casse sont ignorés) et que le fichier .pcrexp est bien celui correspondant à ce code.".to_string())?;
+    // Déchiffrer (toute version connue du format chiffré)
+    let plaintext = dechiffrer_sauvegarde(&file_bytes, code)?;
 
     // Décompresser (borne anti-zip-bomb: on ne lit jamais plus que la limite + 1 octet)
     let mut decoder = GzDecoder::new(&plaintext[..]).take(MAX_JSON_DEC + 1);
-    let mut json_str = String::new();
+    // Contenu en clair effacé de la mémoire après la lecture.
+    let mut json_str = Zeroizing::new(String::new());
     decoder.read_to_string(&mut json_str)
         .map_err(|e| { eprintln!("[import] décompression: {}", e); "Le contenu du fichier d'export est illisible (décompression impossible). Refaites l'export sur le poste d'origine.".to_string() })?;
 
@@ -699,6 +818,49 @@ pub(crate) fn lire_fichier_import(file_b64: &str, code: &str) -> Result<ExportPa
     let mut payload = payload;
     normaliser_dates_fichier(&mut payload);
     Ok(payload)
+}
+
+/// Reprend la base après `lire_fichier_import_hors_verrou` : verrou pris d'abord, puis session
+/// revérifiée sous ce verrou. Une déconnexion ou une réinitialisation survenue pendant la
+/// dérivation Argon2id (verrou rendu) annule l'opération : rien n'est écrit dans une base fermée,
+/// rouverte sans session ou recréée entre-temps.
+pub(crate) fn reprendre_base_apres_lecture<'a>(
+    state: &'a DbState,
+    session: &auth_totp::SessionState,
+) -> Result<parking_lot::MappedMutexGuard<'a, rusqlite::Connection>, String> {
+    let conn = state.get()?;
+    auth_totp::ensure_authenticated(session)?;
+    Ok(conn)
+}
+
+/// `chiffrer_sauvegarde` sur un fil bloquant, sans tenir le verrou de la base. La session est
+/// revérifiée après la dérivation Argon2id : après une déconnexion pendant ce temps, ni le
+/// fichier chiffré ni son code ne sont rendus à la fenêtre (le code permettrait de le lire).
+pub(crate) async fn chiffrer_sauvegarde_hors_verrou(
+    plaintext: Zeroizing<Vec<u8>>,
+    code: Zeroizing<String>,
+    session: &auth_totp::SessionState,
+) -> Result<Vec<u8>, String> {
+    let file_bytes = tauri::async_runtime::spawn_blocking(move || chiffrer_sauvegarde(&plaintext, &code))
+        .await
+        .map_err(|e| {
+            eprintln!("[export] chiffrement: {}", e);
+            "Erreur interne lors du chiffrement de l'export. Réessayez.".to_string()
+        })??;
+    auth_totp::ensure_authenticated(session)?;
+    Ok(file_bytes)
+}
+
+/// `lire_fichier_import` sur un fil bloquant, sans tenir le verrou de la base : la dérivation
+/// Argon2id (64 Mio, 3 passes) prend une fraction de seconde sur un Mac ancien et ne doit
+/// bloquer ni les autres commandes ni l'environnement asynchrone.
+pub(crate) async fn lire_fichier_import_hors_verrou(file_b64: String, code: Zeroizing<String>) -> Result<ExportPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || lire_fichier_import(&file_b64, &code))
+        .await
+        .map_err(|e| {
+            eprintln!("[import] lecture du fichier: {}", e);
+            "Erreur interne pendant la lecture du fichier d'export. Réessayez.".to_string()
+        })?
 }
 
 /// Dates d'un fichier d'import écrites dans un ancien format (sauvegarde d'une ancienne
@@ -767,9 +929,11 @@ pub async fn data_import_encrypted(
 ) -> Result<ImportResultExtended, String> {
     auth_totp::ensure_authenticated(&session)?;
     let dossier = crate::commands::document::dossier_application(&app_handle)?;
-    // Base ouverte avant de lire le fichier (déchiffrement, décompression).
-    let mut conn = state.get()?;
-    let payload = lire_fichier_import(&file_b64, &code)?;
+    // Base ouverte avant de lire le fichier (déchiffrement, décompression) ; verrou de la base
+    // rendu pendant la lecture (Argon2id), repris pour l'import.
+    drop(state.get()?);
+    let payload = lire_fichier_import_hors_verrou(file_b64, Zeroizing::new(code)).await?;
+    let mut conn = reprendre_base_apres_lecture(&state, &session)?;
 
     let tx = conn.transaction().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
 
@@ -3657,6 +3821,118 @@ pub async fn choose_save_path(
     Ok(handle.map(|h| h.path().to_string_lossy().to_string()))
 }
 
+/// Écrit `contenu` dans `dest` sans jamais laisser de fichier partiel : fichier temporaire
+/// voisin (même dossier, donc même volume), synchronisé sur disque puis renommé. En cas
+/// d'échec (disque plein, clé USB retirée…), le temporaire est supprimé et un fichier déjà
+/// présent à `dest` (sauvegarde précédente) reste intact.
+///
+/// Comme l'ancienne écriture directe (`fs::write`) : un fichier existant en lecture seule est
+/// refusé (jamais remplacé), un lien symbolique est suivi (son fichier cible est remplacé, pas
+/// le lien), et un dossier où l'on peut modifier le fichier sans pouvoir y créer d'entrée
+/// (dossier partagé) est encore accepté par une écriture directe.
+fn ecrire_fichier_atomique(dest: &std::path::Path, contenu: &[u8]) -> std::io::Result<()> {
+    // Lien symbolique : écrire à côté du fichier qu'il désigne. Lien cassé : écriture directe,
+    // comme `fs::write` (qui crée la cible).
+    let dest_reel = match fs::symlink_metadata(dest) {
+        Ok(m) if m.file_type().is_symlink() => match fs::canonicalize(dest) {
+            Ok(cible) => cible,
+            Err(_) => return fs::write(dest, contenu),
+        },
+        _ => dest.to_path_buf(),
+    };
+    let dest = dest_reel.as_path();
+    let existant = fs::metadata(dest).ok().filter(|m| m.is_file());
+    if let Some(m) = &existant
+        && fichier_non_modifiable(dest, m)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "fichier existant en lecture seule",
+        ));
+    }
+
+    let nom = dest
+        .file_name()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "nom de fichier absent"))?;
+    let mut alea = [0u8; 8];
+    OsRng.unwrap_err().fill_bytes(&mut alea);
+    let suffixe: String = alea.iter().map(|b| format!("{:02x}", b)).collect();
+    let mut nom_tmp = std::ffi::OsString::from(".");
+    nom_tmp.push(nom);
+    nom_tmp.push(format!(".{}.tmp", suffixe));
+    let tmp = dest.with_file_name(nom_tmp);
+
+    // Temporaire créé lisible par le seul utilisateur (0600), sans suivre de lien (`create_new`).
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut f = match options.open(&tmp) {
+        Ok(f) => f,
+        // Aucune entrée ne peut être créée dans ce dossier : écriture directe, comme avant
+        // (refusée à son tour si le fichier lui-même n'est pas modifiable).
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return fs::write(dest, contenu),
+        Err(e) => return Err(e),
+    };
+    // Fichier remplacé : ses droits sont gardés, comme avec `fs::write` ; nouveau fichier : 0600.
+    let resultat = f
+        .write_all(contenu)
+        .and_then(|_| match &existant {
+            Some(m) => f.set_permissions(m.permissions()),
+            None => Ok(()),
+        })
+        .and_then(|_| synchroniser(&f));
+    drop(f);
+    let resultat = resultat.and_then(|_| fs::rename(&tmp, dest));
+    if resultat.is_err() {
+        let _ = fs::remove_file(&tmp);
+        return resultat;
+    }
+    // Le renommage lui-même rendu durable (macOS : synchronisation du dossier parent).
+    #[cfg(unix)]
+    if let Some(dossier) = dest.parent()
+        && let Ok(d) = fs::File::open(if dossier.as_os_str().is_empty() { std::path::Path::new(".") } else { dossier })
+    {
+        let _ = d.sync_all();
+    }
+    Ok(())
+}
+
+/// Fichier existant que `fs::write` n'aurait pas pu modifier : attribut lecture seule, ou
+/// ouverture en écriture refusée (fichier d'un autre utilisateur, droits retirés au
+/// propriétaire, ACL). Le renommage le remplacerait sinon dès que le dossier est modifiable.
+/// L'ouverture sans `truncate` ne modifie pas le fichier.
+fn fichier_non_modifiable(dest: &std::path::Path, m: &fs::Metadata) -> bool {
+    m.permissions().readonly()
+        || matches!(
+            fs::OpenOptions::new().write(true).open(dest),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied
+        )
+}
+
+/// Synchronisation du fichier temporaire. Sur macOS, `sync_all` passe par `F_FULLFSYNC`, que
+/// certains systèmes de fichiers refusent (partage réseau…) : repli sur `fsync`, comme SQLite,
+/// sinon l'enregistrement y échouerait alors que l'ancienne écriture directe y réussissait.
+/// Une vraie erreur d'écriture fait échouer les deux : l'erreur d'origine est rendue.
+fn synchroniser(f: &fs::File) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let repli = || {
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: descripteur valide, détenu par `f` pendant tout l'appel.
+        if unsafe { libc::fsync(f.as_raw_fd()) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let repli = || Err(std::io::Error::other("pas de repli"));
+    synchroniser_avec(f.sync_all(), repli)
+}
+
+fn synchroniser_avec(
+    complet: std::io::Result<()>,
+    repli: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    complet.or_else(|e| repli().map_err(|_| e))
+}
+
 #[tauri::command]
 pub async fn save_export_file(
     session: tauri::State<'_, auth_totp::SessionState>,
@@ -3677,7 +3953,7 @@ pub async fn save_export_file(
         eprintln!("[export] base64: {}", e);
         "Le contenu de l'export est invalide. Relancez l'export.".to_string()
     })?;
-    fs::write(&dest_path, &bytes).map_err(|e| {
+    ecrire_fichier_atomique(std::path::Path::new(&dest_path), &bytes).map_err(|e| {
         eprintln!("[export] écriture {}: {}", dest_path, e);
         "Impossible d'enregistrer le fichier à cet emplacement. Vérifiez que vous avez les droits d'écriture sur ce dossier (ex. Documents ou Bureau) et qu'il reste de l'espace disque.".to_string()
     })?;
@@ -3801,6 +4077,472 @@ mod tests {
         assert!(result.unwrap_err().contains("Code incorrect"));
     }
 
+    // ── Format chiffré des sauvegardes (lot Q) ──────────────────────────────
+
+    /// Sauvegarde `PCREXP01` produite par le code de la 1.6 (avant le lot Q), code `FIXTR-V1AB2`.
+    const FIXTURE_PCREXP01: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/sauvegarde_pcrexp01.pcrexp"));
+    /// Sauvegarde `PCREXP02` produite par le lot Q, même contenu, code `FIXTR-V2CD3`.
+    const FIXTURE_PCREXP02: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/sauvegarde_pcrexp02.pcrexp"));
+
+    fn octets(b64: &str) -> Vec<u8> {
+        general_purpose::STANDARD.decode(b64.trim()).unwrap()
+    }
+
+    fn verifier_contenu_fixture(p: &ExportPayload) {
+        assert_eq!(p.version, 4);
+        assert_eq!(p.etablissements.len(), 1);
+        assert_eq!(p.etablissements[0]["denomination"], "Établissement fictif (fixture)");
+        assert_eq!(p.travailleurs[0]["nom"], "Fictif");
+        assert_eq!(p.travailleurs[0]["prenom"], "Alice");
+    }
+
+    #[test]
+    fn sauvegarde_pcrexp01_d_avant_le_lot_q_toujours_lue() {
+        assert!(octets(FIXTURE_PCREXP01).starts_with(b"PCREXP01"));
+        let p = lire_fichier_import(FIXTURE_PCREXP01.trim(), "fixtr-v1ab2").unwrap();
+        verifier_contenu_fixture(&p);
+        let err = lire_fichier_import(FIXTURE_PCREXP01.trim(), "FIXTR-V1AB3").unwrap_err();
+        assert_eq!(err, ERREUR_CODE);
+    }
+
+    #[test]
+    fn sauvegarde_pcrexp02_fixture_lue() {
+        assert!(octets(FIXTURE_PCREXP02).starts_with(b"PCREXP02"));
+        let p = lire_fichier_import(FIXTURE_PCREXP02.trim(), "FIXTR V2CD3").unwrap();
+        verifier_contenu_fixture(&p);
+        assert_eq!(lire_fichier_import(FIXTURE_PCREXP02.trim(), "FIXTR-V1AB2").unwrap_err(), ERREUR_CODE);
+    }
+
+    #[test]
+    fn lecture_hors_verrou_lit_les_deux_formats() {
+        let p = tauri::async_runtime::block_on(lire_fichier_import_hors_verrou(
+            FIXTURE_PCREXP01.trim().to_string(),
+            Zeroizing::new("FIXTR-V1AB2".to_string()),
+        ))
+        .unwrap();
+        verifier_contenu_fixture(&p);
+        let p = tauri::async_runtime::block_on(lire_fichier_import_hors_verrou(
+            FIXTURE_PCREXP02.trim().to_string(),
+            Zeroizing::new("FIXTR-V2CD3".to_string()),
+        ))
+        .unwrap();
+        verifier_contenu_fixture(&p);
+        let err = tauri::async_runtime::block_on(lire_fichier_import_hors_verrou(
+            FIXTURE_PCREXP02.trim().to_string(),
+            Zeroizing::new("FIXTR-V2CD4".to_string()),
+        ))
+        .unwrap_err();
+        assert_eq!(err, ERREUR_CODE);
+    }
+
+    #[test]
+    fn export_ecrit_le_format_pcrexp02() {
+        let (b64, code) = encrypt_payload(&payload_vide(), "ABCDE-FGHJK").unwrap();
+        let f = octets(&b64);
+        assert!(f.starts_with(b"PCREXP02"));
+        // en-tête (36) + gzip non vide + étiquette GCM (16)
+        assert!(f.len() > LONGUEUR_EN_TETE + 16);
+        assert_eq!(decrypt_payload(&b64, &code).unwrap().version, 2);
+    }
+
+    #[test]
+    fn parametres_argon2_des_formats_figes() {
+        // v1 = paramètres par défaut de la crate argon2 0.5 au moment de l'écriture des fichiers.
+        assert_eq!(FormatChiffrement::V1.parametres_argon2(), (19456, 2, 1));
+        assert_eq!(
+            FormatChiffrement::V1.parametres_argon2(),
+            (argon2::Params::DEFAULT_M_COST, argon2::Params::DEFAULT_T_COST, argon2::Params::DEFAULT_P_COST)
+        );
+        // v2 = RFC 9106 § 4, second jeu recommandé (64 Mio, 3 passes, 4 voies).
+        assert_eq!(FormatChiffrement::V2.parametres_argon2(), (65536, 3, 4));
+        assert_eq!(FORMAT_CHIFFREMENT_ECRIT, FormatChiffrement::V2);
+    }
+
+    #[test]
+    fn derivation_v1_identique_a_l_ancien_argon2_default() {
+        let sel = [7u8; 16];
+        let mut ancienne = [0u8; 32];
+        Argon2::default().hash_password_into(b"ABCDEFGHJK", &sel, &mut ancienne).unwrap();
+        assert_eq!(*deriver_cle(FormatChiffrement::V1, "ABCDEFGHJK", &sel).unwrap(), ancienne);
+        assert_ne!(*deriver_cle(FormatChiffrement::V2, "ABCDEFGHJK", &sel).unwrap(), ancienne);
+    }
+
+    #[test]
+    fn ancien_format_v1_ecrit_puis_relu() {
+        let clair = b"contenu compresse fictif";
+        let f = chiffrer_sauvegarde_format(FormatChiffrement::V1, clair, "abcde-fghjk").unwrap();
+        assert!(f.starts_with(b"PCREXP01"));
+        assert_eq!(dechiffrer_sauvegarde(&f, "ABCDEFGHJK").unwrap().as_slice(), clair);
+    }
+
+    #[test]
+    fn en_tete_v2_authentifie() {
+        let clair = b"contenu";
+        let f = chiffrer_sauvegarde(clair, "ABCDEFGHJK").unwrap();
+        assert_eq!(dechiffrer_sauvegarde(&f, "ABCDEFGHJK").unwrap().as_slice(), clair);
+        // Sel, nonce ou chiffré modifiés : refus.
+        for i in [LONGUEUR_VERSION, LONGUEUR_VERSION + LONGUEUR_SEL, LONGUEUR_EN_TETE, f.len() - 1] {
+            let mut g = f.clone();
+            g[i] ^= 1;
+            assert_eq!(dechiffrer_sauvegarde(&g, "ABCDEFGHJK").unwrap_err(), ERREUR_CODE, "octet {i}");
+        }
+        // Version rabaissée en v1 : jamais déchiffrée (paramètres et données associées différents).
+        let mut g = f.clone();
+        g[..LONGUEUR_VERSION].copy_from_slice(b"PCREXP01");
+        assert_eq!(dechiffrer_sauvegarde(&g, "ABCDEFGHJK").unwrap_err(), ERREUR_CODE);
+    }
+
+    #[test]
+    fn version_inconnue_tronque_ou_autre_fichier_refuses() {
+        let f = chiffrer_sauvegarde(b"x", "ABCDEFGHJK").unwrap();
+        let mut recente = f.clone();
+        recente[..LONGUEUR_VERSION].copy_from_slice(b"PCREXP03");
+        assert_eq!(dechiffrer_sauvegarde(&recente, "ABCDEFGHJK").unwrap_err(), ERREUR_VERSION_RECENTE);
+        recente[..LONGUEUR_VERSION].copy_from_slice(b"PCREXP99");
+        assert_eq!(dechiffrer_sauvegarde(&recente, "ABCDEFGHJK").unwrap_err(), ERREUR_VERSION_RECENTE);
+        // Version abîmée ou inférieure : pas « plus récente » (mettre à jour n'y changerait rien).
+        for abimee in [b"PCREXP0\0", b"PCREXP00", b"PCREXPxx", b"PCREXP1a", b"PCREXP+3"] {
+            let mut g = f.clone();
+            g[..LONGUEUR_VERSION].copy_from_slice(abimee);
+            assert_eq!(dechiffrer_sauvegarde(&g, "ABCDEFGHJK").unwrap_err(), ERREUR_PAS_UN_EXPORT, "{abimee:?}");
+        }
+        assert_eq!(dechiffrer_sauvegarde(b"PCREXP0", "ABCDEFGHJK").unwrap_err(), ERREUR_PAS_UN_EXPORT);
+        assert_eq!(dechiffrer_sauvegarde(b"%PDF-1.7 fichier", "ABCDEFGHJK").unwrap_err(), ERREUR_PAS_UN_EXPORT);
+        assert_eq!(dechiffrer_sauvegarde(b"PCREX", "ABCDEFGHJK").unwrap_err(), ERREUR_PAS_UN_EXPORT);
+        assert_eq!(dechiffrer_sauvegarde(&f[..LONGUEUR_EN_TETE - 1], "ABCDEFGHJK").unwrap_err(), ERREUR_TRONQUE);
+        // En-tête seul : chiffré vide sans étiquette, refusé comme fichier modifié.
+        assert_eq!(dechiffrer_sauvegarde(&f[..LONGUEUR_EN_TETE], "ABCDEFGHJK").unwrap_err(), ERREUR_CODE);
+        // Message d'import inchangé pour un fichier qui n'est pas une sauvegarde.
+        let b64 = general_purpose::STANDARD.encode(b"pas une sauvegarde");
+        assert_eq!(lire_fichier_import(&b64, "ABCDEFGHJK").unwrap_err(), ERREUR_PAS_UN_EXPORT);
+    }
+
+    #[test]
+    fn deux_exports_meme_code_sel_et_nonce_differents() {
+        let a = chiffrer_sauvegarde(b"x", "ABCDEFGHJK").unwrap();
+        let b = chiffrer_sauvegarde(b"x", "ABCDEFGHJK").unwrap();
+        assert_ne!(a[LONGUEUR_VERSION..LONGUEUR_EN_TETE], b[LONGUEUR_VERSION..LONGUEUR_EN_TETE]);
+    }
+
+    // ── Revue data-integrity lot Q, cycle 1 ─────────────────────────────────
+
+    /// Déchiffrement copié mot pour mot de la 1.6.0 (`git show v1.6.0:…/export_import.rs`,
+    /// identique en 1.5.0) : `Argon2::default()`, sans données associées.
+    fn dechiffrer_comme_v1_6_0(fichier: &[u8], code: &str) -> Vec<u8> {
+        assert!(fichier.len() >= 36 && &fichier[..8] == b"PCREXP01");
+        let code_clean: String = code.to_uppercase().chars().filter(|c| c.is_alphanumeric()).collect();
+        let mut key = [0u8; 32];
+        Argon2::default().hash_password_into(code_clean.as_bytes(), &fichier[8..24], &mut key).unwrap();
+        let nonce: [u8; 12] = fichier[24..36].try_into().unwrap();
+        Aes256Gcm::new(&Key::<Aes256Gcm>::from(key))
+            .decrypt(&Nonce::from(nonce), &fichier[36..])
+            .unwrap()
+    }
+
+    /// Chiffrement copié mot pour mot de la 1.6.0 (même format pour la 1.5.x).
+    fn chiffrer_comme_v1_6_0(json_str: &str, code: &str) -> String {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(json_str.as_bytes()).unwrap();
+        let plaintext = encoder.finish().unwrap();
+        let code_clean: String = code.to_uppercase().chars().filter(|c| c.is_alphanumeric()).collect();
+        let mut salt = [0u8; 16];
+        OsRng.unwrap_err().fill_bytes(&mut salt);
+        let mut key = [0u8; 32];
+        Argon2::default().hash_password_into(code_clean.as_bytes(), &salt, &mut key).unwrap();
+        let mut nonce_bytes = [0u8; 12];
+        OsRng.unwrap_err().fill_bytes(&mut nonce_bytes);
+        let ciphertext = Aes256Gcm::new(&Key::<Aes256Gcm>::from(key))
+            .encrypt(&Nonce::from(nonce_bytes), plaintext.as_ref())
+            .unwrap();
+        let mut file_bytes = Vec::new();
+        file_bytes.extend_from_slice(b"PCREXP01");
+        file_bytes.extend_from_slice(&salt);
+        file_bytes.extend_from_slice(&nonce_bytes);
+        file_bytes.extend_from_slice(&ciphertext);
+        general_purpose::STANDARD.encode(&file_bytes)
+    }
+
+    /// Sauvegarde complète (format 4) : toutes les listes, documents joints compris.
+    fn payload_complet_avec_documents() -> ExportPayload {
+        ExportPayload {
+            version: FORMAT_EXPORT,
+            exported_at: "2026-12-07T10:00:00+00:00".to_string(),
+            etablissements: vec![json!({"id": 1, "denomination": "Étab é ü ✓", "siret": null, "logo": "iVBORw0KGgo=", "logo_mime": "image/png"})],
+            travailleurs: vec![json!({"id": 1, "etablissement_id": 1, "nom": "Fictif", "prenom": "Zoé", "numero_securite_sociale": "1 99 99 99 999 999 99", "date_naissance": "1980-01-31"})],
+            appareils: vec![json!({"id": 3, "etablissement_id": 1, "designation": "Arceau", "tension_nominale_kv": 120.5, "utilisation_partagee": 0})],
+            habilitations: vec![json!({"id": 1, "travailleur_id": 1, "visite_medicale_date": "2026-01-15", "visite_medicale_duree_mois": 24})],
+            verifications: vec![json!({"id": 1, "appareil_id": 3, "type_": "VTE", "date_realisation": "2026-03-01"})],
+            controles_qualite: vec![json!({"id": 1, "appareil_id": 3, "type_": "CQI", "date_echeance": "2026-09-01", "statut": "a_faire"})],
+            travailleurs_appareils: vec![json!({"id": 1, "travailleur_id": 1, "appareil_id": 3})],
+            formations_appareils: vec![json!({"travailleur_id": 1, "appareil_id": 3, "date_formation": "2026-02-02"})],
+            evaluations: vec![json!({"id": 1, "travailleur_id": 1, "date": "2026-04-04"})],
+            delais_alerte: vec![json!({"cle": "visite_medicale", "jours": 60})],
+            pannes: vec![json!({"id": 1, "appareil_id": 3, "date_panne": "2026-05-05"})],
+            maintenances_preventives: vec![json!({"id": 1, "appareil_id": 3, "date_realisation": "2026-06-06"})],
+            grilles_vt_interne: vec![json!({"id": 1, "libelle": "Grille"})],
+            documents: vec![json!({"id": 1, "nom": "rapport.pdf", "contenu": general_purpose::STANDARD.encode([0u8, 1, 2, 255, 254, 37, 80, 68, 70])})],
+        }
+    }
+
+    #[test]
+    fn fixture_pcrexp01_dechiffree_par_le_code_de_la_1_6_0() {
+        // La fixture est bien au format des versions publiées : le code de la 1.6.0 l'ouvre.
+        let clair = dechiffrer_comme_v1_6_0(&octets(FIXTURE_PCREXP01), "FIXTR-V1AB2");
+        let mut json = String::new();
+        GzDecoder::new(&clair[..]).read_to_string(&mut json).unwrap();
+        let brut: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let lu = lire_fichier_import(FIXTURE_PCREXP01.trim(), "FIXTR-V1AB2").unwrap();
+        assert_eq!(brut["travailleurs"], serde_json::to_value(&lu.travailleurs).unwrap());
+        assert_eq!(brut["etablissements"], serde_json::to_value(&lu.etablissements).unwrap());
+    }
+
+    #[test]
+    fn sauvegarde_ecrite_par_la_1_6_0_relue_a_l_identique_documents_compris() {
+        let p = payload_complet_avec_documents();
+        let b64 = chiffrer_comme_v1_6_0(&serde_json::to_string(&p).unwrap(), "abcde-fghjk");
+        let lu = lire_fichier_import(&b64, "ABCDE FGHJK").unwrap();
+        assert_eq!(serde_json::to_value(&lu).unwrap(), serde_json::to_value(&p).unwrap());
+    }
+
+    #[test]
+    fn aller_retour_pcrexp02_identique_documents_compris() {
+        let p = payload_complet_avec_documents();
+        let (b64, code) = encrypt_payload(&p, "ABCDE-FGHJK").unwrap();
+        assert!(octets(&b64).starts_with(b"PCREXP02"));
+        let lu = lire_fichier_import(&b64, &code).unwrap();
+        assert_eq!(serde_json::to_value(&lu).unwrap(), serde_json::to_value(&p).unwrap());
+        // Un poste en 1.6 (lecture `PCREXP01` seule) refuse ce fichier sans rien lire.
+        assert_ne!(&octets(&b64)[..8], b"PCREXP01");
+    }
+
+    #[test]
+    fn pcrexp02_tronque_jamais_lu_partiellement() {
+        let (b64, code) = encrypt_payload(&payload_complet_avec_documents(), "ABCDE-FGHJK").unwrap();
+        let f = octets(&b64);
+        for n in [9, LONGUEUR_EN_TETE - 1, LONGUEUR_EN_TETE, LONGUEUR_EN_TETE + 1, f.len() / 2, f.len() - 16, f.len() - 1] {
+            let tronque = general_purpose::STANDARD.encode(&f[..n]);
+            let err = lire_fichier_import(&tronque, &code).unwrap_err();
+            assert!(err == ERREUR_TRONQUE || err == ERREUR_CODE, "{n} octets : {err}");
+        }
+    }
+
+    #[test]
+    fn base_reprise_apres_lecture_exige_base_ouverte_et_session() {
+        let session = auth_totp::SessionState::new();
+        let state = DbState { conn: parking_lot::Mutex::new(Some(db_vide())) };
+        // Déconnexion pendant la dérivation (session fermée, base encore ouverte : mode legacy).
+        assert_eq!(reprendre_base_apres_lecture(&state, &session).err().unwrap(), "Non authentifié");
+        *session.authenticated.lock() = true;
+        assert!(reprendre_base_apres_lecture(&state, &session).is_ok());
+        // Base fermée entre-temps (déconnexion protégée, réinitialisation) : jamais d'écriture.
+        *state.conn.lock() = None;
+        assert!(reprendre_base_apres_lecture(&state, &session).err().unwrap().contains("Base de données non disponible"));
+    }
+
+    #[test]
+    fn chiffrement_hors_verrou_rien_rendu_apres_deconnexion() {
+        let session = auth_totp::SessionState::new();
+        let chiffrer = |s: &auth_totp::SessionState| {
+            tauri::async_runtime::block_on(chiffrer_sauvegarde_hors_verrou(
+                Zeroizing::new(b"contenu".to_vec()),
+                Zeroizing::new("AB3KD7XQ2MPR9TW4".to_string()),
+                s,
+            ))
+        };
+        // Session fermée pendant la dérivation : ni fichier ni code rendus.
+        assert_eq!(chiffrer(&session).unwrap_err(), "Non authentifié");
+        *session.authenticated.lock() = true;
+        let f = chiffrer(&session).unwrap();
+        assert!(f.starts_with(b"PCREXP02"));
+        assert_eq!(dechiffrer_sauvegarde(&f, "ab3k-d7xq-2mpr-9tw4").unwrap().as_slice(), b"contenu");
+    }
+
+    #[test]
+    fn ecriture_atomique_refuse_un_fichier_en_lecture_seule() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("sauvegarde.pcrexp");
+        fs::write(&dest, b"ancien").unwrap();
+        let mut perms = fs::metadata(&dest).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&dest, perms.clone()).unwrap();
+        let err = ecrire_fichier_atomique(&dest, b"nouveau").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(&dest).unwrap(), b"ancien");
+        let noms: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(noms, vec![std::ffi::OsString::from("sauvegarde.pcrexp")]);
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        fs::set_permissions(&dest, perms).unwrap();
+    }
+
+    /// Fichier que son propriétaire ne peut plus modifier, sans être « lecture seule » au sens
+    /// des bits (groupe autorisé en écriture) : refusé comme avant, jamais remplacé par le
+    /// renommage (sans effet si les tests tournent en root).
+    #[cfg(unix)]
+    #[test]
+    fn ecriture_atomique_refuse_un_fichier_non_modifiable_par_son_proprietaire() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("sauvegarde.pcrexp");
+        fs::write(&dest, b"ancien").unwrap();
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o460)).unwrap();
+        if fs::OpenOptions::new().write(true).open(&dest).is_ok() {
+            fs::set_permissions(&dest, fs::Permissions::from_mode(0o644)).unwrap();
+            return; // root : tout fichier est modifiable
+        }
+        assert!(!fs::metadata(&dest).unwrap().permissions().readonly());
+        let err = ecrire_fichier_atomique(&dest, b"nouveau").unwrap_err();
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(&dest).unwrap(), b"ancien");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    /// Revue sécurité lot Q, cycle 1 : un nouveau fichier (et son temporaire) n'est lisible que
+    /// par l'utilisateur ; un fichier remplacé garde ses droits, comme avec `fs::write`.
+    #[cfg(unix)]
+    #[test]
+    fn ecriture_atomique_droits_0600_pour_un_nouveau_fichier_gardes_sinon() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let neuf = dir.path().join("neuf.pcrexp");
+        ecrire_fichier_atomique(&neuf, b"chiffre").unwrap();
+        assert_eq!(fs::metadata(&neuf).unwrap().permissions().mode() & 0o777, 0o600);
+        let ancien = dir.path().join("ancien.pcrexp");
+        fs::write(&ancien, b"ancien").unwrap();
+        fs::set_permissions(&ancien, fs::Permissions::from_mode(0o640)).unwrap();
+        ecrire_fichier_atomique(&ancien, b"nouveau").unwrap();
+        assert_eq!(fs::read(&ancien).unwrap(), b"nouveau");
+        assert_eq!(fs::metadata(&ancien).unwrap().permissions().mode() & 0o777, 0o640);
+    }
+
+    /// Le code n'apparaît jamais dans `Debug` du résultat d'export, et le code affiché est bien
+    /// celui de la dérivation (groupes de 4, ou 5 pour un ancien code de 10 caractères).
+    #[test]
+    fn resultat_export_masque_le_code_et_format_inchange() {
+        let r = ExportEncryptedResult {
+            code: "AB3K-D7XQ-2MPR-9TW4".to_string(),
+            file_b64: "eA==".to_string(),
+            documents_manquants: 0,
+            documents_trop_volumineux: 0,
+            documents_exclus: vec![],
+        };
+        let debug = format!("{r:?}");
+        assert!(!debug.contains("AB3K") && debug.contains("<masqué>"), "{debug}");
+        assert_eq!(format_short_code("aaaa-bbbb-cc"), "AAAAB-BBBCC");
+        assert_eq!(format_short_code("ab3kd7xq2mp"), "AB3K-D7XQ-2MP");
+        assert_eq!(format_short_code(""), "");
+        assert_eq!(format_short_code("AB3K"), "AB3K");
+    }
+
+    #[test]
+    fn synchronisation_repli_si_la_synchronisation_complete_est_refusee() {
+        let refus = || Err(std::io::Error::other("F_FULLFSYNC refusé"));
+        // Synchronisation complète réussie : pas de repli.
+        assert!(synchroniser_avec(Ok(()), || panic!("repli inutile")).is_ok());
+        // Refusée, repli réussi : enregistrement accepté.
+        assert!(synchroniser_avec(refus(), || Ok(())).is_ok());
+        // Les deux échouent : l'erreur d'origine est rendue.
+        let e = synchroniser_avec(refus(), || Err(std::io::Error::other("fsync"))).unwrap_err();
+        assert_eq!(e.to_string(), "F_FULLFSYNC refusé");
+        // Fichier réel : la synchronisation de la plateforme réussit.
+        let f = tempfile::tempfile().unwrap();
+        synchroniser(&f).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ecriture_atomique_suit_un_lien_symbolique() {
+        let dir = tempfile::tempdir().unwrap();
+        let cible = dir.path().join("reel.pcrexp");
+        let lien = dir.path().join("lien.pcrexp");
+        fs::write(&cible, b"ancien").unwrap();
+        std::os::unix::fs::symlink(&cible, &lien).unwrap();
+        ecrire_fichier_atomique(&lien, b"nouveau").unwrap();
+        assert!(fs::symlink_metadata(&lien).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(&cible).unwrap(), b"nouveau");
+    }
+
+    /// Dossier où le fichier est modifiable mais où aucune entrée ne peut être créée : écriture
+    /// directe, comme avant l'écriture atomique (sans effet si les tests tournent en root).
+    #[cfg(unix)]
+    #[test]
+    fn ecriture_atomique_dossier_sans_creation_ecrit_directement() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let sous = dir.path().join("partage");
+        fs::create_dir(&sous).unwrap();
+        let dest = sous.join("sauvegarde.pcrexp");
+        fs::write(&dest, b"ancien").unwrap();
+        fs::set_permissions(&sous, fs::Permissions::from_mode(0o555)).unwrap();
+        let r = ecrire_fichier_atomique(&dest, b"nouveau");
+        fs::set_permissions(&sous, fs::Permissions::from_mode(0o755)).unwrap();
+        r.unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"nouveau");
+        assert_eq!(fs::read_dir(&sous).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn ecriture_atomique_remplace_sans_fichier_temporaire() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("pcr-export.pcrexp");
+        ecrire_fichier_atomique(&dest, b"premier").unwrap();
+        ecrire_fichier_atomique(&dest, b"second export").unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"second export");
+        let noms: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(noms, vec![std::ffi::OsString::from("pcr-export.pcrexp")]);
+    }
+
+    #[test]
+    fn ecriture_atomique_en_echec_ne_laisse_rien_et_garde_l_ancien() {
+        let dir = tempfile::tempdir().unwrap();
+        // Destination impossible à remplacer (un dossier non vide) : le renommage échoue.
+        let dest = dir.path().join("sauvegarde.pcrexp");
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("ancien"), b"ancien").unwrap();
+        assert!(ecrire_fichier_atomique(&dest, b"nouveau").is_err());
+        assert_eq!(fs::read(dest.join("ancien")).unwrap(), b"ancien");
+        let noms: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(noms, vec![std::ffi::OsString::from("sauvegarde.pcrexp")]);
+        // Dossier absent : erreur, aucun fichier créé.
+        assert!(ecrire_fichier_atomique(&dir.path().join("absent").join("x.pcrexp"), b"x").is_err());
+        assert!(!dir.path().join("absent").exists());
+    }
+
+    #[test]
+    fn code_genere_dans_l_alphabet_et_sans_biais_flagrant() {
+        let mut compte = [0usize; 256];
+        for _ in 0..2000 {
+            let c = generate_short_code();
+            assert_eq!(c.len(), CODE_LONGUEUR);
+            for b in c.bytes() {
+                assert!(CODE_ALPHABET.contains(&b), "{}", c.as_str());
+                compte[b as usize] += 1;
+            }
+        }
+        // 32 000 tirages sur 31 symboles : ≈ 1 032 chacun ; tous présents, aucun écart grossier.
+        for &s in CODE_ALPHABET {
+            let n = compte[s as usize];
+            assert!((780..=1300).contains(&n), "{} tiré {n} fois", s as char);
+        }
+    }
+
+    /// Génère `tests/fixtures/sauvegarde_pcrexp02.pcrexp` avec `PCR_REGENERER_FIXTURE=1` (à ne
+    /// relancer que pour une nouvelle version : la fixture d'une version publiée ne se régénère
+    /// jamais).
+    #[test]
+    #[ignore]
+    fn generer_fixture_pcrexp02() {
+        // Jamais écrasée par un simple `cargo test -- --ignored` : variable explicite exigée.
+        if std::env::var("PCR_REGENERER_FIXTURE").as_deref() != Ok("1") {
+            return;
+        }
+        let json = r#"{"version":4,"exported_at":"2026-12-07T10:00:00+00:00","etablissements":[{"id":1,"denomination":"Établissement fictif (fixture)"}],"travailleurs":[{"id":1,"etablissement_id":1,"nom":"Fictif","prenom":"Alice"}],"appareils":[],"habilitations":[],"verifications":[],"controles_qualite":[],"travailleurs_appareils":[]}"#;
+        let (b64, code) = encrypt_json(json, "FIXTR-V2CD3").unwrap();
+        assert_eq!(code, "FIXTR-V2CD3");
+        std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/sauvegarde_pcrexp02.pcrexp"), b64).unwrap();
+    }
+
     #[test]
     fn test_code_court_normalisation() {
         let code1 = "aaaa-bbbb-cc";
@@ -3811,6 +4553,33 @@ mod tests {
 
         assert_eq!(formatted1, formatted2);
         assert_eq!(formatted1, "AAAAB-BBBCC");
+    }
+
+    #[test]
+    fn code_de_16_caracteres_affiche_par_groupes_de_4() {
+        assert_eq!(format_short_code("ab3kd7xq2mpr9tw4"), "AB3K-D7XQ-2MPR-9TW4");
+        assert_eq!(format_short_code("AB3K D7XQ-2MPR 9TW4"), "AB3K-D7XQ-2MPR-9TW4");
+        let c = generate_short_code();
+        let f = format_short_code(&c);
+        assert_eq!(f.len(), 19);
+        assert_eq!(f.split('-').map(str::len).collect::<Vec<_>>(), vec![4, 4, 4, 4]);
+        assert_eq!(f.replace('-', ""), c.as_str());
+    }
+
+    /// Nouvelle sauvegarde avec un code généré de 16 caractères : relue avec le code affiché,
+    /// collé sans tirets, en minuscules ou avec des espaces ; refusée avec 15 caractères.
+    #[test]
+    fn sauvegarde_code_16_caracteres_relue_sous_toutes_ses_formes() {
+        let code = generate_short_code();
+        let json = r#"{"version":4,"exported_at":"2026-12-07T10:00:00+00:00","etablissements":[{"id":1,"denomination":"Établissement fictif (fixture)"}],"travailleurs":[{"id":1,"etablissement_id":1,"nom":"Fictif","prenom":"Alice"}],"appareils":[],"habilitations":[],"verifications":[],"controles_qualite":[],"travailleurs_appareils":[]}"#;
+        let (b64, affiche) = encrypt_json(json, &code).unwrap();
+        assert_eq!(affiche.len(), 19);
+        assert!(octets(&b64).starts_with(b"PCREXP02"));
+        let espaces: String = affiche.replace('-', " ");
+        for saisi in [affiche.clone(), code.to_string(), affiche.to_lowercase(), espaces] {
+            verifier_contenu_fixture(&lire_fichier_import(&b64, &saisi).unwrap());
+        }
+        assert_eq!(lire_fichier_import(&b64, &code[..15]).unwrap_err(), ERREUR_CODE);
     }
 
     #[test]

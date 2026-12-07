@@ -172,8 +172,9 @@ fn set_aside_unreadable_db(dir: &std::path::Path) -> Result<PathBuf> {
 /// La connexion reste valide après l'appel.
 #[cfg(target_os = "macos")]
 pub fn rekey_db(conn: &Connection, new_key: &str) -> Result<()> {
-    let escaped = new_key.replace('\'', "''");
-    conn.execute_batch(&format!("PRAGMA rekey = '{}';", escaped))
+    // Clé effacée de la mémoire après usage, comme pour `PRAGMA key`.
+    let escaped = Zeroizing::new(new_key.replace('\'', "''"));
+    conn.execute_batch(&Zeroizing::new(format!("PRAGMA rekey = '{}';", escaped.as_str())))
         .context("PRAGMA rekey échoué")?;
     Ok(())
 }
