@@ -9,6 +9,8 @@ use rustls::{ClientConfig, ClientConnection, RootCertStore};
 
 const NOM: &str = "mac-test";
 const IP_CERT: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 20);
+/// Source attendue du profil dans les tests (le client de test est en boucle locale).
+const LOCAL: Option<IpAddr> = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
 
 fn boucle() -> AdresseLocale {
     AdresseLocale {
@@ -547,7 +549,8 @@ fn profil_par_partage_de_connexion_seulement() {
 fn profil_servi_une_seule_fois_puis_arret() {
     let (tx, rx) = mpsc::channel();
     let contenu = Arc::new(b"<plist/>".to_vec());
-    let mut s = ServeurProfil::lancer(&boucle(), 0, contenu, Duration::from_secs(10), tx).unwrap();
+    let mut s =
+        ServeurProfil::lancer(&boucle(), 0, LOCAL, contenu, Duration::from_secs(10), tx).unwrap();
     let p = s.port;
     let lire = |req: String| {
         let mut t = TcpStream::connect(("127.0.0.1", p)).unwrap();
@@ -574,11 +577,58 @@ fn profil_servi_une_seule_fois_puis_arret() {
 }
 
 #[test]
+fn profil_refuse_a_un_autre_appareil_que_l_iphone_du_partage() {
+    // Seul l'iPhone (passerelle du partage) peut demander le profil : un autre appareil reçoit
+    // une fermeture, le Mac prévient, et le profil reste disponible pour l'iPhone.
+    let (tx, rx) = mpsc::channel();
+    let iphone = Some(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)));
+    let mut s = ServeurProfil::lancer(
+        &boucle(),
+        0,
+        iphone,
+        Arc::new(b"<plist/>".to_vec()),
+        Duration::from_secs(10),
+        tx,
+    )
+    .unwrap();
+    let mut t = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    t.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let _ = t.write_all(get("/profil.mobileconfig", &format!("127.0.0.1:{}", s.port)).as_bytes());
+    let mut r = String::new();
+    let _ = t.read_to_string(&mut r);
+    assert!(r.is_empty(), "rien n'est servi : {r}");
+    thread::sleep(Duration::from_millis(200));
+    assert!(s.actif(), "toujours en attente de l'iPhone");
+    let ev: Vec<_> = rx.try_iter().collect();
+    assert!(ev.contains(&Evenement::ProfilRefuse));
+    assert!(!ev.contains(&Evenement::ProfilTelecharge));
+    s.arreter();
+}
+
+#[test]
+fn profil_reserve_a_la_passerelle_du_partage() {
+    assert_eq!(
+        reseau::PASSERELLE_PARTAGE_CONNEXION,
+        Ipv4Addr::new(172, 20, 10, 1)
+    );
+    assert!(reseau::est_partage_connexion_iphone(
+        reseau::PASSERELLE_PARTAGE_CONNEXION
+    ));
+}
+
+#[test]
 fn profil_client_lent_ne_bloque_ni_l_arret_ni_le_delai() {
     // Arrêt demandé pendant qu'un client muet occupe le service : retour rapide.
     let (tx, _rx) = mpsc::channel();
-    let mut s =
-        ServeurProfil::lancer(&boucle(), 0, Arc::new(vec![]), Duration::from_secs(60), tx).unwrap();
+    let mut s = ServeurProfil::lancer(
+        &boucle(),
+        0,
+        LOCAL,
+        Arc::new(vec![]),
+        Duration::from_secs(60),
+        tx,
+    )
+    .unwrap();
     let mut lent = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
     lent.write_all(b"GET /pro").unwrap();
     thread::sleep(Duration::from_millis(200));
@@ -591,6 +641,7 @@ fn profil_client_lent_ne_bloque_ni_l_arret_ni_le_delai() {
     let s = ServeurProfil::lancer(
         &boucle(),
         0,
+        LOCAL,
         Arc::new(vec![]),
         Duration::from_millis(500),
         tx,
@@ -616,6 +667,7 @@ fn profil_arrete_apres_le_delai() {
     let s = ServeurProfil::lancer(
         &boucle(),
         0,
+        LOCAL,
         Arc::new(vec![]),
         Duration::from_millis(100),
         tx,

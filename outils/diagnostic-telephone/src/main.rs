@@ -17,10 +17,14 @@ use pcr_diagnostic_telephone::serveur::{
     Config, Evenement, PORT_PRINCIPAL, PORT_PROFIL, Serveur, ServeurProfil, port_de,
 };
 
-const VERSION_CODE: u32 = 2;
+const VERSION_CODE: u32 = 3;
 /// Arrêt automatique : les ports ne restent jamais ouverts sans surveillance.
 const DUREE_MAX: Duration = Duration::from_secs(60 * 60);
 const DUREE_PROFIL: Duration = Duration::from_secs(5 * 60);
+/// Lignes affichées au plus par sorte d'incident répétable (appareil hors réseau, en-tête refusé,
+/// trop de connexions) : un appareil du réseau ne peut pas noyer le Terminal (et cacher un code
+/// reçu ou un refus du profil) ; les suivants restent comptés dans le code du Mac.
+const AFFICHAGES_MAX_PAR_INCIDENT: u32 = 5;
 
 fn commande(programme: &str, args: &[&str]) -> Option<String> {
     let sortie = Command::new(programme).args(args).output().ok()?;
@@ -66,7 +70,36 @@ struct Stats {
     sources_refusees: u32,
     hotes_refuses: u32,
     origines_refusees: u32,
+    limites: u32,
     profil_hotspot: Option<bool>,
+    profil_refus: u32,
+}
+
+/// Sorte d'incident répétable (affichage limité), ou `None` pour un événement toujours affiché.
+fn incident(e: &Evenement) -> Option<usize> {
+    match e {
+        Evenement::SourceRefusee { .. } => Some(0),
+        Evenement::HoteRefuse { .. } => Some(1),
+        Evenement::OrigineRefusee { .. } => Some(2),
+        Evenement::LimiteConnexions => Some(3),
+        _ => None,
+    }
+}
+
+/// Ligne à afficher pour `e`, en limitant les incidents répétables (`vus` : déjà affichés).
+fn ligne_affichee(e: &Evenement, ports: [u16; 3], vus: &mut [u32; 4]) -> Option<String> {
+    let texte = decrire(e, ports)?;
+    let Some(i) = incident(e) else {
+        return Some(texte);
+    };
+    vus[i] = vus[i].saturating_add(1);
+    match vus[i] {
+        n if n < AFFICHAGES_MAX_PAR_INCIDENT => Some(texte),
+        n if n == AFFICHAGES_MAX_PAR_INCIDENT => Some(format!(
+            "{texte}\n(les suivants de ce type ne sont plus affichés ; ils sont comptés dans le code du Mac)"
+        )),
+        _ => None,
+    }
 }
 
 fn code_mac(
@@ -97,7 +130,7 @@ fn code_mac(
         .filter(|c| c.is_ascii_alphanumeric() || *c == '.')
         .collect();
     format!(
-        "MAC-P1 v{VERSION_CODE} macOS={} V4={v4} V6={v6} HS={} PF={} BA={} GEN={gen_ms} TLS={tls} P1={} P2={} P3={} SRC={} HOTE={} ORIG={} HSP={}",
+        "MAC-P1 v{VERSION_CODE} macOS={} V4={v4} V6={v6} HS={} PF={} BA={} GEN={gen_ms} TLS={tls} P1={} P2={} P3={} SRC={} HOTE={} ORIG={} LIM={} HSP={} HSR={}",
         if macos.is_empty() { "-".into() } else { macos },
         u8::from(hs),
         bit(pare_feu.0),
@@ -108,7 +141,9 @@ fn code_mac(
         s.sources_refusees,
         s.hotes_refuses,
         s.origines_refusees,
+        s.limites,
         bit(s.profil_hotspot),
+        s.profil_refus,
     )
 }
 
@@ -194,6 +229,9 @@ fn decrire(e: &Evenement, ports: [u16; 3]) -> Option<String> {
             "\n>>> Code reçu ({famille}) — vérifiez que son ID est celui affiché sur l'iPhone :\n{code}\n"
         ),
         Evenement::LimiteConnexions => "Trop de connexions simultanées : connexion fermée".into(),
+        Evenement::ProfilRefuse => "\n>>> ATTENTION : un AUTRE appareil que l'iPhone a demandé le profil (rien ne lui a été \
+envoyé).\n    Un autre appareil est connecté au partage de connexion : n'installez aucun profil, tapez q,\n    \
+changez le mot de passe du partage et recommencez avec « 1 connexion » sur l'iPhone.\n".into(),
         Evenement::ProfilTelecharge => "Profil envoyé par le partage de connexion.".into(),
         Evenement::ProfilArrete(raison) => format!("Service du profil arrêté ({raison})."),
         Evenement::Requete { .. } => return None,
@@ -221,6 +259,8 @@ fn noter(e: &Evenement, s: &mut Stats) {
         Evenement::SourceRefusee { .. } => s.sources_refusees += 1,
         Evenement::HoteRefuse { .. } => s.hotes_refuses += 1,
         Evenement::OrigineRefusee { .. } => s.origines_refusees += 1,
+        Evenement::LimiteConnexions => s.limites += 1,
+        Evenement::ProfilRefuse => s.profil_refus += 1,
         Evenement::ProfilTelecharge => s.profil_hotspot = Some(true),
         Evenement::ProfilArrete(_) if s.profil_hotspot.is_none() => s.profil_hotspot = Some(false),
         _ => {}
@@ -420,6 +460,7 @@ fn main() {
     afficher_menu();
 
     let mut stats = Stats::default();
+    let mut vus = [0u32; 4];
     let mut serveur_profil: Option<ServeurProfil> = None;
     let fin = Instant::now() + DUREE_MAX;
     loop {
@@ -430,7 +471,7 @@ fn main() {
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(e) => {
                 noter(&e, &mut stats);
-                if let Some(t) = decrire(&e, ports) {
+                if let Some(t) = ligne_affichee(&e, ports, &mut vus) {
                     println!("{t}");
                 }
             }
@@ -473,6 +514,25 @@ fn main() {
                 };
                 println!(
                     "Vérifiez d'abord sur l'iPhone : Réglages › Partage de connexion › « 1 connexion » (le Mac seul)."
+                );
+                if let IpAddr::V4(propre) = a.ip {
+                    let arp = commande("/usr/sbin/arp", &["-an", "-i", &a.interface]);
+                    match arp
+                        .as_deref()
+                        .map(|t| reseau::autres_appareils_partage(t, propre))
+                    {
+                        Some(0) => {}
+                        Some(n) => println!(
+                            "ATTENTION : {n} autre(s) appareil(s) vu(s) récemment sur le partage de connexion. \
+Si l'iPhone n'indique pas « 1 connexion », tapez q."
+                        ),
+                        None => println!(
+                            "(Liste des appareils du partage illisible : fiez-vous à « 1 connexion » sur l'iPhone.)"
+                        ),
+                    }
+                }
+                println!(
+                    "Seul l'iPhone du partage (172.20.10.1) peut télécharger le profil ; tout autre appareil est refusé et signalé."
                 );
                 match ServeurProfil::demarrer(a, octets_profil.clone(), DUREE_PROFIL, tx.clone()) {
                     Ok(s) => {
@@ -618,8 +678,51 @@ mod tests {
         );
         assert_eq!(
             c,
-            "MAC-P1 v2 macOS=10.15.7 V4=1 V6=1 HS=1 PF=1 BA=0 GEN=900 TLS=20 P1=2/0/0 P2=0/0/0 P3=0/1/1 SRC=1 HOTE=0 ORIG=0 HSP=1"
+            "MAC-P1 v3 macOS=10.15.7 V4=1 V6=1 HS=1 PF=1 BA=0 GEN=900 TLS=20 P1=2/0/0 P2=0/0/0 P3=0/1/1 SRC=1 HOTE=0 ORIG=0 LIM=0 HSP=1 HSR=0"
         );
+        noter(&Evenement::ProfilRefuse, &mut s);
+        noter(&Evenement::LimiteConnexions, &mut s);
+        let c = code_mac("10.15.7", &a, 900, [47820, 47821, 47822], (None, None), &s);
+        assert!(c.contains(" LIM=1 ") && c.ends_with(" HSR=1"), "{c}");
+    }
+
+    #[test]
+    fn incidents_repetes_affiches_avec_parcimonie() {
+        let p = [47820, 47821, 47822];
+        let mut vus = [0u32; 4];
+        let source = Evenement::SourceRefusee {
+            port: 47820,
+            famille: "IPv4",
+        };
+        let affichees: Vec<String> = (0..50)
+            .filter_map(|_| ligne_affichee(&source, p, &mut vus))
+            .collect();
+        assert_eq!(affichees.len() as u32, AFFICHAGES_MAX_PAR_INCIDENT);
+        assert!(affichees.last().unwrap().contains("ne sont plus affichés"));
+        let limites = (0..50)
+            .filter(|_| ligne_affichee(&Evenement::LimiteConnexions, p, &mut vus).is_some())
+            .count();
+        assert_eq!(
+            limites as u32, AFFICHAGES_MAX_PAR_INCIDENT,
+            "compteur propre à chaque sorte"
+        );
+        // Les événements importants restent toujours affichés.
+        for _ in 0..50 {
+            assert!(ligne_affichee(&Evenement::ProfilRefuse, p, &mut vus).is_some());
+            assert!(
+                ligne_affichee(
+                    &Evenement::ResultatRecu {
+                        code: "PCR-P1 v2 ID=ab12".into(),
+                        famille: "IPv4",
+                    },
+                    p,
+                    &mut vus
+                )
+                .is_some()
+            );
+        }
+        let t = ligne_affichee(&Evenement::ProfilRefuse, p, &mut vus).unwrap();
+        assert!(t.contains("AUTRE appareil") && t.contains("n'installez aucun profil"));
     }
 
     #[test]

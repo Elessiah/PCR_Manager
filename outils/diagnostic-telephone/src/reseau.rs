@@ -31,6 +31,14 @@ pub fn famille(ip: &IpAddr) -> &'static str {
     }
 }
 
+/// Adresse IPv4 écrite en IPv6 (`::ffff:a.b.c.d`) ramenée à sa forme IPv4.
+pub fn ip_canonique(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
+        v4 => v4,
+    }
+}
+
 /// RFC 1918 : 10/8, 172.16/12, 192.168/16.
 pub fn est_ipv4_privee(ip: Ipv4Addr) -> bool {
     ip.is_private()
@@ -45,6 +53,40 @@ pub fn est_lien_local_v6(ip: &Ipv6Addr) -> bool {
 pub fn est_partage_connexion_iphone(ip: Ipv4Addr) -> bool {
     let o = ip.octets();
     o[0] == 172 && o[1] == 20 && o[2] == 10 && o[3] < 16
+}
+
+/// Adresse de l'iPhone qui partage sa connexion (passerelle de 172.20.10.0/28) : seule source
+/// autorisée à télécharger le profil (décision 12 : l'iPhone et le Mac seuls).
+pub const PASSERELLE_PARTAGE_CONNEXION: Ipv4Addr = Ipv4Addr::new(172, 20, 10, 1);
+
+/// Autres appareils vus récemment sur le partage de connexion, d'après la sortie de
+/// `arp -an -i <interface>` : adresses de 172.20.10.0/28 avec une adresse matérielle connue,
+/// hors iPhone (passerelle), hors Mac (`propre`), hors adresses de réseau et de diffusion.
+/// Le cache ARP peut garder un appareil parti depuis quelques minutes : simple alerte.
+pub fn autres_appareils_partage(sortie_arp: &str, propre: Ipv4Addr) -> usize {
+    let mut vus: Vec<Ipv4Addr> = Vec::new();
+    for ligne in sortie_arp.lines() {
+        let Some(ip) = ligne
+            .split_once('(')
+            .and_then(|(_, r)| r.split_once(')'))
+            .and_then(|(ip, _)| ip.parse::<Ipv4Addr>().ok())
+        else {
+            continue;
+        };
+        let o = ip.octets()[3];
+        let incomplet = ligne.contains("(incomplete)") || ligne.contains("ff:ff:ff:ff:ff:ff");
+        if est_partage_connexion_iphone(ip)
+            && !incomplet
+            && ip != PASSERELLE_PARTAGE_CONNEXION
+            && ip != propre
+            && o != 0
+            && o != 15
+            && !vus.contains(&ip)
+        {
+            vus.push(ip);
+        }
+    }
+    vus.len()
 }
 
 fn masque_v4(prefixe: u8) -> u32 {
@@ -230,6 +272,31 @@ mod tests {
     }
 
     #[test]
+    fn autres_appareils_sur_le_partage_de_connexion() {
+        let propre = Ipv4Addr::new(172, 20, 10, 2);
+        let seul = "? (172.20.10.1) at 2:f:b5:aa:bb:cc on en0 ifscope [ethernet]
+                    ? (172.20.10.15) at ff:ff:ff:ff:ff:ff on en0 ifscope [ethernet]
+                    ? (172.20.10.2) at 8c:85:90:1:2:3 on en0 ifscope permanent [ethernet]
+                    ? (172.20.10.9) at (incomplete) on en0 ifscope [ethernet]
+                    ? (224.0.0.251) at 1:0:5e:0:0:fb on en0 ifscope permanent [ethernet]
+";
+        assert_eq!(autres_appareils_partage(seul, propre), 0);
+        let intrus = format!(
+            "{seul}? (172.20.10.3) at 3a:1:2:3:4:5 on en0 ifscope [ethernet]
+             ? (172.20.10.3) at 3a:1:2:3:4:5 on en0 ifscope [ethernet]
+             ? (172.20.10.7) at 3a:1:2:3:4:6 on en0 ifscope [ethernet]
+             ? (192.168.1.4) at 3a:1:2:3:4:7 on en1 ifscope [ethernet]
+"
+        );
+        assert_eq!(autres_appareils_partage(&intrus, propre), 2);
+        assert_eq!(autres_appareils_partage("", propre), 0);
+        assert_eq!(
+            autres_appareils_partage("n'importe quoi (pas une ip)", propre),
+            0
+        );
+    }
+
+    #[test]
     fn filtrage_des_interfaces() {
         let i = |n: &str, ip: &str, p: u8, idx: u32, actif: bool, p2p: bool| {
             (
@@ -266,5 +333,13 @@ mod tests {
         assert_eq!(famille(&"192.168.1.1".parse().unwrap()), "IPv4");
         assert_eq!(famille(&"fe80::1".parse().unwrap()), "IPv6");
         assert_eq!(famille(&"::ffff:192.168.1.1".parse().unwrap()), "IPv4");
+        assert_eq!(
+            ip_canonique("::ffff:172.20.10.1".parse().unwrap()),
+            "172.20.10.1".parse::<IpAddr>().unwrap()
+        );
+        assert_eq!(
+            ip_canonique("fe80::1".parse().unwrap()),
+            "fe80::1".parse::<IpAddr>().unwrap()
+        );
     }
 }

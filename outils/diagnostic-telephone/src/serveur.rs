@@ -76,6 +76,9 @@ pub enum Evenement {
         famille: &'static str,
     },
     LimiteConnexions,
+    /// Le profil a été demandé par un autre appareil que l'iPhone qui partage sa connexion :
+    /// un autre appareil est connecté au partage (décision 12 : jamais servi).
+    ProfilRefuse,
     ProfilTelecharge,
     ProfilArrete(&'static str),
 }
@@ -581,7 +584,8 @@ fn repondre(
 // ── Profil par le partage de connexion de l'iPhone (décision 12) ────────────────────────────
 
 /// Serveur HTTP en clair qui sert le profil UNE fois, seulement sur une adresse du partage de
-/// connexion de l'iPhone, au plus `duree`.
+/// connexion de l'iPhone, seulement à l'iPhone lui-même (passerelle `172.20.10.1`), au plus
+/// `duree`.
 pub struct ServeurProfil {
     arret: Arc<AtomicBool>,
     fil: Option<JoinHandle<()>>,
@@ -604,12 +608,21 @@ impl ServeurProfil {
                 "le Mac n'est pas connecté au partage de connexion d'un iPhone",
             ));
         }
-        Self::lancer(adresse, PORT_PROFIL, contenu, duree, evenements)
+        let iphone = IpAddr::V4(reseau::PASSERELLE_PARTAGE_CONNEXION);
+        Self::lancer(
+            adresse,
+            PORT_PROFIL,
+            Some(iphone),
+            contenu,
+            duree,
+            evenements,
+        )
     }
 
     fn lancer(
         adresse: &AdresseLocale,
         port: u16,
+        source_attendue: Option<IpAddr>,
         contenu: Arc<Vec<u8>>,
         duree: Duration,
         evenements: Sender<Evenement>,
@@ -646,6 +659,12 @@ impl ServeurProfil {
                             port,
                             famille: reseau::famille(&pair.ip()),
                         });
+                        continue;
+                    }
+                    // Un autre appareil que l'iPhone du partage : rien n'est servi, le Mac
+                    // prévient (un intrus pourrait aussi tenter de remplacer le profil).
+                    if source_attendue.is_some_and(|s| reseau::ip_canonique(pair.ip()) != s) {
+                        let _ = evenements.send(Evenement::ProfilRefuse);
                         continue;
                     }
                     // Échéance totale bornée par la fin du service : un client lent ne peut

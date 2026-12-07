@@ -17,14 +17,18 @@
   limitée à votre Mac, une limitée à un nom qui n'existe pas). Chacune signe un seul certificat
   pour `<nom-du-mac>.local`, puis sa clé est abandonnée : elle n'est jamais écrite sur disque.
 - Il écrit un profil (`.mobileconfig`, certificats **publics** seulement) dans un dossier privé
-  du Mac, effacé à la fin du diagnostic.
+  du Mac, effacé à la fin du diagnostic. Une fois installé sur l'iPhone, ce profil est **supprimé
+  automatiquement par iOS au bout de 24 heures** (avec la confiance dans ses autorités), même si
+  l'étape « Fin du test » est oubliée. Chaque lancement crée de nouvelles autorités : un profil ne
+  sert qu'au lancement qui l'a créé.
 - Il ouvre trois ports HTTPS (`47820`, `47821`, `47822`) **seulement** sur l'adresse du réseau
   local (jamais sur Internet) et seulement après votre appui sur Entrée. Il refuse les appareils
   hors du réseau local, vérifie les en-têtes `Host` et `Origin`, et **s'arrête tout seul au bout
   de 60 minutes**. La commande `q` ferme tout et efface le profil.
 - Le port HTTP `47823` (profil par le partage de connexion) ne s'ouvre que sur demande (`h`),
   seulement si le Mac est connecté au partage de connexion d'un iPhone, pour **un seul** envoi et
-  5 minutes au plus. Jamais sur le Wi-Fi de l'établissement (décision 12).
+  5 minutes au plus, et seulement à l'iPhone qui partage sa connexion (`172.20.10.1`) : tout autre
+  appareil est refusé et signalé. Jamais sur le Wi-Fi de l'établissement (décision 12).
 - La page affichée sur l'iPhone fait les tests et montre un **code de résultat** (lettres et
   chiffres, aucune donnée). Ce code est aussi envoyé au Mac, et nulle part ailleurs.
 - Seule chose gardée sur l'iPhone : une clé de test sans valeur (pour vérifier qu'elle survit à
@@ -60,7 +64,8 @@ au nom du programme de test ; celle de PCR Manager viendra au lot P2.
 Le Mac et l'iPhone sont connectés au **Wi-Fi de l'établissement**.
 
 1. **Version d'iOS** : sur l'iPhone, *Réglages › Général › Informations* : notez « Version
-   d'iOS » et le modèle (décision 2, à confirmer).
+   d'iOS » et le modèle. Attendu (décision 2 du 07/12/2026) : **iPhone 12 Pro, iOS 27.2.1** ou
+   plus récent (le téléphone est tenu à jour) ; notez toute différence.
 2. Lancez le programme. Il affiche la version de macOS, le **nom local** du Mac, les adresses
    d'écoute et l'état du pare-feu. Si le nom contient un prénom, tapez `q`, changez-le dans
    *Préférences Système › Partage › Modifier…*, puis relancez. Appuyez sur **Entrée**.
@@ -115,9 +120,15 @@ Le Mac et l'iPhone sont connectés au **Wi-Fi de l'établissement**.
 3. Relancez le programme sur le Mac (nouvelles autorités, nouvelles empreintes), appuyez sur
    Entrée. L'adresse affichée doit être de la forme `172.20.10.x` « (partage de connexion d'un
    iPhone) » ; sinon notez l'adresse affichée.
-4. Tapez `h` puis Entrée. Dans **Safari** sur l'iPhone, ouvrez l'adresse
+4. Tapez `h` puis Entrée. Si le Mac affiche « ATTENTION : … autre(s) appareil(s) vu(s)
+   récemment » et que l'iPhone n'indique pas « 1 connexion », tapez `q` et reprenez l'étape 2.
+   Dans **Safari** sur l'iPhone, ouvrez l'adresse
    `http://172.20.10.x:47823/profil.mobileconfig` affichée par le Mac, autorisez le
    téléchargement, puis installez le profil comme en A5.
+   - Si le Terminal affiche « ATTENTION : un AUTRE appareil que l'iPhone a demandé le profil » :
+     **n'installez rien**, supprimez tout profil téléchargé, tapez `q`, changez le mot de passe du
+     partage de connexion et recommencez. Si ce message apparaît alors que l'iPhone indique bien
+     « 1 connexion », notez-le (ligne 14 du tableau).
 5. **Comparez les trois empreintes en entier** (commande `e` pour les réafficher) : c'est la
    seule protection de cette voie. Puis activez la confiance (A7).
 6. Ouvrez l'icône « PCR diag » : les tests se relancent. Testez la caméra. Recopiez le
@@ -125,11 +136,19 @@ Le Mac et l'iPhone sont connectés au **Wi-Fi de l'établissement**.
 
 ## 5. Fin du test (obligatoire)
 
+À faire même si le test a été interrompu en cours de route.
+
 1. Dans l'icône « PCR diag » : **Effacer les clés de test**.
-2. Supprimez l'icône de l'écran d'accueil.
-3. Supprimez le profil : *Réglages › Général › VPN et gestion de l'appareil* › profil ›
-   *Supprimer le profil*. Les autorités de test ne sont alors plus approuvées.
-4. Sur le Mac : `q` si le programme tourne encore, puis supprimez le dossier téléchargé.
+2. Supprimez l'icône de l'écran d'accueil (cela efface aussi son stockage).
+3. Supprimez les données laissées dans **Safari** (pages ouvertes aux étapes A8 et A13) :
+   *Réglages › Safari › Avancé › Données de sites web* › ligne `<nom-du-mac>.local` (et l'adresse
+   IP si elle apparaît) › *Supprimer*.
+4. Supprimez le profil : *Réglages › Général › VPN et gestion de l'appareil* › profil ›
+   *Supprimer le profil*. Les autorités de test ne sont alors plus approuvées. Vérifiez dans
+   *Réglages › Général › Informations › Réglages des certificats* qu'aucune autorité « PCR
+   Manager diagnostic » ne reste. (iOS le supprime de toute façon au bout de 24 heures.)
+5. Sur le Mac : `q` si le programme tourne encore, puis supprimez le dossier téléchargé. Le
+   programme n'installe aucune autorité sur le Mac (rien à retirer du Trousseau).
 
 ## 6. Résultats à renvoyer
 
@@ -137,8 +156,8 @@ Recopiez et complétez ce tableau, puis envoyez-le :
 
 | # | Élément | Résultat |
 |---|---------|----------|
-| 1 | Version d'iOS (*Réglages › Général › Informations*) | |
-| 2 | Modèle de l'iPhone | |
+| 1 | Version d'iOS (*Réglages › Général › Informations*) ; attendu 27.2.1 ou plus récent | iOS 27.2.1 (07/12/2026) |
+| 2 | Modèle de l'iPhone ; attendu iPhone 12 Pro | iPhone 12 Pro (07/12/2026) |
 | 3 | Version de macOS | |
 | 4 | Alerte du pare-feu apparue (oui / non / pare-feu désactivé) | |
 | 5 | Profil reçu par AirDrop depuis le Mac (oui / non + message) | |
@@ -150,7 +169,7 @@ Recopiez et complétez ce tableau, puis envoyez-le :
 | 11 | Code A2 (après fermeture, `IDBP`) | |
 | 12 | Code A3 (hors ligne, `HL`) | |
 | 13 | Code Mac A | |
-| 14 | Partage de connexion : adresse du Mac, profil téléchargé (oui / non) | |
+| 14 | Partage de connexion : adresse du Mac, profil téléchargé (oui / non), message « autre appareil » (oui / non) | |
 | 15 | Code B (téléphone) et code Mac B | |
 | 16 | Caméra : autorisation redemandée à chaque ouverture de l'icône ? | |
 | 17 | Remarques (messages d'erreur exacts, lenteurs) | |
@@ -181,14 +200,15 @@ GCM=… IDB=… IDBP=… SW=… SWC=… HL=… CAM=… LOC=… IP=… NC1=… NC
 | `FAM` | Famille d'adresse utilisée par l'iPhone (`4` / `6`) | information (choix IPv6 du § 4.1) |
 | `POST` | Requête `POST` de même origine avec en-tête `Origin` acceptée | `1` |
 
-Code du Mac : `MAC-P1 v2 macOS=… V4=… V6=… HS=… PF=… BA=… GEN=… TLS=… P1=ok/refus/autre
-P2=ok/refus/autre P3=ok/refus/autre SRC=… HOTE=… ORIG=… HSP=…` : nombre d'adresses IPv4 / IPv6
+Code du Mac : `MAC-P1 v3 macOS=… V4=… V6=… HS=… PF=… BA=… GEN=… TLS=… P1=ok/refus/autre
+P2=ok/refus/autre P3=ok/refus/autre SRC=… HOTE=… ORIG=… LIM=… HSP=… HSR=…` : nombre d'adresses IPv4 / IPv6
 d'écoute, partage de connexion détecté, pare-feu activé / « tout bloquer », durée de création des
 autorités (ms, coût sur le Mac), durée moyenne d'une poignée de main TLS (ms), puis par port :
 connexions réussies / certificat refusé par le téléphone (alerte TLS de certificat) / autres
 échecs (fermeture, délai, préconnexion abandonnée : ce ne sont PAS des refus). `P3` : refus
 attendus si *Name Constraints* est appliquée. Enfin : appareils hors réseau ignorés, en-têtes
-refusés, profil servi par le partage de connexion.
+refusés, connexions refusées faute de place (`LIM`), profil servi par le partage de connexion,
+demandes du profil refusées à un autre appareil que l'iPhone (`HSR`, attendu `0`).
 
 **Conclusions attendues** :
 
@@ -220,6 +240,9 @@ refusés, profil servi par le partage de connexion.
   code affiché sur l'iPhone fait foi (vérifier l'`ID`).
 - Chaque connexion dispose de 15 s au total et le Mac en accepte 32 à la fois ; au-delà, la
   ligne « Trop de connexions simultanées » apparaît dans le Terminal : relancer les tests.
+- Les incidents répétés (appareil hors réseau, en-tête refusé, trop de connexions) ne sont
+  affichés que 5 fois chacun, pour qu'un appareil du réseau ne puisse pas noyer le Terminal ; ils
+  restent comptés dans le code du Mac.
 - Une interruption par Ctrl-C (au lieu de `q`) laisse le dossier du profil (certificats publics
   seulement, aucune clé) dans le dossier temporaire ; il est effacé au lancement suivant s'il a
   plus de 70 minutes. La clé du certificat serveur reste aussi en mémoire jusqu'à la fermeture

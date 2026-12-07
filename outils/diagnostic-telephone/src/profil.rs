@@ -13,6 +13,11 @@ use base64::Engine;
 pub const PREFIXE_DOSSIER: &str = "pcr-diagnostic-telephone-";
 pub const NOM_FICHIER: &str = "PCR-Manager-diagnostic.mobileconfig";
 pub const TYPE_MIME: &str = "application/x-apple-aspen-config";
+/// iOS supprime de lui-même le profil (et la confiance dans ses autorités) au bout de 24 h
+/// (clé de premier niveau `DurationUntilRemoval`) : un oubli de l'étape « Fin du test » ne
+/// laisse pas d'autorité de test approuvée. Chaque lancement crée de nouvelles autorités : un
+/// profil ne sert de toute façon qu'à un seul lancement.
+pub const DUREE_AVANT_SUPPRESSION_S: u32 = 24 * 60 * 60;
 
 fn echapper_xml(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -52,8 +57,9 @@ pub fn mobileconfig(nom_hote: &str, autorites: &[(&str, &[u8])]) -> String {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
          <plist version=\"1.0\">\n<dict>\n\
+         \t<key>DurationUntilRemoval</key>\n\t<real>{DUREE_AVANT_SUPPRESSION_S}</real>\n\
          \t<key>PayloadContent</key>\n\t<array>\n{charges}\t</array>\n\
-         \t<key>PayloadDescription</key>\n\t<string>Test de la saisie depuis le téléphone ({hote}). Contient seulement des certificats publics, aucune donnée. À supprimer après le test.</string>\n\
+         \t<key>PayloadDescription</key>\n\t<string>Test de la saisie depuis le téléphone ({hote}). Contient seulement des certificats publics, aucune donnée. À supprimer après le test (supprimé automatiquement au bout de 24 h).</string>\n\
          \t<key>PayloadDisplayName</key>\n\t<string>PCR Manager — diagnostic saisie téléphone</string>\n\
          \t<key>PayloadIdentifier</key>\n\t<string>fr.pcr-manager.diagnostic.{u}</string>\n\
          \t<key>PayloadOrganization</key>\n\t<string>PCR Manager</string>\n\
@@ -166,6 +172,12 @@ mod tests {
         assert!(!p.contains("PRIVATE"));
         assert!(!p.contains("com.apple.security.pkcs12"));
         assert!(p.contains("<key>PayloadRemovalDisallowed</key>\n\t<false/>"));
+        // Suppression automatique par iOS au bout de 24 h (clé de premier niveau du profil).
+        assert!(p.contains("<key>DurationUntilRemoval</key>\n\t<real>86400</real>"));
+        assert!(
+            p.find("DurationUntilRemoval").unwrap() < p.find("<array>").unwrap(),
+            "clé du profil, pas d'une charge utile"
+        );
         // Identifiants uniques.
         let uuids: Vec<&str> = p
             .match_indices("<key>PayloadUUID</key>")
