@@ -43,10 +43,13 @@ function setup(e: EtablissementT, update: () => unknown = () => undefined) {
 const field = (name: string) => document.getElementById(`etab-${name}`) as HTMLInputElement;
 const calls = (cmd: string) => vi.mocked(invoke).mock.calls.filter(([c]) => c === cmd);
 
-async function openEdit() {
+const TITRES = { enregistrement: "Numéro d'enregistrement", irsn: 'Inventaire IRSN' } as const;
+
+/** Ouvre la section (lot O : édition en place, section par section). */
+async function openEdit(section: keyof typeof TITRES = 'irsn') {
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   renderWithProviders(<Etablissement />, { route: '/etablissement' });
-  await user.click(await screen.findByText('Modifier'));
+  await user.click(await screen.findByRole('button', { name: `Modifier — ${TITRES[section]}` }));
   return user;
 }
 
@@ -141,7 +144,7 @@ describe('Etablissement — numéro d\'enregistrement et inventaire IRSN', () =>
 
   it('Etablissement_updateRejected_showsSingleErrorAndKeepsInput', async () => {
     setup(etab(), () => { throw 'database is locked'; });
-    const user = await openEdit();
+    const user = await openEdit('enregistrement');
 
     await user.type(field('numero_enregistrement'), 'N-2');
     await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
@@ -152,16 +155,16 @@ describe('Etablissement — numéro d\'enregistrement et inventaire IRSN', () =>
     expect(field('numero_enregistrement')).toHaveValue('N-2');
   });
 
-  it('Etablissement_save_sendsEcheancesInSingleUpdate', async () => {
-    setup(etab());
-    const user = await openEdit();
+  it('Etablissement_saveEnregistrement_sendsOnlyItsFieldsOthersKeepSaved', async () => {
+    setup(etab({ irsn_date_envoi: '2026-01-15', irsn_date_echeance: '2027-01-15' }));
+    const user = await openEdit('enregistrement');
 
     await user.type(field('numero_enregistrement'), ' CODEP-LYO-2024-012345 ');
     await user.type(field('enregistrement_date_echeance'), '31/03/2029');
-    await user.type(field('irsn_date_envoi'), '15/01/2026');
     await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
 
     await waitFor(() => expect(calls('etablissement_update')).toHaveLength(1));
+    expect(calls('etablissement_update')[0][1]).toMatchObject({ id: 1, denomination: 'Clinique Saint-Louis' });
     expect((calls('etablissement_update')[0][1] as { echeances: unknown }).echeances).toEqual({
       numeroEnregistrement: 'CODEP-LYO-2024-012345',
       enregistrementDateEcheance: '2029-03-31',
@@ -169,6 +172,22 @@ describe('Etablissement — numéro d\'enregistrement et inventaire IRSN', () =>
       irsnDateEcheance: '2027-01-15',
     });
     expect(calls('etablissement_update_echeances')).toHaveLength(0);
+  });
+
+  it('Etablissement_saveIrsn_sendsEcheancesInSingleUpdate', async () => {
+    setup(etab({ numero_enregistrement: 'N-1', enregistrement_date_echeance: '2029-03-31' }));
+    const user = await openEdit('irsn');
+
+    await user.type(field('irsn_date_envoi'), '15/01/2026');
+    await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+
+    await waitFor(() => expect(calls('etablissement_update')).toHaveLength(1));
+    expect((calls('etablissement_update')[0][1] as { echeances: unknown }).echeances).toEqual({
+      numeroEnregistrement: 'N-1',
+      enregistrementDateEcheance: '2029-03-31',
+      irsnDateEnvoi: '2026-01-15',
+      irsnDateEcheance: '2027-01-15',
+    });
   });
 
   it('Etablissement_irsnEcheanceBeforeEnvoi_blocksSaveAndFocusesField', async () => {
@@ -189,14 +208,16 @@ describe('Etablissement — numéro d\'enregistrement et inventaire IRSN', () =>
 
   it('Etablissement_cancel_restoresSavedEcheances', async () => {
     setup(etab({ numero_enregistrement: 'N-1' }));
-    const user = await openEdit();
+    const user = await openEdit('enregistrement');
 
     await user.clear(field('numero_enregistrement'));
     await user.type(field('numero_enregistrement'), 'N-2');
     await user.click(screen.getByRole('button', { name: 'Annuler' }));
 
     expect(await screen.findByText('N-1')).toBeInTheDocument();
-    await user.click(screen.getByText('Modifier'));
+    // Focus rendu au bouton « Modifier » de la section.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: "Modifier — Numéro d'enregistrement" })));
+    await user.click(screen.getByRole('button', { name: "Modifier — Numéro d'enregistrement" }));
     expect(field('numero_enregistrement')).toHaveValue('N-1');
   });
 
@@ -258,7 +279,7 @@ describe('Etablissement — numéro d\'enregistrement et inventaire IRSN', () =>
 
   it('Etablissement_numeroInput_maxLengthMatchesValidator', async () => {
     setup(etab());
-    await openEdit();
+    await openEdit('enregistrement');
     expect(field('numero_enregistrement').maxLength).toBe(100);
   });
 

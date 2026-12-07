@@ -1,0 +1,284 @@
+// Édition « en place », section par section (lot O) : chaque carte a son propre bouton
+// « Modifier » dans son en-tête, qui ne passe en édition QUE cette carte, avec « Annuler » /
+// « Enregistrer » dans la carte. Une seule carte en édition à la fois : si la carte ouverte a
+// des modifications non enregistrées, ouvrir une autre carte ou quitter la page (lien de la
+// barre latérale) demande d'abord confirmation, dans la carte ouverte.
+// Entrée enregistre (formulaire), Échap annule ; le focus va au premier champ à l'ouverture
+// et revient au bouton « Modifier » après l'enregistrement ou l'annulation.
+// Compatible Safari 13 (WKWebView de macOS Catalina) : pas de <dialog>, pas de window.confirm,
+// Element.closest / scrollIntoView (Safari 9+) seulement.
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router';
+import { AlertTriangle, Pencil, Save } from 'lucide-react';
+import { Button } from './Button';
+import { Card, CardBody, CardHead, CardTitle } from './Card';
+import { FormError } from './FormField';
+import { cn } from '../../lib/cn';
+
+type Demande =
+  | { kind: 'section'; id: string; titre: string }
+  | { kind: 'navigation'; href: string };
+
+interface EditionSectionsCtx {
+  /** Section en édition (une seule à la fois), ou null. */
+  active: string | null;
+  /** Changement demandé alors que la section ouverte a des modifications non enregistrées. */
+  demande: Demande | null;
+  demarrer: (id: string, titre: string) => void;
+  terminer: (id: string) => void;
+  signalerModifie: (id: string, modifie: boolean) => void;
+  abandonner: () => void;
+  continuer: () => void;
+}
+
+const Ctx = createContext<EditionSectionsCtx | null>(null);
+
+export const idBoutonModifier = (id: string) => `modifier-${id}`;
+export const idFormulaireSection = (id: string) => `section-${id}-form`;
+
+/** Lien interne cliqué (barre latérale…) : chemin cible, ou null s'il ne faut pas l'intercepter. */
+export function cibleLienInterne(e: MouseEvent): string | null {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return null;
+  const cible = e.target instanceof Element ? e.target.closest('a[href]') : null;
+  if (!(cible instanceof HTMLAnchorElement)) return null;
+  if ((cible.target && cible.target !== '_self') || cible.hasAttribute('download')) return null;
+  if (cible.origin !== window.location.origin) return null;
+  return `${cible.pathname}${cible.search}${cible.hash}`;
+}
+
+export function EditionSectionsProvider({ children }: { children: React.ReactNode }) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [active, setActive] = useState<string | null>(null);
+  const [modifie, setModifie] = useState(false);
+  const [demande, setDemande] = useState<Demande | null>(null);
+  // Valeurs à jour pour les rappels (évite de recréer les fonctions à chaque frappe).
+  const etat = useRef({ active, modifie, demande });
+  etat.current = { active, modifie, demande };
+
+  const demarrer = useCallback((id: string, titre: string) => {
+    const { active: ouverte, modifie: aModifs } = etat.current;
+    if (ouverte === id) return;
+    if (ouverte !== null && aModifs) {
+      setDemande({ kind: 'section', id, titre });
+      return;
+    }
+    setDemande(null);
+    setModifie(false);
+    setActive(id);
+  }, []);
+
+  const terminer = useCallback((id: string) => {
+    if (etat.current.active !== id) return;
+    setDemande(null);
+    setModifie(false);
+    setActive(null);
+  }, []);
+
+  const signalerModifie = useCallback((id: string, m: boolean) => {
+    if (etat.current.active === id) setModifie(m);
+  }, []);
+
+  const abandonner = useCallback(() => {
+    const d = etat.current.demande;
+    if (!d) return;
+    setDemande(null);
+    setModifie(false);
+    if (d.kind === 'section') {
+      setActive(d.id);
+    } else {
+      setActive(null);
+      // Après le rendu : la page quitte l'édition, puis la navigation a lieu.
+      setTimeout(() => navigate(d.href), 0);
+    }
+  }, [navigate]);
+
+  const continuer = useCallback(() => setDemande(null), []);
+
+  // Quitter la page par un lien interne avec des modifications non enregistrées : confirmation.
+  // Écouté en capture sur le document, avant le gestionnaire de clic de React Router (qui
+  // ignore un clic dont l'action par défaut est annulée).
+  const chemin = `${location.pathname}${location.search}${location.hash}`;
+  useEffect(() => {
+    if (active === null || !modifie) return;
+    const surClic = (e: MouseEvent) => {
+      const href = cibleLienInterne(e);
+      if (href === null || href === chemin) return;
+      e.preventDefault();
+      setDemande({ kind: 'navigation', href });
+    };
+    document.addEventListener('click', surClic, true);
+    return () => document.removeEventListener('click', surClic, true);
+  }, [active, modifie, chemin]);
+
+  const valeur = useMemo<EditionSectionsCtx>(
+    () => ({ active, demande, demarrer, terminer, signalerModifie, abandonner, continuer }),
+    [active, demande, demarrer, terminer, signalerModifie, abandonner, continuer],
+  );
+  return <Ctx.Provider value={valeur}>{children}</Ctx.Provider>;
+}
+
+export function useEditionSections(): EditionSectionsCtx {
+  const ctx = useContext(Ctx);
+  if (!ctx) throw new Error('useEditionSections : EditionSectionsProvider manquant');
+  return ctx;
+}
+
+/** Avertissement « modifications non enregistrées », affiché dans la section ouverte. */
+function GardeModifications({ titre }: { titre: string }) {
+  const { demande, abandonner, continuer } = useEditionSections();
+  const zone = useRef<HTMLDivElement>(null);
+  const premier = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!demande) return;
+    zone.current?.scrollIntoView?.({ block: 'center' });
+    premier.current?.focus();
+  }, [demande]);
+
+  if (!demande) return null;
+  const libelleAbandon = demande.kind === 'section'
+    ? `Abandonner et modifier « ${demande.titre} »`
+    : 'Abandonner et quitter la page';
+  return (
+    <div
+      ref={zone}
+      role="alert"
+      className="flex items-start p-3 rounded border border-warnBorder bg-warnBg text-sm text-warn"
+      onKeyDown={e => {
+        if (e.key !== 'Escape') return;
+        // Échap ici revient à la saisie (n'annule pas la section).
+        e.preventDefault();
+        e.stopPropagation();
+        continuer();
+      }}
+    >
+      <AlertTriangle className="w-4 h-4 mt-0.5 mr-2 shrink-0" aria-hidden="true" />
+      <div className="leading-snug">
+        <p>Les modifications de « {titre} » ne sont pas enregistrées.</p>
+        <div className="flex flex-wrap items-center mt-2">
+          <Button ref={premier} type="button" size="sm" className="mr-2 mb-1" onClick={abandonner}>
+            {libelleAbandon}
+          </Button>
+          <Button type="button" size="sm" variant="ghost" className="mb-1" onClick={continuer}>
+            Continuer la saisie
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface SectionEditableProps {
+  /** Identifiant court et unique dans la page (ex. « identification »). */
+  id: string;
+  titre: string;
+  className?: string;
+  /** La saisie diffère des valeurs enregistrées (garde avant de quitter la section). */
+  modifie: boolean;
+  /** Id du premier champ, qui reçoit le focus à l'ouverture. */
+  premierChamp: string;
+  enCours?: boolean;
+  /** Erreur générale de la section (validation ou backend). */
+  erreur?: string | null;
+  /** Remise à zéro de la saisie (appelée à l'annulation, Échap compris). */
+  onAnnuler?: () => void;
+  onEnregistrer: () => void;
+  /** Contenu du formulaire (lecture ou édition, selon `useEditionSections().active`). */
+  children: React.ReactNode;
+  /** Contenu hors formulaire, après lui (statut, documents PDF…). */
+  apres?: React.ReactNode;
+  /** Classes du corps de la carte. */
+  bodyClassName?: string;
+}
+
+/**
+ * Carte éditable en place : en-tête avec « Modifier », formulaire propre à la carte
+ * (Entrée enregistre, Échap annule), « Annuler » / « Enregistrer » en bas du formulaire.
+ */
+export function SectionEditable({
+  id, titre, className, modifie, premierChamp, enCours = false, erreur, onAnnuler, onEnregistrer, children, apres, bodyClassName,
+}: SectionEditableProps) {
+  const { active, demarrer, terminer, signalerModifie } = useEditionSections();
+  const enEdition = active === id;
+  const titreId = `section-${id}-titre`;
+
+  useEffect(() => {
+    if (enEdition) signalerModifie(id, modifie);
+  }, [enEdition, modifie, id, signalerModifie]);
+
+  // Focus : premier champ à l'ouverture ; bouton « Modifier » à la fermeture, sauf si une autre
+  // section vient de s'ouvrir (elle prend le focus).
+  const etaitEnEdition = useRef(enEdition);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  useEffect(() => {
+    if (enEdition && !etaitEnEdition.current) {
+      setTimeout(() => document.getElementById(premierChamp)?.focus(), 0);
+    } else if (!enEdition && etaitEnEdition.current) {
+      setTimeout(() => {
+        if (activeRef.current === null) document.getElementById(idBoutonModifier(id))?.focus();
+      }, 0);
+    }
+    etaitEnEdition.current = enEdition;
+  }, [enEdition, premierChamp, id]);
+
+  const annuler = () => {
+    if (enCours) return;
+    onAnnuler?.();
+    terminer(id);
+  };
+
+  return (
+    <Card className={className} role="region" aria-labelledby={titreId}>
+      <CardHead>
+        <CardTitle id={titreId}>{titre}</CardTitle>
+        {!enEdition && (
+          <Button
+            id={idBoutonModifier(id)}
+            type="button"
+            size="sm"
+            className="inline-flex items-center"
+            aria-label={`Modifier — ${titre}`}
+            onClick={() => demarrer(id, titre)}
+          >
+            <Pencil size={13} className="mr-1.5" aria-hidden="true" /> Modifier
+          </Button>
+        )}
+      </CardHead>
+      <CardBody className={cn('space-y-3.5', bodyClassName)}>
+        <form
+          id={idFormulaireSection(id)}
+          noValidate
+          className="space-y-3.5"
+          aria-labelledby={titreId}
+          onSubmit={e => {
+            e.preventDefault();
+            if (enEdition && !enCours) onEnregistrer();
+          }}
+          onKeyDown={e => {
+            if (e.key !== 'Escape' || !enEdition || e.defaultPrevented) return;
+            e.preventDefault();
+            annuler();
+          }}
+        >
+          {children}
+          {enEdition && <GardeModifications titre={titre} />}
+          {enEdition && <FormError>{erreur}</FormError>}
+          {enEdition && (
+            <div className="flex justify-end">
+              <Button type="button" variant="ghost" className="mr-2" disabled={enCours} onClick={annuler}>
+                Annuler
+              </Button>
+              <Button type="submit" variant="primary" className="inline-flex items-center" disabled={enCours}>
+                <Save size={14} className="mr-2" aria-hidden="true" />
+                {enCours ? 'Enregistrement…' : 'Enregistrer'}
+              </Button>
+            </div>
+          )}
+        </form>
+        {apres}
+      </CardBody>
+    </Card>
+  );
+}

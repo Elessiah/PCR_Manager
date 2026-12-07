@@ -70,15 +70,20 @@ describe('Établissement — numéro d\'enregistrement et inventaire IRSN (E2E)'
   });
 
   it('pré-remplit l\'échéance IRSN à date d\'envoi + 1 an et enregistre', async () => {
-    await clickButton(page, 'Modifier', { exact: true });
+    // Lot O : une section à la fois, chacune avec son « Modifier » / « Enregistrer ».
+    await page.click('#modifier-enregistrement');
     await typeInto(page, 'etab-numero_enregistrement', NUMERO);
     await typeInto(page, 'etab-enregistrement_date_echeance', isoToKeys(ENREGISTREMENT_ECHEANCE), isoToFr(ENREGISTREMENT_ECHEANCE));
+    await clickButton(page, 'Enregistrer', { exact: true });
+    await waitForText(page, NUMERO);
+    await page.waitForFunction(() => document.activeElement?.id === 'modifier-enregistrement');
+
+    await page.click('#modifier-irsn');
     await typeInto(page, 'etab-irsn_date_envoi', isoToKeys(IRSN_ENVOI), isoToFr(IRSN_ENVOI));
     expect(await valueOf(page, 'etab-irsn_date_echeance')).toBe(isoToFr(IRSN_ECHEANCE));
-
     await clickButton(page, 'Enregistrer', { exact: true });
     await waitForText(page, 'Établissement mis à jour avec succès');
-    await waitForText(page, NUMERO);
+    await page.waitForFunction(() => document.activeElement?.id === 'modifier-irsn');
     const statuts = await page.evaluate(() =>
       ['enregistrement', 'inventaire_irsn'].map(t => document.querySelector(`[data-testid="statut-${t}"]`)?.textContent ?? ''));
     expect(statuts[0]).toContain('À prévoir');

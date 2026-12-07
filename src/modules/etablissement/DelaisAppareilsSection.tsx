@@ -1,13 +1,12 @@
 // Délais de rappel « À prévoir » des appareils (lot H), réglables par établissement :
 // contrôle qualité (défaut 2 mois), vérification technique interne (1 mois) et externe
 // (3 mois). Stockés dans habilitation_config (exportés / importés comme les délais H11).
-import React, { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { api } from '../../lib/api';
-import { Button } from '../../components/ui/Button';
-import { Card, CardBody, CardHead, CardTitle } from '../../components/ui/Card';
-import { FormError, FormField, Input } from '../../components/ui/FormField';
+import { FormField, Input } from '../../components/ui/FormField';
+import { SectionEditable, useEditionSections } from '../../components/ui/EditionSection';
 import { getErrorMessage } from '../../lib/errors';
 import { useAlertDelayConfig } from '../../lib/alertDelays';
 import { APPAREIL_DELAI_ITEMS, appareilAlertDelay, type AppareilDelaiItem } from '../../lib/appareilEcheances';
@@ -32,16 +31,30 @@ export function validateDelaiAppareil(item: AppareilDelaiItem, raw: string): str
 
 type Valeurs = Record<AppareilDelaiItem, string>;
 
+export const SECTION_DELAIS = 'delais-appareils';
+const TITRE = 'Rappels des appareils';
+
 export default function DelaisAppareilsSection() {
   const qc = useQueryClient();
   const config = useAlertDelayConfig();
+  const { active, terminer } = useEditionSections();
+  const enEdition = active === SECTION_DELAIS;
   const actuels = Object.fromEntries(APPAREIL_DELAI_ITEMS.map(i => [i, String(appareilAlertDelay(i, config))])) as Valeurs;
   const [edition, setEdition] = useState<Valeurs | null>(null);
   const [attempted, setAttempted] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
-  const valeurs = edition ?? actuels;
+  // Ouverture : la saisie part des délais enregistrés ; fermeture (annulation, autre section) : remise à zéro.
+  useEffect(() => {
+    setEdition(enEdition ? actuels : null);
+    setAttempted(false);
+    setSubmitError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enEdition]);
+
+  const valeurs = (enEdition ? edition : null) ?? actuels;
   const erreurs = Object.fromEntries(APPAREIL_DELAI_ITEMS.map(i => [i, validateDelaiAppareil(i, valeurs[i])])) as Record<AppareilDelaiItem, string | null>;
+  const modifie = enEdition && APPAREIL_DELAI_ITEMS.some(i => valeurs[i].trim() !== actuels[i]);
 
   const mutation = useMutation({
     mutationFn: async (v: Valeurs) => {
@@ -52,12 +65,10 @@ export default function DelaisAppareilsSection() {
         }
       }
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['habilitationConfig'] });
-      setEdition(null);
-      setAttempted(false);
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ['habilitationConfig'] });
+      terminer(SECTION_DELAIS);
       toast.success('Délais de rappel enregistrés');
-      setTimeout(() => document.getElementById('delai-appareil-modifier')?.focus(), 0);
     },
     onError: (err) => {
       qc.invalidateQueries({ queryKey: ['habilitationConfig'] });
@@ -65,9 +76,8 @@ export default function DelaisAppareilsSection() {
     },
   });
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!edition) return;
+  const handleSubmit = () => {
+    if (!enEdition || !edition) return;
     setAttempted(true);
     const premiere = APPAREIL_DELAI_ITEMS.find(i => erreurs[i]);
     if (premiere) {
@@ -79,57 +89,39 @@ export default function DelaisAppareilsSection() {
   };
 
   return (
-    <Card className="xl:col-span-2" role="region" aria-label="Rappels des appareils">
-      <CardHead>
-        <CardTitle>Rappels des appareils</CardTitle>
-      </CardHead>
-      <CardBody>
-        <form onSubmit={handleSubmit} noValidate className="space-y-3">
-          <p className="text-[13px] text-textSoft">
-            Nombre de mois avant l'échéance à partir duquel le contrôle passe « À prévoir » (tableau de bord, Actions, fiche appareil).
-          </p>
-          <div className="grid grid-cols-3 gap-3">
-            {APPAREIL_DELAI_ITEMS.map(item => (
-              <FormField
-                key={item}
-                label={`${DELAIS_APPAREILS[item].label} (mois)`}
-                required
-                hint={`De 1 à ${DELAIS_APPAREILS[item].periode} mois.`}
-                error={attempted ? erreurs[item] ?? undefined : undefined}
-              >
-                <Input
-                  id={`delai-appareil-${item}`}
-                  inputMode="numeric"
-                  maxLength={2}
-                  value={valeurs[item]}
-                  disabled={!edition}
-                  onChange={e => setEdition({ ...valeurs, [item]: e.target.value.replace(/\D/g, '') })}
-                />
-              </FormField>
-            ))}
-          </div>
-          <FormError>{submitError}</FormError>
-          <div className="flex gap-2 justify-end">
-            {edition ? (
-              <>
-                <Button type="button" variant="ghost" onClick={() => { setEdition(null); setAttempted(false); setSubmitError(null); setTimeout(() => document.getElementById('delai-appareil-modifier')?.focus(), 0); }}>Annuler</Button>
-                <Button type="submit" variant="primary" disabled={mutation.isPending}>{mutation.isPending ? 'Enregistrement…' : 'Enregistrer'}</Button>
-              </>
-            ) : (
-              <Button
-                id="delai-appareil-modifier"
-                type="button"
-                onClick={() => {
-                  setEdition(actuels);
-                  setTimeout(() => document.getElementById('delai-appareil-controle_qualite')?.focus(), 0);
-                }}
-              >
-                Modifier les rappels
-              </Button>
-            )}
-          </div>
-        </form>
-      </CardBody>
-    </Card>
+    <SectionEditable
+      id={SECTION_DELAIS}
+      titre={TITRE}
+      className="xl:col-span-2"
+      modifie={modifie}
+      premierChamp="delai-appareil-controle_qualite"
+      enCours={mutation.isPending}
+      erreur={submitError}
+      onEnregistrer={handleSubmit}
+    >
+      <p className="text-[13px] text-textSoft">
+        Nombre de mois avant l'échéance à partir duquel le contrôle passe « À prévoir » (tableau de bord, Actions, fiche appareil).
+      </p>
+      <div className="grid grid-cols-3 gap-3">
+        {APPAREIL_DELAI_ITEMS.map(item => (
+          <FormField
+            key={item}
+            label={`${DELAIS_APPAREILS[item].label} (mois)`}
+            required
+            hint={`De 1 à ${DELAIS_APPAREILS[item].periode} mois.`}
+            error={enEdition && attempted ? erreurs[item] ?? undefined : undefined}
+          >
+            <Input
+              id={`delai-appareil-${item}`}
+              inputMode="numeric"
+              maxLength={2}
+              value={valeurs[item]}
+              disabled={!enEdition}
+              onChange={e => setEdition({ ...valeurs, [item]: e.target.value.replace(/\D/g, '') })}
+            />
+          </FormField>
+        ))}
+      </div>
+    </SectionEditable>
   );
 }

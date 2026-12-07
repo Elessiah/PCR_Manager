@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 import { renderWithProviders, screen, waitFor } from '../../../test/test-utils';
+import { EditionSectionsProvider } from '../../../components/ui/EditionSection';
 import DelaisAppareilsSection, { validateDelaiAppareil } from '../DelaisAppareilsSection';
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -45,9 +46,9 @@ describe('validateDelaiAppareil', () => {
 describe('DelaisAppareilsSection', () => {
   it('section_save_onlyChangedItemsPropagatedWithScopeDefault_toast', async () => {
     const user = userEvent.setup();
-    renderWithProviders(<DelaisAppareilsSection />);
+    renderWithProviders(<EditionSectionsProvider><DelaisAppareilsSection /></EditionSectionsProvider>);
     await waitFor(() => expect(screen.getByLabelText(/Vérification technique interne \(mois\)/)).toHaveValue('1'));
-    await user.click(screen.getByRole('button', { name: 'Modifier les rappels' }));
+    await user.click(screen.getByRole('button', { name: 'Modifier — Rappels des appareils' }));
     const vtInterne = screen.getByLabelText(/Vérification technique interne \(mois\)/);
     await user.clear(vtInterne);
     await user.type(vtInterne, '2');
@@ -59,9 +60,9 @@ describe('DelaisAppareilsSection', () => {
 
   it('section_invalidValue_noApiCall_errorShown', async () => {
     const user = userEvent.setup();
-    renderWithProviders(<DelaisAppareilsSection />);
+    renderWithProviders(<EditionSectionsProvider><DelaisAppareilsSection /></EditionSectionsProvider>);
     await waitFor(() => expect(screen.getByLabelText(/Contrôle qualité \(mois\)/)).toHaveValue('2'));
-    await user.click(screen.getByRole('button', { name: 'Modifier les rappels' }));
+    await user.click(screen.getByRole('button', { name: 'Modifier — Rappels des appareils' }));
     const cqInput = screen.getByLabelText(/Contrôle qualité \(mois\)/);
     await user.clear(cqInput);
     await user.type(cqInput, '9');

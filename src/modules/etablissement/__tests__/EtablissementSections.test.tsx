@@ -1,0 +1,214 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import userEvent from '@testing-library/user-event';
+import { invoke } from '@tauri-apps/api/core';
+import { renderWithProviders, screen, waitFor, within } from '../../../test/test-utils';
+import Etablissement from '../Etablissement';
+import type { Etablissement as EtablissementT } from '../../../types/domain';
+
+// Lot O : édition en place, section par section (fiche établissement).
+const etab: EtablissementT = {
+  id: 1,
+  denomination: 'Clinique Saint-Louis',
+  statut_juridique: 'SAS',
+  siret: '73282932000074',
+  adresse: '10 rue de la Paix',
+  code_postal: '75002',
+  ville: 'Paris',
+  telephone: '04 72 12 34 56',
+  email: 'contact@clinique.fr',
+  site_internet: 'www.clinique.fr',
+  kbis_chemin: null,
+  created_at: '2020-01-01',
+  updated_at: '2024-01-01',
+  numero_enregistrement: 'N-1',
+  enregistrement_date_echeance: '2029-03-31',
+  irsn_date_envoi: '2026-01-15',
+  irsn_date_echeance: '2027-01-15',
+};
+
+/** Charge utile complète d'`etablissement_update` quand rien n'est modifié (comme avant le lot O). */
+const PAYLOAD_INCHANGE = {
+  id: 1,
+  denomination: 'Clinique Saint-Louis',
+  statutJuridique: 'SAS',
+  siret: '73282932000074',
+  adresse: '10 rue de la Paix',
+  codePostal: '75002',
+  ville: 'Paris',
+  telephone: '04 72 12 34 56',
+  email: 'contact@clinique.fr',
+  siteInternet: 'www.clinique.fr',
+  echeances: {
+    numeroEnregistrement: 'N-1',
+    enregistrementDateEcheance: '2029-03-31',
+    irsnDateEnvoi: '2026-01-15',
+    irsnDateEcheance: '2027-01-15',
+  },
+};
+
+const calls = (cmd: string) => vi.mocked(invoke).mock.calls.filter(([c]) => c === cmd);
+const modifier = (titre: string) => screen.getByRole('button', { name: `Modifier — ${titre}` });
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+    switch (cmd) {
+      case 'etablissement_get': return etab;
+      case 'document_list_for_entity': return [];
+      case 'habilitation_config_get': return [];
+      default: return undefined;
+    }
+  });
+});
+
+async function rendre() {
+  const user = userEvent.setup();
+  renderWithProviders(<Etablissement />, { route: '/etablissement' });
+  await screen.findByText('Clinique Saint-Louis');
+  return user;
+}
+
+describe('Etablissement — édition section par section', () => {
+  it('Etablissement_noGlobalModifier_eachSectionHasItsOwn', async () => {
+    await rendre();
+    for (const titre of ['Identification', 'Coordonnées', 'Adresse', "Numéro d'enregistrement", 'Inventaire IRSN', 'Rappels des appareils']) {
+      expect(modifier(titre)).toBeInTheDocument();
+    }
+    // Le seul texte « Modifier » est celui des boutons de section (plus de bouton global en haut).
+    expect(screen.getAllByRole('button', { name: /^Modifier/ })).toHaveLength(6);
+    expect(screen.queryByRole('button', { name: 'Modifier' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['Identification', 'etab-denomination'],
+    ['Coordonnées', 'etab-telephone'],
+    ['Adresse', 'etab-adresse'],
+    ["Numéro d'enregistrement", 'etab-numero_enregistrement'],
+    ['Inventaire IRSN', 'etab-irsn_date_envoi'],
+  ])('Etablissement_saveUnchanged_%s_payloadIdenticalToBefore', async (titre, premier) => {
+    const user = await rendre();
+    await user.click(modifier(titre));
+    await waitFor(() => expect(document.activeElement).toBe(document.getElementById(premier)));
+    await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+    await waitFor(() => expect(calls('etablissement_update')).toHaveLength(1));
+    expect(calls('etablissement_update')[0][1]).toEqual(PAYLOAD_INCHANGE);
+    await waitFor(() => expect(document.activeElement).toBe(modifier(titre)));
+  });
+
+  it('Etablissement_saveCoordonnees_onlyItsFieldsChange', async () => {
+    const user = await rendre();
+    await user.click(modifier('Coordonnées'));
+    const email = screen.getByLabelText('Email');
+    await user.clear(email);
+    await user.type(email, 'Accueil@Clinique.FR{Enter}');
+    await waitFor(() => expect(calls('etablissement_update')).toHaveLength(1));
+    expect(calls('etablissement_update')[0][1]).toEqual({ ...PAYLOAD_INCHANGE, email: 'accueil@clinique.fr' });
+  });
+
+  it('Etablissement_invalidSavedValueElsewhere_doesNotBlockSection', async () => {
+    // Une valeur enregistrée d'une autre section n'empêche pas d'enregistrer celle-ci.
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case 'etablissement_get': return { ...etab, code_postal: '750' };
+        case 'document_list_for_entity': return [];
+        default: return undefined;
+      }
+    });
+    const user = await rendre();
+    await user.click(modifier('Identification'));
+    await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+    await waitFor(() => expect(calls('etablissement_update')).toHaveLength(1));
+    expect(calls('etablissement_update')[0][1]).toMatchObject({ codePostal: '750' });
+  });
+
+  it('Etablissement_dirtySection_guardBeforeOpeningAnother', async () => {
+    const user = await rendre();
+    await user.click(modifier('Identification'));
+    const denom = screen.getByLabelText(/Dénomination/);
+    await user.clear(denom);
+    await user.type(denom, 'Clinique du Parc');
+    await user.click(modifier('Inventaire IRSN'));
+
+    const identification = screen.getByRole('region', { name: 'Identification' });
+    expect(within(identification).getByRole('alert')).toHaveTextContent('Les modifications de « Identification » ne sont pas enregistrées.');
+    expect(document.getElementById('etab-irsn_date_envoi')).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Abandonner et modifier « Inventaire IRSN »' }));
+    expect(document.getElementById('etab-irsn_date_envoi')).not.toBeNull();
+    // La lecture montre la valeur enregistrée, pas la saisie abandonnée.
+    expect(within(identification).getByText('Clinique Saint-Louis')).toBeInTheDocument();
+    expect(screen.queryByText('Clinique du Parc')).not.toBeInTheDocument();
+    expect(calls('etablissement_update')).toHaveLength(0);
+  });
+
+  it('Etablissement_blurFormattingOnly_notDirty', async () => {
+    const user = await rendre();
+    await user.click(modifier('Coordonnées'));
+    const tel = screen.getByLabelText('Téléphone');
+    await user.clear(tel);
+    await user.type(tel, '0472123456');
+    await user.tab();
+    expect(tel).toHaveValue('04 72 12 34 56');
+    await user.click(modifier('Adresse'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Code postal')).toBeInTheDocument();
+  });
+
+  it('Etablissement_delaisAndEtabSections_oneAtATime', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case 'etablissement_get': return etab;
+        case 'document_list_for_entity': return [];
+        case 'habilitation_config_get': return [{ item_type: 'controle_qualite', delai_alerte_mois: 2 }];
+        default: return undefined;
+      }
+    });
+    const user = await rendre();
+    await user.click(modifier('Rappels des appareils'));
+    expect(screen.getByLabelText(/Contrôle qualité \(mois\)/)).toBeEnabled();
+    await user.click(modifier('Adresse'));
+    expect(screen.getByLabelText(/Contrôle qualité \(mois\)/)).toBeDisabled();
+    expect(screen.getByLabelText('Code postal')).toBeInTheDocument();
+
+    // Rappels modifiés : garde avant d'ouvrir une autre section.
+    await user.click(screen.getByRole('button', { name: 'Annuler' }));
+    await user.click(modifier('Rappels des appareils'));
+    const cq = screen.getByLabelText(/Contrôle qualité \(mois\)/);
+    await user.clear(cq);
+    await user.type(cq, '3');
+    await user.click(modifier('Adresse'));
+    expect(within(screen.getByRole('region', { name: 'Rappels des appareils' })).getByRole('alert'))
+      .toHaveTextContent('Les modifications de « Rappels des appareils » ne sont pas enregistrées.');
+    await user.click(screen.getByRole('button', { name: 'Abandonner et modifier « Adresse »' }));
+    expect(screen.getByLabelText(/Contrôle qualité \(mois\)/)).toHaveValue('2');
+    expect(screen.getByLabelText(/Contrôle qualité \(mois\)/)).toBeDisabled();
+  });
+
+  it('Etablissement_pdfRowUsableWhileAnotherSectionEdits', async () => {
+    const user = await rendre();
+    await user.click(modifier('Identification'));
+    await user.click(screen.getByRole('button', { name: 'Charger le PDF — inventaire IRSN' }));
+    await waitFor(() => expect(calls('document_pick_and_upload').length + calls('document_upload').length).toBeGreaterThan(0));
+    // La section ouverte reste en édition.
+    expect(screen.getByLabelText(/Dénomination/)).toBeInTheDocument();
+  });
+
+  it('Etablissement_backendError_shownInSectionAndInputKept', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case 'etablissement_get': return etab;
+        case 'document_list_for_entity': return [];
+        case 'etablissement_update': throw 'database is locked';
+        default: return undefined;
+      }
+    });
+    const user = await rendre();
+    await user.click(modifier('Adresse'));
+    const ville = screen.getByLabelText('Ville');
+    await user.clear(ville);
+    await user.type(ville, 'Lyon{Enter}');
+    const adresse = screen.getByRole('region', { name: 'Adresse' });
+    expect(await within(adresse).findByText(/Impossible d'enregistrer l'établissement/)).toBeInTheDocument();
+    expect(ville).toHaveValue('Lyon');
+  });
+});
