@@ -2,9 +2,9 @@ use crate::db::DbState;
 use crate::models::VerificationTechnique;
 use crate::auth_totp;
 
-const COLONNES: &str = "id, appareil_id, type, date_realisation, realise_par, organisme, observations, created_at";
+pub(crate) const COLONNES: &str = "id, appareil_id, type, date_realisation, realise_par, organisme, observations, created_at";
 
-fn ligne_verification(row: &rusqlite::Row) -> rusqlite::Result<VerificationTechnique> {
+pub(crate) fn ligne_verification(row: &rusqlite::Row) -> rusqlite::Result<VerificationTechnique> {
     Ok(VerificationTechnique {
         id: row.get(0)?,
         appareil_id: row.get(1)?,

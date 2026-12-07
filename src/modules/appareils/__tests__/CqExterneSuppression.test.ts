@@ -11,7 +11,7 @@ describe('consequencesSuppression', () => {
       interne(3, 'planifie', '2026-07-01'),
     ])).toEqual([
       'Son contrôle interne non réalisé sera supprimé.',
-      "Ses 2 contrôles internes réalisés seront conservés dans l'historique (« Contrôles détachés »).",
+      "Ses 2 contrôles internes réalisés seront conservés, détachés, dans l'onglet « Historique ».",
       'Cette action est irréversible.',
     ]);
   });
@@ -22,7 +22,7 @@ describe('consequencesSuppression', () => {
       interne(2, 'planifie'),
     ])).toEqual([
       'Son contrôle interne non réalisé sera supprimé.',
-      "Son contrôle interne non réalisé mais renseigné (réalisé par, organisme ou observations) sera conservé dans l'historique (« Contrôles détachés »).",
+      "Son contrôle interne non réalisé mais renseigné (réalisé par, organisme ou observations) sera conservé, détaché, dans l'onglet « Historique ».",
       'Cette action est irréversible.',
     ]);
   });
@@ -32,7 +32,7 @@ describe('consequencesSuppression', () => {
       { ...interne(1, 'planifie'), observations: 'Conforme' },
       { ...interne(2, 'en_retard'), organisme: 'Labo' },
     ])).toEqual([
-      "Ses 2 contrôles internes non réalisés mais renseignés (réalisé par, organisme ou observations) seront conservés dans l'historique (« Contrôles détachés »).",
+      "Ses 2 contrôles internes non réalisés mais renseignés (réalisé par, organisme ou observations) seront conservés, détachés, dans l'onglet « Historique ».",
       'Cette action est irréversible.',
     ]);
   });

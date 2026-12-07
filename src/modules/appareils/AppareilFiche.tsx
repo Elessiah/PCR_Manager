@@ -1,6 +1,7 @@
 // Fiche appareil (lot H) : onglets « Informations » (dont les travailleurs affectés),
 // « Contrôles » (vérifications techniques interne / externe, contrôle qualité en chaîne) et
-// « Maintenances » (pannes, préventives). Statut : VT interne, VT externe, cycle CQ (CQ externe
+// « Maintenances » (pannes, préventives) et « Historique » (lot R : toutes les entrées, avec leurs
+// actions ; les autres onglets ne montrent que les dernières). Statut : VT interne, VT externe, cycle CQ (CQ externe
 // suivant compris) et éléments « À réaliser » ouverts ; pannes et préventives sans effet.
 import { useCallback, useMemo, useState } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router';
@@ -23,11 +24,14 @@ import TravailleursAffectes from '../formations/TravailleursAffectes';
 import VerificationTechniqueCard from './VerificationsTechniques';
 import ControleQualiteCard from './ControleQualiteCard';
 import MaintenancesOnglet from './MaintenancesOnglet';
+import HistoriqueControles from '../historique/HistoriqueControles';
+import type { HistoriqueControles as DonneesHistorique } from '../../types/domain';
 
 export const ONGLETS = [
   { id: 'informations', label: 'Informations' },
   { id: 'controles', label: 'Contrôles' },
   { id: 'maintenances', label: 'Maintenances' },
+  { id: 'historique', label: 'Historique' },
 ] as const;
 export type Onglet = typeof ONGLETS[number]['id'];
 
@@ -136,6 +140,17 @@ function FicheAppareil() {
   const controles = donnees.controles.filter(c => c.appareil_id === appareil.id);
   const pannes = donnees.pannes.filter(p => p.appareil_id === appareil.id);
   const preventives = donnees.preventives.filter(p => p.appareil_id === appareil.id);
+  // Onglet « Historique » : les données déjà chargées (et rafraîchies par chaque saisie).
+  const verificationIds = new Set(verifications.map(v => v.id));
+  const historiqueAppareil: DonneesHistorique = {
+    appareils: [appareil],
+    controles,
+    verifications,
+    grilles: donnees.grilles.filter(g => verificationIds.has(g.verification_id)),
+    pannes,
+    preventives,
+    documents: donnees.documents,
+  };
   const entites = new Set([
     ...verifications.map(v => `verification:${v.id}`),
     ...controles.map(c => `controle_qualite:${c.id}`),
@@ -233,6 +248,10 @@ function FicheAppareil() {
 
         {onglet === 'maintenances' && (
           <MaintenancesOnglet appareilId={appareil.id} pannes={pannes} preventives={preventives} documents={donnees.documents} />
+        )}
+
+        {onglet === 'historique' && (
+          <HistoriqueControles donnees={historiqueAppareil} />
         )}
       </div>
 

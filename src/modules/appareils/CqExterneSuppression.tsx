@@ -33,13 +33,13 @@ export function consequencesSuppression(internes: Cq[], referenceSuivanteDate?: 
   }
   if (realises > 0) {
     phrases.push(realises > 1
-      ? `Ses ${realises} contrôles internes réalisés seront conservés dans l'historique (« Contrôles détachés »).`
-      : "Son contrôle interne réalisé sera conservé dans l'historique (« Contrôles détachés »).");
+      ? `Ses ${realises} contrôles internes réalisés seront conservés, détachés, dans l'onglet « Historique ».`
+      : "Son contrôle interne réalisé sera conservé, détaché, dans l'onglet « Historique ».");
   }
   if (renseignes > 0) {
     phrases.push(renseignes > 1
-      ? `Ses ${renseignes} contrôles internes non réalisés mais renseignés (réalisé par, organisme ou observations) seront conservés dans l'historique (« Contrôles détachés »).`
-      : "Son contrôle interne non réalisé mais renseigné (réalisé par, organisme ou observations) sera conservé dans l'historique (« Contrôles détachés »).");
+      ? `Ses ${renseignes} contrôles internes non réalisés mais renseignés (réalisé par, organisme ou observations) seront conservés, détachés, dans l'onglet « Historique ».`
+      : "Son contrôle interne non réalisé mais renseigné (réalisé par, organisme ou observations) sera conservé, détaché, dans l'onglet « Historique ».");
   }
   if (internes.length === 0) phrases.push('Aucun contrôle interne ne lui est rattaché.');
   if (referenceSuivanteDate) {

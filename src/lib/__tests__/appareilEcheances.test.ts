@@ -163,7 +163,7 @@ describe('appareilEcheances', () => {
     const rapports = list.filter(e => e.kind === 'rapport_manquant').map(e => e.libelle);
     expect(rapports).toEqual([
       'Rapport manquant : CQ externe du 10/01/2025',
-      'Rapport manquant : panne « Générateur » du 02/05/2025',
+      'Rapport manquant : panne « Générateur » réparée le 02/05/2025',
       'Rapport manquant : maintenance préventive du 03/06/2025',
     ]);
   });

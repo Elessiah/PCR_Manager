@@ -129,9 +129,9 @@ export function chaineCq<T extends CqLike>(cycle: CqCycle<T> | null | undefined)
 const LIBELLE_VT = { annuelle_interne: 'Vérification technique interne', triennale_externe: 'Vérification technique externe' } as const;
 
 /** Libellé court d'une entité à rapport (« Rapport manquant : … »). */
-function libelleRapport(quoi: string, date: string | null | undefined): string {
+function libelleRapport(quoi: string, date: string | null | undefined, avantDate = 'du'): string {
   const d = dateSaisie(date);
-  return `Rapport manquant : ${quoi}${d ? ` du ${formatDateFr(d)}` : ''}`;
+  return `Rapport manquant : ${quoi}${d ? ` ${avantDate} ${formatDateFr(d)}` : ''}`;
 }
 
 /**
@@ -201,9 +201,9 @@ export function appareilEcheances(
   // Rapports manquants (sans effet sur le statut).
   const aUnRapport = new Set(donnees.documents.map(d => `${d.entity_type}:${d.entity_id}`));
   const grilleDe = new Set(donnees.grilles.map(g => g.verification_id));
-  const manquant = (entite: string, entiteId: number, quoi: string, date: string | null | undefined, categorie: AppareilEcheance['categorie']) => {
+  const manquant = (entite: string, entiteId: number, quoi: string, date: string | null | undefined, categorie: AppareilEcheance['categorie'], avantDate = 'du') => {
     if (aUnRapport.has(`${entite}:${entiteId}`)) return;
-    push({ id: `rapport-${entite}-${entiteId}`, kind: 'rapport_manquant', categorie, libelle: libelleRapport(quoi, date), deadline: null, alertMonths: 0, status: 'non_applicable' });
+    push({ id: `rapport-${entite}-${entiteId}`, kind: 'rapport_manquant', categorie, libelle: libelleRapport(quoi, date, avantDate), deadline: null, alertMonths: 0, status: 'non_applicable' });
   };
   verifs.forEach((v) => {
     if (grilleDe.has(v.id)) return;
@@ -213,7 +213,7 @@ export function appareilEcheances(
     if (!isRealise(c)) return;
     manquant('controle_qualite', c.id, c.type_ === 'externe' ? 'CQ externe' : 'CQ interne', c.date_realisation, 'rapport');
   });
-  donnees.pannes.filter(p => p.appareil_id === id).forEach(p => manquant('panne', p.id, `panne « ${p.type_panne} »`, p.date_panne, 'rapport'));
+  donnees.pannes.filter(p => p.appareil_id === id).forEach(p => manquant('panne', p.id, `panne « ${p.type_panne} »`, p.date_panne, 'rapport', 'réparée le'));
   donnees.preventives.filter(p => p.appareil_id === id).forEach(p => manquant('preventive', p.id, 'maintenance préventive', p.date_maintenance, 'rapport'));
 
   return out;

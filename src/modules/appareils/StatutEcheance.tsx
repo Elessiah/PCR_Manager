@@ -4,7 +4,17 @@ import { Badge } from '../../components/ui/Badge';
 import { formatDateFr } from '../../lib/dates';
 import { statusToBadgeVariant, type StatusColor } from '../../lib/status';
 
-export function StatutBadge({ status, nonSaisi = 'Non renseignée' }: { status: StatusColor; nonSaisi?: string }) {
+/**
+ * Pastille d'une échéance. `fait` (décision du 07/12/2026) : un élément PAS ENCORE FAIT dont
+ * l'échéance est hors de la fenêtre d'alerte (CQ interne planifié, VT jamais faite comptée
+ * depuis la mise en service…) s'affiche « À venir » (pastille d'information), et non « Valide »
+ * (vert) : « Valide » est réservé à un élément fait dont l'échéance suivante est lointaine.
+ * Affichage seulement : le statut calculé (compteurs, statut de l'appareil, Actions) ne change pas.
+ */
+export function StatutBadge({ status, nonSaisi = 'Non renseignée', fait = true }: { status: StatusColor; nonSaisi?: string; fait?: boolean }) {
+  if (status === 'valide' && !fait) {
+    return <Badge variant="accent" icon={null}>À venir</Badge>;
+  }
   return (
     <Badge variant={statusToBadgeVariant[status]}>
       {status === 'valide' && 'Valide'}
@@ -39,7 +49,8 @@ export default function StatutEcheance({ label, sub, derniere, deadline, status,
         <div className="text-[11px] font-semibold text-textSoft uppercase tracking-[0.05em]">Échéance</div>
         <div className="font-mono text-[13px]">{formatDateFr(deadline)}</div>
       </div>
-      <StatutBadge status={status} />
+      {/* Sans réalisation précédente, l'élément n'a jamais été fait : « À venir », pas « Valide ». */}
+      <StatutBadge status={status} fait={Boolean(derniere)} />
     </div>
   );
 }

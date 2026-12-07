@@ -28,6 +28,7 @@ import type {
   VtInterneGrille,
   GrilleVtSaisie,
   ChoixMaintenances,
+  HistoriqueControles,
 } from '../types/domain';
 
 /** Tolère une réponse invalide (liste attendue). */
@@ -358,6 +359,16 @@ export const api = {
     /** Enregistre le PDF de la grille là où l'utilisateur le choisit ; `false` s'il annule. */
     pdfEnregistrer: (input: { verificationId: number; nomFichier: string; fileB64: string }) =>
       invoke<boolean>('vt_interne_pdf_enregistrer', input),
+  },
+
+  /** Historique des contrôles des appareils (lot R), lecture seule. */
+  historique: {
+    /** Tous les appareils, ou seulement `appareilId` (onglet de la fiche). */
+    get: (appareilId: number | null = null) =>
+      invoke<HistoriqueControles>('historique_controles', { appareilId }),
+    /** Enregistre le PDF de l'historique là où l'utilisateur le choisit ; `false` s'il annule. */
+    pdfEnregistrer: (input: { nomFichier: string; fileB64: string }) =>
+      invoke<boolean>('historique_pdf_enregistrer', input),
   },
 
   document: {

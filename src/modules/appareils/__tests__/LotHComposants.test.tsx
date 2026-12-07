@@ -5,7 +5,7 @@ import { renderWithProviders, screen, waitFor, within } from '../../../test/test
 import RapportPdf, { rapportDe, typeDocumentRapport } from '../RapportPdf';
 import { ArFaitModal } from '../ArFaitModal';
 import MaintenancesOnglet from '../MaintenancesOnglet';
-import { PanneModal } from '../MaintenanceModals';
+import { PanneModal, validatePanne } from '../MaintenanceModals';
 import type { Document, Panne } from '../../../types/domain';
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -98,7 +98,9 @@ describe('ArFaitModal', () => {
 });
 
 describe('MaintenancesOnglet', () => {
-  it('MaintenancesOnglet_lists_pannesNewestFirst_withBonInterventionManquant', () => {
+  it('MaintenancesOnglet_showsOnlyLatestPanne_withLinkToHistorique', () => {
+    // Décision du 07/12/2026 : la carte ne montre que la dernière panne, le reste est dans
+    // l'onglet « Historique » (lien « Voir tout l'historique »).
     renderWithProviders(
       <MaintenancesOnglet
         appareilId={1}
@@ -108,13 +110,44 @@ describe('MaintenancesOnglet', () => {
       />,
     );
     const carte = screen.getByLabelText('Pannes');
-    const textes = within(carte).getAllByText(/Ancienne|Récente/).map(n => n.textContent);
-    expect(textes[0]).toMatch(/Récente/);
-    expect(within(carte).getAllByText("Bon d'intervention manquant")).toHaveLength(2);
+    expect(within(carte).getByText('Récente')).toBeInTheDocument();
+    expect(within(carte).queryByText('Ancienne')).toBeNull();
+    expect(within(carte).getAllByText("Bon d'intervention manquant")).toHaveLength(1);
+    const lien = within(carte).getByTestId('lien-historique');
+    expect(lien).toHaveAttribute('href', '/appareils/1?onglet=historique');
+    expect(lien).toHaveTextContent("Voir tout l'historique (1 plus ancienne)");
+  });
+
+  it('MaintenancesOnglet_showsOnlyLatestPreventive', () => {
+    renderWithProviders(
+      <MaintenancesOnglet
+        appareilId={1}
+        pannes={[]}
+        preventives={[
+          { id: 1, appareil_id: 1, date_maintenance: '2024-03-01', constat: null, intervenant: 'Ancien', created_at: '' },
+          { id: 2, appareil_id: 1, date_maintenance: '2025-03-01', constat: null, intervenant: 'Récent', created_at: '' },
+          { id: 3, appareil_id: 1, date_maintenance: '2023-03-01', constat: null, intervenant: 'Très ancien', created_at: '' },
+        ]}
+        documents={[]}
+      />,
+    );
+    const carte = screen.getByLabelText('Maintenances préventives');
+    expect(within(carte).getByText('Récent')).toBeInTheDocument();
+    expect(within(carte).queryByText('Ancien')).toBeNull();
+    expect(within(carte).getByTestId('lien-historique')).toHaveTextContent('(2 plus anciennes)');
   });
 });
 
 describe('PanneModal', () => {
+  it('PanneModal_dateLabel_isDateDeLaReparation', () => {
+    // Décision du 07/12/2026 : libellé seulement (colonne date_panne et clés JSON inchangées).
+    vi.mocked(invoke).mockResolvedValue([]);
+    renderWithProviders(<PanneModal appareilId={1} onClose={vi.fn()} />);
+    expect(screen.getByLabelText(/Date de la réparation/)).toBeInTheDocument();
+    expect(screen.queryByText(/Date de la panne/)).toBeNull();
+    expect(validatePanne({ typePanne: 'Tube', datePanne: '', constat: 'x' }).datePanne).toMatch(/^La date de la réparation/);
+  });
+
   it('PanneModal_typeSuggestions_deduplicatedInDatalist', async () => {
     vi.mocked(invoke).mockImplementation(async (cmd: string) =>
       cmd === 'panne_list' ? [panne({ id: 1, type_panne: 'Tube' }), panne({ id: 2, type_panne: ' tube ' }), panne({ id: 3, type_panne: 'Arc' })] : null);

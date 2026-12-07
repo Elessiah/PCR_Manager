@@ -25,16 +25,20 @@ describe('données de démonstration (npm run dev:demo)', () => {
     const controles = await invoke<ControleQualite[]>('controle_qualite_list');
     expect(travailleurs).toHaveLength(8);
     expect(appareils).toHaveLength(4);
-    expect(verifs).toHaveLength(7);
+    // 7 vérifications du jour + 6 de l'historique sur plusieurs années (lot R).
+    expect(verifs).toHaveLength(13);
     // Lot H : date de mise en service, une grille avec un item « À réaliser », une panne, une préventive.
     expect(appareils.every(a => /^\d{4}-\d{2}-\d{2}$/.test(a.date_mise_en_service ?? ''))).toBe(true);
     const grilles = await invoke<Array<{ items: Array<{ cotation: string }> }>>('vt_interne_grille_list');
     expect(grilles).toHaveLength(1);
     expect(grilles[0].items.filter(i => i.cotation === 'AR')).toHaveLength(1);
-    expect(await invoke<unknown[]>('panne_list')).toHaveLength(1);
-    expect(await invoke<unknown[]>('preventive_list')).toHaveLength(1);
-    // 3 externes, dont 3 avec leurs 3 internes générés.
-    expect(controles.filter(c => c.type_ === 'externe')).toHaveLength(3);
+    expect(await invoke<unknown[]>('panne_list')).toHaveLength(3);
+    expect(await invoke<unknown[]>('preventive_list')).toHaveLength(5);
+    // 3 externes du jour + 3 anciens cycles clos (lot R), chacun avec ses 3 internes générés.
+    expect(controles.filter(c => c.type_ === 'externe')).toHaveLength(6);
+    // Lot R : l'historique couvre plusieurs années.
+    const h = await invoke<{ verifications: VerificationTechnique[] }>('historique_controles', { appareilId: null });
+    expect(new Set(h.verifications.map(v => v.date_realisation.slice(0, 4))).size).toBeGreaterThanOrEqual(4);
     expect(controles.some(c => c.type_ !== 'externe' && c.statut === 'realise')).toBe(true);
   }, 30_000);
 

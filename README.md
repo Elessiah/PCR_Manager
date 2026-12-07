@@ -80,6 +80,7 @@ npm run tauri build
 3. **Travailleurs** — Gestion du personnel et habilitations
 4. **Appareils** — Équipements, vérifications, contrôles qualité
 5. **Actions** — Suivi des tâches réglementaires
+6. **Historique** — Contrôles qualité, vérifications techniques et maintenances de tous les appareils, sur des années (lecture seule, export PDF)
 
 ---
 

@@ -49,12 +49,15 @@ export function joindreRapport(entite: EntiteRapport, id: number, remplace: numb
   return api.document.pickAndUpload({ entityType: entite, entityId: id, typeDocument: typeDocumentRapport(entite), replaceDocumentId: remplace });
 }
 
-export default function RapportPdf({ entite, entiteId, documents, libelle }: {
+export default function RapportPdf({ entite, entiteId, documents, libelle, lectureSeule = false }: {
   entite: EntiteRapport;
   entiteId: number;
   documents: Document[];
   /** Libellé accessible, ex. « VT externe du 12/03/2025 ». */
   libelle: string;
+  /** Historique (lot R) : « Ouvrir » et « Enregistrer sous… » seulement (ni joindre, ni
+   *  remplacer, ni retirer). */
+  lectureSeule?: boolean;
 }) {
   const qc = useQueryClient();
   const doc = rapportDe(documents, entite, entiteId);
@@ -88,9 +91,9 @@ export default function RapportPdf({ entite, entiteId, documents, libelle }: {
     return (
       <div className="inline-flex items-center gap-2" data-rapport={`${entite}-${entiteId}`}>
         <Badge variant="neutral" icon={null}>{entite === 'panne' ? "Bon d'intervention manquant" : 'Rapport manquant'}</Badge>
-        <Button size="sm" variant="ghost" type="button" disabled={joindre.isPending} onClick={() => joindre.mutate()} aria-label={`Joindre le PDF — ${libelle}`}>
+        {!lectureSeule && <Button size="sm" variant="ghost" type="button" disabled={joindre.isPending} onClick={() => joindre.mutate()} aria-label={`Joindre le PDF — ${libelle}`}>
           {joindre.isPending ? 'Chargement…' : 'Joindre le PDF'}
-        </Button>
+        </Button>}
       </div>
     );
   }
@@ -111,6 +114,7 @@ export default function RapportPdf({ entite, entiteId, documents, libelle }: {
       <Button size="sm" variant="ghost" type="button" aria-label={`Enregistrer sous — ${libelle}`} disabled={enregistrerSous.isPending} onClick={() => enregistrerSous.mutate(doc.id)}>
         Enregistrer sous…
       </Button>
+      {!lectureSeule && <>
       <Button size="sm" variant="ghost" type="button" aria-label={`Remplacer le PDF — ${libelle}`} disabled={joindre.isPending} onClick={() => joindre.mutate()}>
         Remplacer
       </Button>
@@ -126,6 +130,7 @@ export default function RapportPdf({ entite, entiteId, documents, libelle }: {
           <Button size="sm" variant="ghost" type="button" onClick={() => setConfirmRetrait(false)}>Annuler</Button>
         </>
       )}
+      </>}
     </div>
   );
 }

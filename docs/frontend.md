@@ -27,6 +27,7 @@ L'application utilise `BrowserRouter` de React Router v6. `App.tsx` constitue la
 | `/appareils` | `AppareilsList` | appareils |
 | `/appareils/:id` | `AppareilFiche` | appareils |
 | `/actions` | `Actions` | actions |
+| `/historique` | `HistoriquePage` (`?ouvrir=<id>` : section de cet appareil ouverte) | historique |
 
 Toutes les routes sont imbriquées dans `<AppShell />` qui fournit le layout principal.
 
@@ -123,7 +124,7 @@ Structure : grid 2 colonnes (240px sidebar + 1fr main).
 
 ### Sidebar
 
-Navigation avec 5 items : Dashboard, Établissement, Travailleurs, Appareils, Actions. Chaque item possède une icône lucide-react. Le statut actif est marqué par `isActive` de `NavLink`.
+Navigation : Dashboard, Établissement, Travailleurs, Appareils, Évaluations, Actions, Historique (lot R). Chaque item possède une icône lucide-react. Le statut actif est marqué par `isActive` de `NavLink`.
 
 Pied de page : avatar + label "PCR Manager" / "Admin".
 
@@ -136,8 +137,9 @@ Breadcrumb de navigation + barre de recherche + avatar utilisateur. Sticky.
 | Dossier | Pages |
 |---------|-------|
 | `actions` | `Actions.tsx` |
-| `appareils` | `AppareilsList.tsx` (badge « AR »), `AppareilFiche.tsx` (onglets Informations / Contrôles / Maintenances, `?onglet=`), `VerificationsTechniques.tsx`, `ControleQualiteCard.tsx`, `MaintenancesOnglet.tsx`, `MaintenanceModals.tsx`, `VtGrilleModal.tsx`, `ArFaitModal.tsx`, `RapportPdf.tsx`, `useVtInternePdf.ts` ; échéances communes dans `lib/appareilEcheances.ts` (tableau de bord, Actions, barre latérale, cloche, liste, fiche) |
+| `appareils` | `AppareilsList.tsx` (badge « AR »), `AppareilFiche.tsx` (onglets Informations / Contrôles / Maintenances / Historique, `?onglet=` ; les cartes ne montrent que les dernières entrées, lien « Voir tout l'historique » `LienHistorique.tsx`), `StatutEcheance.tsx` (« À venir » : élément pas encore fait, échéance hors de la fenêtre d'alerte ; affichage seulement), `CqEtatBadge.tsx`, `CqDetacheSuppression.tsx`, `VerificationsTechniques.tsx`, `ControleQualiteCard.tsx`, `MaintenancesOnglet.tsx`, `MaintenanceModals.tsx`, `VtGrilleModal.tsx`, `ArFaitModal.tsx`, `RapportPdf.tsx`, `useVtInternePdf.ts` ; échéances communes dans `lib/appareilEcheances.ts` (tableau de bord, Actions, barre latérale, cloche, liste, fiche) |
 | `dashboard` | `Dashboard.tsx`, `AlertesCard.tsx` |
+| `historique` | `HistoriquePage.tsx` (page « Historique », lecture seule, une section repliable par appareil), `HistoriqueControles.tsx` (aussi l'onglet « Historique » de la fiche, lignes modifiables) ; logique dans `lib/historique.ts` (entrées, tri, filtres, comptes), PDF dans `lib/pdf/historiquePdf.ts` (sans texte libre ni donnée de travailleur) |
 | `etablissement` | `Etablissement.tsx`, `EcheancesSections.tsx`, `DocumentPdfRow.tsx`, `LogoSection.tsx`, `DelaisAppareilsSection.tsx` (rappels des appareils) |
 | `evaluations` | `EvaluationsPage.tsx` (entrée « Évaluations » du menu), `EvaluationForm.tsx`, `EvaluationHistorique.tsx`, `useEvaluationPdf.ts` |
 | `travailleurs` | `TravailleursList.tsx`, `TravailleurFiche.tsx`, `DonneesPersonnellesTab.tsx`, `HabilitationTab.tsx` |

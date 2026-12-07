@@ -2,9 +2,9 @@ use crate::db::DbState;
 use crate::models::Appareil;
 use crate::auth_totp;
 
-const COLONNES: &str = "id, etablissement_id, designation, marque, modele, numero_serie, type, annee_mise_en_service, lieu_utilisation, utilisation_partagee, tension_nominale_kv, intensite_maximale_ma, created_at, updated_at, date_mise_en_service";
+pub(crate) const COLONNES: &str = "id, etablissement_id, designation, marque, modele, numero_serie, type, annee_mise_en_service, lieu_utilisation, utilisation_partagee, tension_nominale_kv, intensite_maximale_ma, created_at, updated_at, date_mise_en_service";
 
-fn ligne_appareil(row: &rusqlite::Row) -> rusqlite::Result<Appareil> {
+pub(crate) fn ligne_appareil(row: &rusqlite::Row) -> rusqlite::Result<Appareil> {
     Ok(Appareil {
         id: row.get(0)?,
         etablissement_id: row.get(1)?,

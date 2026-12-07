@@ -270,21 +270,22 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
     await fillDate(page, 'Date de réalisation', ancien);
     await pressEnterIn(page, 'Date de réalisation');
     await waitForModalClosed(page);
-    await waitForText(page, 'Historique (1 cycle précédent)');
+    // Lot R : l'ancien cycle (externe + 3 internes) est dans l'onglet « Historique ».
+    await waitForText(page, "Voir tout l'historique (4 plus anciennes)");
     const avant = await compteurActions(page);
 
     await page.evaluate((label: string) => {
       (document.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement).click();
     }, `Supprimer le contrôle qualité externe du ${isoToFr(TODAY)}`);
     await waitForText(page, 'Ses 2 contrôles internes non réalisés seront supprimés.');
-    await waitForText(page, "Son contrôle interne réalisé sera conservé dans l'historique");
+    await waitForText(page, "Son contrôle interne réalisé sera conservé, détaché, dans l'onglet « Historique »");
     await waitForText(page, `Le contrôle externe du ${isoToFr(ancien)} redevient la référence du cycle`);
     await page.evaluate(() => {
       Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Confirmer la suppression')!.click();
     });
 
     await waitForText(page, `Dernier contrôle externe : ${isoToFr(ancien)}`);
-    await waitForText(page, 'Historique (1 contrôle détaché)');
+    await waitForText(page, "Voir tout l'historique (1 plus ancienne)");
     expect(await internesAffiches(page)).toHaveLength(3);
     // Les internes de l'ancien cycle (en retard + à prévoir) comptent à nouveau.
     await page.waitForFunction(

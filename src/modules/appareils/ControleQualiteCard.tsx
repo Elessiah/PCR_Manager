@@ -2,6 +2,8 @@
 // 1ᵉʳ interne = CQ externe + 3 mois, chaque interne suivant = réalisation du précédent + 3 mois,
 // CQ externe suivant = réalisation de l'interne à 9 mois + 3 mois (à défaut CQ externe + 12 mois).
 // Sans aucun CQ : 1ᵉʳ CQ externe = mise en service + 12 mois. Rapport PDF par contrôle réalisé.
+// Seul le cycle courant est montré ici ; les cycles clos et les contrôles détachés sont dans
+// l'onglet « Historique » de la fiche (décision du 07/12/2026).
 import { useCallback, useState } from 'react';
 import { Calendar, Plus } from 'lucide-react';
 import { Badge } from '../../components/ui/Badge';
@@ -15,7 +17,7 @@ import { dateACompleter, dateSaisie, echeancesInternesEnChaine, externeDate, int
 import type { Appareil, ControleQualite, Document } from '../../types/domain';
 import { ControleExterneModal, ControleInterneRealisationModal } from './AppareilModals';
 import { CqDateBadge, CqDateButton, cqDateEtat } from './CqDateAction';
-import CqHistorique from './CqHistorique';
+import LienHistorique from './LienHistorique';
 import CqExterneSuppression from './CqExterneSuppression';
 import RapportPdf from './RapportPdf';
 import StatutEcheance, { StatutBadge } from './StatutEcheance';
@@ -88,9 +90,11 @@ export default function ControleQualiteCard({ appareil, echeances, controles, do
         </Button>
       </CardHead>
       <CardBody className="space-y-3.5">
-        {!externe && cqCycles.orphans.length === 0 && (
+        {!externe && (
           <p className="text-[13px] text-textSoft leading-relaxed">
-            Aucun contrôle qualité enregistré. Cliquez sur « Saisir CQ externe » et indiquez la date du dernier
+            {cqCycles.orphans.length > 0
+              ? "Aucun cycle de contrôle qualité en cours (les contrôles détachés sont dans l'onglet « Historique »)."
+              : 'Aucun contrôle qualité enregistré.'} Cliquez sur « Saisir CQ externe » et indiquez la date du dernier
             contrôle réalisé par l'organisme agréé : les contrôles internes (partiel, complet, partiel) seront
             planifiés en chaîne, chacun 3 mois après le précédent.
           </p>
@@ -159,7 +163,7 @@ export default function ControleQualiteCard({ appareil, echeances, controles, do
                       <CqDateBadge controle={controle} />
                     </>
                   ) : (
-                    <StatutBadge status={status} nonSaisi="Non saisi" />
+                    <StatutBadge status={status} nonSaisi="Non saisi" fait={false} />
                   )}
                   {rapport(controle, `${typeLabel}, échéance le ${formatDateFr(due)}`)}
                   <Button
@@ -189,12 +193,12 @@ export default function ControleQualiteCard({ appareil, echeances, controles, do
             />
           </div>
         )}
-        <CqHistorique
-          history={cqCycles.history}
-          orphans={cqCycles.orphans}
-          onExterneDeleted={focusSaisirExterne}
-          onCompleterDate={setCqEnSaisie}
-          rapport={rapport}
+        {/* Décision du 07/12/2026 : cycles clos et contrôles détachés dans l'onglet « Historique »
+            (où ils restent corrigeables) ; statuts et échéances calculés comme avant. */}
+        <LienHistorique
+          appareilId={appareil.id}
+          plus={cqCycles.history.reduce((n, c) => n + 1 + c.internes.length, 0) + cqCycles.orphans.length}
+          quoi="contrôle qualité"
         />
       </CardBody>
 
