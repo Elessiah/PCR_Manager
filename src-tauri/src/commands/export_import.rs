@@ -186,10 +186,10 @@ pub struct ExportEncryptedResult {
 /// Code de 10 caractères tirés uniformément dans `CODE_ALPHABET` (31 symboles, ≈ 49,5 bits).
 /// Tirage par rejet : un octet ≥ 248 (plus grand multiple de 31 ≤ 256) est retiré, sinon les
 /// 8 premiers symboles de l'alphabet sortiraient plus souvent que les autres.
-fn generate_short_code() -> String {
+fn generate_short_code() -> Zeroizing<String> {
     let n = CODE_ALPHABET.len();
     let limite = 256 - (256 % n);
-    let mut code = String::with_capacity(10);
+    let mut code = Zeroizing::new(String::with_capacity(10));
     let mut octet = [0u8; 1];
     while code.len() < 10 {
         OsRng.unwrap_err().fill_bytes(&mut octet);
@@ -252,6 +252,8 @@ enum FormatChiffrement {
 
 /// Format écrit par l'export.
 const FORMAT_CHIFFREMENT_ECRIT: FormatChiffrement = FormatChiffrement::V2;
+/// Numéro de la dernière version connue (`PCREXP02`).
+const VERSION_CHIFFREMENT_MAX: u32 = 2;
 
 impl FormatChiffrement {
     fn version(self) -> &'static [u8; LONGUEUR_VERSION] {
@@ -341,6 +343,18 @@ fn chiffrer_sauvegarde(clair: &[u8], code: &str) -> Result<Vec<u8>, String> {
     chiffrer_sauvegarde_format(FORMAT_CHIFFREMENT_ECRIT, clair, code)
 }
 
+/// Vrai si `version` est `PCREXP` suivi de deux chiffres au-delà de la dernière version connue
+/// (fichier d'une version plus récente de PCR Manager). Une version abîmée (`PCREXP0\0`…) ou
+/// inférieure n'en est pas une : mettre à jour n'y changerait rien.
+fn version_plus_recente(version: &[u8]) -> bool {
+    let Some(chiffres) = version.strip_prefix(PREFIXE_VERSION) else { return false };
+    if chiffres.len() != 2 || !chiffres.iter().all(u8::is_ascii_digit) {
+        return false;
+    }
+    let numero = u32::from(chiffres[0] - b'0') * 10 + u32::from(chiffres[1] - b'0');
+    numero > VERSION_CHIFFREMENT_MAX
+}
+
 /// Déchiffre les octets d'un fichier `.pcrexp` de n'importe quelle version connue.
 fn dechiffrer_sauvegarde(fichier: &[u8], code: &str) -> Result<Zeroizing<Vec<u8>>, String> {
     if fichier.len() < LONGUEUR_VERSION {
@@ -348,7 +362,7 @@ fn dechiffrer_sauvegarde(fichier: &[u8], code: &str) -> Result<Zeroizing<Vec<u8>
     }
     let format = match FormatChiffrement::depuis_version(&fichier[..LONGUEUR_VERSION]) {
         Some(f) => f,
-        None if fichier.starts_with(PREFIXE_VERSION) => return Err(ERREUR_VERSION_RECENTE.to_string()),
+        None if version_plus_recente(&fichier[..LONGUEUR_VERSION]) => return Err(ERREUR_VERSION_RECENTE.to_string()),
         None => return Err(ERREUR_PAS_UN_EXPORT.to_string()),
     };
     if fichier.len() < LONGUEUR_EN_TETE {
@@ -433,251 +447,257 @@ pub async fn data_export_encrypted(
 ) -> Result<ExportEncryptedResult, String> {
     auth_totp::ensure_authenticated(&session)?;
     let dossier = crate::commands::document::dossier_application(&app_handle)?;
-    let conn = state.get()?;
+    // Lecture de la base sous son verrou, rendu avant la compression et le chiffrement
+    // (Argon2id : une fraction de seconde sur un Mac ancien, fait sur un fil bloquant).
+    let (payload, documents_manquants, documents_trop_volumineux) = {
+        let conn = state.get()?;
 
-    // Établissements
-    let mut stmt = conn
-        .prepare("SELECT id, denomination, statut_juridique, siret, adresse, code_postal, ville, telephone, email, site_internet, kbis_chemin, \
-                  numero_enregistrement, enregistrement_date_echeance, irsn_date_envoi, irsn_date_echeance, logo, logo_mime FROM etablissement")
-        .map_err(|e| e.to_string())?;
+        // Établissements
+        let mut stmt = conn
+            .prepare("SELECT id, denomination, statut_juridique, siret, adresse, code_postal, ville, telephone, email, site_internet, kbis_chemin, \
+                      numero_enregistrement, enregistrement_date_echeance, irsn_date_envoi, irsn_date_echeance, logo, logo_mime FROM etablissement")
+            .map_err(|e| e.to_string())?;
 
-    let etablissements: Vec<serde_json::Value> = stmt
-        .query_map([], |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "denomination": row.get::<_, String>(1)?,
-                "statut_juridique": row.get::<_, Option<String>>(2)?,
-                "siret": row.get::<_, Option<String>>(3)?,
-                "adresse": row.get::<_, Option<String>>(4)?,
-                "code_postal": row.get::<_, Option<String>>(5)?,
-                "ville": row.get::<_, Option<String>>(6)?,
-                "telephone": row.get::<_, Option<String>>(7)?,
-                "email": row.get::<_, Option<String>>(8)?,
-                "site_internet": row.get::<_, Option<String>>(9)?,
-                "kbis_chemin": row.get::<_, Option<String>>(10)?,
-                "numero_enregistrement": row.get::<_, Option<String>>(11)?,
-                "enregistrement_date_echeance": row.get::<_, Option<String>>(12)?,
-                "irsn_date_envoi": row.get::<_, Option<String>>(13)?,
-                "irsn_date_echeance": row.get::<_, Option<String>>(14)?,
-                // Logo de l'en-tête des PDF (lot F) : dans la sauvegarde chiffrée seulement.
-                "logo": row.get::<_, Option<Vec<u8>>>(15)?.map(|o| {
-                    use base64::{engine::general_purpose, Engine};
-                    general_purpose::STANDARD.encode(o)
-                }),
-                "logo_mime": row.get::<_, Option<String>>(16)?,
-            }))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+        let etablissements: Vec<serde_json::Value> = stmt
+            .query_map([], |row| {
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "denomination": row.get::<_, String>(1)?,
+                    "statut_juridique": row.get::<_, Option<String>>(2)?,
+                    "siret": row.get::<_, Option<String>>(3)?,
+                    "adresse": row.get::<_, Option<String>>(4)?,
+                    "code_postal": row.get::<_, Option<String>>(5)?,
+                    "ville": row.get::<_, Option<String>>(6)?,
+                    "telephone": row.get::<_, Option<String>>(7)?,
+                    "email": row.get::<_, Option<String>>(8)?,
+                    "site_internet": row.get::<_, Option<String>>(9)?,
+                    "kbis_chemin": row.get::<_, Option<String>>(10)?,
+                    "numero_enregistrement": row.get::<_, Option<String>>(11)?,
+                    "enregistrement_date_echeance": row.get::<_, Option<String>>(12)?,
+                    "irsn_date_envoi": row.get::<_, Option<String>>(13)?,
+                    "irsn_date_echeance": row.get::<_, Option<String>>(14)?,
+                    // Logo de l'en-tête des PDF (lot F) : dans la sauvegarde chiffrée seulement.
+                    "logo": row.get::<_, Option<Vec<u8>>>(15)?.map(|o| {
+                        use base64::{engine::general_purpose, Engine};
+                        general_purpose::STANDARD.encode(o)
+                    }),
+                    "logo_mime": row.get::<_, Option<String>>(16)?,
+                }))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
 
-    // Travailleurs
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, etablissement_id, nom, prenom, sexe, date_naissance, \
-             lieu_naissance, pays_naissance, fonction, date_debut_activite, \
-             categorie_reglementaire, numero_adeli_rpps, email, telephone, \
-             numero_securite_sociale, numero_porteur_dosimetrie_passive, \
-             numero_suivi_medical, created_at, numero_dosimetrie_operationnelle FROM travailleur",
-        )
-        .map_err(|e| e.to_string())?;
+        // Travailleurs
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, etablissement_id, nom, prenom, sexe, date_naissance, \
+                 lieu_naissance, pays_naissance, fonction, date_debut_activite, \
+                 categorie_reglementaire, numero_adeli_rpps, email, telephone, \
+                 numero_securite_sociale, numero_porteur_dosimetrie_passive, \
+                 numero_suivi_medical, created_at, numero_dosimetrie_operationnelle FROM travailleur",
+            )
+            .map_err(|e| e.to_string())?;
 
-    let travailleurs: Vec<serde_json::Value> = stmt
-        .query_map([], |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "etablissement_id": row.get::<_, i64>(1)?,
-                "nom": row.get::<_, String>(2)?,
-                "prenom": row.get::<_, String>(3)?,
-                "sexe": row.get::<_, Option<String>>(4)?,
-                "date_naissance": row.get::<_, Option<String>>(5)?,
-                "lieu_naissance": row.get::<_, Option<String>>(6)?,
-                "pays_naissance": row.get::<_, Option<String>>(7)?,
-                "fonction": row.get::<_, Option<String>>(8)?,
-                "date_debut_activite": row.get::<_, Option<String>>(9)?,
-                "categorie_reglementaire": row.get::<_, Option<String>>(10)?,
-                "numero_adeli_rpps": row.get::<_, Option<String>>(11)?,
-                "email": row.get::<_, Option<String>>(12)?,
-                "telephone": row.get::<_, Option<String>>(13)?,
-                "numero_securite_sociale": row.get::<_, Option<String>>(14)?,
-                "numero_porteur_dosimetrie_passive": row.get::<_, Option<String>>(15)?,
-                "numero_suivi_medical": row.get::<_, Option<String>>(16)?,
-                "created_at": row.get::<_, Option<String>>(17)?,
-                "numero_dosimetrie_operationnelle": row.get::<_, Option<String>>(18)?,
-            }))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+        let travailleurs: Vec<serde_json::Value> = stmt
+            .query_map([], |row| {
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "etablissement_id": row.get::<_, i64>(1)?,
+                    "nom": row.get::<_, String>(2)?,
+                    "prenom": row.get::<_, String>(3)?,
+                    "sexe": row.get::<_, Option<String>>(4)?,
+                    "date_naissance": row.get::<_, Option<String>>(5)?,
+                    "lieu_naissance": row.get::<_, Option<String>>(6)?,
+                    "pays_naissance": row.get::<_, Option<String>>(7)?,
+                    "fonction": row.get::<_, Option<String>>(8)?,
+                    "date_debut_activite": row.get::<_, Option<String>>(9)?,
+                    "categorie_reglementaire": row.get::<_, Option<String>>(10)?,
+                    "numero_adeli_rpps": row.get::<_, Option<String>>(11)?,
+                    "email": row.get::<_, Option<String>>(12)?,
+                    "telephone": row.get::<_, Option<String>>(13)?,
+                    "numero_securite_sociale": row.get::<_, Option<String>>(14)?,
+                    "numero_porteur_dosimetrie_passive": row.get::<_, Option<String>>(15)?,
+                    "numero_suivi_medical": row.get::<_, Option<String>>(16)?,
+                    "created_at": row.get::<_, Option<String>>(17)?,
+                    "numero_dosimetrie_operationnelle": row.get::<_, Option<String>>(18)?,
+                }))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
 
-    // Appareils
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, etablissement_id, designation, marque, modele, numero_serie, \
-             type, annee_mise_en_service, lieu_utilisation, utilisation_partagee, \
-             tension_nominale_kv, intensite_maximale_ma, created_at, date_mise_en_service FROM appareil",
-        )
-        .map_err(|e| e.to_string())?;
+        // Appareils
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, etablissement_id, designation, marque, modele, numero_serie, \
+                 type, annee_mise_en_service, lieu_utilisation, utilisation_partagee, \
+                 tension_nominale_kv, intensite_maximale_ma, created_at, date_mise_en_service FROM appareil",
+            )
+            .map_err(|e| e.to_string())?;
 
-    let appareils: Vec<serde_json::Value> = stmt
-        .query_map([], |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "etablissement_id": row.get::<_, i64>(1)?,
-                "designation": row.get::<_, String>(2)?,
-                "marque": row.get::<_, Option<String>>(3)?,
-                "modele": row.get::<_, Option<String>>(4)?,
-                "numero_serie": row.get::<_, Option<String>>(5)?,
-                "type_": row.get::<_, Option<String>>(6)?,
-                "annee_mise_en_service": row.get::<_, Option<i64>>(7)?,
-                "lieu_utilisation": row.get::<_, Option<String>>(8)?,
-                "utilisation_partagee": row.get::<_, i64>(9)?,
-                "tension_nominale_kv": row.get::<_, Option<f64>>(10)?,
-                "intensite_maximale_ma": row.get::<_, Option<f64>>(11)?,
-                "created_at": row.get::<_, Option<String>>(12)?,
-                "date_mise_en_service": row.get::<_, Option<String>>(13)?,
-            }))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+        let appareils: Vec<serde_json::Value> = stmt
+            .query_map([], |row| {
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "etablissement_id": row.get::<_, i64>(1)?,
+                    "designation": row.get::<_, String>(2)?,
+                    "marque": row.get::<_, Option<String>>(3)?,
+                    "modele": row.get::<_, Option<String>>(4)?,
+                    "numero_serie": row.get::<_, Option<String>>(5)?,
+                    "type_": row.get::<_, Option<String>>(6)?,
+                    "annee_mise_en_service": row.get::<_, Option<i64>>(7)?,
+                    "lieu_utilisation": row.get::<_, Option<String>>(8)?,
+                    "utilisation_partagee": row.get::<_, i64>(9)?,
+                    "tension_nominale_kv": row.get::<_, Option<f64>>(10)?,
+                    "intensite_maximale_ma": row.get::<_, Option<f64>>(11)?,
+                    "created_at": row.get::<_, Option<String>>(12)?,
+                    "date_mise_en_service": row.get::<_, Option<String>>(13)?,
+                }))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
 
-    // Habilitations
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, travailleur_id, dosimetrie_passive_date, \
-             dosimetrie_operationnelle_date, formation_rp_travailleurs_date, \
-             formation_rp_patients_date, visite_medicale_date, \
-             visite_medicale_date_peremption, visite_medicale_duree_mois, \
-             delai_alerte_formation_rp_trav, delai_alerte_formation_rp_pat, delai_alerte_visite_med FROM habilitation",
-        )
-        .map_err(|e| e.to_string())?;
+        // Habilitations
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, travailleur_id, dosimetrie_passive_date, \
+                 dosimetrie_operationnelle_date, formation_rp_travailleurs_date, \
+                 formation_rp_patients_date, visite_medicale_date, \
+                 visite_medicale_date_peremption, visite_medicale_duree_mois, \
+                 delai_alerte_formation_rp_trav, delai_alerte_formation_rp_pat, delai_alerte_visite_med FROM habilitation",
+            )
+            .map_err(|e| e.to_string())?;
 
-    let habilitations: Vec<serde_json::Value> = stmt
-        .query_map([], |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "travailleur_id": row.get::<_, i64>(1)?,
-                "dosimetrie_passive_date": row.get::<_, Option<String>>(2)?,
-                "dosimetrie_operationnelle_date": row.get::<_, Option<String>>(3)?,
-                "formation_rp_travailleurs_date": row.get::<_, Option<String>>(4)?,
-                "formation_rp_patients_date": row.get::<_, Option<String>>(5)?,
-                "visite_medicale_date": row.get::<_, Option<String>>(6)?,
-                "visite_medicale_date_peremption": row.get::<_, Option<String>>(7)?,
-                "visite_medicale_duree_mois": row.get::<_, Option<i64>>(8)?,
-                "delai_alerte_formation_rp_trav": row.get::<_, Option<i64>>(9)?,
-                "delai_alerte_formation_rp_pat": row.get::<_, Option<i64>>(10)?,
-                "delai_alerte_visite_med": row.get::<_, Option<i64>>(11)?,
-            }))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+        let habilitations: Vec<serde_json::Value> = stmt
+            .query_map([], |row| {
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "travailleur_id": row.get::<_, i64>(1)?,
+                    "dosimetrie_passive_date": row.get::<_, Option<String>>(2)?,
+                    "dosimetrie_operationnelle_date": row.get::<_, Option<String>>(3)?,
+                    "formation_rp_travailleurs_date": row.get::<_, Option<String>>(4)?,
+                    "formation_rp_patients_date": row.get::<_, Option<String>>(5)?,
+                    "visite_medicale_date": row.get::<_, Option<String>>(6)?,
+                    "visite_medicale_date_peremption": row.get::<_, Option<String>>(7)?,
+                    "visite_medicale_duree_mois": row.get::<_, Option<i64>>(8)?,
+                    "delai_alerte_formation_rp_trav": row.get::<_, Option<i64>>(9)?,
+                    "delai_alerte_formation_rp_pat": row.get::<_, Option<i64>>(10)?,
+                    "delai_alerte_visite_med": row.get::<_, Option<i64>>(11)?,
+                }))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
 
-    // Vérifications
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, appareil_id, type, date_realisation, realise_par, organisme, observations, created_at \
-             FROM verification_technique",
-        )
-        .map_err(|e| e.to_string())?;
+        // Vérifications
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, appareil_id, type, date_realisation, realise_par, organisme, observations, created_at \
+                 FROM verification_technique",
+            )
+            .map_err(|e| e.to_string())?;
 
-    let verifications: Vec<serde_json::Value> = stmt
-        .query_map([], |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "appareil_id": row.get::<_, i64>(1)?,
-                "type_": row.get::<_, String>(2)?,
-                "date_realisation": row.get::<_, String>(3)?,
-                "realise_par": row.get::<_, Option<String>>(4)?,
-                "organisme": row.get::<_, Option<String>>(5)?,
-                "observations": row.get::<_, Option<String>>(6)?,
-                "created_at": row.get::<_, Option<String>>(7)?,
-            }))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+        let verifications: Vec<serde_json::Value> = stmt
+            .query_map([], |row| {
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "appareil_id": row.get::<_, i64>(1)?,
+                    "type_": row.get::<_, String>(2)?,
+                    "date_realisation": row.get::<_, String>(3)?,
+                    "realise_par": row.get::<_, Option<String>>(4)?,
+                    "organisme": row.get::<_, Option<String>>(5)?,
+                    "observations": row.get::<_, Option<String>>(6)?,
+                    "created_at": row.get::<_, Option<String>>(7)?,
+                }))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
 
-    // Contrôles qualité
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, appareil_id, type, date_realisation, date_echeance, \
-             controle_externe_id, organisme, realise_par, statut, observations \
-             FROM controle_qualite",
-        )
-        .map_err(|e| e.to_string())?;
+        // Contrôles qualité
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, appareil_id, type, date_realisation, date_echeance, \
+                 controle_externe_id, organisme, realise_par, statut, observations \
+                 FROM controle_qualite",
+            )
+            .map_err(|e| e.to_string())?;
 
-    let controles_qualite: Vec<serde_json::Value> = stmt
-        .query_map([], |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "appareil_id": row.get::<_, i64>(1)?,
-                "type_": row.get::<_, String>(2)?,
-                "date_realisation": row.get::<_, Option<String>>(3)?,
-                "date_echeance": row.get::<_, String>(4)?,
-                "controle_externe_id": row.get::<_, Option<i64>>(5)?,
-                "organisme": row.get::<_, Option<String>>(6)?,
-                "realise_par": row.get::<_, Option<String>>(7)?,
-                "statut": row.get::<_, String>(8)?,
-                "observations": row.get::<_, Option<String>>(9)?,
-            }))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+        let controles_qualite: Vec<serde_json::Value> = stmt
+            .query_map([], |row| {
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "appareil_id": row.get::<_, i64>(1)?,
+                    "type_": row.get::<_, String>(2)?,
+                    "date_realisation": row.get::<_, Option<String>>(3)?,
+                    "date_echeance": row.get::<_, String>(4)?,
+                    "controle_externe_id": row.get::<_, Option<i64>>(5)?,
+                    "organisme": row.get::<_, Option<String>>(6)?,
+                    "realise_par": row.get::<_, Option<String>>(7)?,
+                    "statut": row.get::<_, String>(8)?,
+                    "observations": row.get::<_, Option<String>>(9)?,
+                }))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
 
-    // Travailleurs appareils
-    let mut stmt = conn
-        .prepare("SELECT id, travailleur_id, appareil_id FROM travailleur_appareil")
-        .map_err(|e| e.to_string())?;
+        // Travailleurs appareils
+        let mut stmt = conn
+            .prepare("SELECT id, travailleur_id, appareil_id FROM travailleur_appareil")
+            .map_err(|e| e.to_string())?;
 
-    let travailleurs_appareils: Vec<serde_json::Value> = stmt
-        .query_map([], |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "travailleur_id": row.get::<_, i64>(1)?,
-                "appareil_id": row.get::<_, i64>(2)?,
-            }))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+        let travailleurs_appareils: Vec<serde_json::Value> = stmt
+            .query_map([], |row| {
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "travailleur_id": row.get::<_, i64>(1)?,
+                    "appareil_id": row.get::<_, i64>(2)?,
+                }))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
 
-    // Formations aux appareils (toutes, y compris celles d'un appareil retiré au travailleur)
-    let formations_appareils = crate::commands::formation::exporter(&conn).map_err(|e| e.to_string())?;
+        // Formations aux appareils (toutes, y compris celles d'un appareil retiré au travailleur)
+        let formations_appareils = crate::commands::formation::exporter(&conn).map_err(|e| e.to_string())?;
 
-    let evaluations = crate::commands::evaluation::exporter(&conn).map_err(|e| e.to_string())?;
-    let delais_alerte = crate::commands::import_delais::exporter_config(&conn).map_err(|e| e.to_string())?;
-    let pannes = crate::commands::import_maintenance::exporter_pannes(&conn).map_err(|e| e.to_string())?;
-    let maintenances_preventives = crate::commands::import_maintenance::exporter_preventives(&conn).map_err(|e| e.to_string())?;
-    let grilles_vt_interne = crate::commands::import_maintenance::exporter_grilles(&conn).map_err(|e| e.to_string())?;
-    let documents = crate::commands::import_maintenance::exporter_documents(&conn, &dossier)?;
-    // Lecture de tous les documents : tracée sans donnée.
-    crate::db::log_acces(&conn, "LECTURE", "document", None, false);
+        let evaluations = crate::commands::evaluation::exporter(&conn).map_err(|e| e.to_string())?;
+        let delais_alerte = crate::commands::import_delais::exporter_config(&conn).map_err(|e| e.to_string())?;
+        let pannes = crate::commands::import_maintenance::exporter_pannes(&conn).map_err(|e| e.to_string())?;
+        let maintenances_preventives = crate::commands::import_maintenance::exporter_preventives(&conn).map_err(|e| e.to_string())?;
+        let grilles_vt_interne = crate::commands::import_maintenance::exporter_grilles(&conn).map_err(|e| e.to_string())?;
+        let documents = crate::commands::import_maintenance::exporter_documents(&conn, &dossier)?;
+        // Lecture de tous les documents : tracée sans donnée.
+        crate::db::log_acces(&conn, "LECTURE", "document", None, false);
 
-    let payload = ExportPayload {
-        version: FORMAT_EXPORT,
-        exported_at: Utc::now().to_rfc3339(),
-        etablissements,
-        travailleurs,
-        appareils,
-        habilitations,
-        verifications,
-        controles_qualite,
-        travailleurs_appareils,
-        formations_appareils,
-        evaluations,
-        delais_alerte,
-        pannes,
-        maintenances_preventives,
-        grilles_vt_interne,
-        documents: documents.documents,
+        let payload = ExportPayload {
+            version: FORMAT_EXPORT,
+            exported_at: Utc::now().to_rfc3339(),
+            etablissements,
+            travailleurs,
+            appareils,
+            habilitations,
+            verifications,
+            controles_qualite,
+            travailleurs_appareils,
+            formations_appareils,
+            evaluations,
+            delais_alerte,
+            pannes,
+            maintenances_preventives,
+            grilles_vt_interne,
+            documents: documents.documents,
+        };
+
+        // Bornes de l'import (nombre de lignes, de documents…) : une sauvegarde que l'import
+        // refuserait n'est jamais présentée comme réussie.
+        verifier_exportable(&payload)?;
+
+        (payload, documents.manquants, documents.trop_volumineux)
     };
-
-    // Bornes de l'import (nombre de lignes, de documents…) : une sauvegarde que l'import
-    // refuserait n'est jamais présentée comme réussie.
-    verifier_exportable(&payload)?;
 
     // Sérialiser et compresser
     let json_str = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
@@ -688,9 +708,15 @@ pub async fn data_export_encrypted(
     encoder.write_all(json_str.as_bytes()).map_err(|e| e.to_string())?;
     let plaintext = encoder.finish().map_err(|e| e.to_string())?;
 
-    // Générer le code, dériver la clé et chiffrer (format `FORMAT_CHIFFREMENT_ECRIT`)
+    // Générer le code, dériver la clé et chiffrer (format `FORMAT_CHIFFREMENT_ECRIT`).
     let code = generate_short_code();
-    let file_bytes = chiffrer_sauvegarde(&plaintext, &code)?;
+    let code_chiffrement = code.clone();
+    let file_bytes = tauri::async_runtime::spawn_blocking(move || chiffrer_sauvegarde(&plaintext, &code_chiffrement))
+        .await
+        .map_err(|e| {
+            eprintln!("[export] chiffrement: {}", e);
+            "Erreur interne lors du chiffrement de l'export. Réessayez.".to_string()
+        })??;
 
     let file_b64 = general_purpose::STANDARD.encode(&file_bytes);
     if file_b64.len() > MAX_B64 {
@@ -700,9 +726,9 @@ pub async fn data_export_encrypted(
     Ok(ExportEncryptedResult {
         code: format_short_code(&code),
         file_b64,
-        documents_manquants: documents.manquants,
-        documents_trop_volumineux: documents.trop_volumineux.len(),
-        documents_exclus: documents.trop_volumineux,
+        documents_manquants,
+        documents_trop_volumineux: documents_trop_volumineux.len(),
+        documents_exclus: documents_trop_volumineux,
     })
 }
 
@@ -762,6 +788,18 @@ pub(crate) fn lire_fichier_import(file_b64: &str, code: &str) -> Result<ExportPa
     let mut payload = payload;
     normaliser_dates_fichier(&mut payload);
     Ok(payload)
+}
+
+/// `lire_fichier_import` sur un fil bloquant, sans tenir le verrou de la base : la dérivation
+/// Argon2id (64 Mio, 3 passes) prend une fraction de seconde sur un Mac ancien et ne doit
+/// bloquer ni les autres commandes ni l'environnement asynchrone.
+pub(crate) async fn lire_fichier_import_hors_verrou(file_b64: String, code: Zeroizing<String>) -> Result<ExportPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || lire_fichier_import(&file_b64, &code))
+        .await
+        .map_err(|e| {
+            eprintln!("[import] lecture du fichier: {}", e);
+            "Erreur interne pendant la lecture du fichier d'export. Réessayez.".to_string()
+        })?
 }
 
 /// Dates d'un fichier d'import écrites dans un ancien format (sauvegarde d'une ancienne
@@ -830,9 +868,11 @@ pub async fn data_import_encrypted(
 ) -> Result<ImportResultExtended, String> {
     auth_totp::ensure_authenticated(&session)?;
     let dossier = crate::commands::document::dossier_application(&app_handle)?;
-    // Base ouverte avant de lire le fichier (déchiffrement, décompression).
+    // Base ouverte avant de lire le fichier (déchiffrement, décompression) ; verrou de la base
+    // rendu pendant la lecture (Argon2id), repris pour l'import.
+    drop(state.get()?);
+    let payload = lire_fichier_import_hors_verrou(file_b64, Zeroizing::new(code)).await?;
     let mut conn = state.get()?;
-    let payload = lire_fichier_import(&file_b64, &code)?;
 
     let tx = conn.transaction().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
 
@@ -3901,6 +3941,28 @@ mod tests {
     }
 
     #[test]
+    fn lecture_hors_verrou_lit_les_deux_formats() {
+        let p = tauri::async_runtime::block_on(lire_fichier_import_hors_verrou(
+            FIXTURE_PCREXP01.trim().to_string(),
+            Zeroizing::new("FIXTR-V1AB2".to_string()),
+        ))
+        .unwrap();
+        verifier_contenu_fixture(&p);
+        let p = tauri::async_runtime::block_on(lire_fichier_import_hors_verrou(
+            FIXTURE_PCREXP02.trim().to_string(),
+            Zeroizing::new("FIXTR-V2CD3".to_string()),
+        ))
+        .unwrap();
+        verifier_contenu_fixture(&p);
+        let err = tauri::async_runtime::block_on(lire_fichier_import_hors_verrou(
+            FIXTURE_PCREXP02.trim().to_string(),
+            Zeroizing::new("FIXTR-V2CD4".to_string()),
+        ))
+        .unwrap_err();
+        assert_eq!(err, ERREUR_CODE);
+    }
+
+    #[test]
     fn export_ecrit_le_format_pcrexp02() {
         let (b64, code) = encrypt_payload(&payload_vide(), "ABCDE-FGHJK").unwrap();
         let f = octets(&b64);
@@ -3963,6 +4025,15 @@ mod tests {
         let mut recente = f.clone();
         recente[..LONGUEUR_VERSION].copy_from_slice(b"PCREXP03");
         assert_eq!(dechiffrer_sauvegarde(&recente, "ABCDEFGHJK").unwrap_err(), ERREUR_VERSION_RECENTE);
+        recente[..LONGUEUR_VERSION].copy_from_slice(b"PCREXP99");
+        assert_eq!(dechiffrer_sauvegarde(&recente, "ABCDEFGHJK").unwrap_err(), ERREUR_VERSION_RECENTE);
+        // Version abîmée ou inférieure : pas « plus récente » (mettre à jour n'y changerait rien).
+        for abimee in [b"PCREXP0\0", b"PCREXP00", b"PCREXPxx", b"PCREXP1a", b"PCREXP+3"] {
+            let mut g = f.clone();
+            g[..LONGUEUR_VERSION].copy_from_slice(abimee);
+            assert_eq!(dechiffrer_sauvegarde(&g, "ABCDEFGHJK").unwrap_err(), ERREUR_PAS_UN_EXPORT, "{abimee:?}");
+        }
+        assert_eq!(dechiffrer_sauvegarde(b"PCREXP0", "ABCDEFGHJK").unwrap_err(), ERREUR_PAS_UN_EXPORT);
         assert_eq!(dechiffrer_sauvegarde(b"%PDF-1.7 fichier", "ABCDEFGHJK").unwrap_err(), ERREUR_PAS_UN_EXPORT);
         assert_eq!(dechiffrer_sauvegarde(b"PCREX", "ABCDEFGHJK").unwrap_err(), ERREUR_PAS_UN_EXPORT);
         assert_eq!(dechiffrer_sauvegarde(&f[..LONGUEUR_EN_TETE - 1], "ABCDEFGHJK").unwrap_err(), ERREUR_TRONQUE);
@@ -3987,7 +4058,7 @@ mod tests {
             let c = generate_short_code();
             assert_eq!(c.len(), 10);
             for b in c.bytes() {
-                assert!(CODE_ALPHABET.contains(&b), "{c}");
+                assert!(CODE_ALPHABET.contains(&b), "{}", c.as_str());
                 compte[b as usize] += 1;
             }
         }
@@ -3998,11 +4069,16 @@ mod tests {
         }
     }
 
-    /// Génère `tests/fixtures/sauvegarde_pcrexp02.pcrexp` (à ne relancer que pour une nouvelle
-    /// version : la fixture d'une version publiée ne se régénère jamais).
+    /// Génère `tests/fixtures/sauvegarde_pcrexp02.pcrexp` avec `PCR_REGENERER_FIXTURE=1` (à ne
+    /// relancer que pour une nouvelle version : la fixture d'une version publiée ne se régénère
+    /// jamais).
     #[test]
     #[ignore]
     fn generer_fixture_pcrexp02() {
+        // Jamais écrasée par un simple `cargo test -- --ignored` : variable explicite exigée.
+        if std::env::var("PCR_REGENERER_FIXTURE").as_deref() != Ok("1") {
+            return;
+        }
         let json = r#"{"version":4,"exported_at":"2026-12-07T10:00:00+00:00","etablissements":[{"id":1,"denomination":"Établissement fictif (fixture)"}],"travailleurs":[{"id":1,"etablissement_id":1,"nom":"Fictif","prenom":"Alice"}],"appareils":[],"habilitations":[],"verifications":[],"controles_qualite":[],"travailleurs_appareils":[]}"#;
         let (b64, code) = encrypt_json(json, "FIXTR-V2CD3").unwrap();
         assert_eq!(code, "FIXTR-V2CD3");

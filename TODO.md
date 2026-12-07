@@ -217,6 +217,7 @@ Décision de l'utilisateur (07/12/2026) : l'application doit être prête pour l
   - Fait : sauvegarde `.pcrexp` au format versionné `PCREXP02` (Argon2id 64 Mio / 3 passes / 4 voies, RFC 9106 ; en-tête authentifié par AES-GCM), lecture conservée de `PCREXP01` (paramètres figés), version inconnue refusée « version plus récente » ; fixtures des deux formats en tests ; code de sauvegarde tiré sans biais ; `rekey_db` efface la clé de la mémoire. Aucune nouvelle crate, aucune migration de base. Une sauvegarde `PCREXP02` n'est pas lisible par une version antérieure (mettre à jour les deux postes).
   - Décision requise : mode Mac, envelopper la clé de la base en hybride ECIES + ML-KEM-768 (nouveau format versionné, migration au déverrouillage, à tester sur un vrai Mac) ou la ranger simplement dans le trousseau comme les modes legacy / TOTP (`docs/security.md`, « Décisions requises » n° 1).
   - Décision requise : allonger le code de sauvegarde de 10 à 16 caractères (≈ 49,5 → 79 bits ; changement visible à l'export).
+  - Pour le gestionnaire : notes de version à compléter (« mettez à jour les deux postes avant d'échanger une sauvegarde » : une 1.6 refuse une sauvegarde `PCREXP02` comme « pas un export valide »). Revue de correction : déchiffrement et chiffrement des sauvegardes faits hors du verrou de la base, sur un fil bloquant.
   - Décision requise (facultative) : TOTP en SHA-256 au lieu de SHA-1 (reconfiguration de l'application d'authentification, compatibilité à vérifier).
 
 ## Hors lot

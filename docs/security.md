@@ -296,8 +296,9 @@ démesurée).
 | `PCREXP02` | depuis le lot Q | Argon2id v1.3, 64 Mio, 3 passes, 4 voies (RFC 9106 § 4, second jeu recommandé, pour une mémoire limitée) | en-tête complet (version, sel, nonce) |
 
 - L'import lit les deux versions (fixtures `src-tauri/tests/fixtures/sauvegarde_pcrexp01.pcrexp`,
-  produite par le code d'avant le lot Q, et `sauvegarde_pcrexp02.pcrexp`) ; une version inconnue
-  commençant par `PCREXP` est refusée avec « version plus récente », sans rien modifier.
+  produite par le code d'avant le lot Q, et `sauvegarde_pcrexp02.pcrexp`) ; une version
+  `PCREXP` suivie d'un numéro supérieur est refusée avec « version plus récente », une version
+  abîmée avec « pas un export valide », sans rien modifier.
 - Une sauvegarde `PCREXP02` n'est pas lisible par une version antérieure au lot Q (refus « pas un
   export valide », aucune donnée modifiée) : mettre à jour les deux postes.
 - Pourquoi ces paramètres : l'OWASP (*Password Storage Cheat Sheet*) donne 19 Mio / 2 passes comme
@@ -306,7 +307,8 @@ démesurée).
   coûte environ 5 fois plus de calcul à l'attaquant (64 Mio × 3 passes au lieu de 19 Mio × 2) en
   restant supportable sur un Mac ancien (64 Mio de mémoire, de l'ordre d'une fraction de seconde ;
   0,1 s mesuré sur un PC de développement récent, à mesurer sur le Mac de l'utilisateur). La
-  dérivation est faite une fois à l'export et deux fois à l'import (analyse puis import).
+  dérivation est faite une fois à l'export et deux fois à l'import (analyse puis import), sur un
+  fil bloquant et sans tenir le verrou de la base (les autres écrans restent utilisables).
 - Le code est tiré uniformément (tirage par rejet) : l'ancien tirage par modulo favorisait
   légèrement 8 des 31 symboles.
 - Effet du quantique : aucun échange de clés asymétrique ; l'algorithme de Grover appliqué au code
