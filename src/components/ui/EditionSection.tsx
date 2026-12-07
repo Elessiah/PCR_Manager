@@ -27,6 +27,9 @@ interface EditionSectionsCtx {
   demarrer: (id: string, titre: string) => void;
   terminer: (id: string) => void;
   signalerModifie: (id: string, modifie: boolean) => void;
+  /** Un enregistrement est en cours dans la page (n'importe quelle section). */
+  occupe: boolean;
+  signalerEnCours: (id: string, enCours: boolean) => void;
   abandonner: () => void;
   continuer: () => void;
 }
@@ -65,13 +68,18 @@ export function EditionSectionsProvider({ children }: { children: React.ReactNod
   const [active, setActive] = useState<string | null>(null);
   const [modifie, setModifie] = useState(false);
   const [demande, setDemande] = useState<Demande | null>(null);
+  // Sections dont l'enregistrement est en cours : tant qu'il y en a une, aucune section ne
+  // s'ouvre et la saisie envoyée n'est pas abandonnée (une erreur resterait sinon sans champ
+  // à corriger, la saisie perdue).
+  const [enregistrements, setEnregistrements] = useState<string[]>([]);
+  const occupe = enregistrements.length > 0;
   // Valeurs à jour pour les rappels (évite de recréer les fonctions à chaque frappe).
-  const etat = useRef({ active, modifie, demande });
-  etat.current = { active, modifie, demande };
+  const etat = useRef({ active, modifie, demande, occupe });
+  etat.current = { active, modifie, demande, occupe };
 
   const demarrer = useCallback((id: string, titre: string) => {
-    const { active: ouverte, modifie: aModifs } = etat.current;
-    if (ouverte === id) return;
+    const { active: ouverte, modifie: aModifs, occupe: enCours } = etat.current;
+    if (ouverte === id || enCours) return;
     if (ouverte !== null && aModifs) {
       setDemande({ kind: 'section', id, titre });
       return;
@@ -92,9 +100,17 @@ export function EditionSectionsProvider({ children }: { children: React.ReactNod
     if (etat.current.active === id) setModifie(m);
   }, []);
 
+  const signalerEnCours = useCallback((id: string, enCours: boolean) => {
+    setEnregistrements(prev => {
+      const present = prev.indexOf(id) >= 0;
+      if (enCours === present) return prev;
+      return enCours ? prev.concat(id) : prev.filter(x => x !== id);
+    });
+  }, []);
+
   const abandonner = useCallback(() => {
     const d = etat.current.demande;
-    if (!d) return;
+    if (!d || etat.current.occupe) return;
     setDemande(null);
     setModifie(false);
     if (d.kind === 'section') {
@@ -134,8 +150,8 @@ export function EditionSectionsProvider({ children }: { children: React.ReactNod
   }, [active, modifie, chemin]);
 
   const valeur = useMemo<EditionSectionsCtx>(
-    () => ({ active, demande, demarrer, terminer, signalerModifie, abandonner, continuer }),
-    [active, demande, demarrer, terminer, signalerModifie, abandonner, continuer],
+    () => ({ active, demande, demarrer, terminer, signalerModifie, occupe, signalerEnCours, abandonner, continuer }),
+    [active, demande, demarrer, terminer, signalerModifie, occupe, signalerEnCours, abandonner, continuer],
   );
   return <Ctx.Provider value={valeur}>{children}</Ctx.Provider>;
 }
@@ -148,7 +164,7 @@ export function useEditionSections(): EditionSectionsCtx {
 
 /** Avertissement « modifications non enregistrées », affiché dans la section ouverte. */
 function GardeModifications({ titre }: { titre: string }) {
-  const { demande, abandonner, continuer: fermer } = useEditionSections();
+  const { demande, abandonner, continuer: fermer, occupe } = useEditionSections();
   const zone = useRef<HTMLDivElement>(null);
   const premier = useRef<HTMLButtonElement>(null);
 
@@ -190,7 +206,7 @@ function GardeModifications({ titre }: { titre: string }) {
       <div className="leading-snug">
         <p>Les modifications de « {titre} » ne sont pas enregistrées.</p>
         <div className="flex flex-wrap items-center mt-2">
-          <Button ref={premier} type="button" size="sm" className="mr-2 mb-1" onClick={abandonner}>
+          <Button ref={premier} type="button" size="sm" className="mr-2 mb-1" disabled={occupe} onClick={abandonner}>
             {libelleAbandon}
           </Button>
           <Button type="button" size="sm" variant="ghost" className="mb-1" onClick={continuer}>
@@ -211,7 +227,7 @@ interface SectionEditableProps {
   modifie: boolean;
   /** Id du premier champ, qui reçoit le focus à l'ouverture. */
   premierChamp: string;
-  /** Enregistrement en cours (dans la page) : boutons désactivés, « Modifier » compris. */
+  /** Enregistrement en cours de cette section : ses boutons et le « Modifier » de toutes les sections sont désactivés. */
   enCours?: boolean;
   /** Erreur générale de la section (validation ou backend). */
   erreur?: string | null;
@@ -233,9 +249,14 @@ interface SectionEditableProps {
 export function SectionEditable({
   id, titre, className, modifie, premierChamp, enCours = false, erreur, onAnnuler, onEnregistrer, children, apres, bodyClassName,
 }: SectionEditableProps) {
-  const { active, demarrer, terminer, signalerModifie } = useEditionSections();
+  const { active, demarrer, terminer, signalerModifie, occupe, signalerEnCours } = useEditionSections();
   const enEdition = active === id;
   const titreId = `section-${id}-titre`;
+
+  useEffect(() => {
+    signalerEnCours(id, enCours);
+  }, [id, enCours, signalerEnCours]);
+  useEffect(() => () => signalerEnCours(id, false), [id, signalerEnCours]);
 
   useEffect(() => {
     if (enEdition) signalerModifie(id, modifie);
@@ -246,16 +267,25 @@ export function SectionEditable({
   const etaitEnEdition = useRef(enEdition);
   const activeRef = useRef(active);
   activeRef.current = active;
+  // Le retour au bouton attend qu'il soit de nouveau actif (fin de l'enregistrement) : un bouton
+  // désactivé ne prend pas le focus.
+  const focusModifierEnAttente = useRef(false);
+  const modifierDesactive = enCours || occupe;
   useEffect(() => {
     if (enEdition && !etaitEnEdition.current) {
+      focusModifierEnAttente.current = false;
       setTimeout(() => document.getElementById(premierChamp)?.focus(), 0);
     } else if (!enEdition && etaitEnEdition.current) {
+      focusModifierEnAttente.current = true;
+    }
+    etaitEnEdition.current = enEdition;
+    if (focusModifierEnAttente.current && !enEdition && !modifierDesactive) {
+      focusModifierEnAttente.current = false;
       setTimeout(() => {
         if (activeRef.current === null) document.getElementById(idBoutonModifier(id))?.focus();
       }, 0);
     }
-    etaitEnEdition.current = enEdition;
-  }, [enEdition, premierChamp, id]);
+  }, [enEdition, premierChamp, id, modifierDesactive]);
 
   const annuler = () => {
     if (enCours) return;
@@ -275,7 +305,7 @@ export function SectionEditable({
             size="sm"
             className="inline-flex items-center"
             aria-label={`Modifier — ${titre}`}
-            disabled={enCours}
+            disabled={modifierDesactive}
             onClick={() => demarrer(id, titre)}
           >
             <Pencil size={13} className="mr-1.5" aria-hidden="true" /> Modifier

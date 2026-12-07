@@ -215,6 +215,56 @@ describe('SectionEditable — édition en place', () => {
     expect(screen.getByTestId('emplacement')).toHaveTextContent('/cloche');
   });
 
+  it('EditionSection_whileSaving_noOtherSectionOpensNorAbandon', async () => {
+    // Section dont l'enregistrement est asynchrone (comme une commande Tauri lente).
+    let finir: () => void = () => {};
+    function SectionLente() {
+      const { active, terminer } = useEditionSections();
+      const enEdition = active === 'lente';
+      const [valeur, setValeur] = useState('L');
+      const [enCours, setEnCours] = useState(false);
+      return (
+        <SectionEditable
+          id="lente"
+          titre="Section lente"
+          premierChamp="champ-lente"
+          modifie={enEdition && valeur !== 'L'}
+          enCours={enCours}
+          onEnregistrer={() => {
+            setEnCours(true);
+            finir = () => { setEnCours(false); terminer('lente'); };
+          }}
+        >
+          {enEdition ? <input id="champ-lente" aria-label="Champ lente" value={valeur} onChange={e => setValeur(e.target.value)} /> : <span>Lecture lente</span>}
+        </SectionEditable>
+      );
+    }
+    const user = userEvent.setup();
+    renderWithProviders(
+      <EditionSectionsProvider>
+        <Link to="/ailleurs">Aller ailleurs</Link>
+        <Emplacement />
+        <SectionLente />
+        <SectionTest id="deux" titre="Section deux" initial="B" onSave={vi.fn()} />
+      </EditionSectionsProvider>,
+      { route: '/page' },
+    );
+    await user.click(modifier('Section lente'));
+    await user.type(screen.getByLabelText('Champ lente'), 'Z');
+    await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+    // Pendant l'enregistrement : aucune autre section ne s'ouvre, la saisie envoyée reste affichée.
+    expect(modifier('Section deux')).toBeDisabled();
+    await user.click(screen.getByRole('link', { name: 'Aller ailleurs' }));
+    expect(screen.getByRole('button', { name: 'Abandonner et quitter la page' })).toBeDisabled();
+    expect(screen.getByTestId('emplacement')).toHaveTextContent('/page');
+    expect(screen.getByLabelText('Champ lente')).toHaveValue('LZ');
+    // Fin de l'enregistrement : les autres sections s'ouvrent de nouveau.
+    React.act(() => finir());
+    await waitFor(() => expect(modifier('Section deux')).not.toBeDisabled());
+    await user.click(modifier('Section deux'));
+    expect(screen.getByLabelText('Champ Section deux')).toBeInTheDocument();
+  });
+
   it('useEditionSections_withoutProvider_throws', () => {
     function Sans() { useEditionSections(); return null; }
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
