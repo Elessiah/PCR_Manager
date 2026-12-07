@@ -32,26 +32,35 @@ jobs:
   # aujourd'hui, mais par prudence ces dossiers comptent toujours comme du code). Aucun
   # build, test ni lint ne doit lire `docs/` (maquettes comprises) : sinon, le retirer de la
   # liste. Dans le doute (diff impossible, liste vide, SHA inconnu, exécution manuelle ou
-  # planifiée), c'est du code. Une erreur imprévue du script fait échouer ce job, donc
-  # « CI OK » : jamais de saut silencieux.
-  # Limite acceptée : sur main, seul le dernier push est examiné ; un push de documentation
-  # juste après un push de code en échec affiche « CI OK » vert sur ce commit.
+  # planifiée, PR dont la base n'est pas main), c'est du code. Une erreur imprévue du script
+  # fait échouer ce job, donc « CI OK » : jamais de saut silencieux. Les noms de fichiers sont
+  # affichés échappés (%q) : un nom piégé ne peut pas injecter de commande de workflow.
+  # Sur main, un push de documentation seule n'est sauté que si « CI OK » du commit précédent
+  # est vert : sinon (échec, en cours, absent), tout est relancé. `src/test/docs-not-bundled`
+  # vérifie qu'aucun code ne charge `docs/` ni un `.md`.
   changes:
     name: Changements · code ou documentation seule
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
     outputs:
       code: ${{ steps.detect.outputs.code }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Détecter un changement de documentation seule
         id: detect
         env:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_AFTER: ${{ github.sha }}
         run: |
@@ -69,7 +78,8 @@ jobs:
           de=''; vers=''
           case "$EVENT" in
             pull_request)
-              if est_sha "$PR_BASE" && est_sha "$PR_HEAD"; then
+              # Base autre que main : la PR pourrait être reciblée vers main sans nouveau run.
+              if [ "$PR_BASE_REF" = main ] && est_sha "$PR_BASE" && est_sha "$PR_HEAD"; then
                 de=$(git merge-base "$PR_BASE" "$PR_HEAD" 2>/dev/null) || de=''
                 vers=$PR_HEAD
               fi ;;
@@ -83,7 +93,7 @@ jobs:
               n=0; doc=0
               while IFS= read -r -d '' f; do
                 n=$((n + 1))
-                if est_doc "$f"; then doc=$((doc + 1)); else echo "Code : $f"; fi
+                if est_doc "$f"; then doc=$((doc + 1)); else printf 'Code : %q\n' "$f"; fi
               done < "$RUNNER_TEMP/fichiers"
               echo "$n fichier(s) modifié(s), dont $doc de documentation."
               if [ "$n" -gt 0 ] && [ "$doc" -eq "$n" ]; then code=false; fi
@@ -91,7 +101,16 @@ jobs:
               echo "Diff impossible : traité comme du code."
             fi
           else
-            echo "Événement $EVENT ou commits inconnus : traité comme du code."
+            echo "Événement $EVENT, base ou commits inconnus : traité comme du code."
+          fi
+          if [ "$EVENT" = push ] && [ "$code" = false ]; then
+            etat=$(gh api "repos/$REPO/commits/$PUSH_BEFORE/check-runs?check_name=CI%20OK&filter=latest" \
+              --jq '[.check_runs[] | select(.app.slug == "github-actions") | .conclusion]
+                    | if length > 0 and all(. == "success") then "vert" else "autre" end' 2>/dev/null) || etat=''
+            if [ "$etat" != vert ]; then
+              echo "CI OK du commit précédent absent, en cours ou en échec : traité comme du code."
+              code=true
+            fi
           fi
           echo "code=$code"
           echo "code=$code" >> "$GITHUB_OUTPUT"

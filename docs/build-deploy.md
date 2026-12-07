@@ -201,13 +201,16 @@ fusion ; push sur `main` : depuis le commit précédent). Si **tous** sont de la
 (`docs/**` ou `*.md`, sauf sous `src`, `src-tauri`, `public`, `outils`, `e2e`, `scripts`,
 `ios`, `.github` et `.claude`), les jobs lourds (front, E2E, Rust, diagnostic, build macOS)
 sont sautés ; l'audit des dépendances tourne toujours. Dans le doute (diff impossible, liste
-vide, exécution manuelle), tout est lancé ; l'exécution hebdomadaire lance les tests et
+vide, exécution manuelle, PR dont la base n'est pas `main`, qui pourrait être reciblée
+vers `main` sans nouveau run), tout est lancé ; l'exécution hebdomadaire lance les tests et
 l'audit, sans build macOS ni CI OK (comme avant). Aucun build, test ni lint ne doit lire
-`docs/` (maquettes comprises) ; sinon, le retirer de la liste.
+`docs/` (maquettes comprises) ; sinon, le retirer de la liste. Le test
+`src/test/docs-not-bundled.test.ts` échoue si un import, un `include_str!` ou une ressource
+Tauri pointe vers `docs/` ou un `.md` (il tourne forcément, puisque cela change du code).
 
-Limite acceptée : sur `main`, seul le dernier push est examiné. Un push de documentation
-juste après un push de code en échec affiche CI OK vert sur ce commit : regarder aussi le
-run du commit de code.
+Sur `main`, un push de documentation seule n'est sauté que si **CI OK** du commit précédent
+est vert (lu avec la permission `checks: read`) ; s'il a échoué, tourne encore ou manque,
+tout est relancé. Un push de documentation ne peut donc pas masquer un `main` cassé.
 
 On ne filtre pas avec `paths-ignore` : le check obligatoire **CI OK** doit toujours rapporter.
 Il échoue si le tri échoue, si un job échoue ou est annulé, ou si un job est sauté alors que
