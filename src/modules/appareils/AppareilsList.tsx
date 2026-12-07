@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router';
 import { api } from '../../lib/api';
 import { statusToBadgeVariant, type StatusColor } from '../../lib/status';
-import { prioriteEcheances, useAppareilsEcheances, type EcheanceKind } from '../../lib/appareilEcheances';
+import { LIBELLE_STATUT_GLOBAL, prioriteEcheances, useAppareilsEcheances, type AppareilGlobalStatus, type EcheanceKind } from '../../lib/appareilEcheances';
 import { useTodayIso } from '../../hooks/useMidnightRefresh';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
@@ -62,20 +62,11 @@ export default function AppareilsList() {
 
   const statusLabel = (status: string) => {
     switch (status) {
-      case 'valide':
-        return 'À jour';
-      case 'a_prevoir':
-        return 'À prévoir';
-      case 'en_retard':
-        return 'En retard';
       case 'non_applicable':
         return 'Non saisi';
-      case 'incomplet':
-        return 'À compléter';
-      case 'a_venir':
-        return 'À venir';
       default:
-        return status;
+        // Mêmes libellés que l'en-tête de la fiche (À jour, À venir, À prévoir, En retard, À compléter).
+        return LIBELLE_STATUT_GLOBAL[status as AppareilGlobalStatus] ?? status;
     }
   };
 

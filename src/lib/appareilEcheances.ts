@@ -165,7 +165,8 @@ export function appareilEcheances(
   (['annuelle_interne', 'triennale_externe'] as const).forEach((type) => {
     const { deadline } = echeanceVt(verifs, type, mes);
     const item = type === 'annuelle_interne' ? 'vt_interne' : 'vt_externe';
-    const jamaisFait = !verifs.some(v => v.type_ === type);
+    // Comme pour les CQ (`isRealise`) : une VT sans date lisible ne compte pas comme réalisée.
+    const jamaisFait = !verifs.some(v => v.type_ === type && jourIso(v.date_realisation) !== '');
     push({ id: `${item}-${id}`, kind: item, categorie: 'verification', libelle: LIBELLE_VT[type], deadline, alertMonths: appareilAlertDelay(item, config), jamaisFait });
   });
 
@@ -255,7 +256,9 @@ export function echeanceInconnue(e: AppareilEcheance): boolean {
  *  1. « En retard » ; 2. « À prévoir » (échéance proche, AR ouvert) ;
  *  3. « Incomplet » : une échéance ne peut pas être calculée (jamais fait ET sans date de mise en
  *     service, statut `non_applicable`) ;
- *  4. « À venir » : un élément n'a jamais été fait, mais son échéance est connue et lointaine ;
+ *  4. « À venir » : un élément n'a jamais été fait, et rien d'autre n'est dû ni incalculable
+ *     (échéance lointaine ; ou CQ interne dont la date reste à compléter, qui n'a jamais compté
+ *     comme « incomplet » : seul l'ancien « Valide » se répartit, les totaux restent égaux) ;
  *  5. « Valide » : tout a été fait au moins une fois et rien n'est dû. */
 export function prioriteEcheances(
   utiles: AppareilEcheance[],

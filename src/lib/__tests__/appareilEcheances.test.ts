@@ -287,6 +287,20 @@ describe('statut global « À venir » (décision du 07/12/2026)', () => {
     expect(elementsJamaisFaits(list)).toEqual(['Vérification technique externe', 'Contrôle qualité externe']);
   });
 
+  it('appareilEcheances : une VT sans date lisible ne compte pas comme réalisée', () => {
+    const list = appareilEcheances(APPAREIL, donnees({ verifications: [verif({ type_: 'triennale_externe', date_realisation: '  ' })] }), {});
+    expect(parId(list, 'vt_externe-1')!.jamaisFait).toBe(true);
+    // Échéance incalculable : « À compléter » reste prioritaire sur « À venir ».
+    expect(statutAppareil(list)).toBe('incomplet');
+  });
+
+  it('CQ interne dont la date reste à compléter : jamais « À jour » s\u2019il n\u2019a jamais été fait, jamais « À compléter »', () => {
+    const base = [echeance({ kind: 'cq_externe' }), echeance({ kind: 'vt_interne' }), echeance({ kind: 'vt_externe' })];
+    expect(statutAppareil([...base, echeance({ kind: 'cq_interne', status: 'non_applicable', jamaisFait: true })])).toBe('a_venir');
+    // Déjà réalisé une fois : comportement d'avant la décision (« À jour »), totaux inchangés.
+    expect(statutAppareil([...base, echeance({ kind: 'cq_interne', status: 'non_applicable' })])).toBe('valide');
+  });
+
   it('appareilEcheances : CQ interne jamais fait selon son type, même hors du cycle courant', () => {
     const externe = cq({ id: 10, date_echeance: addMonthsIso(todayIso(), -1), date_realisation: addMonthsIso(todayIso(), -1) });
     const partiel = cq({ id: 11, type_: 'partiel_interne', statut: 'planifie', date_realisation: null, date_echeance: addMonthsIso(todayIso(), 8), controle_externe_id: 10 });
