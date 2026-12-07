@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.7.0](https://github.com/Elessiah/PCR_Manager/compare/v1.6.0...v1.7.0) (2026-12-07)
+
+
+### Nouveautés
+
+* **etablissement:** modification section par section ([#118](https://github.com/Elessiah/PCR_Manager/issues/118)) ([81fac2f](https://github.com/Elessiah/PCR_Manager/commit/81fac2f1bc685b0aa8a8560f39ae1342a5ccadd4))
+* **fiches:** modification section par section des fiches travailleur et appareil ([#134](https://github.com/Elessiah/PCR_Manager/issues/134)) ([3c08d23](https://github.com/Elessiah/PCR_Manager/commit/3c08d23f820980f6a8d57eb3ed1214426e8737d1))
+* **saisie-telephone:** outil de diagnostic du réseau réel (lot P1) ([#120](https://github.com/Elessiah/PCR_Manager/issues/120)) ([77424a5](https://github.com/Elessiah/PCR_Manager/commit/77424a50f324a303e082194a443b8f0533d4ed7e))
+* **securite:** préparation post-quantique et sauvegardes PCREXP02 (lot Q) ([#136](https://github.com/Elessiah/PCR_Manager/issues/136)) ([1614087](https://github.com/Elessiah/PCR_Manager/commit/1614087b994f0f354ee14f96b7eefb214937080a))
+
+
+### Corrections
+
+* **appareils:** calendriers dans les fenêtres Appareils et entête visible sur Catalina ([#115](https://github.com/Elessiah/PCR_Manager/issues/115)) ([3e72ca0](https://github.com/Elessiah/PCR_Manager/commit/3e72ca0fbed08b585291e8fb948258f1961d081f))
+* **deps:** mise à jour de serde_json (RUSTSEC-2026-0649) ([#119](https://github.com/Elessiah/PCR_Manager/issues/119)) ([0e6982c](https://github.com/Elessiah/PCR_Manager/commit/0e6982ce2dfceeba769ea26f5d3e31011eb39319))
+
 ## [1.6.0](https://github.com/Elessiah/PCR_Manager/compare/v1.5.1...v1.6.0) (2026-12-06)
 
 
