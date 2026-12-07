@@ -73,6 +73,55 @@ const DEMO_TRAVAILLEURS: DemoTravailleur[] = [
   { nom: 'Demo-Laurent', prenom: 'Paul', sexe: 'M', fonction: 'Cardiologue', categorie: 'A', debut: '2008-06-30', appareils: [], habilitation: { ...habilitationAJour(), visiteMedicaleDate: rel(-26), visiteMedicaleDureeMois: 24 }, competences: 'aucune' },
 ];
 
+/** Années passées : VT, maintenances et cycles CQ clos (internes réalisés ou manqués). */
+async function historiqueDemo(appareilIds: number[]): Promise<void> {
+  for (const mois of [-17, -29, -41, -53]) {
+    await call('verification_create', {
+      appareilId: appareilIds[0], type: 'annuelle_interne', dateRealisation: rel(mois),
+      realisePar: "PCR de l'établissement", organisme: null, observations: 'Vérification annuelle sans remarque.',
+    });
+    await call('preventive_create', {
+      appareilId: appareilIds[0], dateMaintenance: rel(mois + 2), constat: 'Maintenance annuelle sans remarque.', intervenant: 'Fournisseur DEMO',
+    });
+  }
+  await call('verification_create', {
+    appareilId: appareilIds[0], type: 'triennale_externe', dateRealisation: rel(-56),
+    realisePar: 'Technicien DEMO', organisme: 'Organisme agréé DEMO', observations: 'Organisme agréé – conforme.',
+  });
+  await call('verification_create', {
+    appareilId: appareilIds[2], type: 'annuelle_interne', dateRealisation: rel(-26),
+    realisePar: "PCR de l'établissement", organisme: null, observations: null,
+  });
+  await call('panne_create', {
+    appareilId: appareilIds[0], typePanne: 'Défaut du capteur', datePanne: rel(-22),
+    constat: 'Capteur remplacé par le fournisseur.',
+  });
+  await call('panne_create', {
+    appareilId: appareilIds[2], typePanne: 'Écran de contrôle', datePanne: rel(-38),
+    constat: 'Écran remplacé.',
+  });
+  // Cycles CQ clos de la salle 1 : premier interne réalisé, les autres manqués.
+  for (const mois of [-41, -29, -17]) {
+    const ext = await call<number>('controle_qualite_create', {
+      appareilId: appareilIds[0], type: 'externe', statut: 'realise',
+      dateRealisation: rel(mois), dateEcheance: rel(mois),
+      organisme: 'Organisme CQ DEMO', realisePar: 'Technicien DEMO', observations: null,
+    });
+    const tous = await call<Array<{ id: number; controle_externe_id: number | null; type_: string; date_echeance: string }>>('controle_qualite_list');
+    const premier = tous
+      .filter(c => c.controle_externe_id === ext)
+      .sort((x, y) => x.date_echeance.localeCompare(y.date_echeance))[0];
+    if (premier) {
+      await call('controle_qualite_update', {
+        id: premier.id, appareilId: appareilIds[0], type: premier.type_,
+        controleExterneId: ext, statut: 'realise', dateRealisation: premier.date_echeance,
+        dateEcheance: premier.date_echeance, organisme: null,
+        realisePar: "PCR de l'établissement", observations: null,
+      });
+    }
+  }
+}
+
 async function seed(): Promise<void> {
   // Établissement par défaut : échéances réglementaires.
   await call('etablissement_update_echeances', {
@@ -127,6 +176,15 @@ async function seed(): Promise<void> {
   await call('preventive_create', {
     appareilId: appareilIds[0], dateMaintenance: rel(-3), constat: 'Maintenance annuelle sans remarque.', intervenant: 'Fournisseur DEMO',
   });
+
+  // Historique sur plusieurs années (lot R) : anciens cycles CQ, VT et maintenances passées.
+  // Créé avant le cycle en cours : il ne change ni les dernières entrées ni les statuts. Un échec
+  // n'empêche pas le reste de la démonstration.
+  try {
+    await historiqueDemo(appareilIds);
+  } catch (e) {
+    console.warn('[dev-mock] historique de démonstration incomplet :', e);
+  }
 
   // Contrôles qualité : cycle en cours avec un interne réalisé, externe planifié, externe en retard.
   const ext0 = await call<number>('controle_qualite_create', {

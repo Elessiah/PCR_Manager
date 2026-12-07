@@ -1,6 +1,7 @@
 // Fiche appareil (lot H) : onglets « Informations » (dont les travailleurs affectés),
 // « Contrôles » (vérifications techniques interne / externe, contrôle qualité en chaîne) et
-// « Maintenances » (pannes, préventives). Statut : VT interne, VT externe, cycle CQ (CQ externe
+// « Maintenances » (pannes, préventives) et « Historique » (lot R : toutes les entrées, avec leurs
+// actions ; les autres onglets ne montrent que les dernières). Statut : VT interne, VT externe, cycle CQ (CQ externe
 // suivant compris) et éléments « À réaliser » ouverts ; pannes et préventives sans effet.
 import { useCallback, useMemo, useState } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router';
@@ -15,7 +16,7 @@ import { FormError } from '../../components/ui/FormField';
 import { EditionSectionsProvider, demanderNavigation, useEditionSections } from '../../components/ui/EditionSection';
 import { getErrorMessage } from '../../lib/errors';
 import { useTodayIso } from '../../hooks/useMidnightRefresh';
-import { appareilEcheances, statutAppareil, useDonneesAppareils, type AppareilEcheance } from '../../lib/appareilEcheances';
+import { LIBELLE_STATUT_GLOBAL, appareilEcheances, elementsJamaisFaits, statutAppareil, useDonneesAppareils, type AppareilEcheance } from '../../lib/appareilEcheances';
 import { useAlertDelayConfig } from '../../lib/alertDelays';
 import AppareilInformations from './AppareilInformations';
 import { useEscapeKey } from './labels';
@@ -23,11 +24,14 @@ import TravailleursAffectes from '../formations/TravailleursAffectes';
 import VerificationTechniqueCard from './VerificationsTechniques';
 import ControleQualiteCard from './ControleQualiteCard';
 import MaintenancesOnglet from './MaintenancesOnglet';
+import HistoriqueControles from '../historique/HistoriqueControles';
+import type { HistoriqueControles as DonneesHistorique } from '../../types/domain';
 
 export const ONGLETS = [
   { id: 'informations', label: 'Informations' },
   { id: 'controles', label: 'Contrôles' },
   { id: 'maintenances', label: 'Maintenances' },
+  { id: 'historique', label: 'Historique' },
 ] as const;
 export type Onglet = typeof ONGLETS[number]['id'];
 
@@ -42,6 +46,7 @@ export function donneesManquantes(echeances: AppareilEcheance[]): string[] {
     nonRenseignee('vt_interne') && 'vérification technique interne',
     nonRenseignee('vt_externe') && 'vérification technique externe',
     (nonRenseignee('cq_externe') || !echeances.some(e => e.kind === 'cq_externe' || e.kind === 'cq_interne')) && 'contrôle qualité externe',
+    nonRenseignee('cq_interne') && 'date d’un contrôle qualité interne',
   ].filter(Boolean) as string[];
 }
 
@@ -102,6 +107,23 @@ function FicheAppareil() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [appareil, donnees.verifications, donnees.controles, donnees.grilles, donnees.documents, donnees.pannes, donnees.preventives, config, jour],
   );
+
+  // Onglet « Historique » : les données déjà chargées (et rafraîchies par chaque saisie),
+  // recalculées seulement quand elles changent (l'onglet regroupe des années d'entrées).
+  const historiqueAppareil = useMemo<DonneesHistorique | null>(() => {
+    if (!appareil) return null;
+    const verifs = donnees.verifications.filter(v => v.appareil_id === appareil.id);
+    const verificationIds = new Set(verifs.map(v => v.id));
+    return {
+      appareils: [appareil],
+      controles: donnees.controles.filter(c => c.appareil_id === appareil.id),
+      verifications: verifs,
+      grilles: donnees.grilles.filter(g => verificationIds.has(g.verification_id)),
+      pannes: donnees.pannes.filter(p => p.appareil_id === appareil.id),
+      preventives: donnees.preventives.filter(p => p.appareil_id === appareil.id),
+      documents: donnees.documents,
+    };
+  }, [appareil, donnees.verifications, donnees.controles, donnees.grilles, donnees.pannes, donnees.preventives, donnees.documents]);
 
   // Formations supprimées avec l'appareil (lot G) : nombre annoncé dans la confirmation.
   const { data: nombreFormations, isError: nombreFormationsInconnu, isFetching: nombreFormationsEnCours } = useQuery({
@@ -167,13 +189,12 @@ function FicheAppareil() {
         actions={
           <>
             <Badge
-              variant={statut === 'incomplet' ? 'neutral' : statusToBadgeVariant[statut]}
-              title={statut === 'incomplet' ? `Jamais saisi : ${manquants.join(', ')}` : undefined}
+              variant={statut === 'incomplet' ? 'neutral' : statut === 'a_venir' ? 'accent' : statusToBadgeVariant[statut]}
+              icon={statut === 'a_venir' ? null : undefined}
+              title={statut === 'incomplet' ? `Jamais saisi : ${manquants.join(', ')}` : statut === 'a_venir' ? `Jamais réalisé : ${elementsJamaisFaits(echeances).join(', ')}` : undefined}
+              data-testid="statut-appareil"
             >
-              {statut === 'incomplet' && 'À compléter'}
-              {statut === 'valide' && 'À jour'}
-              {statut === 'a_prevoir' && 'À prévoir'}
-              {statut === 'en_retard' && 'En retard'}
+              {LIBELLE_STATUT_GLOBAL[statut]}
             </Badge>
             <Button variant="dangerGhost" className="inline-flex items-center gap-1.5" onClick={() => setShowDeleteModal(true)}>
               <Trash2 size={14} /> Supprimer
@@ -233,6 +254,10 @@ function FicheAppareil() {
 
         {onglet === 'maintenances' && (
           <MaintenancesOnglet appareilId={appareil.id} pannes={pannes} preventives={preventives} documents={donnees.documents} />
+        )}
+
+        {onglet === 'historique' && historiqueAppareil && (
+          <HistoriqueControles donnees={historiqueAppareil} />
         )}
       </div>
 

@@ -9,8 +9,7 @@ import { api } from '../../lib/api';
 import { Button } from '../../components/ui/Button';
 import { Card, CardBody, CardHead, CardTitle } from '../../components/ui/Card';
 import { formatDateFr, jourIso } from '../../lib/dates';
-import { jourDeTri } from '../../lib/deadlines';
-import { vtItemLibelle } from '../../lib/vtInterne';
+import { resumeGrille, vtItemLibelle } from '../../lib/vtInterne';
 import { derniereVerification, type AppareilEcheance } from '../../lib/appareilEcheances';
 import type { Appareil, Document, VerificationTechnique, VtInterneGrille } from '../../types/domain';
 import { VerificationFormModal } from './AppareilModals';
@@ -20,17 +19,17 @@ import RapportPdf, { rapportDe } from './RapportPdf';
 import SuppressionLigne, { consequenceRapport } from './SuppressionLigne';
 import StatutEcheance, { StatutBadge } from './StatutEcheance';
 import { useVtInternePdf } from './useVtInternePdf';
+import LienHistorique from './LienHistorique';
 import { verificationPeriodLabel, verificationTypeLabel } from './labels';
 
 type TypeVt = 'annuelle_interne' | 'triennale_externe';
 
-function resumeGrille(g: VtInterneGrille): string {
-  const n = (c: string) => g.items.filter(i => i.cotation === c).length;
-  return `${n('C')} C · ${n('NC')} NC · ${n('AR')} AR`;
-}
-
-function LigneVerification({ appareil, verification, grille, documents, exporter, exportEnCours, onModifier, derniere }: {
+/** Ligne d'une vérification (carte de la fiche et onglet « Historique ») : modifier, supprimer,
+ *  rapport PDF ou export de la grille. */
+export function LigneVerification({ appareil, verification, grille, documents, exporter, exportEnCours, onModifier, derniere, titre }: {
   appareil: Appareil;
+  /** Onglet « Historique » : type de la ligne, affiché au-dessus (listes mêlant les types). */
+  titre?: string;
   /** Cette vérification est la dernière de son type : ses éléments « À réaliser » restent ouverts. */
   derniere: boolean;
   verification: VerificationTechnique;
@@ -51,6 +50,7 @@ function LigneVerification({ appareil, verification, grille, documents, exporter
     <li className="py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5" data-verification={verification.id}>
       <div className="font-mono text-[13px] w-24">{date}</div>
       <div className="flex-1 min-w-48">
+        {titre && <div className="text-[12px] text-textMuted">{titre}</div>}
         <div className="text-[13px] font-medium">
           {grille ? 'Grille' : 'Saisie simple'}
           {grille && <span className="font-normal text-textSoft"> · {resumeGrille(grille)}</span>}
@@ -122,9 +122,11 @@ export default function VerificationTechniqueCard({ appareil, type, echeances, v
   const echeance = echeances.find(e => e.kind === (interne ? 'vt_interne' : 'vt_externe'));
   const ars = interne ? echeances.filter(e => e.kind === 'ar') : [];
   const derniere = derniereVerification(verifications, type);
-  const liste = verifications
-    .filter(v => v.type_ === type)
-    .sort((a, b) => jourDeTri(b.date_realisation).localeCompare(jourDeTri(a.date_realisation)) || b.id - a.id);
+  // Décision du 07/12/2026 : la carte ne montre que la DERNIÈRE vérification de ce type ; les
+  // plus anciennes sont dans l'onglet « Historique » (où elles restent modifiables). L'échéance
+  // et les éléments « À réaliser » restent calculés sur toutes les données (appareilEcheances).
+  const nombre = verifications.filter(v => v.type_ === type).length;
+  const liste = derniere ? [derniere] : [];
   const titre = verificationTypeLabel(type);
   const periode = verificationPeriodLabel(type);
   const sub = derniere
@@ -171,7 +173,7 @@ export default function VerificationTechniqueCard({ appareil, type, echeances, v
           </ul>
         )}
         {liste.length > 0 ? (
-          <ul className="divide-y divide-border border-t border-border" aria-label={`Historique — ${titre}`}>
+          <ul className="divide-y divide-border border-t border-border" aria-label={`Dernière vérification — ${titre}`}>
             {liste.map(v => {
               const grille = grilles.find(g => g.verification_id === v.id);
               return (
@@ -189,7 +191,10 @@ export default function VerificationTechniqueCard({ appareil, type, echeances, v
               );
             })}
           </ul>
-        ) : (
+        ) : null}
+        {/* Rien à voir de plus sans aucune vérification : pas de lien sur une carte vide. */}
+        {nombre > 0 && <LienHistorique appareilId={appareil.id} plus={Math.max(0, nombre - 1)} quoi={titre.toLowerCase()} />}
+        {liste.length === 0 && (
           <p className="text-[13px] text-textSoft">
             Aucune vérification enregistrée.{interne ? ' Remplissez la grille, ou faites une saisie simple (date et rapport PDF).' : ' Cliquez sur « Saisir » (date et rapport PDF).'}
           </p>

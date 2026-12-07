@@ -154,29 +154,41 @@ fn ligne_grille(r: &rusqlite::Row) -> rusqlite::Result<VtInterneGrille> {
 
 /// Toutes les grilles avec leurs items (ordre de la grille), la plus récente d'abord.
 pub(crate) fn lister_grilles(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<VtInterneGrille>> {
-    grilles_ou(conn, None)
+    grilles_ou(conn, None, None)
 }
 
 /// Une seule grille (celle de la vérification `verification_id`), ou `None`.
 pub(crate) fn lire_grille(conn: &rusqlite::Connection, verification_id: i64) -> rusqlite::Result<Option<VtInterneGrille>> {
-    Ok(grilles_ou(conn, Some(verification_id))?.pop())
+    Ok(grilles_ou(conn, Some(verification_id), None)?.pop())
 }
 
-/// Toutes les grilles, ou seulement celle d'une vérification (sans relire toute la base).
-fn grilles_ou(conn: &rusqlite::Connection, verification_id: Option<i64>) -> rusqlite::Result<Vec<VtInterneGrille>> {
-    let filtre = verification_id.unwrap_or(-1);
+/// Les grilles d'un seul appareil (historique de la fiche, sans relire toute la base).
+pub(crate) fn lister_grilles_appareil(conn: &rusqlite::Connection, appareil_id: i64) -> rusqlite::Result<Vec<VtInterneGrille>> {
+    grilles_ou(conn, None, Some(appareil_id))
+}
+
+/// Toutes les grilles, ou seulement celle d'une vérification, ou celles d'un appareil.
+fn grilles_ou(
+    conn: &rusqlite::Connection,
+    verification_id: Option<i64>,
+    appareil_id: Option<i64>,
+) -> rusqlite::Result<Vec<VtInterneGrille>> {
+    let filtres = [verification_id, appareil_id];
     let mut grilles = conn
         .prepare(&format!(
             "SELECT {COLONNES} FROM vt_interne_grille g JOIN verification_technique v ON v.id = g.verification_id \
-             WHERE ?1 = -1 OR g.verification_id = ?1 ORDER BY v.date_realisation DESC, g.verification_id DESC"
+             WHERE (?1 IS NULL OR g.verification_id = ?1) AND (?2 IS NULL OR v.appareil_id = ?2) \
+             ORDER BY v.date_realisation DESC, g.verification_id DESC"
         ))?
-        .query_map([filtre], ligne_grille)?
+        .query_map(filtres, ligne_grille)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut items: HashMap<i64, Vec<VtInterneItem>> = HashMap::new();
     let mut stmt = conn.prepare(
-        "SELECT verification_id, id, code, cotation, ar_fait_le, ar_commentaire FROM vt_interne_item WHERE ?1 = -1 OR verification_id = ?1",
+        "SELECT i.verification_id, i.id, i.code, i.cotation, i.ar_fait_le, i.ar_commentaire FROM vt_interne_item i \
+         JOIN verification_technique v ON v.id = i.verification_id \
+         WHERE (?1 IS NULL OR i.verification_id = ?1) AND (?2 IS NULL OR v.appareil_id = ?2)",
     )?;
-    let lignes = stmt.query_map([filtre], |r| {
+    let lignes = stmt.query_map(filtres, |r| {
         Ok((
             r.get::<_, i64>(0)?,
             VtInterneItem { id: r.get(1)?, code: r.get(2)?, cotation: r.get(3)?, ar_fait_le: r.get(4)?, ar_commentaire: r.get(5)? },
@@ -621,6 +633,23 @@ mod tests {
         assert_eq!((type_.as_str(), par.as_str()), ("annuelle_interne", "M. Martin"));
         assert_eq!(creer_grille(&mut conn, 10, &g, None).unwrap_err(), crate::commands::verification::VT_INTERNE_MEME_JOUR);
         assert!(creer_grille(&mut conn, 99, &verifier_grille(&grille("2026-11-03", "C"), JOUR).unwrap(), None).is_err());
+    }
+
+    #[test]
+    fn grilles_d_un_seul_appareil() {
+        let mut conn = db();
+        conn.execute("INSERT INTO appareil (id, etablissement_id, designation) VALUES (20, 1, 'Mobile')", []).unwrap();
+        let a = creer_grille(&mut conn, 10, &verifier_grille(&grille("2026-11-02", "C"), JOUR).unwrap(), None).unwrap();
+        let b = creer_grille(&mut conn, 20, &verifier_grille(&grille("2026-11-03", "NC"), JOUR).unwrap(), None).unwrap();
+        let dix = lister_grilles_appareil(&conn, 10).unwrap();
+        assert_eq!(dix.iter().map(|g| g.verification_id).collect::<Vec<_>>(), vec![a]);
+        assert_eq!(dix[0].items.len(), 8);
+        let vingt = lister_grilles_appareil(&conn, 20).unwrap();
+        assert_eq!(vingt.iter().map(|g| g.verification_id).collect::<Vec<_>>(), vec![b]);
+        assert_eq!(vingt[0].items.len(), 8);
+        assert!(lister_grilles_appareil(&conn, 99).unwrap().is_empty());
+        assert_eq!(lister_grilles(&conn).unwrap().len(), 2);
+        assert_eq!(lire_grille(&conn, b).unwrap().unwrap().items.len(), 8);
     }
 
     #[test]

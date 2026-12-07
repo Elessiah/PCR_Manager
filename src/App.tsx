@@ -8,6 +8,7 @@ import TravailleurFiche from './modules/travailleurs/TravailleurFiche';
 import AppareilsList from './modules/appareils/AppareilsList';
 import AppareilFiche from './modules/appareils/AppareilFiche';
 import Actions from './modules/actions/Actions';
+import HistoriquePage from './modules/historique/HistoriquePage';
 import EvaluationsPage from './modules/evaluations/EvaluationsPage';
 import EvaluationForm from './modules/evaluations/EvaluationForm';
 import LoginPage from './modules/auth/LoginPage';
@@ -49,6 +50,7 @@ function App() {
         <Route path="evaluations/nouvelle" element={<EvaluationForm />} />
         <Route path="evaluations/:id/modifier" element={<EvaluationForm />} />
         <Route path="actions" element={<Actions />} />
+        <Route path="historique" element={<HistoriquePage />} />
       </Route>
     </Routes>
   );

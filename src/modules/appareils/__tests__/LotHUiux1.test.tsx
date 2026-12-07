@@ -72,7 +72,7 @@ const grilleAr = (verificationId: number, itemId: number): VtInterneGrille => ({
 } as unknown as VtInterneGrille);
 
 describe('VerificationTechniqueCard — historique', () => {
-  it('historique_ARDUneGrilleNonRecente_clotureeParUneVerificationPlusRecente', () => {
+  it('carte_seuleLaDerniereVerification_sonARResteOuvert', () => {
     renderWithProviders(
       <VerificationTechniqueCard
         appareil={appareil}
@@ -83,12 +83,13 @@ describe('VerificationTechniqueCard — historique', () => {
         documents={[]}
       />,
     );
+    // Décision du 07/12/2026 : la carte ne montre que la dernière vérification (son « À réaliser »
+    // reste ouvert) ; l'ancienne, close par la plus récente, est dans l'onglet « Historique ».
     const lignes = screen.getAllByText(/À réaliser :/);
-    expect(lignes).toHaveLength(2);
-    // Plus récente en premier : toujours ouverte ; l'ancienne est close par la plus récente.
+    expect(lignes).toHaveLength(1);
     expect(lignes[0]).toHaveTextContent('non marqué fait');
-    expect(lignes[1]).toHaveTextContent('clôturé par une vérification technique interne plus récente');
-    expect(lignes[1]).not.toHaveTextContent('non marqué fait');
+    expect(screen.queryByText(/clôturé par une vérification technique interne plus récente/)).toBeNull();
+    expect(screen.getByTestId('lien-historique')).toHaveTextContent("Voir tout l'historique (1 plus ancienne)");
   });
 
   it('historique_VTAGrilleAvecObservations_observationsAffichees', () => {

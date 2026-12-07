@@ -17,7 +17,7 @@ import { useMidnightRefresh } from '../../hooks/useMidnightRefresh';
 import { formatDateFr, todayIso } from '../../lib/dates';
 import { habilitationItemStatuses, useAlertDelayConfig, type HabDelaiItemType, type HabItemType } from '../../lib/alertDelays';
 import { relativeDayLabel } from '../../lib/relativeDays';
-import { statutAppareil, urlFicheAppareil, useAppareilsEcheances } from '../../lib/appareilEcheances';
+import { statutAppareil, urlFicheAppareil, useAppareilsEcheances, type AppareilGlobalStatus } from '../../lib/appareilEcheances';
 import { FieldError, FieldHint, FormError } from '../../components/ui/FormField';
 import {
   IMPORT_CODE_EXAMPLE,
@@ -429,9 +429,10 @@ export default function Dashboard() {
 
   // Statut global de chaque appareil : mêmes règles que la fiche et la liste des appareils
   // (VT interne, VT externe, cycle CQ et éléments « À réaliser » ; « incomplet » si une VT ou le
-  // contrôle qualité ne peut pas être calculé).
+  // contrôle qualité ne peut pas être calculé ; « à venir » si un élément n'a jamais été réalisé,
+  // décision du 07/12/2026 : l'ancien « À jour » se répartit entre « À jour », « À venir » et « À compléter »).
   const appareilsStats = useMemo(() => {
-    const stats = { valide: 0, a_prevoir: 0, en_retard: 0, incomplet: 0 };
+    const stats: Record<AppareilGlobalStatus, number> = { valide: 0, a_venir: 0, a_prevoir: 0, en_retard: 0, incomplet: 0 };
     appareils.forEach(app => {
       stats[statutAppareil(echeancesAppareils.get(app.id) ?? [])]++;
     });
@@ -945,6 +946,7 @@ export default function Dashboard() {
                   <div className="flex gap-1.5 mb-3">
                     {[
                       { count: appareilsStats.valide, color: 'ok' },
+                      { count: appareilsStats.a_venir, color: 'accent' },
                       { count: appareilsStats.a_prevoir, color: 'warn' },
                       { count: appareilsStats.en_retard, color: 'danger' },
                       { count: appareilsStats.incomplet, color: 'neutral' },
@@ -962,23 +964,28 @@ export default function Dashboard() {
                   <div className="flex flex-col gap-1.5 text-xs">
                     <div className="flex items-center gap-2">
                       <Dot variant="ok" />
-                      <span className="flex-1">Valide</span>
-                      <span className="font-mono tabular-nums text-textSoft">{appareilsStats.valide}</span>
+                      <span className="flex-1">À jour</span>
+                      <span className="font-mono tabular-nums text-textSoft" data-testid="parc-valide">{appareilsStats.valide}</span>
+                    </div>
+                    <div className="flex items-center gap-2" title="Un élément suivi n'a encore jamais été réalisé (échéance lointaine)">
+                      <Dot variant="accent" />
+                      <span className="flex-1">À venir</span>
+                      <span className="font-mono tabular-nums text-textSoft" data-testid="parc-a-venir">{appareilsStats.a_venir}</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <Dot variant="warn" />
                       <span className="flex-1">À prévoir</span>
-                      <span className="font-mono tabular-nums text-textSoft">{appareilsStats.a_prevoir}</span>
+                      <span className="font-mono tabular-nums text-textSoft" data-testid="parc-a-prevoir">{appareilsStats.a_prevoir}</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <Dot variant="danger" />
                       <span className="flex-1">En retard</span>
-                      <span className="font-mono tabular-nums text-textSoft">{appareilsStats.en_retard}</span>
+                      <span className="font-mono tabular-nums text-textSoft" data-testid="parc-en-retard">{appareilsStats.en_retard}</span>
                     </div>
-                    <div className="flex items-center gap-2" title="Vérification annuelle, triennale ou CQ externe jamais saisi">
+                    <div className="flex items-center gap-2" title="Vérification annuelle, triennale ou contrôle qualité jamais saisi ou dont la date reste à compléter">
                       <Dot variant="neutral" />
-                      <span className="flex-1">Incomplet / non renseigné</span>
-                      <span className="font-mono tabular-nums text-textSoft">{appareilsStats.incomplet}</span>
+                      <span className="flex-1">À compléter</span>
+                      <span className="font-mono tabular-nums text-textSoft" data-testid="parc-incomplet">{appareilsStats.incomplet}</span>
                     </div>
                   </div>
                 </>

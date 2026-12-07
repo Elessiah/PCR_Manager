@@ -19,6 +19,7 @@ import type {
   VtInterneGrille,
   VtInterneItem,
   CotationVt,
+  HistoriqueControles,
 } from '../../types/domain';
 import { VT_ITEMS } from '../vtInterne';
 import { confirmationValide } from '../../modules/auth/reinitialisation';
@@ -1881,7 +1882,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'panne_update': {
       const saisie = {
         type_panne: texteLigne('Le type de panne', a?.typePanne, 100),
-        date_panne: requiredPastDate('La date de la panne', a?.datePanne),
+        date_panne: requiredPastDate('La date de la réparation', a?.datePanne),
         constat: texteSaisi('Le constat', a?.constat, 2000, true)!,
       };
       if (cmd === 'panne_create') {
@@ -2010,6 +2011,52 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       item.ar_commentaire = commentaire;
       saveStore();
       return undefined as T;
+    }
+    // ── Historique des contrôles (lot R) ────────────────────────────────────
+    // Miroir de commands::historique : appareils existants (filtre facultatif), entrées triées
+    // par appareil puis de la plus récente à la plus ancienne, rapports PDF de ces entrées.
+    case 'historique_controles': {
+      const filtre = a?.appareilId == null ? null : Number(a.appareilId);
+      const apps = appareils
+        .filter(ap => filtre === null || ap.id === filtre)
+        .sort((x, y) => x.designation.localeCompare(y.designation, 'fr', { sensitivity: 'base' }) || x.id - y.id); // = compareDesignation (lib/historique)
+      const ids = new Set(apps.map(ap => ap.id));
+      const desc = <E extends { appareil_id: number; id: number }>(liste: E[], date: (e: E) => string) =>
+        liste.filter(e => ids.has(e.appareil_id))
+          .sort((x, y) => x.appareil_id - y.appareil_id || date(y).localeCompare(date(x)) || y.id - x.id)
+          .map(e => ({ ...e }));
+      const cqs = desc(controles, c => (c.date_realisation ?? '').trim() || c.date_echeance);
+      const vts = desc(verifications, v => v.date_realisation);
+      const vtIds = new Set(vts.map(v => v.id));
+      const pas = desc(pannes, p => p.date_panne);
+      const prs = desc(preventives, p => p.date_maintenance);
+      const entites = new Set([
+        ...cqs.map(c => `controle_qualite:${c.id}`),
+        ...vts.map(v => `verification:${v.id}`),
+        ...pas.map(p => `panne:${p.id}`),
+        ...prs.map(p => `preventive:${p.id}`),
+      ]);
+      const h: HistoriqueControles = {
+        appareils: apps.map(ap => ({ ...ap })),
+        controles: cqs,
+        verifications: vts,
+        grilles: grilles
+          .filter(g => vtIds.has(g.verification_id))
+          .map(g => ({ ...g, items: g.items.map(i => ({ ...i })), date_realisation: verifications.find(v => v.id === g.verification_id)?.date_realisation ?? g.date_realisation })),
+        pannes: pas,
+        preventives: prs,
+        documents: documents.filter(d => entites.has(`${d.entity_type}:${d.entity_id}`)).map(d => ({ ...d })),
+      };
+      return h as T;
+    }
+    case 'historique_pdf_enregistrer': {
+      // Miroir de pdf_historique_recu : en-tête « %PDF- » obligatoire.
+      const entete = (() => {
+        try { return atob(String(a?.fileB64 ?? '').slice(0, 12)).slice(0, 5); } catch { return ''; }
+      })();
+      if (entete !== '%PDF-') fail("Le PDF de l'historique est invalide. Relancez l'export.");
+      // Pas de fenêtre d'enregistrement dans le navigateur : rien n'est écrit.
+      return true as T;
     }
     case 'vt_interne_pdf_enregistrer': {
       if (!grilles.some(g => g.verification_id === a?.verificationId)) {

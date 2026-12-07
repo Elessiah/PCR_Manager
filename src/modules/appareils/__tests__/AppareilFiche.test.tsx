@@ -6,7 +6,9 @@ import { invoke } from '@tauri-apps/api/core';
 import AppareilFiche from '../AppareilFiche';
 import { renderWithProviders } from '../../../test/test-utils';
 import { NOTE_ANCIEN_REALISE } from '../../../lib/cqCycles';
-import type { Appareil, VerificationTechnique, ControleQualite } from '../../../types/domain';
+import type { Appareil, VerificationTechnique, ControleQualite, Panne, MaintenancePreventive, VtInterneGrille, Document } from '../../../types/domain';
+import { ONGLETS } from '../AppareilFiche';
+import { grille as grilleVt } from '../../../lib/__tests__/historiqueFixtures';
 
 vi.mock('@tauri-apps/api/core');
 
@@ -358,16 +360,24 @@ describe('AppareilFiche', () => {
       appareil?: Appareil;
       verifs?: VerificationTechnique[];
       controles?: ControleQualite[];
+      pannes?: Panne[];
+      preventives?: MaintenancePreventive[];
+      grilles?: VtInterneGrille[];
+      documents?: Document[];
       extra?: Record<string, (args: unknown) => unknown>;
     }
 
-    function mockFiche({ appareil = mockAppareil, verifs = [], controles = [], extra = {} }: FicheMock = {}) {
+    function mockFiche({ appareil = mockAppareil, verifs = [], controles = [], pannes = [], preventives = [], grilles = [], documents = [], extra = {} }: FicheMock = {}) {
       vi.mocked(invoke).mockImplementation((command: string, args?: unknown) => {
         if (extra[command]) return Promise.resolve().then(() => extra[command](args));
         switch (command) {
           case 'appareil_get': return Promise.resolve(appareil);
           case 'verification_list': return Promise.resolve(verifs);
           case 'controle_qualite_list': return Promise.resolve(controles);
+          case 'panne_list': return Promise.resolve(pannes);
+          case 'preventive_list': return Promise.resolve(preventives);
+          case 'vt_interne_grille_list': return Promise.resolve(grilles);
+          case 'document_list': return Promise.resolve(documents);
           case 'formation_list_for_appareil':
           case 'travailleur_list': return Promise.resolve([]);
           case 'appareil_list': return Promise.resolve([appareil]);
@@ -410,9 +420,10 @@ describe('AppareilFiche', () => {
     });
 
     it("tout saisi et valide : « À jour », sans title, et sans texte d'aide CQ", async () => {
+      // Chaque élément suivi a été réalisé au moins une fois (CQ complet interne compris).
       mockFiche({
         verifs: [verif(1, 'annuelle_interne', '2025-12-01'), verif(2, 'triennale_externe', '2024-06-01')],
-        controles: [externeOk, ...internesOk],
+        controles: [externeOk, internesOk[0], cq(12, 'complet_interne', '2026-07-10', 'realise', { date_realisation: '2026-02-25' }), internesOk[2]],
       });
       renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
       const badge = await headerBadge('À jour');
@@ -420,6 +431,29 @@ describe('AppareilFiche', () => {
       expect(badge).toHaveClass('bg-okBg');
       expect(screen.queryByText('À compléter')).not.toBeInTheDocument();
       expect(screen.queryByText(/Aucun contrôle qualité enregistré/)).not.toBeInTheDocument();
+    });
+
+    it('un élément jamais réalisé (CQ complet interne à venir) : « À venir », pas « À jour »', async () => {
+      mockFiche({
+        verifs: [verif(1, 'annuelle_interne', '2025-12-01'), verif(2, 'triennale_externe', '2024-06-01')],
+        controles: [externeOk, ...internesOk],
+      });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
+      const badge = await headerBadge('À venir');
+      expect(badge).toHaveClass('bg-accentSoft');
+      expect(badge).toHaveAttribute('title', 'Jamais réalisé : Contrôle qualité complet interne');
+      expect(screen.queryByTestId('statut-appareil')).toHaveTextContent('À venir');
+    });
+
+    it('VT jamais réalisée, échéance depuis la mise en service lointaine : « À venir »', async () => {
+      // Mise en service récente : la VT externe (3 ans) n'a jamais été faite, son échéance est loin.
+      mockFiche({
+        appareil: { ...mockAppareil, date_mise_en_service: '2025-12-01' },
+        verifs: [verif(1, 'annuelle_interne', '2025-12-01')],
+        controles: [externeOk, internesOk[0], cq(12, 'complet_interne', '2026-07-10', 'realise', { date_realisation: '2026-02-25' }), internesOk[2]],
+      });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
+      expect(await headerBadge('À venir')).toHaveAttribute('title', 'Jamais réalisé : Vérification technique externe');
     });
 
     it('« En retard » est prioritaire sur « À compléter »', async () => {
@@ -479,6 +513,7 @@ describe('AppareilFiche', () => {
         cq(3, 'complet_interne', '2025-07-10', 'planifie', { controle_externe_id: 1 }),
         cq(4, 'partiel_interne', '2025-10-10', 'planifie', { controle_externe_id: 1 }),
       ];
+      // Aucun CQ complet interne jamais réalisé : statut global « À venir » (décision du 07/12/2026).
       const cycleCourant = [
         cq(10, 'externe', '2025-09-01', 'realise'),
         // Lot H, en chaîne : 6 mois = réalisation du 3 mois (20/02/2026) + 3 mois = 20/05/2026.
@@ -491,7 +526,7 @@ describe('AppareilFiche', () => {
       it("le statut ignore un interne en retard d'un ancien cycle ; le bloc CQ n'affiche que le cycle courant", async () => {
         mockFiche({ verifs: verifsOk, controles: [...ancienCycle, ...cycleCourant] });
         renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
-        expect(await headerBadge('À jour')).toHaveClass('bg-okBg');
+        expect(await headerBadge('À venir')).toHaveClass('bg-accentSoft');
         expect(screen.getByText(/Dernier contrôle externe : 01\/09\/2025/)).toBeInTheDocument();
         expect(screen.queryByText('En retard')).not.toBeInTheDocument();
         expect(screen.getByText('Contrôle qualité partiel interne (3 mois)')).toBeInTheDocument();
@@ -500,44 +535,57 @@ describe('AppareilFiche', () => {
         expect(screen.queryByText('10/07/2025')).not.toBeInTheDocument();
       });
 
-      it('Historique replié par défaut, s\'ouvre au clic avec Réalisé / Manqué / Non réalisé (cycle clos)', async () => {
+      const entree = (cle: string) => {
+        const el = document.querySelector(`[data-entree="${cle}"]`);
+        if (!el) throw new Error(`entrée ${cle} absente`);
+        return el as HTMLElement;
+      };
+
+      it("onglet « Historique » : ancien cycle avec Réalisé / Manqué / Non réalisé (cycle clos), sans alerte globale", async () => {
+        mockFiche({ verifs: verifsOk, controles: [...ancienCycle, ...cycleCourant] });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=historique' });
+        expect(await screen.findByRole('tab', { name: 'Historique', selected: true })).toBeInTheDocument();
+        await waitFor(() => expect(document.querySelector('[data-entree="cq-3"]')).not.toBeNull());
+        expect(within(entree('cq-2')).getByText('Réalisé')).toBeInTheDocument();
+        expect(within(entree('cq-2')).getByText('08/04/2025')).toBeInTheDocument();
+        const manque = within(entree('cq-3')).getByText('Manqué');
+        expect(manque).toHaveClass('bg-dangerBg', 'opacity-70');
+        expect(manque).toHaveAttribute('title', 'Échéance du 08/07/2025 dépassée avant le contrôle externe suivant du 01/09/2025' /* échéance en chaîne : réalisé le 08/04 + 3 mois */);
+        expect(within(entree('cq-4')).getByText('Non réalisé (cycle clos)')).toBeInTheDocument();
+        // Ancien cycle : pas de saisie de réalisation (seule une date manquante se complète).
+        expect(within(entree('cq-3')).queryByRole('button', { name: /réalisation/ })).not.toBeInTheDocument();
+        expect(within(entree('cq-4')).queryByRole('button', { name: /réalisation/ })).not.toBeInTheDocument();
+        // Cycle courant : seuls les contrôles réalisés y figurent (le reste est « à venir », sur la carte).
+        expect(document.querySelector('[data-entree="cq-11"]')).not.toBeNull();
+        expect(document.querySelector('[data-entree="cq-12"]')).toBeNull();
+        // Toujours aucune alerte globale.
+        expect(await headerBadge('À venir')).toBeInTheDocument();
+      });
+
+      it("carte CQ : seulement le cycle courant et le lien « Voir tout l'historique » vers l'onglet", async () => {
         const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
         mockFiche({ verifs: verifsOk, controles: [...ancienCycle, ...cycleCourant] });
         renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
-        const toggle = await screen.findByRole('button', { name: /Historique \(1 cycle précédent\)/ });
-        expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        await headerBadge('À venir');
         expect(screen.queryByText('Manqué')).not.toBeInTheDocument();
-
-        await user.click(toggle);
-        expect(toggle).toHaveAttribute('aria-expanded', 'true');
-        const section = screen.getByRole('region', { name: 'Cycle du 10/01/2025' });
-        expect(within(section).getByText(/clos par le contrôle externe du 01\/09\/2025/)).toBeInTheDocument();
-        expect(within(section).getByText('Réalisé')).toBeInTheDocument();
-        expect(within(section).getByText('Réalisé le 08/04/2025')).toBeInTheDocument();
-        const manque = within(section).getByText('Manqué');
-        expect(manque).toHaveClass('bg-dangerBg', 'opacity-70');
-        expect(manque).toHaveAttribute('title', 'Échéance du 08/07/2025 dépassée avant le contrôle externe suivant du 01/09/2025' /* échéance en chaîne : réalisé le 08/04 + 3 mois */);
-        expect(within(section).getByText('Non réalisé (cycle clos)')).toBeInTheDocument();
-        expect(within(section).queryByRole('button', { name: /réalisation/ })).not.toBeInTheDocument();
-        // Toujours aucune alerte globale.
-        expect(await headerBadge('À jour')).toBeInTheDocument();
-
-        await user.click(toggle);
-        expect(toggle).toHaveAttribute('aria-expanded', 'false');
-        expect(screen.queryByText('Manqué')).not.toBeInTheDocument();
+        const cartes = screen.getAllByTestId('lien-historique');
+        const lienCq = cartes.find(l => /contrôle qualité/.test(l.getAttribute('aria-label') ?? ''))!;
+        expect(lienCq).toHaveTextContent("Voir tout l'historique (4 plus anciennes)");
+        await user.click(lienCq);
+        expect(await screen.findByRole('tab', { name: 'Historique', selected: true })).toBeInTheDocument();
+        await waitFor(() => expect(document.querySelector('[data-entree="cq-3"]')).not.toBeNull());
       });
 
-      it('internes détachés (externe supprimé) : groupe « Contrôles détachés », hors statut', async () => {
-        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      it('internes détachés (externe supprimé) : dans l\'onglet « Historique », hors statut', async () => {
         mockFiche({
           verifs: verifsOk,
           controles: [...cycleCourant, cq(5, 'partiel_interne', '2025-01-01', 'planifie', { controle_externe_id: null })],
         });
-        renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
-        expect(await headerBadge('À jour')).toBeInTheDocument();
-        await user.click(screen.getByRole('button', { name: /Historique \(1 contrôle détaché\)/ }));
-        const group = screen.getByRole('region', { name: 'Contrôles détachés' });
-        expect(within(group).getByText('Non réalisé (cycle clos)')).toBeInTheDocument();
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=historique' });
+        expect(await headerBadge('À venir')).toBeInTheDocument();
+        await waitFor(() => expect(document.querySelector('[data-entree="cq-5"]')).not.toBeNull());
+        expect(within(entree('cq-5')).getByText(/\(détaché\)/)).toBeInTheDocument();
+        expect(within(entree('cq-5')).getByText('Non réalisé (cycle clos)')).toBeInTheDocument();
       });
 
       it('statut : seul CQ externe, non réalisé (ancienne saisie) et échu → « En retard »', async () => {
@@ -555,18 +603,15 @@ describe('AppareilFiche', () => {
           controles: [...cycleCourant, cq(5, 'partiel_interne', '2025-01-01', 'planifie', { controle_externe_id: null, observations: 'Note' })],
           extra: { controle_qualite_delete: supprimer },
         });
-        renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
-        await user.click(await screen.findByRole('button', { name: /Historique \(1 contrôle détaché\)/ }));
-        const group = screen.getByRole('region', { name: 'Contrôles détachés' });
-
-        await user.click(within(group).getByRole('button', { name: /^Supprimer le contrôle détaché/ }));
-        const confirmation = within(group).getByRole('group', { name: /Confirmer la suppression du contrôle détaché/ });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=historique' });
+        await user.click(await screen.findByRole('button', { name: /^Supprimer le contrôle détaché : Contrôle qualité partiel interne.* non réalisé, échéance du 01\/01\/2025$/ }));
+        const confirmation = screen.getByRole('group', { name: /Confirmer la suppression du contrôle détaché/ });
         expect(within(confirmation).getByText(/seront perdues/)).toBeInTheDocument();
         expect(confirmation).toContainElement(document.activeElement as HTMLElement);
         await user.click(within(confirmation).getByRole('button', { name: 'Confirmer la suppression' }));
 
         await waitFor(() => expect(supprimer).toHaveBeenCalledWith({ id: 5 }));
-        await waitFor(() => expect(screen.getByRole('button', { name: /Historique/ })).toHaveFocus());
+        await waitFor(() => expect(screen.getByTestId('historique-resume')).toHaveFocus());
       });
 
       it('contrôle détaché non réalisé : « Annuler » ne supprime rien', async () => {
@@ -577,28 +622,26 @@ describe('AppareilFiche', () => {
           controles: [...cycleCourant, cq(5, 'partiel_interne', '2025-01-01', 'planifie', { controle_externe_id: null })],
           extra: { controle_qualite_delete: supprimer },
         });
-        renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
-        await user.click(await screen.findByRole('button', { name: /Historique \(1 contrôle détaché\)/ }));
-        const group = screen.getByRole('region', { name: 'Contrôles détachés' });
-        await user.click(within(group).getByRole('button', { name: /^Supprimer le contrôle détaché/ }));
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=historique' });
+        const bouton = await screen.findByRole('button', { name: /^Supprimer le contrôle détaché/ });
+        await user.click(bouton);
 
-        await user.click(within(group).getByRole('button', { name: 'Annuler' }));
+        await user.click(screen.getByRole('button', { name: 'Annuler' }));
 
-        expect(within(group).queryByRole('group', { name: /Confirmer la suppression/ })).not.toBeInTheDocument();
+        expect(screen.queryByRole('group', { name: /Confirmer la suppression/ })).not.toBeInTheDocument();
+        await waitFor(() => expect(bouton).toHaveFocus());
         expect(supprimer).not.toHaveBeenCalled();
       });
 
       it('contrôle détaché réalisé : aucun bouton « Supprimer » (trace conservée)', async () => {
-        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
         mockFiche({
           verifs: verifsOk,
           controles: [...cycleCourant, cq(5, 'partiel_interne', '2025-01-01', 'realise', { controle_externe_id: null })],
         });
-        renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
-        await user.click(await screen.findByRole('button', { name: /Historique \(1 contrôle détaché\)/ }));
-        const group = screen.getByRole('region', { name: 'Contrôles détachés' });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=historique' });
+        await waitFor(() => expect(document.querySelector('[data-entree="cq-5"]')).not.toBeNull());
 
-        expect(within(group).queryByRole('button', { name: /Supprimer/ })).not.toBeInTheDocument();
+        expect(within(entree('cq-5')).queryByRole('button', { name: /Supprimer/ })).not.toBeInTheDocument();
       });
 
       describe('dates à compléter / à vérifier (H3)', () => {
@@ -616,7 +659,7 @@ describe('AppareilFiche', () => {
           renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
           expect(await screen.findByText('Date à compléter')).toBeInTheDocument();
           expect(screen.getByText('Date de réalisation non saisie')).toBeInTheDocument();
-          await headerBadge('À jour');
+          await headerBadge('À venir');
           await user.click(screen.getByRole('button', { name: /^Compléter la date : Contrôle qualité partiel interne/ }));
           const date = screen.getByLabelText(/Date de réalisation/);
           expect(date).toHaveValue('');
@@ -668,11 +711,11 @@ describe('AppareilFiche', () => {
             controles: [cq(1, 'externe', '2025-01-10', 'realise'), cq(2, 'partiel_interne', '2025-04-10', 'realise', { controle_externe_id: 1, ...sansDate }), ...cycleCourant],
             extra: { controle_qualite_update: update },
           });
-          renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
-          await user.click(await screen.findByRole('button', { name: /Historique \(1 cycle précédent, 1 date à compléter ou vérifier\)/ }));
-          const section = screen.getByRole('region', { name: 'Cycle du 10/01/2025' });
-          expect(within(section).getByText('Date à compléter')).toBeInTheDocument();
-          await user.click(within(section).getByRole('button', { name: /^Compléter la date/ }));
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=historique' });
+          await waitFor(() => expect(document.querySelector('[data-entree="cq-2"]')).not.toBeNull());
+          const ligne = entree('cq-2');
+          expect(within(ligne).getByText('Date à compléter')).toBeInTheDocument();
+          await user.click(within(ligne).getByRole('button', { name: /^Compléter la date/ }));
           const date = screen.getByLabelText(/Date de réalisation/);
           await user.type(date, '01012025');
           await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
@@ -692,10 +735,9 @@ describe('AppareilFiche', () => {
             controles: [...cycleCourant, cq(5, 'partiel_interne', '2025-01-01', 'realise', { controle_externe_id: null, ...sansDate })],
             extra: { controle_qualite_update: update },
           });
-          renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
-          await user.click(await screen.findByRole('button', { name: /Historique \(1 contrôle détaché, 1 date à compléter ou vérifier\)/ }));
-          const group = screen.getByRole('region', { name: 'Contrôles détachés' });
-          await user.click(within(group).getByRole('button', { name: /^Compléter la date/ }));
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=historique' });
+          await waitFor(() => expect(document.querySelector('[data-entree="cq-5"]')).not.toBeNull());
+          await user.click(within(entree('cq-5')).getByRole('button', { name: /^Compléter la date/ }));
           await user.type(screen.getByLabelText(/Date de réalisation/), '05012025');
           await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
           await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ id: 5, dateRealisation: '2025-01-05', controleExterneId: null })));
@@ -756,7 +798,7 @@ describe('AppareilFiche', () => {
       it("sans ancien cycle ni orphelin : pas de section Historique", async () => {
         mockFiche({ verifs: verifsOk, controles: cycleCourant });
         renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
-        await headerBadge('À jour');
+        await headerBadge('À venir');
         expect(screen.queryByRole('button', { name: /Historique/ })).not.toBeInTheDocument();
       });
 
@@ -781,7 +823,7 @@ describe('AppareilFiche', () => {
 
           const confirmation = screen.getByRole('group', { name: 'Confirmer la suppression du contrôle qualité externe du 01/09/2025' });
           expect(within(confirmation).getByText('Ses 2 contrôles internes non réalisés seront supprimés.')).toBeInTheDocument();
-          expect(within(confirmation).getByText("Son contrôle interne réalisé sera conservé dans l'historique (« Contrôles détachés »).")).toBeInTheDocument();
+          expect(within(confirmation).getByText("Son contrôle interne réalisé sera conservé, détaché, dans l'onglet « Historique ».")).toBeInTheDocument();
           expect(within(confirmation).getByText(/Le contrôle externe du 10\/01\/2025 redevient la référence du cycle/)).toBeInTheDocument();
           expect(within(confirmation).getByText('Cette action est irréversible.')).toBeInTheDocument();
           expect(within(confirmation).getByRole('button', { name: 'Annuler' })).toHaveFocus();
@@ -832,18 +874,16 @@ describe('AppareilFiche', () => {
           const user = userEvent.setup();
           const supprimer = vi.fn(() => undefined);
           mockFiche({ verifs: verifsOk, controles: [...ancienCycle, ...cycleCourant], extra: { controle_qualite_delete: supprimer } });
-          renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
-          await user.click(await screen.findByRole('button', { name: /Historique/ }));
-          const section = screen.getByRole('region', { name: 'Cycle du 10/01/2025' });
-
-          await user.click(within(section).getByRole('button', nomBouton('10/01/2025')));
+          renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=historique' });
+          await user.click(await screen.findByRole('button', nomBouton('10/01/2025')));
+          const section = entree('cq-1');
 
           expect(within(section).getByText('Ses 2 contrôles internes non réalisés seront supprimés.')).toBeInTheDocument();
           expect(within(section).queryByText(/redevient la référence/)).not.toBeInTheDocument();
           await user.click(within(section).getByRole('button', { name: 'Confirmer la suppression' }));
           await waitFor(() => expect(supprimer).toHaveBeenCalledWith({ id: 1 }));
           // Le focus reste dans l'historique.
-          await waitFor(() => expect(screen.getByRole('button', { name: /Historique/ })).toHaveFocus());
+          await waitFor(() => expect(screen.getByTestId('historique-resume')).toHaveFocus());
         });
 
         it('ancien CQ externe non réalisé (seul) : bannière explicite et supprimable', async () => {
@@ -852,6 +892,134 @@ describe('AppareilFiche', () => {
           expect(await screen.findByText(/Contrôle externe non réalisé \(ancienne saisie\), échéance le 01\/06\/2025/)).toBeInTheDocument();
           expect(screen.getByRole('button', nomBouton('01/06/2025'))).toBeInTheDocument();
         });
+      });
+    });
+
+    describe('onglet « Historique » (lot R, décisions du 07/12/2026)', () => {
+      const vtsAnnees = [
+        verif(1, 'annuelle_interne', '2025-12-01'),
+        verif(3, 'annuelle_interne', '2024-12-01'),
+        verif(4, 'annuelle_interne', '2023-12-01'),
+        verif(2, 'triennale_externe', '2024-06-01'),
+        verif(5, 'triennale_externe', '2021-06-01'),
+      ];
+      const pannesAnnees: Panne[] = [
+        { id: 50, appareil_id: 1, type_panne: 'Générateur', date_panne: '2025-11-02', constat: 'Remplacé', created_at: '' },
+        { id: 51, appareil_id: 1, type_panne: 'Écran', date_panne: '2022-02-02', constat: 'Réparé', created_at: '' },
+      ];
+      const preventivesAnnees: MaintenancePreventive[] = [
+        { id: 60, appareil_id: 1, date_maintenance: '2025-10-01', constat: null, intervenant: 'Fournisseur récent', created_at: '' },
+        { id: 61, appareil_id: 1, date_maintenance: '2023-10-01', constat: null, intervenant: 'Fournisseur ancien', created_at: '' },
+      ];
+
+      it("cartes vides : pas de lien « Voir tout l'historique », message vide seulement", async () => {
+        // Une seule VT interne : la carte VT externe (vide) n'a pas de lien.
+        mockFiche({ verifs: [vtsAnnees[0]] });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
+        const vtInterne = await screen.findByRole('region', { name: /Vérification technique interne/ });
+        expect(within(vtInterne).getByTestId('lien-historique')).toHaveTextContent(/^Voir tout l'historique$/);
+        const vtExterne = screen.getByRole('region', { name: /Vérification technique externe/ });
+        expect(within(vtExterne).queryByTestId('lien-historique')).toBeNull();
+        expect(within(vtExterne).getByText(/Aucune vérification enregistrée/)).toBeInTheDocument();
+      });
+
+      it("maintenances vides : aucun lien vers l'historique", async () => {
+        mockFiche();
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=maintenances' });
+        expect(await screen.findByText('Aucune panne enregistrée.')).toBeInTheDocument();
+        expect(screen.getByText('Aucune maintenance préventive enregistrée.')).toBeInTheDocument();
+        expect(screen.queryByTestId('lien-historique')).toBeNull();
+      });
+
+      it('onglet à droite de « Maintenances », flèches du clavier', async () => {
+        expect(ONGLETS.map(o => o.id)).toEqual(['informations', 'controles', 'maintenances', 'historique']);
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        mockFiche({ verifs: vtsAnnees });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=maintenances' });
+        const onglets = await screen.findAllByRole('tab');
+        expect(onglets.map(o => o.textContent)).toEqual(['Informations', 'Contrôles', 'Maintenances', 'Historique']);
+        screen.getByRole('tab', { name: 'Maintenances' }).focus();
+        await user.keyboard('{ArrowRight}');
+        await waitFor(() => expect(screen.getByRole('tab', { name: 'Historique' })).toHaveAttribute('aria-selected', 'true'));
+        await waitFor(() => expect(screen.getByRole('tab', { name: 'Historique' })).toHaveFocus());
+        expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'panneau-historique');
+        await user.keyboard('{ArrowRight}');
+        await waitFor(() => expect(screen.getByRole('tab', { name: 'Informations' })).toHaveAttribute('aria-selected', 'true'));
+      });
+
+      it('contenu : toutes les années, plus récente d\'abord ; lien vers la page avec cet appareil ouvert', async () => {
+        mockFiche({ verifs: vtsAnnees, pannes: pannesAnnees, preventives: preventivesAnnees });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=historique' });
+        await waitFor(() => expect(document.querySelector('[data-verification="4"]')).not.toBeNull());
+        const annees = within(screen.getByRole('tabpanel')).getAllByRole('heading', { level: 3 }).map(h => h.textContent);
+        expect(annees).toEqual(['2025', '2024', '2023', '2022', '2021']);
+        for (const sel of ['[data-verification="5"]', '[data-panne="51"]', '[data-preventive="61"]']) expect(document.querySelector(sel)).not.toBeNull();
+        expect(screen.getByTestId('historique-resume')).toHaveTextContent('9 entrées');
+        expect(screen.getByRole('link', { name: "Voir l'historique de tous les appareils" })).toHaveAttribute('href', '/historique?ouvrir=1');
+        // Aucun sélecteur d'appareil dans la fiche.
+        expect(screen.queryByLabelText('Appareil')).not.toBeInTheDocument();
+      });
+
+      it('lignes modifiables (mêmes actions que les cartes) : modifier une ancienne panne et une ancienne VT', async () => {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        mockFiche({ verifs: vtsAnnees, pannes: pannesAnnees, preventives: preventivesAnnees });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=historique' });
+        await user.click(await screen.findByRole('button', { name: 'Modifier : panne « Écran » réparée le 02/02/2022' }));
+        expect(screen.getByLabelText(/Date de la réparation/)).toHaveValue('02/02/2022');
+        await user.click(screen.getByRole('button', { name: 'Annuler' }));
+        const ancienneVt = document.querySelector('[data-verification="4"]') as HTMLElement;
+        expect(within(ancienneVt).getByText('Vérification technique interne')).toBeInTheDocument();
+        expect(within(ancienneVt).getByRole('button', { name: /^Modifier/ })).toBeInTheDocument();
+        expect(within(ancienneVt).getByRole('button', { name: /^Supprimer/ })).toBeInTheDocument();
+        expect(within(ancienneVt).getByRole('button', { name: /^Joindre/ })).toBeInTheDocument();
+        const anciennePrev = document.querySelector('[data-preventive="61"]') as HTMLElement;
+        expect(within(anciennePrev).getByRole('button', { name: /^Modifier/ })).toBeInTheDocument();
+      });
+
+      it('VT à grille : l\'« À réaliser » d\'une ancienne grille est clôturé par la plus récente', async () => {
+        mockFiche({
+          verifs: [verif(1, 'annuelle_interne', '2025-12-01'), verif(3, 'annuelle_interne', '2024-12-01')],
+          grilles: [grilleVt(1, 1, '2025-12-01', ['C', 'AR']), grilleVt(3, 1, '2024-12-01', ['C', 'AR'])],
+        });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=historique' });
+        await waitFor(() => expect(document.querySelector('[data-verification="3"]')).not.toBeNull());
+        expect(within(document.querySelector('[data-verification="1"]') as HTMLElement).getByText(/À réaliser :/)).toHaveTextContent('non marqué fait');
+        expect(within(document.querySelector('[data-verification="3"]') as HTMLElement).getByText(/À réaliser :/)).toHaveTextContent('clôturé par une vérification technique interne plus récente');
+      });
+
+      it('cartes : seulement les dernières entrées ; statut et échéances calculés sur toutes les données', async () => {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        // Cycle CQ courant avec un interne 3 mois en retard (échéance 10/02/2026 < 01/03/2026).
+        mockFiche({
+          verifs: vtsAnnees,
+          controles: [cq(10, 'externe', '2025-11-10', 'realise'), cq(11, 'partiel_interne', '2026-02-10', 'planifie'), cq(12, 'complet_interne', '2026-05-10', 'planifie'), cq(13, 'partiel_interne', '2026-08-10', 'planifie')],
+          pannes: pannesAnnees,
+          preventives: preventivesAnnees,
+        });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
+        expect(await headerBadge('En retard')).toHaveClass('bg-dangerBg');
+        const vtInterne = screen.getByRole('region', { name: /Vérification technique interne/ });
+        expect(within(vtInterne).getAllByText('01/12/2025').length).toBeGreaterThan(0);
+        expect(vtInterne.querySelectorAll('[data-verification]')).toHaveLength(1);
+        expect(within(vtInterne).queryByText('01/12/2024')).not.toBeInTheDocument();
+        expect(within(vtInterne).getByTestId('lien-historique')).toHaveTextContent('(2 plus anciennes)');
+        // L'interne en retard reste sur la carte CQ (à réaliser), pas dans l'historique.
+        expect(screen.getByText('Contrôle qualité partiel interne (3 mois)')).toBeInTheDocument();
+        await user.click(screen.getByRole('tab', { name: 'Historique' }));
+        await waitFor(() => expect(document.querySelector('[data-entree="cq-10"]')).not.toBeNull());
+        expect(document.querySelector('[data-entree="cq-11"]')).toBeNull();
+        expect(await headerBadge('En retard')).toBeInTheDocument();
+      });
+
+      it('filtre sans résultat dans la fiche : message et réinitialisation', async () => {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        mockFiche({ verifs: vtsAnnees });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=historique' });
+        await waitFor(() => expect(document.querySelector('[data-verification="4"]')).not.toBeNull());
+        await user.selectOptions(screen.getByLabelText('Type'), 'panne');
+        expect(screen.getByTestId('historique-aucun-resultat')).toBeInTheDocument();
+        await user.click(screen.getByRole('button', { name: 'Réinitialiser les filtres' }));
+        expect(document.querySelector('[data-verification="4"]')).not.toBeNull();
       });
     });
 

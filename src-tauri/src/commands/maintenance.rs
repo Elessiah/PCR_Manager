@@ -35,12 +35,12 @@ pub(crate) fn verifier_panne(type_panne: &str, date_panne: &str, constat: &str, 
     }
     Ok(SaisiePanne {
         type_panne,
-        date_panne: crate::validators::required_past_date("La date de la panne", date_panne, aujourd_hui)?,
+        date_panne: crate::validators::required_past_date("La date de la réparation", date_panne, aujourd_hui)?,
         constat: crate::validators::texte_saisi("Le constat", Some(constat), CONSTAT_MAX, true)?.unwrap_or_default(),
     })
 }
 
-fn ligne_panne(r: &rusqlite::Row) -> rusqlite::Result<Panne> {
+pub(crate) fn ligne_panne(r: &rusqlite::Row) -> rusqlite::Result<Panne> {
     Ok(Panne { id: r.get(0)?, appareil_id: r.get(1)?, type_panne: r.get(2)?, date_panne: r.get(3)?, constat: r.get(4)?, created_at: r.get(5)? })
 }
 
@@ -163,7 +163,7 @@ pub(crate) fn verifier_preventive(
     })
 }
 
-fn ligne_preventive(r: &rusqlite::Row) -> rusqlite::Result<MaintenancePreventive> {
+pub(crate) fn ligne_preventive(r: &rusqlite::Row) -> rusqlite::Result<MaintenancePreventive> {
     Ok(MaintenancePreventive {
         id: r.get(0)?,
         appareil_id: r.get(1)?,
