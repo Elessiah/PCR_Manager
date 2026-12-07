@@ -178,21 +178,16 @@ Demande (07/12/2026) : remplir les formulaires (évaluations, validations intern
 - [ ] **P6 · Grille VT interne depuis le téléphone**.
 - [ ] **P7 · Documentation utilisateur et `docs/security.md`** alignés sur le protocole réel.
 - [ ] **P8 · Tranches 2 et 3** (AR fait, CQ, VT externe, pannes, préventives, formation appareil, habilitation) selon décisions.
-- décision requise (détails dans `docs/saisie-telephone.md` § 11) :
-  1. « Validations internes » = grille de vérification technique interne, ou contrôles qualité internes ?
+- Décisions de l'utilisateur du 07/12/2026 (détails dans `docs/saisie-telephone.md` § 11) :
+  1. « Validations internes » = **grille de vérification technique interne** (VT interne).
+  3. Réseau : **Wi-Fi de l'établissement, sinon partage de connexion de l'iPhone** (P1 vérifie l'isolation des clients).
+  4, 5, 6, 7, 10, 11, 14 : **propositions acceptées** (suffixe neutre + correction sur le Mac ; validation obligatoire sur le Mac ; liste abrégée seulement après autorisation par session ; effacement après 60 s en arrière-plan ; visite médicale exclue ; un seul téléphone à la fois ; clés dans la base SQLCipher).
+  12. Installation du profil : **AirDrop ; sinon par le partage de connexion de l'iPhone avec le Mac seul connecté, empreinte comparée en entier (écran guidé)**. Le téléchargement du profil sur un réseau partagé (Wi-Fi de l'établissement) est interdit.
+- décision requise :
   2. Version d'iOS du téléphone.
-  3. Réseau utilisé (box, Wi-Fi de l'établissement avec isolation des clients ?, partage de connexion).
-  4. Collisions « Ker. H. » : suffixe neutre + correction sur le Mac (proposé), fonction abrégée ou prénom allongé ?
-  5. Saisie reçue : validation obligatoire sur le Mac (proposé) ou enregistrement direct ?
-  6. Liste abrégée envoyée seulement après autorisation par session sur le Mac (proposé) ?
-  7. Durée tolérée en arrière-plan sur le téléphone avant effacement (proposé : 60 s).
   8. Libellé d'un appareil envoyé au téléphone.
   9. Pièces jointes PDF depuis le téléphone (tranche 2) ?
-  10. Visite médicale exclue du téléphone (proposé) ?
-  11. Un seul téléphone en session à la fois (proposé) ?
-  12. AirDrop indisponible : repli par téléchargement du profil en clair (risque : autorité d'un attaquant approuvée sur le téléphone si l'empreinte n'est pas comparée) ou pas de saisie sur ce téléphone ? (revue de sécurité du 07/12/2026 : AirDrop seul par défaut)
   13. Si iOS n'applique pas *Name Constraints* (vérifié en P1) : option B acceptée (clé d'autorité gardée sur le Mac, capable de signer pour n'importe quel site) ou pas de saisie sur ce réseau ?
-  14. Clés de la saisie téléphone côté Mac : base SQLCipher (proposé) ou élément du trousseau fichier (possible sans demande répétée grâce à la signature auto-signée, mais pas « cet appareil uniquement », qui exige un profil de provisionnement Apple) ?
 - [ ] **Pour le gestionnaire : `CLAUDE.md` section « iPhone Auth Protocol » obsolète** (code retiré en `71aab32` : `auth_iphone.rs`, `ecies.rs`, serveur HTTP local) ; à retirer ou réécrire.
 
 ## Hors lot

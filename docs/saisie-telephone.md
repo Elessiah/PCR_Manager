@@ -631,6 +631,12 @@ Chaque lot est autonome et relu seul (pipeline habituel : impl, revues UI / donn
 
 ## 11. Décisions requises
 
+> **Arbitrages de l'utilisateur du 07/12/2026** (prévalent sur les propositions ci-dessous) :
+> n° 1 = grille VT interne ; n° 3 = Wi-Fi de l'établissement, sinon partage de connexion de l'iPhone ;
+> n° 4, 5, 6, 7, 10, 11, 14 = propositions acceptées ; n° 12 = AirDrop, sinon installation du profil
+> par le partage de connexion de l'iPhone avec le Mac seul connecté et empreinte comparée en entier
+> (écran guidé), jamais par téléchargement sur un réseau partagé. Restent ouverts : n° 2, 8, 9, 13.
+
 1. « Validations internes » = grille de vérification technique interne, ou contrôles qualité
    internes ?
 2. Version d'iOS du téléphone (cible de build de `mobile/`).
