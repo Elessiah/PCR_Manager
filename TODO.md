@@ -230,6 +230,12 @@ Demande (07/12/2026) : « Structurer un historique pour les contrôles qualités
   - Décision du 07/12/2026 : **appareil supprimé = historique supprimé, laissé tel quel** (pas de statut « retiré »).
   - Décision du 07/12/2026 : **export PDF de l'historique** (filtres appliqués), exception confirmée par l'utilisateur à la règle « jamais de donnée en clair hors de la base » : données d'appareils et de contrôles seulement (aucune donnée de santé ni identifiant de travailleur ; noms d'intervenant / organisme seulement s'ils figurent déjà dans les contrôles), fichier écrit seulement à l'emplacement choisi par l'utilisateur, comme les PDF de grille VT existants.
 
+## Lot S — Sauvegardes sans limite de taille (feat)
+
+Demande (07/12/2026) : l'historique garde tous les PDF sans limite de date. Impact constaté : une sauvegarde `.pcrexp` charge tout en mémoire et n'accepte que 150 Mo de documents (50 Mo par fichier) ; au-delà, les documents les plus récents (ordre des `id`) sont exclus de la sauvegarde. Avec des années de rapports, la sauvegarde finirait par ne plus contenir les nouveaux PDF.
+
+- [ ] **S1 · Format `PCREXP03` par morceaux** (décision du 07/12/2026 : « Nouveau format sans limite ») : écrit et lu au fil de l'eau, sans charger toute la sauvegarde ni tous les documents en mémoire ; tous les PDF inclus quelle que soit la taille totale (bornes anti-abus gardées par document et par nombre, à justifier). Chiffrement par morceaux authentifiés (AES-256-GCM, nonce dérivé et unique par morceau, ordre et fin de flux authentifiés : ni réordonnancement, ni troncature, ni morceau rejoué), dérivation Argon2id du code identique à `PCREXP02`, en-tête versionné authentifié (règle post-quantique : version d'algorithme). Lecture conservée de `PCREXP01` / `PCREXP02` ; une version antérieure refuse `PCREXP03` (mettre à jour les deux postes). Import toujours tout ou rien (aucun import partiel), fichiers temporaires chiffrés uniquement et nettoyés, enregistrement sûr du lot Q conservé. Mémoire bornée vérifiée par un test (sauvegarde de plusieurs centaines de Mo). Compatible macOS 10.15.
+
 ## Hors lot
 
 <!-- Problèmes trouvés en dehors du périmètre d'un lot. -->
