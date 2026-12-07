@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="PCR diag">
+  <meta name="format-detection" content="telephone=no">
+  <title>PCR Manager — diagnostic saisie téléphone</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icone.png">
+  <link rel="stylesheet" href="/diag.css">
+  <script type="module" src="/diag.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Diagnostic saisie téléphone</h1>
+    <p class="note">Test technique sans aucune donnée : rien n'est enregistré ni envoyé ailleurs qu'au Mac.</p>
+
+    <p id="chargement" class="alerte">Chargement du diagnostic… Si ce message reste affiché, notez « JS=0 » dans le guide.</p>
+
+    <section id="etat-pwa" hidden>
+      <h2>1. Écran d'accueil</h2>
+      <p id="consigne-pwa"></p>
+    </section>
+
+    <section>
+      <h2>2. Résultats</h2>
+      <ul id="liste"></ul>
+    </section>
+
+    <section>
+      <h2>3. Caméra</h2>
+      <p>Appuyez sur le bouton puis autorisez la caméra. Aucune image n'est enregistrée ni envoyée.</p>
+      <button type="button" id="bouton-camera">Tester la caméra</button>
+      <video id="video" playsinline muted hidden></video>
+    </section>
+
+    <section>
+      <h2>4. Code à recopier dans le guide</h2>
+      <p>Ce code est aussi envoyé au Mac (il s'affiche dans le Terminal).</p>
+      <output id="code" class="code"></output>
+      <p id="envoi" class="note"></p>
+      <button type="button" id="bouton-relancer">Relancer les tests</button>
+      <button type="button" id="bouton-envoyer">Renvoyer le code au Mac</button>
+    </section>
+
+    <section>
+      <h2>5. Fin du test</h2>
+      <p>Effacez les clés de test de ce téléphone avant de supprimer l'icône et le profil.</p>
+      <button type="button" id="bouton-effacer">Effacer les clés de test</button>
+      <p id="effacement" class="note"></p>
+    </section>
+  </main>
+</body>
+</html>
