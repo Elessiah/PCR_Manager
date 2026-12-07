@@ -117,7 +117,17 @@ flowchart LR
 - **Limites** (proposition) : 4 connexions simultanées, 1 téléphone en session à la fois,
   10 requêtes / s par adresse, corps limité à 64 Ko, délais de lecture / écriture de 10 s, 5 échecs
   d'authentification → adresse bloquée 5 min. Le pare-feu applicatif de macOS (s'il est activé)
-  demandera d'autoriser les connexions entrantes de PCR Manager.
+  demandera d'autoriser les connexions entrantes de PCR Manager. Une connexion qui n'a pas encore
+  ouvert de session chiffrée (§ 5.3) est fermée en premier quand la limite est atteinte (sinon
+  quelques connexions lentes d'un tiers bloqueraient le vrai téléphone). Le blocage par adresse peut
+  être déclenché par un tiers qui usurpe l'adresse du téléphone : c'est un déni de service accepté
+  (bouton « Débloquer » sur le Mac), jamais une fuite.
+- **En-têtes** (défense en profondeur contre le *DNS rebinding* et les appels d'autres sites) :
+  l'en-tête `Host` doit valoir exactement `<nom>.local:47820` (ou l'IP du certificat en option B),
+  l'en-tête `Origin` des requêtes `/api/*` exactement l'origine de la PWA ; sinon 421 / 403 sans
+  détail. Aucun cookie, aucune authentification ambiante (l'API n'accepte que des messages chiffrés
+  avec la clé de session), aucun en-tête CORS (`Access-Control-Allow-*` jamais émis) ;
+  `Cache-Control: no-store` et `X-Content-Type-Options: nosniff` sur toutes les réponses de l'API.
 - **Indicateur** dans l'application : « Saisie téléphone active — iPhone de … » + « Arrêter ». Les
   demandes d'appairage s'affichent dans une fenêtre à accepter / refuser.
 - **Aucune API de lecture** au-delà de : la liste abrégée (§ 6.1), la liste des appareils pour la
@@ -127,6 +137,17 @@ flowchart LR
   session Mac authentifiée.
 - **Journal** : `journal_acces` reçoit « appairage », « révocation », « saisie reçue du téléphone
   <nom> » ; jamais le contenu d'une saisie dans un journal texte, un message d'erreur ou un log.
+  Le serveur n'écrit **rien** sur la sortie standard / d'erreur (ni corps de requête, ni `ref`, ni
+  adresse IP, ni clé) ; les réponses d'erreur au téléphone sont des codes génériques
+  (« session expirée », « saisie refusée : champ X invalide ») sans donnée de la base. Test en P2 :
+  aucun `println!` / `eprintln!` / `log::` dans `saisie_mobile/`.
+- **Clés côté Mac** (`M`, clé du certificat serveur, autorité en option B) : Trousseau, éléments
+  « cet appareil uniquement, déverrouillé » (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly` : jamais
+  synchronisés par iCloud) ; effacées par la réinitialisation du lot L et quand l'utilisateur
+  désactive définitivement la saisie téléphone.
+- **Nom du téléphone** saisi à l'appairage : 40 caractères au plus, caractères de contrôle refusés,
+  affiché comme texte (jamais interprété) ; il n'est utile qu'à l'utilisateur, ne pas y mettre de
+  nom de personne (conseil affiché).
 
 ### 4.2 Côté téléphone (PWA dans ce dépôt)
 
@@ -152,8 +173,25 @@ flowchart LR
 - Seul contenu persistant : en IndexedDB, la **clé privée d'appairage non extractible**
   (`CryptoKey`, `extractable: false`), la clé publique du Mac et l'identifiant d'appairage. Aucune
   donnée de travailleur, d'appareil ni de saisie.
-- Interface en français, dates JJ/MM/AAAA, `autocomplete="off"`, aucune écriture dans le
-  presse-papiers.
+- Interface en français, dates JJ/MM/AAAA, `autocomplete="off"`, `autocorrect="off"`,
+  `autocapitalize="off"`, `spellcheck="false"` sur les champs libres (le clavier d'iOS apprend des
+  mots tapés : ces attributs le limitent, sans garantie ; à vérifier en P4), aucune écriture dans le
+  presse-papiers. Les champs libres sont réduits au minimum (intervenant de la grille VT).
+- **Réalisme de l'effacement** : en JavaScript, « effacer » veut dire abandonner les références
+  (état React remis à zéro, `CryptoKey` de session oubliée) ; le ramasse-miettes libère la mémoire
+  plus tard et une chaîne ne peut pas être mise à zéro. C'est acceptable parce que la mémoire d'une
+  application iOS n'est lisible par aucune autre application, mais ce n'est **pas** un effacement
+  sûr : la documentation ne doit pas le présenter ainsi.
+- **Capture du sélecteur d'applications** : iOS photographie l'écran au passage en arrière-plan et
+  une page web n'a **aucune API** pour l'empêcher. La PWA masque le formulaire sur
+  `visibilitychange` / `pagehide`, sans garantie que le masquage précède la capture (à mesurer en
+  P5) ; la capture reste dans le stockage chiffré de l'iPhone.
+- **Cache navigateur** : toutes les réponses de l'API en `no-store` ; la coquille (seule chose en
+  cache) ne contient aucune donnée ; une PWA d'écran d'accueil n'a pas de bouton « Précédent ».
+- **Clé `T`** : générée avec `extractable: false` et l'usage `deriveBits` seul ; WebKit permet de
+  ranger un `CryptoKey` dans IndexedDB sans en exposer les octets (clonage structuré). Ce n'est
+  **pas** le Secure Enclave : un attaquant qui exécute du code dans l'origine de la PWA peut
+  **utiliser** la clé (pas la copier). Seul cas : code de la PWA remplacé (voir § 5.3, limites).
 
 ### 4.3 Contraintes iOS — faits vérifiés
 
@@ -187,18 +225,30 @@ plus lu), EKU `id-kp-serverAuth`, validité **≤ 825 jours**.
 Schéma proposé (généré par l'application sur le Mac de l'utilisateur, jamais dans le dépôt) :
 
 1. Une **autorité locale** « PCR Manager — <nom du Mac> » (ECDSA P-256, `CA:true`, longueur de
-   chaîne 0) est générée.
+   chaîne 0) est générée. Elle doit porter un **CN** et l'extension *Basic Constraints* : sans eux,
+   iOS ne la propose pas dans *Réglages des certificats* (signalé sur les forums développeurs
+   d'Apple, à confirmer en P1 ; des régressions de cet écran ont aussi été signalées sous iOS 18).
 2. Elle signe un **certificat serveur** (ECDSA P-256, SAN `<nom>.local`, EKU serverAuth,
    validité 825 jours).
 3. **Option A (recommandée)** : la clé privée de l'autorité est **détruite** aussitôt (`zeroize`,
    jamais écrite) : personne, pas même un voleur du Mac, ne peut ensuite fabriquer un autre
    certificat accepté par l'iPhone. Renouvellement (environ tous les 2 ans, ou changement de nom du
    Mac) = nouvelle autorité + nouveau profil à installer.
+   En défense en profondeur, l'autorité de l'option A porte aussi *Name Constraints* limitée à
+   `<nom>.local` si P1 montre qu'iOS l'accepte (sinon on s'en passe : la clé est détruite).
    **Option B (repli si `.local` ne fonctionne pas)** : clé de l'autorité gardée dans le
    **Trousseau**, certificat serveur réémis avec l'IP courante quand elle change ; autorité limitée
    par l'extension *Name Constraints* aux plages privées (prise en charge par iOS **à vérifier en P1
-   sur un vrai iPhone** — ne pas la supposer).
-4. La **clé privée du certificat serveur** est conservée dans le **Trousseau** ou dans la base
+   sur un vrai iPhone** — ne pas la supposer ; seul témoignage trouvé : un fil des forums Apple
+   indiquant qu'iOS 9 l'appliquait strictement). **Décision requise si P1 montre qu'iOS ne
+   l'applique pas** : l'option B laisserait alors sur le Mac une clé capable de faire accepter par
+   l'iPhone un certificat pour **n'importe quel site** (un logiciel malveillant ou un voleur du Mac
+   déverrouillé pourrait intercepter tout le HTTPS du téléphone) ; préférer alors renoncer à la
+   saisie sur ce réseau.
+4. Si le nom Bonjour du Mac change (renommage, conflit « nom-2.local »), le certificat ne correspond
+   plus : l'application le détecte au démarrage du serveur et propose de refaire la préparation
+   (nouveau profil, réappairage), sans jamais réémettre en silence.
+5. La **clé privée du certificat serveur** est conservée dans le **Trousseau** ou dans la base
    SQLCipher ; jamais en clair sur disque.
 
 **Risque à expliquer à l'utilisateur** : une autorité racine « pleinement approuvée » sur l'iPhone
@@ -210,15 +260,25 @@ l'option A (clé détruite) et le retrait du profil quand la saisie n'est plus u
 1. Sur le Mac : *Saisie depuis le téléphone › Préparer l'iPhone*. L'application affiche
    l'**empreinte SHA-256** de l'autorité.
 2. Transfert du profil (`.mobileconfig` contenant **uniquement** le certificat public de
-   l'autorité, aucune donnée) :
-   - de préférence par **AirDrop** depuis le Mac (local, sans Internet) ;
-   - à défaut, téléchargement sur `http://<nom>.local:47821/profil` (port en clair ouvert seulement
-     pendant cette étape, ne sert que ce fichier public) ; un attaquant du réseau pourrait substituer
-     le fichier, d'où l'étape 4.
+   l'autorité, aucune donnée) : **par AirDrop seulement** depuis le Mac (liaison directe
+   Mac ↔ iPhone, hors du Wi-Fi partagé, sans Internet ; l'utilisateur choisit son propre iPhone).
+   **Aucun port HTTP en clair n'est ouvert.** Raison (revue de sécurité du 07/12/2026, finding
+   majeur) : un fichier servi en clair sur le Wi-Fi peut être remplacé par n'importe quel poste du
+   réseau ; si l'utilisateur saute la comparaison de l'étape 4 (64 caractères hexadécimaux), il
+   approuve totalement **l'autorité de l'attaquant** : celui-ci peut alors intercepter tout le HTTPS
+   du téléphone (banque, messagerie) et servir une fausse PWA qui lit les saisies en clair ; le
+   chiffrement de bout en bout n'y peut rien, puisque son code viendrait de l'attaquant. Un appareil
+   pas encore vérifié n'a pas non plus à recevoir quoi que ce soit par le réseau (règle réseau du
+   07/12/2026). **Décision requise** si AirDrop est indisponible (iPhone géré, AirDrop désactivé) :
+   autoriser un repli par téléchargement en clair (risque ci-dessus, comparaison d'empreinte
+   obligatoire) ou renoncer à la saisie sur ce téléphone.
 3. Sur l'iPhone : *Réglages › Général › VPN et gestion de l'appareil* (« Profils » sur les
    anciennes versions d'iOS) › profil téléchargé › *Installer* (code de l'iPhone demandé).
 4. Avant d'activer la confiance : ouvrir les détails du certificat du profil et comparer
-   l'empreinte SHA-256 avec celle du Mac. Différente → ne pas continuer, supprimer le profil.
+   l'empreinte SHA-256 avec celle du Mac, affichée par groupes de 4 caractères ; comparer **au
+   moins** les 16 premiers et les 16 derniers caractères (fabriquer un certificat qui coïncide sur
+   ces 128 bits est hors de portée). Différente → ne pas continuer, supprimer le profil. Même avec
+   AirDrop, cette étape protège contre un profil reçu d'un autre appareil.
 5. *Réglages › Général › Informations › Réglages des certificats* → activer « PCR Manager — … » sous
    « Activer la confiance totale pour les certificats racines ». Un profil installé à la main n'est
    **pas** approuvé pour TLS tant que cette étape n'est pas faite (Apple, *Trust manually installed
@@ -228,8 +288,14 @@ l'option A (clé détruite) et le retrait du profil quand la saisie n'est plus u
 
 ### 5.3 Chiffrement de bout en bout (en plus de TLS)
 
-TLS protège le transport ; une seconde couche applicative protège contre une erreur de confiance TLS
-(mauvais profil approuvé, proxy) et lie chaque message au téléphone appairé.
+TLS protège le transport ; une seconde couche applicative **authentifie les deux appareils**
+(le téléphone appairé et le Mac épinglé), protège contre le rejeu et rend inutile une simple
+connexion au port. **Limite à ne pas cacher** : le code de la PWA est lui-même livré par TLS ; si
+la confiance TLS est trompée (autorité d'un attaquant approuvée, téléphone géré par un MDM qui
+installe un proxy), l'attaquant peut servir un code modifié qui lit les saisies **avant** le
+chiffrement. La seconde couche ne remplace donc pas la vérification de l'autorité (§ 5.2) : elle
+protège contre un tiers qui n'a **pas** de certificat accepté (faux serveur, mDNS empoisonné,
+écoute), et sert de preuve d'identité du téléphone pour le Mac.
 
 - Primitives Web Crypto retenues : **ECDH P-256**, **HKDF-SHA-256**, **AES-256-GCM** (X25519 n'est
   arrivé que tardivement dans Safari : non retenu ; versions exactes à vérifier sur la table de
@@ -237,18 +303,35 @@ TLS protège le transport ; une seconde couche applicative protège contre une e
 - **Clés longues** : Mac `M` (P-256, privée dans le Trousseau, publique dans le QR d'appairage) ;
   téléphone `T` (P-256 générée dans la PWA, `extractable: false`, publique envoyée à l'appairage).
 - **Clé de session** : à chaque ouverture, le téléphone génère une clé éphémère `t`, le Mac une clé
-  éphémère `m` ;
-  `K = HKDF-SHA256(IKM = ECDH(T, M) ‖ ECDH(t, m), sel = nonce_tel ‖ nonce_mac,
-  info = "PCRManager-saisie-v1" ‖ id_appairage)` → deux clés AES-256-GCM (une par sens).
+  éphémère `m` (secret de session persistant après coup : la fuite ultérieure de `T` ou `M` ne
+  déchiffre pas une session passée) ;
+  `IKM = ECDH(T, M) ‖ ECDH(t, m)` (Web Crypto : `deriveBits`, concaténés puis importés comme clé
+  HKDF), `sel = nonce_tel ‖ nonce_mac` (2 × 128 bits aléatoires),
+  `transcript = SHA-256("PCRManager-saisie-v1" ‖ id_appairage ‖ T_pub ‖ M_pub ‖ t_pub ‖ m_pub)` ;
+  deux clés AES-256-GCM distinctes, `info = transcript ‖ "tel->mac"` et `info = transcript ‖
+  "mac->tel"` (lier les clés publiques éphémères et statiques au calcul évite qu'un tiers les
+  échange sans être détecté).
+- **Confirmation de clé** : la réponse du Mac à l'ouverture contient un premier message chiffré
+  (`seq = 0`, sens mac→tel, contenu fixe + `id_session`) ; le téléphone n'envoie **aucune** donnée
+  tant qu'il ne l'a pas déchiffré. Un faux serveur est ainsi détecté avant le moindre envoi.
   La clé publique `M` vient **du QR** (jamais du réseau) : un faux serveur qui se ferait passer pour
   le Mac (IP usurpée, mDNS empoisonné) ne peut pas calculer `ECDH(T, M)` → échec. C'est
   l'**épinglage** du Mac, indépendant du certificat TLS.
 - **Messages** : `{ seq, ciphertext }` ; `seq` entier strictement croissant par sens et par session,
-  inclus dans les données associées (AAD) avec l'id de session et le sens ; IV de 96 bits dérivé de
-  (sens, `seq`), jamais réutilisé avec la même clé. Le récepteur refuse tout `seq` ≤ dernier accepté
-  → **protection contre le rejeu et le réordonnancement**.
-- **Envoi idempotent** : chaque saisie porte un `id_saisie` aléatoire de 128 bits ; le Mac refuse un
-  `id_saisie` déjà reçu (double appui, renvoi après coupure).
+  inclus dans les données associées (AAD) avec l'id de session, le sens et le **type de message**
+  (route : liste, saisie, attente…), pour qu'un message chiffré ne puisse pas être rejoué sur une
+  autre route ; IV de 96 bits = `seq` sur 96 bits (clé propre à chaque sens, donc jamais deux fois
+  le même IV avec la même clé) ; session close avant 2³² messages. Le récepteur refuse tout `seq` ≤
+  dernier accepté → **protection contre le rejeu et le réordonnancement**. Conséquence : le
+  téléphone **sérialise** ses requêtes (une seule en vol : l'attente longue est annulée avant un
+  envoi de saisie), sinon une requête plus ancienne arrivée en retard serait refusée ; un refus de
+  `seq` ferme la session et le téléphone en rouvre une (la saisie reste en mémoire).
+- **Envoi idempotent** : chaque saisie porte un `id_saisie` aléatoire de 128 bits, contrôlé
+  **avant** la résolution de `ref` ; un `id_saisie` déjà reçu renvoie **le même accusé** (pas une
+  erreur), même dans une nouvelle session et après un redémarrage du Mac (les `id_saisie` reçus sont
+  gardés en base, table `saisie_recue` ou table dédiée, 30 jours). Le téléphone n'efface la saisie
+  **qu'à réception de l'accusé** : un accusé perdu (coupure Wi-Fi) ne fait ni perdre la saisie ni
+  créer un doublon.
 - **Durée** : session close après 15 min sans message, à l'arrêt du serveur et à la déconnexion du
   Mac ; clés de session effacées (`zeroize` côté Rust, références abandonnées côté PWA).
 
@@ -265,6 +348,12 @@ TLS protège le transport ; une seconde couche applicative protège contre une e
 
 Jamais envoyé : NIR, date de naissance, fonction, n° de dosimètre, évaluations précédentes, statut
 d'habilitation, historique.
+
+« Ker. H. » est une donnée **pseudonymisée, pas anonyme** : dans une petite équipe elle désigne une
+personne, et avec les cotations elle forme une donnée personnelle (résultat d'évaluation). Elle
+reste donc protégée comme le reste (TLS + chiffrement de bout en bout, jamais stockée sur le
+téléphone) ; l'abréviation limite seulement ce qu'un regard sur l'écran ou un téléphone volé en
+cours de session peut révéler.
 
 **Abréviation** : 3 premières lettres du prénom (« Jean-Pierre » → « Jea. ») + initiale du NOM
 (« DE LA FONTAINE » → « D. ») ; prénom de moins de 3 lettres gardé tel quel.
@@ -293,7 +382,11 @@ existant pré-rempli (`EvaluationForm`, `VtGrilleModal`), vérifie, puis enregis
 habituelle ; la ligne reçue est alors supprimée. Aucun enregistrement définitif sans action sur le
 Mac. Alternative : enregistrement direct (en brouillon pour une évaluation). **Décision requise :
 validation obligatoire sur le Mac ou enregistrement direct.** Les saisies reçues ne sont jamais
-exportées dans les sauvegardes (proposé).
+exportées dans les sauvegardes (proposé) : conséquence à afficher, une saisie reçue mais pas encore
+validée est perdue si le Mac est perdu ou réinitialisé avant validation ; l'application affiche le
+nombre de saisies en attente (tableau de bord, et avertissement avant une sauvegarde ou une
+réinitialisation). Une saisie reçue est contrôlée par les validateurs Rust **à la réception**
+(refus immédiat, jamais stockée invalide) puis **de nouveau** à l'enregistrement définitif.
 
 ## 7. Flux
 
@@ -306,7 +399,7 @@ sequenceDiagram
   participant P as PWA (iPhone)
   U->>M: Saisie depuis le téléphone › Appairer un téléphone
   M->>M: code d'appairage C (128 bits, 5 min, usage unique)
-  M-->>U: QR { hôte, port, empreinte du certificat, clé publique M, C }
+  M-->>U: QR { hôte, port, clé publique M, C }
   U->>P: Ouvre la PWA, scanne le QR (caméra dans la PWA)
   P->>P: génère T (non extractible), vérifie l'origine
   P->>M: POST /api/appairage { T_pub, nom saisi, HMAC(C, T_pub ‖ M_pub) }
@@ -321,7 +414,22 @@ sequenceDiagram
 
 Le code `C` et la clé `M_pub` ne transitent **que** par le QR (écran → caméra), jamais par le
 réseau. Révocation : liste des téléphones appairés sur le Mac (nom, date, dernière utilisation) ;
-« Révoquer » supprime `T_pub` : le téléphone ne peut plus ouvrir de session.
+« Révoquer » supprime `T_pub` **et ferme immédiatement** toute session ouverte par ce téléphone
+(clés de session effacées, attente longue coupée) : le téléphone ne peut plus rien envoyer.
+
+Précisions :
+
+- « Vérifie l'origine » : la PWA compare `location.origin` à `https://<hôte>:<port>` du QR et
+  refuse sinon. L'empreinte du certificat **ne figure pas** dans le QR : aucune API JavaScript ne
+  donne accès au certificat TLS, la PWA ne pourrait pas la vérifier.
+- La réponse `{ id_appairage }` est chiffrée avec une clé
+  `HKDF-SHA256(IKM = ECDH(T, M), sel = C, info = "PCRManager-appairage-v1" ‖ T_pub ‖ M_pub)` : seul
+  le téléphone qui détient `T` la lit, et la déchiffrer prouve que le serveur détient `M`.
+- `C` est consommé par la **première** requête valide : une seconde requête avec le même `C`
+  (QR photographié, regard par-dessus l'épaule) annule l'appairage en cours et affiche une alerte
+  sur le Mac ; le code de vérification à 6 chiffres permet de voir qu'un autre appareil a répondu.
+- Le Mac n'enregistre rien tant que l'utilisateur n'a pas accepté ; refus ou délai de 2 min →
+  rien n'est gardé.
 
 ### 7.2 Saisie lancée depuis le Mac
 
@@ -370,14 +478,19 @@ depuis le Mac sont possibles. **Décision requise.**
 | Attaquant sur le même Wi-Fi (actif) | Se connecte au port du Mac, tente d'appairer | Appairage impossible sans le code `C` du QR + acceptation sur le Mac + code de vérification ; limites de débit ; serveur éteint par défaut. |
 | Faux serveur « Mac » | Usurpation d'IP / de réponse mDNS, point d'accès pirate | Certificat d'une autorité locale dont la clé est détruite (option A) + clé `M_pub` épinglée depuis le QR : sans `M`, aucune clé de session. |
 | Rejeu / réordonnancement | Renvoi d'une saisie capturée | `seq` strictement croissant dans l'AAD, sessions éphémères, `id_saisie` refusé une seconde fois. |
-| Téléphone volé / déverrouillé | Accès à la PWA | Aucune donnée stockée (seulement la clé d'appairage) ; aucune session si le Mac n'a pas activé la saisie ; révocation depuis le Mac ; liste abrégée seulement si autorisée. |
+| Téléphone volé / déverrouillé | Accès à la PWA | Aucune donnée stockée (seulement la clé d'appairage) ; aucune session si le Mac n'a pas activé la saisie ; révocation depuis le Mac (ferme la session en cours) ; liste abrégée seulement si autorisée ; les saisies envoyées passent par la boîte « Saisies reçues » (si la décision 5 la retient), ce qui bloque une saisie fabriquée. |
+| Autorité d'un attaquant approuvée sur le téléphone | Profil substitué à l'installation, ou téléphone géré (MDM) avec proxy d'entreprise | Profil par AirDrop seulement + comparaison d'empreinte (§ 5.2). **Non couvert** par le chiffrement de bout en bout (le code de la PWA viendrait de l'attaquant). Téléphone géré par un MDM tiers : déconseillé pour la saisie (à écrire dans la documentation utilisateur). |
+| QR d'appairage photographié | Un tiers scanne le QR avant le vrai téléphone | `C` à usage unique, seconde tentative = alerte et annulation, code de vérification à 6 chiffres, acceptation sur le Mac. |
+| Code de la PWA modifié | Mise à jour malveillante de la coquille | La coquille ne vient que du Mac (ressources embarquées dans l'application signée) ; un tiers sans certificat accepté ne peut pas la remplacer (le service worker ne s'installe qu'en HTTPS valide). |
+| *DNS rebinding* / site tiers | Une page d'un autre site appelle `https://<nom>.local:47820` | Certificat valable seulement pour `<nom>.local` ; contrôle strict de `Host` et `Origin` ; aucun cookie ni en-tête CORS ; API utilisable seulement avec la clé de session. |
 | Page malveillante sur le téléphone | Autre site qui appelle l'API | Origine différente → aucun accès au stockage de la PWA ; CORS fermé ; l'API exige la clé de session ; clé `T` non extractible. |
 | Clé d'appairage perdue / effacée | iOS efface le stockage, téléphone réinitialisé | Réappairage ; ancienne entrée révoquée sur le Mac. |
 | Fuite de la clé de l'autorité | Interception de tout HTTPS du téléphone | Option A : clé détruite après signature ; option B : Trousseau + contrainte de noms. Profil à retirer quand la saisie n'est plus utilisée. |
 | Raspberry Pi compromis | (s'il était utilisé) page piégée qui exfiltre les saisies | Pi **non utilisé** (§ 3). |
 | Bibliothèque piégée chargée en ligne | CDN compromis qui injecte du code dans la PWA | Aucune ressource distante : tout est embarqué et servi par le Mac, CSP `'self'` (règle réseau du 07/12/2026). |
-| Déni de service | Saturation du port | Limites de connexions, de débit et de taille ; bouton d'arrêt ; le reste de l'application n'en dépend pas (fil séparé). |
-| Données laissées sur le téléphone | Cache, capture du sélecteur d'applications | Aucun stockage, `no-store`, service worker sans cache d'API ; contenu masqué sur `visibilitychange` (capture du sélecteur d'applications par iOS : à vérifier en P5). |
+| Déni de service | Saturation du port, connexions lentes, blocage d'adresse usurpée | Limites de connexions, de débit et de taille ; connexions sans session fermées en premier ; bouton d'arrêt et « Débloquer » ; le reste de l'application n'en dépend pas (fil séparé). |
+| Données laissées sur le téléphone | Cache, capture du sélecteur d'applications, apprentissage du clavier | Aucun stockage, `no-store`, service worker sans cache d'API ; contenu masqué sur `visibilitychange` (sans garantie, § 4.2) ; correction automatique désactivée sur les champs libres. Effacement mémoire = abandon des références, pas un effacement sûr (§ 4.2). |
+| Fuite par les journaux | Corps de requête ou `ref` écrits dans un log | Aucune sortie console du serveur, erreurs génériques, journal `journal_acces` sans contenu (§ 4.1). |
 | Mac compromis | — | Hors périmètre (le Mac détient déjà toutes les données). |
 
 ## 9. Inventaire des formulaires
@@ -403,7 +516,10 @@ Chaque lot est autonome et relu seul (pipeline habituel : impl, revues UI / donn
 - **P1 · Preuve sur le réseau réel** : petit serveur TLS Rust derrière un réglage caché, autorité
   locale + certificat `.local`, page sans donnée ; vérifier sur le Mac Catalina et l'iPhone réel :
   résolution `.local`, installation et confiance du profil, contexte sécurisé, service worker,
-  Web Crypto P-256 / HKDF / AES-GCM, caméra dans la PWA, *Name Constraints*. Décide option A / B.
+  Web Crypto P-256 / HKDF / AES-GCM, `CryptoKey` non extractible dans IndexedDB d'une PWA d'écran
+  d'accueil, caméra dans la PWA, autorité visible dans *Réglages des certificats* (CN, *Basic
+  Constraints*), *Name Constraints*, transfert du profil par AirDrop depuis le Mac Catalina.
+  Décide option A / B.
 - **P2 · Serveur de saisie Mac** : démarrage / arrêt liés à la session, interface locale, port
   fixe, limites, bouton d'arrêt, indicateur, clés dans le Trousseau ; tests Rust (arrêt à la
   déconnexion, refus hors sous-réseau, limites).
@@ -439,6 +555,12 @@ Chaque lot est autonome et relu seul (pipeline habituel : impl, revues UI / donn
 9. Pièces jointes PDF depuis le téléphone (tranche 2) : exclues ou autorisées ?
 10. Visite médicale : exclue du téléphone (proposé) ?
 11. Un seul téléphone en session à la fois (proposé) ou plusieurs ?
+12. Si AirDrop est indisponible : repli par téléchargement du profil en clair (risque : autorité
+    d'un attaquant approuvée si l'empreinte n'est pas comparée, § 5.2) ou pas de saisie sur ce
+    téléphone ?
+13. Si P1 montre qu'iOS n'applique pas *Name Constraints* : option B (clé d'autorité gardée sur le
+    Mac, capable de signer pour n'importe quel site) acceptée, ou pas de saisie sur ce réseau
+    (§ 5.1) ?
 
 ## Références
 
@@ -455,3 +577,7 @@ Chaque lot est autonome et relu seul (pipeline habituel : impl, revues UI / donn
   d'accueil) : https://webkit.org/blog/10218/full-third-party-cookie-blocking-and-more/
 - WebKit Bugzilla 181849 — stockage des applications d'écran d'accueil séparé de Safari :
   https://bugs.webkit.org/show_bug.cgi?id=181849
+- Apple Developer Forums — autorité privée absente des *Réglages des certificats* (CN, *Basic
+  Constraints*, *Name Constraints* sous iOS 9) : https://developer.apple.com/forums/thread/89568 ;
+  régression iOS 18 : https://developer.apple.com/forums/thread/764673
+- MDN — `SubtleCrypto.deriveBits()` : https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/deriveBits

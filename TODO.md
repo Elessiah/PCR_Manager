@@ -160,7 +160,7 @@ Signalé par l'utilisateur le 06/12/2026 : Mac sous macOS Catalina 10.15.x. L'in
 
 Demande (07/12/2026) : remplir les formulaires (évaluations, validations internes…) depuis le téléphone, sans compte développeur Apple, sans affaiblir la sécurité. Décisions (07/12/2026) : échange local chiffré Mac ↔ téléphone (« Oui, avec chiffrement »), dans le cadre de la règle réseau du 07/12/2026 (appareils vérifiés du système PCR Manager, aucune bibliothèque récupérée en ligne, envois minimaux) ; saisie lancée par le Mac et par le téléphone ; liste des travailleurs abrégée « Ker. H. » + identifiant opaque par session ; téléphone reconnu par un jeton d'appairage (pas l'adresse MAC) ; aucune donnée conservée sur le téléphone après l'envoi. Conception : `docs/saisie-telephone.md` (PWA et API servies par le Mac, Raspberry Pi non utilisé).
 
-- [x] **P0 · Fait : conception (`docs/saisie-telephone.md`)** — architecture, flux, cryptographie (certificat local, chiffrement de bout en bout P-256 / HKDF / AES-GCM, séquences anti-rejeu), installation du profil sur l'iPhone, modèle de menace, minimisation des données, inventaire des formulaires, découpage.
+- [x] **P0 · Fait : conception (`docs/saisie-telephone.md`)** — architecture, flux, cryptographie (certificat local, chiffrement de bout en bout P-256 / HKDF / AES-GCM, séquences anti-rejeu), installation du profil sur l'iPhone, modèle de menace, minimisation des données, inventaire des formulaires, découpage. Revue de sécurité 1 (07/12/2026) : profil par AirDrop seulement (plus de port HTTP en clair), limites du chiffrement de bout en bout écrites, transcript et confirmation de clé, accusé idempotent, révocation immédiate, en-têtes `Host` / `Origin`, réalisme de l'effacement côté téléphone.
 - [ ] **P1 · Preuve sur le réseau réel** : serveur TLS minimal sans donnée, autorité locale + certificat `.local`, test sur le Mac Catalina et l'iPhone (résolution `.local`, confiance du profil, service worker, Web Crypto, caméra dans la PWA, *Name Constraints*) ; choisit l'option A ou B du certificat. Attend les décisions 2 et 3.
 - [ ] **P2 · Serveur de saisie Mac** : actif seulement session ouverte + mode activé, interface locale, port fixe, limites, bouton d'arrêt, indicateur, clés dans le Trousseau (effacées aussi par la réinitialisation du lot L).
 - [ ] **P3 · Appairage et chiffrement** : table `telephone_appaire`, QR, code de vérification, acceptation, liste / révocation, journal, chiffrement de bout en bout et séquences.
@@ -181,6 +181,8 @@ Demande (07/12/2026) : remplir les formulaires (évaluations, validations intern
   9. Pièces jointes PDF depuis le téléphone (tranche 2) ?
   10. Visite médicale exclue du téléphone (proposé) ?
   11. Un seul téléphone en session à la fois (proposé) ?
+  12. AirDrop indisponible : repli par téléchargement du profil en clair (risque : autorité d'un attaquant approuvée sur le téléphone si l'empreinte n'est pas comparée) ou pas de saisie sur ce téléphone ? (revue de sécurité du 07/12/2026 : AirDrop seul par défaut)
+  13. Si iOS n'applique pas *Name Constraints* (vérifié en P1) : option B acceptée (clé d'autorité gardée sur le Mac, capable de signer pour n'importe quel site) ou pas de saisie sur ce réseau ?
 - [ ] **Pour le gestionnaire : `CLAUDE.md` section « iPhone Auth Protocol » obsolète** (code retiré en `71aab32` : `auth_iphone.rs`, `ecies.rs`, serveur HTTP local) ; à retirer ou réécrire.
 
 ## Hors lot
