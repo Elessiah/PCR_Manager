@@ -116,9 +116,14 @@ flowchart LR
   sous-réseau privé (RFC 1918 / lien local). **IPv6** : Bonjour publie aussi les adresses IPv6 du
   Mac pour `<nom>.local` et iOS essaie souvent IPv6 d'abord ; soit le serveur écoute aussi sur
   l'adresse IPv6 lien local / ULA (`fe80::/10`, `fd00::/8`) de la même interface avec le même
-  filtre de source, soit IPv4 seul (repli d'iOS, plus lent) : à trancher en P1. Si l'adresse de
-  l'interface change (DHCP, autre Wi-Fi), le serveur s'arrête et se relance sur la nouvelle
-  adresse (jamais d'élargissement à `0.0.0.0`).
+  filtre de source, soit IPv4 seul (repli d'iOS, plus lent) : à trancher en P1. En IPv6, « même
+  sous-réseau » veut dire : pour `fe80::/10`, même interface (identifiant de zone) ; pour une ULA,
+  même préfixe `/64` que l'adresse du Mac ; jamais une adresse IPv6 globale. Le serveur écoute sur
+  l'adresse **stable** de l'interface, pas sur les adresses temporaires (confidentialité IPv6), qui
+  changent régulièrement. Si l'adresse de l'interface change (DHCP, autre Wi-Fi), le serveur
+  ferme ses connexions et se relance sur la nouvelle adresse (jamais d'élargissement à
+  `0.0.0.0`) ; ce redémarrage réseau n'est **pas** un « arrêt du serveur » au sens de § 5.3 : les
+  `ref`, les demandes en attente et les appairages sont gardés.
 - **TLS** : TLS 1.2 et 1.3 seulement (seules versions de `rustls`), suites AEAD.
 - **Limites** (proposition) : 4 connexions simultanées, 1 téléphone en session à la fois,
   10 requêtes / s par adresse, corps limité à 64 Ko, délais de lecture / écriture de 10 s (lecture
@@ -133,7 +138,9 @@ flowchart LR
 - **En-têtes** (défense en profondeur contre le *DNS rebinding* et les appels d'autres sites) :
   l'en-tête `Host` doit valoir exactement `<nom>.local:47820` (ou l'IP du certificat en option B),
   l'en-tête `Origin` des requêtes `/api/*` exactement l'origine de la PWA ; sinon 421 / 403 sans
-  détail. Toutes les routes `/api/*` sont en **`POST` seulement** (autre méthode → 405) et une
+  détail. Comparaison après passage en minuscules ASCII (le nom local de macOS peut contenir des
+  majuscules, les navigateurs écrivent l'hôte en minuscules) ; la valeur attendue vient du
+  certificat du serveur, jamais de la requête. Toutes les routes `/api/*` sont en **`POST` seulement** (autre méthode → 405) et une
   requête `/api/*` sans `Origin` est refusée : les navigateurs n'ajoutent pas `Origin` à une requête
   `GET` / `HEAD` de même origine (MDN, *Origin*), une API en `GET` obligerait donc à accepter son
   absence et affaiblirait ce contrôle. Aucun cookie, aucune authentification ambiante (l'API n'accepte que des messages chiffrés
@@ -161,6 +168,14 @@ flowchart LR
   trousseau « protection des données », dont l'accès exige des droits de signature autorisés par un
   profil de provisionnement, donc un compte développeur Apple, exclu ; le trousseau fichier
   qu'utilise l'application l'ignore (Apple, TN3137). Voir § 12.
+  « Jamais dans les sauvegardes » : la sauvegarde chiffrée (`export_import.rs`) liste ses tables
+  une à une ; ces tables n'y sont pas ajoutées et un test Rust (P2) vérifie que le fichier exporté
+  ne contient ni `saisie_mobile_cle`, ni `telephone_appaire`, ni `saisie_id_recu`, ni
+  `saisie_recue`. Les sauvegardes Time Machine du Mac copient en revanche le fichier de la base
+  (toujours chiffré par SQLCipher) : même risque que pour la base elle-même, à écrire dans
+  `docs/security.md`. « Effacées » : suppression sous `PRAGMA secure_delete = ON` suivie de
+  `PRAGMA wal_checkpoint(TRUNCATE)`, pour que la clé (surtout l'autorité de l'option B) ne reste
+  pas dans une page libérée de la base ou dans le journal WAL.
 - **Nom du téléphone** saisi à l'appairage : 40 caractères au plus, caractères de contrôle refusés,
   affiché comme texte (jamais interprété) ; il n'est utile qu'à l'utilisateur, ne pas y mettre de
   nom de personne (conseil affiché).
@@ -186,7 +201,10 @@ flowchart LR
 - **Aucune persistance des saisies** : ni `localStorage`, ni `sessionStorage`, ni IndexedDB, ni
   Cache API pour les données ; état en mémoire vive uniquement. Le service worker ne met en cache
   **que** les fichiers statiques de la coquille (liste fixe générée au build) et jamais une réponse de
-  l'API (`/api/*` toujours réseau seul, `Cache-Control: no-store`).
+  l'API (`/api/*` toujours réseau seul, `Cache-Control: no-store`). Il garde les réponses telles
+  que reçues du Mac, **avec leurs en-têtes** (dont la CSP), et ne fabrique jamais de page HTML
+  lui-même : une page servie depuis le cache sans l'en-tête CSP perdrait cette protection (test
+  en P4).
 - **Effacement** de l'état en mémoire à l'envoi réussi, à « Annuler », après 10 min d'inactivité,
   et après un passage en arrière-plan (`visibilitychange` → `hidden`) de plus de 60 s (proposition :
   un appel téléphonique court ne fait pas perdre la saisie). **Décision requise** : durée tolérée.
@@ -263,7 +281,10 @@ Schéma proposé (généré par l'application sur le Mac de l'utilisateur, jamai
    En défense en profondeur, l'autorité de l'option A porte aussi *Name Constraints* limitée à
    `<nom>.local` si P1 montre qu'iOS l'accepte (sinon on s'en passe : la clé est détruite).
    **Option B (repli si `.local` ne fonctionne pas)** : clé de l'autorité gardée dans la **base
-   SQLCipher** (§ 4.1), certificat serveur réémis avec l'IP courante quand elle change ; autorité limitée
+   SQLCipher** (§ 4.1), certificat serveur réémis avec l'IP courante quand elle change (l'origine
+   de la PWA contient alors l'IP : une nouvelle IP = nouvelle origine, donc PWA à réinstaller et
+   téléphone à réappairer, car le stockage est propre à chaque origine ; l'option B exige en
+   pratique une adresse IPv4 réservée pour le Mac dans la box, à vérifier en P1) ; autorité limitée
    par l'extension *Name Constraints* aux plages privées (prise en charge par iOS **à vérifier en P1
    sur un vrai iPhone** — ne pas la supposer ; seul témoignage trouvé : un fil des forums Apple
    indiquant qu'iOS 9 l'appliquait strictement). **Décision requise si P1 montre qu'iOS ne
@@ -276,7 +297,12 @@ Schéma proposé (généré par l'application sur le Mac de l'utilisateur, jamai
    (nouveau profil, réappairage), sans jamais réémettre en silence.
 5. La **clé privée du certificat serveur** est conservée dans la base SQLCipher (§ 4.1) ; jamais
    en clair sur disque. Le profil `.mobileconfig` (certificat public seul) est écrit dans un dossier
-   temporaire le temps de l'envoi AirDrop puis supprimé.
+   temporaire **propre à l'utilisateur** (`$TMPDIR` de macOS ou dossier de l'application, droits
+   `0700`, jamais `/tmp`, fichier créé en exclusif) le temps de l'envoi AirDrop, puis supprimé à la
+   fin de l'envoi (réussite ou échec signalés par le service de partage), sinon au prochain
+   démarrage. L'empreinte affichée au § 5.2 est calculée sur le certificat **en mémoire**, jamais
+   relue dans ce fichier : un fichier remplacé entre l'écriture et l'envoi serait ainsi trahi par
+   la comparaison d'empreinte.
 
 **Risque à expliquer à l'utilisateur** : une autorité racine « pleinement approuvée » sur l'iPhone
 peut, si sa clé fuit, intercepter n'importe quel site HTTPS consulté depuis ce téléphone. D'où
@@ -349,8 +375,10 @@ protège contre un tiers qui n'a **pas** de certificat accepté (faux serveur, m
   Dans l'autre sens, le Mac ne connaît le téléphone qu'au premier message `tel->mac` valide :
   jusque-là la session est **à demi ouverte** (n'importe qui connaissant un `id_appairage` peut en
   créer une) ; elle ne compte pas pour « 1 téléphone en session », ne remplace pas une session
-  confirmée du même téléphone et est détruite après 10 s sans message valide. Une nouvelle session
-  du même téléphone ne remplace l'ancienne qu'une fois confirmée.
+  confirmée du même téléphone et est détruite après 10 s sans message valide. Pour cela, le
+  téléphone envoie aussitôt après la confirmation de clé un premier message `tel->mac` (`seq = 0`,
+  contenu fixe), avant toute attente longue. Une nouvelle session du même téléphone ne remplace
+  l'ancienne qu'une fois confirmée.
   La clé publique `M` vient **du QR** (jamais du réseau) : un faux serveur qui se ferait passer pour
   le Mac (IP usurpée, mDNS empoisonné) ne peut pas calculer `ECDH(T, M)` → échec. C'est
   l'**épinglage** du Mac, indépendant du certificat TLS.
@@ -367,11 +395,14 @@ protège contre un tiers qui n'a **pas** de certificat accepté (faux serveur, m
 - **Demande lancée par le Mac** (§ 7.2) : si l'attente longue est annulée ou coupée, la réponse qui
   portait la demande peut être perdue. Le Mac garde donc la demande en attente tant que le
   téléphone ne l'a pas confirmée (chaque requête du téléphone porte le dernier `seq` mac→tel
-  déchiffré) et la renvoie dans la réponse suivante, sous un nouveau `seq`.
+  déchiffré **dans la session courante**, les `seq` repartant de 0 à chaque session) et la renvoie
+  dans la réponse suivante, sous un nouveau `seq`, y compris dans une session rouverte : une
+  confirmation reçue dans une session ne vaut jamais pour un `seq` d'une autre.
 - **Durée de vie des `ref`** (§ 6) : la correspondance `ref` → id est liée au **téléphone appairé
   et à l'exécution du serveur**, pas à la session chiffrée : une session rouverte (refus de `seq`,
   coupure Wi-Fi, 15 min sans message) garde les mêmes `ref`, sinon la saisie restée en mémoire ne
-  pourrait plus être rattachée. Elle est détruite à l'arrêt du serveur, à la déconnexion du Mac et
+  pourrait plus être rattachée ; le redémarrage sur changement d'adresse (§ 4.1) ne la détruit
+  pas non plus. Elle est détruite à l'arrêt du serveur, à la déconnexion du Mac et
   à la révocation du téléphone ; l'ordre des suffixes de collision (« Ker. H. (1) ») est fixé pour
   la même durée. `ref` inconnue (serveur relancé entre-temps) → refus « travailleur à choisir de
   nouveau » : le téléphone garde les cotations, l'utilisateur rechoisit dans la nouvelle liste, et
@@ -621,6 +652,9 @@ Chaque lot est autonome et relu seul (pipeline habituel : impl, revues UI / donn
 13. Si P1 montre qu'iOS n'applique pas *Name Constraints* : option B (clé d'autorité gardée sur le
     Mac, capable de signer pour n'importe quel site) acceptée, ou pas de saisie sur ce réseau
     (§ 5.1) ?
+14. Clés de la saisie téléphone côté Mac : base SQLCipher (proposé : effacées avec la base, une
+    seule protection à gérer) ou élément du trousseau fichier, rendu possible sans demande répétée
+    par la signature auto-signée (§ 12) ?
 
 ## 12. Compatibilité macOS Catalina
 
@@ -632,10 +666,10 @@ démarrent au moins sous Big Sur) et peu puissant. Vérification de toute la con
 |---------|----------------|---------------------|
 | Tauri 2 | Cible minimale par défaut d'un bundle Tauri : macOS 10.13 ; l'application tourne déjà sous Catalina depuis la 1.6.0 (lot K, binaire universel dont la partie `x86_64` sert ici). | Tauri, *Configuration* (`bundle.macOS.minimumSystemVersion`) ; contrôles sur le vrai Mac du lot K6. |
 | Crates du serveur (`rustls`, `rcgen`, `p256`, `hkdf`, `sha2`, `qrcode`) | Rust pur (ou avec `ring` / `aws-lc-rs` pour la cryptographie de `rustls` et `rcgen`) : aucun appel à une API système récente. La cible Rust `x86_64-apple-darwin` vise macOS 10.12 au minimum. Pas de nouvel environnement asynchrone : `tokio` est déjà présent avec Tauri ; un serveur à quelques fils bloquants suffit. | Rust, *Platform Support* ; en P1, vérifier que le binaire ne lie aucun symbole plus récent (`otool -l`, `LC_BUILD_VERSION` ≤ 10.15) et le lancer sur le Mac Catalina. |
-| Stockage des clés | **Corrigé (bloquant)** : le trousseau « protection des données » (attribut « cet appareil uniquement ») exige des droits autorisés par un profil de provisionnement, donc un compte développeur Apple (exclu). Clés `M`, serveur et autorité (option B) dans la base SQLCipher (§ 4.1). | Apple, TN3137 *On Mac keychain APIs and implementations*. |
+| Stockage des clés | **Corrigé (bloquant)** : le trousseau « protection des données » (attribut « cet appareil uniquement ») exige des droits autorisés par un profil de provisionnement, donc un compte développeur Apple (exclu). Clés `M`, serveur et autorité (option B) dans la base SQLCipher (§ 4.1). **Signature auto-signée** (décision du 05/12/2026, `docs/build-deploy.md`) : elle ne change pas cette conclusion. Le droit `keychain-access-groups` est *restreint* : il doit être autorisé par un profil de provisionnement, que seul le site Apple Developer crée et signe ; un certificat auto-signé ne peut pas en obtenir. Elle rend en revanche **stable** d'une version à l'autre l'exigence désignée de l'application, donc la liste d'accès (ACL) d'un élément du trousseau *fichier* (sans demande après mise à jour) : ranger ces clés dans un élément du trousseau fichier (sans « cet appareil uniquement », protégé par le mot de passe de session et l'ACL) serait une alternative valable, de force comparable (la clé de la base y est déjà), mais séparée du cycle de vie de la base (réinitialisation, désactivation) et ouverte à toute application signée avec le même certificat. **Décision requise** (14, recommandation : base SQLCipher). | Apple, TN3137 ; TN3125 *Inside Code Signing: Provisioning Profiles* (droits restreints, profils signés par le site Apple Developer). |
 | Génération de l'autorité et des certificats, export du profil | Faits en Rust (`rcgen`, `.mobileconfig` = fichier plist écrit par l'application) : aucune API Security.framework (ni `SecCertificate`, ni trousseau) n'est nécessaire. Destruction de la clé de l'autorité : vérifier en P1 que le type de clé de `rcgen` peut être effacé (`zeroize`) ou ne la tenir que dans un tampon qu'on efface. | `rcgen` ; P1. |
 | Envoi du profil par AirDrop | AirDrop Mac ↔ iPhone existe depuis OS X Yosemite / iOS 8. Le guide de l'iPhone ne cite que le courriel et la page web comme sources d'un profil : la réception d'un `.mobileconfig` par AirDrop est d'usage courant mais **non documentée par Apple**, à vérifier en P1 depuis le Catalina. Envoi depuis l'application par le service de partage AirDrop de macOS (`NSSharingService`, présent sous 10.15), sinon « Afficher dans le Finder » puis *Partager › AirDrop*. Sur l'iPhone, un profil non installé sous 8 min est supprimé, et la *Protection en cas de vol de l'appareil* doit être désactivée pour l'installer hors d'un lieu familier. | Apple 102418 (Continuité), 102400 (installer un profil). Si P1 échoue : décision 12. |
-| Nom `.local` | Bonjour publie `<nom local>.local` sous Catalina (*Préférences Système › Partage*, « Nom d'hôte local ») : aucune bibliothèque mDNS à ajouter ; le nom est lu par l'application (`SCDynamicStoreCopyLocalHostName`). | P1 (réseau réel, décision 3). |
+| Nom `.local` | Bonjour publie `<nom local>.local` sous Catalina (*Préférences Système › Partage*, « Nom d'hôte local ») : aucune bibliothèque mDNS à ajouter ; le nom est lu par l'application (`SCDynamicStoreCopyLocalHostName`). Par défaut ce nom contient souvent le prénom de l'utilisateur du Mac (« Prenom-MacBook ») : il est déjà diffusé par Bonjour, mais il apparaît aussi dans le certificat, le profil et le nom de l'autorité ; l'écran de préparation le montre et conseille un nom neutre **avant** de créer l'autorité (un renommage ultérieur impose de refaire la préparation, § 5.1). | P1 (réseau réel, décision 3). |
 | Demande d'accès au réseau local | La protection « Réseau local » de macOS n'existe qu'à partir de macOS 15 Sequoia : aucune demande sous Catalina. | Eclectic Light, *How local network privacy could affect you* (2026). |
 | Pare-feu applicatif | S'il est activé, macOS demande d'autoriser les connexions entrantes de PCR Manager (application non signée par une autorité) ; tant que l'alerte n'a pas de réponse, les connexions sont refusées. Avec « Bloquer toutes les connexions entrantes », la saisie est impossible : l'application l'explique sans proposer de modifier le pare-feu. Signature ad hoc changeant à chaque version : la demande peut revenir après une mise à jour. | Apple, *Bloquer les connexions avec un pare-feu* (mh34041) ; P1. |
 | App Nap et veille | Une application masquée peut être ralentie par App Nap (réponses tardives à l'attente longue). Pendant que le serveur est actif, l'application déclare une activité (`NSProcessInfo.beginActivity`, présent depuis 10.9) ; la mise en veille du Mac coupe la saisie (le téléphone affiche « Mac non joignable ») : empêcher la veille n'est **pas** proposé. | P2 (mesure). |
@@ -681,6 +715,9 @@ AirDrop d'un `.mobileconfig`, résolution `.local` sur le réseau réel, pare-fe
   https://tauri.app/reference/config/
 - Rust — *Platform Support* (`x86_64-apple-darwin`, macOS 10.12+) :
   https://doc.rust-lang.org/rustc/platform-support.html
+- Apple — TN3125 *Inside Code Signing: Provisioning Profiles* (droits restreints, dont
+  `keychain-access-groups`, autorisés seulement par un profil signé par Apple) :
+  https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles
 - Eclectic Light — *How local network privacy could affect you* (macOS 15 et suivants) :
   https://eclecticlight.co/2026/01/14/how-local-network-privacy-could-affect-you/
 - MDN — `SubtleCrypto.deriveBits()` : https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/deriveBits
