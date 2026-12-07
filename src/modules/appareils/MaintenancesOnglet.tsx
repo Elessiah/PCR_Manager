@@ -10,13 +10,18 @@ import { api } from '../../lib/api';
 import { Button } from '../../components/ui/Button';
 import { Card, CardBody, CardHead, CardTitle } from '../../components/ui/Card';
 import { formatDateFr } from '../../lib/dates';
+import { jourDeTri } from '../../lib/deadlines';
 import type { Document, MaintenancePreventive, Panne } from '../../types/domain';
 import { PanneModal, PreventiveModal } from './MaintenanceModals';
 import RapportPdf, { rapportDe } from './RapportPdf';
 import SuppressionLigne, { consequenceRapport } from './SuppressionLigne';
 import LienHistorique from './LienHistorique';
 
-const parDateDesc = <T extends { id: number }>(date: (x: T) => string) => (a: T, b: T) => date(b).localeCompare(date(a)) || b.id - a.id;
+/** Entrée la plus récente (jours comparés par `jourDeTri`, comme l'onglet « Historique » : une
+ *  date illisible ne passe jamais devant une date lisible), puis id le plus grand. */
+export function plusRecente<T extends { id: number }>(liste: T[], date: (x: T) => string): T | undefined {
+  return [...liste].sort((a, b) => jourDeTri(date(b)).localeCompare(jourDeTri(date(a))) || b.id - a.id)[0];
+}
 
 /** Libellé accessible d'une panne (la date est celle de la réparation). */
 export function libellePanne(p: Pick<Panne, 'type_panne' | 'date_panne'>): string {
@@ -85,8 +90,8 @@ export default function MaintenancesOnglet({ appareilId, pannes, preventives, do
   documents: Document[];
 }) {
   const [modale, setModale] = useState<Modale>(null);
-  const dernierePanne = [...pannes].sort(parDateDesc(p => p.date_panne))[0];
-  const dernierePreventive = [...preventives].sort(parDateDesc(p => p.date_maintenance))[0];
+  const dernierePanne = plusRecente(pannes, p => p.date_panne);
+  const dernierePreventive = plusRecente(preventives, p => p.date_maintenance);
 
   return (
     <div className="space-y-3.5">

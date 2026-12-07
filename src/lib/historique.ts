@@ -136,7 +136,8 @@ function entreeCq(
   cq: Omit<ContexteCq, 'echeance'>,
 ): EntreeHistorique {
   const realise = dateSaisie(c.date_realisation);
-  const dateBrute = realise ?? echeance;
+  // Date entière (pas les 10 premiers caractères) : une date héritée avec heure reste lisible.
+  const dateBrute = realise ? (c.date_realisation ?? '').trim() : echeance;
   return {
     cle: `cq-${c.id}`,
     ...base(c.appareil_id, dateBrute),
@@ -294,7 +295,12 @@ export interface SectionHistorique {
   entrees: EntreeHistorique[];
 }
 
-/** Une section par appareil (ordre du backend : désignation), entrées triées. */
+/** Ordre des appareils de l'historique : désignation (français, sans casse ni accent), puis id. */
+export function compareDesignation(a: Pick<Appareil, 'id' | 'designation'>, b: Pick<Appareil, 'id' | 'designation'>): number {
+  return a.designation.localeCompare(b.designation, 'fr', { sensitivity: 'base' }) || a.id - b.id;
+}
+
+/** Une section par appareil (désignation, voir `compareDesignation`), entrées triées. */
 export function sectionsHistorique(h: HistoriqueControles): SectionHistorique[] {
   const par = <T extends { appareil_id: number }>(liste: T[]) => {
     const m = new Map<number, T[]>();
@@ -310,7 +316,10 @@ export function sectionsHistorique(h: HistoriqueControles): SectionHistorique[] 
   const gr = par(h.grilles);
   const pa = par(h.pannes);
   const pr = par(h.preventives);
-  return h.appareils.map(appareil => ({
+  // Ordre alphabétique français (accents compris : « Échographe » entre D et F, alors que
+  // COLLATE NOCASE de SQLite ne replie que l'ASCII), puis id : même ordre avec le mock.
+  const appareils = [...h.appareils].sort((a, b) => compareDesignation(a, b));
+  return appareils.map(appareil => ({
     appareil,
     entrees: [
       ...entreesCq(cq.get(appareil.id) ?? []),

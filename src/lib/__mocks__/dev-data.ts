@@ -2019,7 +2019,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       const filtre = a?.appareilId == null ? null : Number(a.appareilId);
       const apps = appareils
         .filter(ap => filtre === null || ap.id === filtre)
-        .sort((x, y) => x.designation.toLowerCase().localeCompare(y.designation.toLowerCase()) || x.id - y.id);
+        .sort((x, y) => x.designation.localeCompare(y.designation, 'fr', { sensitivity: 'base' }) || x.id - y.id); // = compareDesignation (lib/historique)
       const ids = new Set(apps.map(ap => ap.id));
       const desc = <E extends { appareil_id: number; id: number }>(liste: E[], date: (e: E) => string) =>
         liste.filter(e => ids.has(e.appareil_id))

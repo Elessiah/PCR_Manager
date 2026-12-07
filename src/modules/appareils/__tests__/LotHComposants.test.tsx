@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { renderWithProviders, screen, waitFor, within } from '../../../test/test-utils';
 import RapportPdf, { rapportDe, typeDocumentRapport } from '../RapportPdf';
 import { ArFaitModal } from '../ArFaitModal';
-import MaintenancesOnglet from '../MaintenancesOnglet';
+import MaintenancesOnglet, { plusRecente } from '../MaintenancesOnglet';
 import { PanneModal, validatePanne } from '../MaintenanceModals';
 import type { Document, Panne } from '../../../types/domain';
 
@@ -170,6 +170,28 @@ describe('MaintenancesOnglet', () => {
     expect(within(carte).getByTestId('lien-historique')).toHaveTextContent('(2 plus anciennes)');
     // Aucune panne : pas de lien sur la carte vide.
     expect(within(screen.getByLabelText('Pannes')).queryByTestId('lien-historique')).toBeNull();
+  });
+
+  it('MaintenancesOnglet_illegibleDate_neverWinsOverReadableDate (revue data-integrity cycle 1)', () => {
+    // Une date restée illisible après conversion (« x ») passait devant toutes les dates ISO
+    // (tri de chaînes) : la carte montrait une autre « dernière » que l'onglet « Historique ».
+    renderWithProviders(
+      <MaintenancesOnglet
+        appareilId={1}
+        pannes={[panne({ id: 9, date_panne: 'x', type_panne: 'Illisible' }), panne({ id: 5, date_panne: '2025-05-02', type_panne: 'Lisible' })]}
+        preventives={[]}
+        documents={[]}
+      />,
+    );
+    const carte = screen.getByLabelText('Pannes');
+    expect(within(carte).getByText('Lisible')).toBeInTheDocument();
+    expect(within(carte).queryByText('Illisible')).toBeNull();
+  });
+
+  it('plusRecente_sameDay_highestIdWins_andEmptyIsUndefined', () => {
+    const liste = [panne({ id: 5, date_panne: '2025-05-02' }), panne({ id: 7, date_panne: '2025-05-02' }), panne({ id: 6, date_panne: '2024-12-31' })];
+    expect(plusRecente(liste, p => p.date_panne)?.id).toBe(7);
+    expect(plusRecente([], (p: Panne) => p.date_panne)).toBeUndefined();
   });
 });
 

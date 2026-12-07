@@ -12,6 +12,7 @@ import {
   texteComptesLong,
   textePeriode,
   estFiltreType,
+  compareDesignation,
   libelleFiltreType,
 } from '../historique';
 import { historiquePdfInput, buildHistoriquePdf, nomFichierHistorique } from '../pdf/historiquePdf';
@@ -91,6 +92,25 @@ describe('sectionsHistorique', () => {
     expect(groupes[0].annee).toBe(2025);
     expect(groupes[29].annee).toBe(1996);
     expect(groupes.every(g => g.entrees.length === 2)).toBe(true);
+  });
+});
+
+describe('revue data-integrity cycle 1', () => {
+  it('CQ réalisé à date héritée avec heure (non complétée de zéros) : année lisible, pas « Date illisible »', () => {
+    const d = donneesMultiAnnees();
+    d.controles.push(cq(400, 2, 'externe', '2019-01-05', 'realise', { date_realisation: ' 2019-1-5 10:30 ' }));
+    const b = sectionsHistorique(d).find(s => s.appareil.id === 2)!;
+    const e = b.entrees.find(x => x.cle === 'cq-400')!;
+    expect(e.date).toBe('2019-01-05');
+    expect(e.annee).toBe(2019);
+    expect(e.dateBrute).toBe('2019-1-5 10:30');
+  });
+
+  it("appareils dans l'ordre alphabétique français (accents), quel que soit l'ordre reçu", () => {
+    const d = donneesMultiAnnees();
+    d.appareils = [appareil(3, 'Zeta'), appareil(4, 'Échographe'), appareil(1, 'arceau A'), appareil(2, 'Mobile B')];
+    expect(sectionsHistorique(d).map(s => s.appareil.id)).toEqual([1, 4, 2, 3]);
+    expect(compareDesignation(appareil(5, 'Salle'), appareil(6, 'salle'))).toBeLessThan(0);
   });
 });
 

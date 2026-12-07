@@ -521,7 +521,7 @@ export default function HistoriqueControles({ donnees, ouvrirInitial = null }: {
         filtres={filtres}
         setFiltres={setFiltres}
         annees={annees}
-        appareils={dansLaFiche ? null : data.appareils}
+        appareils={dansLaFiche ? null : toutes.map(t => t.appareil)}
         appareilFiltre={appareilFiltre}
         setAppareilFiltre={setAppareilFiltre}
         actions={actions}
