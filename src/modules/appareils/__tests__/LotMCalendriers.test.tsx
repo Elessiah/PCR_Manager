@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type React from 'react';
 import userEvent from '@testing-library/user-event';
 import { invoke } from '@tauri-apps/api/core';
-import { renderWithProviders, screen, within, waitFor } from '../../../test/test-utils';
+import { renderWithProviders, screen, within, waitFor, fireEvent } from '../../../test/test-utils';
 import {
   AppareilFormModal, ControleExterneModal, ControleInterneRealisationModal, ModalShell, VerificationFormModal,
 } from '../AppareilModals';
@@ -16,6 +16,8 @@ import { PanneModal, PreventiveModal } from '../MaintenanceModals';
 import { VtGrilleModal } from '../VtGrilleModal';
 import { isoToFr, todayIso } from '../../../lib/dates';
 import type { ControleQualite } from '../../../types/domain';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
@@ -28,17 +30,22 @@ beforeEach(() => {
 const ROGNE = /(^|\s)(overflow(-[xy])?-(auto|hidden|scroll|clip)|max-h-)/;
 
 /**
- * Aucun ancêtre du calendrier, jusqu'au fond plein écran de la fenêtre (exclu), ne doit
- * défiler ni rogner : sinon le WebKit de Catalina masque le calendrier.
+ * Boîtes qui défilent ou rognent parmi les ancêtres du calendrier : seul le fond plein écran
+ * de la fenêtre (`fixed inset-0`) est admis ; sinon le WebKit de Catalina masque le calendrier.
  */
 function ancetresRognants(calendrier: HTMLElement): string[] {
   const fautifs: string[] = [];
-  let el = calendrier.parentElement;
-  while (el && !el.hasAttribute('data-modal-fond')) {
+  let fond: HTMLElement | null = null;
+  for (let el = calendrier.parentElement; el; el = el.parentElement) {
+    if (el.hasAttribute('data-modal-fond')) {
+      fond = el;
+      expect(el.className).toMatch(/(^|\s)fixed(\s|$)/);
+      expect(el.className).toMatch(/(^|\s)inset-0(\s|$)/);
+      continue;
+    }
     if (typeof el.className === 'string' && ROGNE.test(el.className)) fautifs.push(el.className);
-    el = el.parentElement;
   }
-  expect(el).not.toBeNull();
+  expect(fond).not.toBeNull();
   return fautifs;
 }
 
@@ -92,11 +99,95 @@ describe('Lot M — calendrier des champs date dans les fenêtres appareils', ()
     );
     const dialogue = screen.getByRole('dialog');
     expect(dialogue.className).not.toMatch(ROGNE);
-    const fond = dialogue.parentElement as HTMLElement;
-    expect(fond).toHaveAttribute('data-modal-fond');
+    const fond = dialogue.closest('[data-modal-fond]') as HTMLElement;
     expect(fond.className).toMatch(/overflow-y-auto/);
-    // Fenêtre plus haute que l'écran : centrée par `m-auto` (pas `items-center`, qui rognerait le haut).
+    // Marges portées par un cadre intérieur (Safari 13 ignore le padding bas d'un flex qui défile).
+    const cadre = dialogue.parentElement as HTMLElement;
+    expect(cadre.parentElement).toBe(fond);
+    expect(cadre.className).toMatch(/min-h-full/);
+    expect(cadre.className).toMatch(/(^|\s)p-4(\s|$)/);
+    expect(fond.className).not.toMatch(/(^|\s)(flex|p-\d)/);
+    // Fenêtre plus haute que l'écran : centrée par `m-auto` (son haut reste accessible).
     expect(dialogue.className).toMatch(/(^|\s)m-auto(\s|$)/);
-    expect(fond.className).not.toMatch(/items-center/);
+  });
+});
+
+describe('Lot M — le fond ne ferme la fenêtre que pour un vrai clic à côté', () => {
+  function rendre() {
+    const onClose = vi.fn();
+    renderWithProviders(
+      <ModalShell title="Fenêtre" onClose={onClose}>
+        <input aria-label="Champ" />
+      </ModalShell>,
+    );
+    const fond = screen.getByRole('dialog').closest('[data-modal-fond]') as HTMLElement;
+    return { onClose, fond, cadre: screen.getByRole('dialog').parentElement as HTMLElement };
+  }
+
+  it('clic sur le fond ou sur la marge du cadre : ferme', () => {
+    const { onClose, fond, cadre } = rendre();
+    fireEvent.mouseDown(cadre);
+    fireEvent.click(cadre);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.mouseDown(fond);
+    fireEvent.click(fond);
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it('sélection commencée dans un champ et relâchée sur le fond : ne ferme pas', () => {
+    const { onClose, fond } = rendre();
+    fireEvent.mouseDown(screen.getByLabelText('Champ'));
+    fireEvent.click(fond);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('pression sur la barre de défilement du fond : ne ferme pas', () => {
+    const { onClose, fond } = rendre();
+    Object.defineProperty(fond, 'offsetWidth', { configurable: true, value: 1000 });
+    Object.defineProperty(fond, 'clientWidth', { configurable: true, value: 985 });
+    fireEvent.mouseDown(fond, { clientX: 990 });
+    fireEvent.click(fond, { clientX: 990 });
+    expect(onClose).not.toHaveBeenCalled();
+    // À gauche de la barre : clic ordinaire sur le fond.
+    fireEvent.mouseDown(fond, { clientX: 10 });
+    fireEvent.click(fond, { clientX: 10 });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('saisie en cours (dirty) : le fond ne ferme jamais', () => {
+    const onClose = vi.fn();
+    renderWithProviders(
+      <ModalShell title="Fenêtre" onClose={onClose} dirty>
+        <p>Contenu</p>
+      </ModalShell>,
+    );
+    const fond = screen.getByRole('dialog').closest('[data-modal-fond]') as HTMLElement;
+    fireEvent.mouseDown(fond);
+    fireEvent.click(fond);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+// Fenêtres des fiches travailleur contenant des champs date : fond plein écran qui défile,
+// fenêtre centrée par `m-auto` (son haut reste accessible quand elle dépasse l'écran).
+describe('Lot M — fenêtres travailleur : fond défilant, fenêtre centrée par m-auto', () => {
+  const FOND = /className="fixed inset-0 bg-black\/50[^"]*"/;
+  it.each([
+    ['src/modules/travailleurs/HabilitationTab.tsx', 3],
+    ['src/modules/travailleurs/TravailleurFiche.tsx', 1],
+    ['src/modules/travailleurs/TravailleursList.tsx', 1],
+  ] as const)('%s', (fichier, attendues) => {
+    const lignes = readFileSync(resolve(__dirname, '../../../..', fichier), 'utf-8').split('\n');
+    const debuts = lignes.map((l, i) => (FOND.test(l) ? i : -1)).filter(i => i >= 0);
+    // Fenêtres à formulaire seulement : les confirmations n'en ont pas.
+    const formulaires = debuts.filter((i, k) => {
+      const bloc = lignes.slice(i, debuts[k + 1] ?? lignes.length).join('\n');
+      return /<DateInput|<TravailleurFormFields|<VisiteMedicaleMode|<Input[\s>]/.test(bloc);
+    });
+    expect(formulaires).toHaveLength(attendues);
+    for (const i of formulaires) {
+      expect(lignes[i], `${fichier}:${i + 1}`).toMatch(/overflow-y-auto/);
+      expect(lignes.slice(i + 1, i + 4).join(' '), `${fichier}:${i + 2}`).toMatch(/[\s"]m-auto[\s"]/);
+    }
   });
 });

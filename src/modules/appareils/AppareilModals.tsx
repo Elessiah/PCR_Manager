@@ -56,26 +56,55 @@ export function ModalShell({ title, onClose, children, wide, dirty }: {
       }, 0);
     };
   }, [declencheur]);
+  // Le fond ne ferme la fenêtre que pour un clic commencé ET terminé sur lui, hors de sa barre de
+  // défilement : glisser la barre (toujours visible avec une souris sur macOS), ou relâcher hors
+  // de la fenêtre une sélection de texte commencée dans un champ, ne perd pas la saisie.
+  const fondRef = useRef<HTMLDivElement>(null);
+  const cadreRef = useRef<HTMLDivElement>(null);
+  const pressionSurFond = useRef(false);
+  const estFond = (cible: EventTarget | null) => cible === fondRef.current || cible === cadreRef.current;
+  const surPression = (e: React.MouseEvent) => {
+    const fond = fondRef.current;
+    // Barre de défilement verticale du fond : à droite de sa zone utile (`clientWidth`).
+    const surBarre = !!fond && fond.offsetWidth > fond.clientWidth
+      && e.clientX - fond.getBoundingClientRect().left >= fond.clientWidth;
+    pressionSurFond.current = estFond(e.target) && !surBarre;
+  };
+  const surClic = (e: React.MouseEvent) => {
+    const fermer = pressionSurFond.current && estFond(e.target) && !dirty;
+    pressionSurFond.current = false;
+    if (fermer) onClose();
+  };
   // Le défilement est porté par le fond plein écran, jamais par la fenêtre arrondie : dans le
   // WebKit de macOS Catalina (Safari 13), une boîte arrondie qui défile rogne ses descendants
   // `position: fixed`, et le calendrier des champs date (DateInput) y était invisible (lot M).
-  // Même structure que les fenêtres des fiches travailleur, où le calendrier fonctionne.
+  // Même principe que les fenêtres des fiches travailleur, où le calendrier fonctionne.
+  // Marges dans un cadre intérieur (`min-h-full`) : Safari 13 ignore le padding bas d'un
+  // conteneur flex qui défile ; `m-auto` centre la fenêtre et laisse son haut accessible.
   return (
-    <div data-modal-fond className="fixed inset-0 bg-black/50 flex z-50 overflow-y-auto p-4" onClick={dirty ? undefined : onClose}>
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        className={`bg-surface rounded-xl shadow-xl w-full ${wide ? 'max-w-lg' : 'max-w-md'} p-6 space-y-4 m-auto`}
-        onClick={e => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between">
-          <h2 className="text-lg font-semibold">{title}</h2>
-          <button type="button" onClick={onClose} className="text-textMuted hover:text-text" aria-label="Fermer">
-            <X size={20} />
-          </button>
+    <div
+      ref={fondRef}
+      data-modal-fond
+      className="fixed inset-0 bg-black/50 z-50 overflow-y-auto"
+      onMouseDown={surPression}
+      onClick={surClic}
+    >
+      <div ref={cadreRef} className="flex min-h-full p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={title}
+          className={`bg-surface rounded-xl shadow-xl w-full ${wide ? 'max-w-lg' : 'max-w-md'} p-6 space-y-4 m-auto`}
+          onClick={e => e.stopPropagation()}
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-semibold">{title}</h2>
+            <button type="button" onClick={onClose} className="text-textMuted hover:text-text" aria-label="Fermer">
+              <X size={20} />
+            </button>
+          </div>
+          {children}
         </div>
-        {children}
       </div>
     </div>
   );
