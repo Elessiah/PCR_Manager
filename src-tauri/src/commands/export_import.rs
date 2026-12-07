@@ -3817,7 +3817,7 @@ fn ecrire_fichier_atomique(dest: &std::path::Path, contenu: &[u8]) -> std::io::R
     let dest = dest_reel.as_path();
     if let Ok(m) = fs::metadata(dest)
         && m.is_file()
-        && m.permissions().readonly()
+        && fichier_non_modifiable(dest, &m)
     {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
@@ -3843,7 +3843,7 @@ fn ecrire_fichier_atomique(dest: &std::path::Path, contenu: &[u8]) -> std::io::R
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return fs::write(dest, contenu),
         Err(e) => return Err(e),
     };
-    let resultat = f.write_all(contenu).and_then(|_| f.sync_all());
+    let resultat = f.write_all(contenu).and_then(|_| synchroniser(&f));
     drop(f);
     let resultat = resultat.and_then(|_| fs::rename(&tmp, dest));
     if resultat.is_err() {
@@ -3858,6 +3858,41 @@ fn ecrire_fichier_atomique(dest: &std::path::Path, contenu: &[u8]) -> std::io::R
         let _ = d.sync_all();
     }
     Ok(())
+}
+
+/// Fichier existant que `fs::write` n'aurait pas pu modifier : attribut lecture seule, ou
+/// ouverture en écriture refusée (fichier d'un autre utilisateur, droits retirés au
+/// propriétaire, ACL). Le renommage le remplacerait sinon dès que le dossier est modifiable.
+/// L'ouverture sans `truncate` ne modifie pas le fichier.
+fn fichier_non_modifiable(dest: &std::path::Path, m: &fs::Metadata) -> bool {
+    m.permissions().readonly()
+        || matches!(
+            fs::OpenOptions::new().write(true).open(dest),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied
+        )
+}
+
+/// Synchronisation du fichier temporaire. Sur macOS, `sync_all` passe par `F_FULLFSYNC`, que
+/// certains systèmes de fichiers refusent (partage réseau…) : repli sur `fsync`, comme SQLite,
+/// sinon l'enregistrement y échouerait alors que l'ancienne écriture directe y réussissait.
+/// Une vraie erreur d'écriture fait échouer les deux : l'erreur d'origine est rendue.
+fn synchroniser(f: &fs::File) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let repli = || {
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: descripteur valide, détenu par `f` pendant tout l'appel.
+        if unsafe { libc::fsync(f.as_raw_fd()) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let repli = || Err(std::io::Error::other("pas de repli"));
+    synchroniser_avec(f.sync_all(), repli)
+}
+
+fn synchroniser_avec(
+    complet: std::io::Result<()>,
+    repli: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    complet.or_else(|e| repli().map_err(|_| e))
 }
 
 #[tauri::command]
@@ -4300,6 +4335,44 @@ mod tests {
         #[allow(clippy::permissions_set_readonly_false)]
         perms.set_readonly(false);
         fs::set_permissions(&dest, perms).unwrap();
+    }
+
+    /// Fichier que son propriétaire ne peut plus modifier, sans être « lecture seule » au sens
+    /// des bits (groupe autorisé en écriture) : refusé comme avant, jamais remplacé par le
+    /// renommage (sans effet si les tests tournent en root).
+    #[cfg(unix)]
+    #[test]
+    fn ecriture_atomique_refuse_un_fichier_non_modifiable_par_son_proprietaire() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("sauvegarde.pcrexp");
+        fs::write(&dest, b"ancien").unwrap();
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o460)).unwrap();
+        if fs::OpenOptions::new().write(true).open(&dest).is_ok() {
+            fs::set_permissions(&dest, fs::Permissions::from_mode(0o644)).unwrap();
+            return; // root : tout fichier est modifiable
+        }
+        assert!(!fs::metadata(&dest).unwrap().permissions().readonly());
+        let err = ecrire_fichier_atomique(&dest, b"nouveau").unwrap_err();
+        fs::set_permissions(&dest, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(&dest).unwrap(), b"ancien");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn synchronisation_repli_si_la_synchronisation_complete_est_refusee() {
+        let refus = || Err(std::io::Error::other("F_FULLFSYNC refusé"));
+        // Synchronisation complète réussie : pas de repli.
+        assert!(synchroniser_avec(Ok(()), || panic!("repli inutile")).is_ok());
+        // Refusée, repli réussi : enregistrement accepté.
+        assert!(synchroniser_avec(refus(), || Ok(())).is_ok());
+        // Les deux échouent : l'erreur d'origine est rendue.
+        let e = synchroniser_avec(refus(), || Err(std::io::Error::other("fsync"))).unwrap_err();
+        assert_eq!(e.to_string(), "F_FULLFSYNC refusé");
+        // Fichier réel : la synchronisation de la plateforme réussit.
+        let f = tempfile::tempfile().unwrap();
+        synchroniser(&f).unwrap();
     }
 
     #[cfg(unix)]
