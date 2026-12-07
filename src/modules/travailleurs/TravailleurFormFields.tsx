@@ -19,10 +19,12 @@ interface TravailleurFormFieldsProps {
   fields?: TravailleurField[];
   /** Place le focus sur le nom à l'ouverture. */
   autoFocus?: boolean;
+  /** Ajouté à chaque libellé, ex. « (section « Identité ») » dans un bloc de corrections (lot O2). */
+  labelSuffix?: string;
 }
 
 /**
- * Champs du formulaire travailleur, partagés entre la modale de création et celle de modification.
+ * Champs du formulaire travailleur, partagés entre la modale de création et les sections de la fiche (lot O2).
  * Chaque champ affiche un exemple ; les erreurs viennent de `validateTravailleur`.
  */
 export default function TravailleurFormFields({
@@ -32,8 +34,16 @@ export default function TravailleurFormFields({
   touch,
   fields = TRAVAILLEUR_FIELD_ORDER,
   autoFocus,
+  labelSuffix,
 }: TravailleurFormFieldsProps) {
   const shown = new Set(fields);
+  const l = (libelle: string) => (labelSuffix ? `${libelle} ${labelSuffix}` : libelle);
+  // Valeur enregistrée hors de la liste (donnée ancienne ou importée) : affichée telle quelle
+  // plutôt qu'un choix vide trompeur ; elle est conservée tant qu'aucune autre n'est choisie.
+  const horsListe = (valeur: string, connues: string[]) =>
+    valeur && connues.indexOf(valeur) < 0
+      ? <option value={valeur} disabled>{`${valeur} (non pris en charge)`}</option>
+      : null;
   const text = (f: TravailleurField) => ({
     id: travailleurFieldId(f),
     value: values[f],
@@ -51,19 +61,20 @@ export default function TravailleurFormFields({
 
   const all: Record<TravailleurField, ReactNode> = {
     nom: (
-      <FormField key="nom" label="Nom" required error={errors.nom}>
+      <FormField key="nom" label={l("Nom")} required error={errors.nom}>
         <Input {...text('nom')} placeholder="Dupont" autoComplete="off" autoFocus={autoFocus} />
       </FormField>
     ),
     prenom: (
-      <FormField key="prenom" label="Prénom" required error={errors.prenom}>
+      <FormField key="prenom" label={l("Prénom")} required error={errors.prenom}>
         <Input {...text('prenom')} placeholder="Jean" autoComplete="off" />
       </FormField>
     ),
     sexe: (
-      <FormField key="sexe" label="Sexe" error={errors.sexe}>
+      <FormField key="sexe" label={l("Sexe")} error={errors.sexe}>
         <Select {...text('sexe')}>
           <option value="">— Sélectionner —</option>
+          {horsListe(values.sexe, ['M', 'F', 'Autre'])}
           <option value="M">Masculin</option>
           <option value="F">Féminin</option>
           <option value="Autre">Autre</option>
@@ -71,24 +82,25 @@ export default function TravailleurFormFields({
       </FormField>
     ),
     dateNaissance: (
-      <FormField key="dateNaissance" label="Date de naissance" hint="Jour/mois/année, ex. 15/03/1985" error={errors.dateNaissance}>
+      <FormField key="dateNaissance" label={l("Date de naissance")} hint="Jour/mois/année, ex. 15/03/1985" error={errors.dateNaissance}>
         <DateInput {...date('dateNaissance')} placeholder="JJ/MM/AAAA" max={addMonthsIso(today, -14 * 12)} />
       </FormField>
     ),
     lieuNaissance: (
-      <FormField key="lieuNaissance" label="Lieu de naissance" error={errors.lieuNaissance}>
+      <FormField key="lieuNaissance" label={l("Lieu de naissance")} error={errors.lieuNaissance}>
         <Input {...text('lieuNaissance')} placeholder="Ex. Lyon" />
       </FormField>
     ),
     paysNaissance: (
-      <FormField key="paysNaissance" label="Pays de naissance" error={errors.paysNaissance}>
+      <FormField key="paysNaissance" label={l("Pays de naissance")} error={errors.paysNaissance}>
         <Input {...text('paysNaissance')} placeholder="Ex. France" />
       </FormField>
     ),
     fonction: (
-      <FormField key="fonction" label="Fonction" error={errors.fonction}>
+      <FormField key="fonction" label={l("Fonction")} error={errors.fonction}>
         <Select {...text('fonction')}>
           <option value="">— Sélectionner —</option>
+          {horsListe(values.fonction, ['Cardiologue', 'Cardiologue_liberal', 'MERM', 'Infirmier'])}
           <option value="Cardiologue">Cardiologue</option>
           <option value="Cardiologue_liberal">Cardiologue libéral</option>
           <option value="MERM">MERM</option>
@@ -97,31 +109,32 @@ export default function TravailleurFormFields({
       </FormField>
     ),
     dateDebutActivite: (
-      <FormField key="dateDebutActivite" label="Date de début d'activité" hint="Ex. 01/09/2015" error={errors.dateDebutActivite}>
+      <FormField key="dateDebutActivite" label={l("Date de début d'activité")} hint="Ex. 01/09/2015" error={errors.dateDebutActivite}>
         <DateInput {...date('dateDebutActivite')} placeholder="JJ/MM/AAAA" max={addMonthsIso(today, 12)} />
       </FormField>
     ),
     categorieReglementaire: (
-      <FormField key="categorieReglementaire" label="Catégorie réglementaire" hint="A : plus de 6 mSv/an · B : plus de 1 mSv/an" error={errors.categorieReglementaire}>
+      <FormField key="categorieReglementaire" label={l("Catégorie réglementaire")} hint="A : plus de 6 mSv/an · B : plus de 1 mSv/an" error={errors.categorieReglementaire}>
         <Select {...text('categorieReglementaire')}>
           <option value="">— Sélectionner —</option>
+          {horsListe(values.categorieReglementaire, ['A', 'B'])}
           <option value="A">A</option>
           <option value="B">B</option>
         </Select>
       </FormField>
     ),
     numeroAdeliRpps: (
-      <FormField key="numeroAdeliRpps" label="N° ADELI / RPPS" hint="ADELI : 9 chiffres · RPPS : 11 chiffres" error={errors.numeroAdeliRpps}>
+      <FormField key="numeroAdeliRpps" label={l("N° ADELI / RPPS")} hint="ADELI : 9 chiffres · RPPS : 11 chiffres" error={errors.numeroAdeliRpps}>
         <Input {...text('numeroAdeliRpps')} placeholder="Ex. 10001234567" inputMode="numeric" autoComplete="off" />
       </FormField>
     ),
     email: (
-      <FormField key="email" label="Email" error={errors.email}>
+      <FormField key="email" label={l("Email")} error={errors.email}>
         <Input {...text('email')} type="email" placeholder="Ex. jean.dupont@clinique.fr" autoComplete="off" />
       </FormField>
     ),
     telephone: (
-      <FormField key="telephone" label="Téléphone" error={errors.telephone}>
+      <FormField key="telephone" label={l("Téléphone")} error={errors.telephone}>
         <Input
           {...text('telephone')}
           type="tel"
@@ -137,7 +150,7 @@ export default function TravailleurFormFields({
     numeroSecuriteSociale: (
       <FormField
         key="numeroSecuriteSociale"
-        label="N° sécurité sociale"
+        label={l("N° sécurité sociale")}
         hint="15 chiffres (clé incluse), tels qu'indiqués sur la carte Vitale. Espaces facultatifs."
         error={errors.numeroSecuriteSociale}
       >
@@ -158,7 +171,7 @@ export default function TravailleurFormFields({
     numeroPorteurDosimetriePassive: (
       <FormField
         key="numeroPorteurDosimetriePassive"
-        label="N° porteur dosimétrie passive"
+        label={l("N° porteur dosimétrie passive")}
         hint="Identifiant porté sur le dosimètre ou communiqué par le laboratoire de dosimétrie"
         error={errors.numeroPorteurDosimetriePassive}
       >
@@ -168,7 +181,7 @@ export default function TravailleurFormFields({
     numeroDosimetrieOperationnelle: (
       <FormField
         key="numeroDosimetrieOperationnelle"
-        label="N° dosimétrie opérationnelle"
+        label={l("N° dosimétrie opérationnelle")}
         hint="N° attribué au travailleur par l'application de dosimétrie opérationnelle"
         error={errors.numeroDosimetrieOperationnelle}
       >
@@ -178,7 +191,7 @@ export default function TravailleurFormFields({
     numeroSuiviMedical: (
       <FormField
         key="numeroSuiviMedical"
-        label="N° suivi médical"
+        label={l("N° suivi médical")}
         hint="N° attribué par le service de santé au travail"
         error={errors.numeroSuiviMedical}
       >

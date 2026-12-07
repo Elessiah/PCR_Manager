@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { renderWithProviders, screen, waitFor, fireEvent } from '../../../test/test-utils'
+import { renderWithProviders, screen, waitFor } from '../../../test/test-utils'
 import userEvent from '@testing-library/user-event'
 import { invoke } from '@tauri-apps/api/core'
 import TravailleurFiche from '../TravailleurFiche'
@@ -202,51 +202,34 @@ describe('TravailleurFiche', () => {
     expect(await screen.findByText('Formé le 15/01/2024')).toBeInTheDocument()
   })
 
-  describe('Modale de modification', () => {
-    async function openEdit() {
+  // Lot O2 : la fenêtre « Modifier le travailleur » est remplacée par l'édition en place,
+  // section par section ; mêmes contrôles et même envoi. Les données de test ont un NSS (16
+  // chiffres) et un ADELI (8 chiffres) invalides : ils sont proposés à la correction dans la
+  // section ouverte quand ils sont dans une autre section.
+  describe('Modification section par section', () => {
+    async function ouvrir(titre: string) {
       const user = userEvent.setup()
       renderWithProviders(<TravailleurFiche />, { route: '/travailleurs/1' })
-      await user.click(await screen.findByRole('button', { name: /Modifier/ }))
-      await screen.findByRole('heading', { name: /Modifier le travailleur/ })
+      await user.click(await screen.findByRole('button', { name: `Modifier — ${titre}` }))
       return user
     }
 
     it('limite à 50 caractères les numéros de dosimétrie (comme la modale d’inscription)', async () => {
-      await openEdit()
+      await ouvrir('Suivi réglementaire')
       expect(screen.getByLabelText(/N° porteur dosimétrie passive/)).toHaveAttribute('maxLength', '50')
       expect(screen.getByLabelText(/N° dosimétrie opérationnelle/)).toHaveAttribute('maxLength', '50')
     })
 
-    // Lot M (revue sécurité cycle 1) : sélection relâchée hors de la fenêtre ou barre de
-    // défilement du fond : la modification en cours n'est pas perdue.
-    it('le fond ne ferme la fenêtre que pour un vrai clic à côté', async () => {
-      const user = await openEdit()
-      const naissance = screen.getByLabelText(/Date de naissance/)
-      await user.clear(naissance)
-      await user.type(naissance, '16/01/1980')
-      const fond = screen.getByRole('heading', { name: /Modifier le travailleur/ }).parentElement!.parentElement!
-      expect(fond.className).toMatch(/fixed inset-0/)
-      fireEvent.mouseDown(naissance)
-      fireEvent.click(fond)
-      expect(screen.getByLabelText(/Date de naissance/)).toHaveValue('16/01/1980')
-      Object.defineProperty(fond, 'offsetWidth', { configurable: true, value: 1000 })
-      Object.defineProperty(fond, 'clientWidth', { configurable: true, value: 985 })
-      fireEvent.mouseDown(fond, { clientX: 995 })
-      fireEvent.click(fond, { clientX: 995 })
-      expect(screen.getByLabelText(/Date de naissance/)).toHaveValue('16/01/1980')
-      fireEvent.mouseDown(fond, { clientX: 10 })
-      fireEvent.click(fond, { clientX: 10 })
-      expect(screen.queryByRole('heading', { name: /Modifier le travailleur/ })).toBeNull()
-    })
-
     it('affiche la date de naissance au format JJ/MM/AAAA', async () => {
-      await openEdit()
+      const user = await ouvrir('Identité')
       expect(screen.getByLabelText(/Date de naissance/)).toHaveValue('15/01/1980')
+      await user.click(screen.getByRole('button', { name: 'Annuler' }))
+      await user.click(screen.getByRole('button', { name: 'Modifier — Activité professionnelle' }))
       expect(screen.getByLabelText(/Date de début d'activité/)).toHaveValue('01/06/2010')
     })
 
     it('refuse un NSS incomplet avec un message explicite', async () => {
-      const user = await openEdit()
+      const user = await ouvrir('Suivi réglementaire')
       const nss = screen.getByLabelText(/N° sécurité sociale/)
       await user.clear(nss)
       await user.type(nss, '1 85 03 75')
@@ -257,11 +240,12 @@ describe('TravailleurFiche', () => {
     })
 
     it('envoie le NSS normalisé (sans espaces) et les identifiants nettoyés', async () => {
-      const user = await openEdit()
+      const user = await ouvrir('Suivi réglementaire')
       const nss = screen.getByLabelText(/N° sécurité sociale/)
       await user.clear(nss)
       await user.type(nss, '1 85 03 75 123 456 41')
-      const rpps = screen.getByLabelText(/ADELI \/ RPPS/)
+      // ADELI enregistré invalide (section « Activité professionnelle ») : corrigé ici.
+      const rpps = screen.getByLabelText(/ADELI \/ RPPS \(section « Activité professionnelle »\)/)
       await user.clear(rpps)
       await user.type(rpps, '100 0123 4567')
       await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
@@ -280,7 +264,7 @@ describe('TravailleurFiche', () => {
     })
 
     it('date de naissance jour/mois inversés : message explicite, focus sur le champ', async () => {
-      const user = await openEdit()
+      const user = await ouvrir('Identité')
       await user.clear(screen.getByLabelText(/N° sécurité sociale/))
       const naissance = screen.getByLabelText(/Date de naissance/)
       await user.clear(naissance)
@@ -292,25 +276,25 @@ describe('TravailleurFiche', () => {
       expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('travailleur_update', expect.anything())
     })
 
-    it('affiche le message backend traduit et garde la modale ouverte', async () => {
+    it('affiche le message backend traduit et garde la section ouverte', async () => {
       const base = vi.mocked(invoke).getMockImplementation()!
       vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) =>
         cmd === 'travailleur_update' ? Promise.reject("CHECK constraint failed: fonction IN ('Radiologue')") : base(cmd, args as never))
       try {
-        const user = await openEdit()
+        const user = await ouvrir('Identité')
         // Données de test héritées invalides (NSS à 16 chiffres, ADELI à 8) : on les efface.
         await user.clear(screen.getByLabelText(/N° sécurité sociale/))
         await user.clear(screen.getByLabelText(/ADELI \/ RPPS/))
         await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
         expect(await screen.findByText(/Impossible d'enregistrer les modifications : valeur non autorisée pour la fonction/)).toBeInTheDocument()
-        expect(screen.getByRole('heading', { name: /Modifier le travailleur/ })).toBeInTheDocument()
+        expect(screen.getByLabelText(/^Nom/)).toBeInTheDocument()
       } finally {
         vi.mocked(invoke).mockImplementation(base)
       }
     })
 
     it("refuse une date de début d'activité antérieure aux 14 ans du travailleur", async () => {
-      const user = await openEdit()
+      const user = await ouvrir('Activité professionnelle')
       const nss = screen.getByLabelText(/N° sécurité sociale/)
       await user.clear(nss)
       const debut = screen.getByLabelText(/Date de début d'activité/)

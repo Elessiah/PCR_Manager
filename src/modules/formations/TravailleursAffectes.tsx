@@ -11,6 +11,7 @@ import { api } from '../../lib/api';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Card, CardBody, CardHead, CardTitle } from '../../components/ui/Card';
+import { demanderNavigation } from '../../components/ui/EditionSection';
 import { getErrorMessage } from '../../lib/errors';
 import type { Travailleur } from '../../types/domain';
 import SaisieDateFormation from './SaisieDateFormation';
@@ -122,7 +123,11 @@ export default function TravailleursAffectes({ appareilId, designation }: { appa
               <li key={t.id} className="flex items-center gap-3 py-2.5">
                 <button
                   type="button"
-                  onClick={() => navigate(`/travailleurs/${t.id}?tab=hab`)}
+                  onClick={() => {
+                    // Section de la fiche appareil modifiée : confirmation avant de quitter (lot O2).
+                    const href = `/travailleurs/${t.id}?tab=hab`;
+                    if (demanderNavigation(href)) navigate(href);
+                  }}
                   className="text-[13.5px] font-semibold hover:underline text-left"
                 >
                   {nomComplet(t)}

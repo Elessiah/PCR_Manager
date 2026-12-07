@@ -14,6 +14,7 @@ import {
   validateNss,
   validatePhone,
 } from '../../lib/formats';
+import { centrerDansLaVue } from '../../lib/defilement';
 
 export interface TravailleurFormValues {
   nom: string;
@@ -214,7 +215,7 @@ export function useTravailleurForm(initial: TravailleurFormValues, fields: Trava
     if (!first) return true;
     const el = document.getElementById(travailleurFieldId(first));
     el?.focus();
-    el?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    centrerDansLaVue(el);
     return false;
   };
 

@@ -327,8 +327,8 @@ describe('AppareilFiche', () => {
         command === 'appareil_update'
           ? Promise.reject('CHECK constraint failed: type IN (\'Fixe\', \'Deplacable\')')
           : base(command, args as never));
-      renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
-      await user.click(await screen.findByRole('button', { name: /^Modifier$/ }));
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: 'Modifier — Informations générales' }));
 
       // Valeur héritée hors liste → le select repart sur « Non précisé » au lieu d'envoyer une valeur refusée.
       expect(screen.getByLabelText(/Type d'installation/)).toHaveValue('');
@@ -1133,38 +1133,56 @@ describe('AppareilFiche', () => {
         command === 'appareil_get'
           ? Promise.resolve({ ...mockAppareil, type_: 'Fixe', tension_nominale_kv: 70.5, date_mise_en_service: '2023-04-01' })
           : base(command, args as never));
-      renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
-      await user.click(await screen.findByRole('button', { name: /^Modifier$/ }));
-      expect(screen.getByLabelText(/Tension nominale/)).toHaveValue('70,5');
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      // Lot O2 : une section à la fois (Informations générales, puis Caractéristiques techniques).
+      await user.click(await screen.findByRole('button', { name: 'Modifier — Informations générales' }));
       expect(screen.getByLabelText(/Type d'installation/)).toHaveValue('Fixe');
       expect(screen.getByLabelText(/Date de mise en service/)).toHaveValue('01/04/2023');
-
       const modele = screen.getByLabelText(/^Modèle/);
       await user.clear(modele);
       await user.type(modele, '   ');
+      await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }));
+      await waitFor(() => {
+        expect(vi.mocked(invoke)).toHaveBeenCalledWith('appareil_update', expect.objectContaining({
+          id: 1, etablissementId: 1, modele: null, type: 'Fixe', tensionNominaleKv: 70.5, intensiteMaximaleMa: 10, dateMiseEnService: '2023-04-01',
+        }));
+      });
+
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Modifier — Caractéristiques techniques' })).toBeEnabled());
+      await user.click(screen.getByRole('button', { name: 'Modifier — Caractéristiques techniques' }));
+      expect(screen.getByLabelText(/Tension nominale/)).toHaveValue('70,5');
       const kv = screen.getByLabelText(/Tension nominale/);
       await user.clear(kv);
       await user.type(kv, '80,5');
       await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }));
       await waitFor(() => {
         expect(vi.mocked(invoke)).toHaveBeenCalledWith('appareil_update', expect.objectContaining({
-          id: 1, etablissementId: 1, modele: null, type: 'Fixe', tensionNominaleKv: 80.5, intensiteMaximaleMa: 10, dateMiseEnService: '2023-04-01',
+          id: 1, etablissementId: 1, tensionNominaleKv: 80.5, intensiteMaximaleMa: 10, dateMiseEnService: '2023-04-01',
         }));
       });
     });
 
-    it('désignation vidée et tension invalide : messages sous les champs, focus sur la désignation', async () => {
+    it('désignation vidée : message sous le champ, focus sur la désignation', async () => {
       const user = userEvent.setup();
-      renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
-      await user.click(await screen.findByRole('button', { name: /^Modifier$/ }));
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: 'Modifier — Informations générales' }));
       await user.clear(screen.getByLabelText(/Désignation/));
+      await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }));
+      expect(await screen.findByText(/La désignation est obligatoire/)).toBeInTheDocument();
+      expect(screen.getByLabelText(/Désignation/)).toHaveFocus();
+      expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('appareil_update', expect.anything());
+    });
+
+    it('tension invalide : message sous le champ, focus sur la tension', async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1' });
+      await user.click(await screen.findByRole('button', { name: 'Modifier — Caractéristiques techniques' }));
       const kv = screen.getByLabelText(/Tension nominale/);
       await user.clear(kv);
       await user.type(kv, '70kV');
       await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }));
-      expect(await screen.findByText(/La désignation est obligatoire/)).toBeInTheDocument();
-      expect(screen.getByText(/Saisissez la tension en kV/)).toBeInTheDocument();
-      expect(screen.getByLabelText(/Désignation/)).toHaveFocus();
+      expect(await screen.findByText(/Saisissez la tension en kV/)).toBeInTheDocument();
+      expect(kv).toHaveFocus();
       expect(vi.mocked(invoke)).not.toHaveBeenCalledWith('appareil_update', expect.anything());
     });
   });

@@ -381,6 +381,20 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     spy.mockRestore();
   });
 
+  it('import_succes_invalideAussiLesFichesTravailleurEtAppareil', async () => {
+    // Lot O2 : une section de fiche repart du cache de la fiche ; après un import, ce cache
+    // doit être invalidé, sinon un enregistrement réécrirait les valeurs d'avant l'import.
+    const spy = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
+    mockImport(conflits);
+    const user = await lancerImport();
+    await user.click(await screen.findByRole('button', { name: "Confirmer l'import" }));
+    expect(await screen.findByText(/Import réussi/)).toBeInTheDocument();
+    const cles = spy.mock.calls.map(([f]) => JSON.stringify((f as { queryKey?: unknown })?.queryKey));
+    expect(cles).toContain(JSON.stringify(['travailleur']));
+    expect(cles).toContain(JSON.stringify(['appareil']));
+    spy.mockRestore();
+  });
+
   it("signale les appareils non rattachés et les lignes non importées", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'data_import_encrypted') {

@@ -5,22 +5,20 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { ChevronLeft, Pencil, Trash2 } from 'lucide-react';
+import { ChevronLeft, Trash2 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { statusToBadgeVariant } from '../../lib/status';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
-import { Card, CardBody, CardHead, CardTitle } from '../../components/ui/Card';
 import { PageHead } from '../../components/ui/PageHead';
-import { ReadField } from '../../components/ui/ReadField';
 import { FormError } from '../../components/ui/FormField';
-import { formatDateFr } from '../../lib/dates';
+import { EditionSectionsProvider, demanderNavigation, useEditionSections } from '../../components/ui/EditionSection';
 import { getErrorMessage } from '../../lib/errors';
 import { useTodayIso } from '../../hooks/useMidnightRefresh';
 import { appareilEcheances, statutAppareil, useDonneesAppareils, type AppareilEcheance } from '../../lib/appareilEcheances';
 import { useAlertDelayConfig } from '../../lib/alertDelays';
-import { AppareilFormModal } from './AppareilModals';
-import { appareilTypeLabel, useEscapeKey } from './labels';
+import AppareilInformations from './AppareilInformations';
+import { useEscapeKey } from './labels';
 import TravailleursAffectes from '../formations/TravailleursAffectes';
 import VerificationTechniqueCard from './VerificationsTechniques';
 import ControleQualiteCard from './ControleQualiteCard';
@@ -53,20 +51,47 @@ function pluriel(n: number, singulier: string, plurielMot = `${singulier}s`): st
 
 export default function AppareilFiche() {
   const { id } = useParams<{ id: string }>();
+  // Lot O2 : sections éditables en place. Une autre fiche repart d'un état neuf : jamais une
+  // section ouverte sur l'appareil précédent.
+  return (
+    <EditionSectionsProvider key={id}>
+      <FicheAppareil />
+    </EditionSectionsProvider>
+  );
+}
+
+function FicheAppareil() {
+  const { id } = useParams<{ id: string }>();
   const appareilId = Number(id);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { active, terminer, occupe } = useEditionSections();
   const [searchParams, setSearchParams] = useSearchParams();
   const ongletParam = searchParams.get('onglet');
   const onglet: Onglet = estOnglet(ongletParam) ? ongletParam : 'informations';
-  const choisirOnglet = (o: Onglet) => setSearchParams(o === 'informations' ? {} : { onglet: o }, { replace: true });
+  /** false : section modifiée, confirmation affichée dans la section (l'onglet ne change pas). */
+  // Pendant un enregistrement, l'onglet ne change pas (section démontée en cours d'envoi sinon).
+  const choisirOnglet = (o: Onglet): boolean => {
+    if (o === onglet) return true;
+    if (occupe) return false;
+    const libelle = ONGLETS.find(x => x.id === o)!.label;
+    const href = `/appareils/${id}${o === 'informations' ? '' : `?onglet=${o}`}`;
+    if (!demanderNavigation(href, { libelle: `Abandonner et ouvrir l'onglet « ${libelle} »`, replace: true, focus: `onglet-${o}` })) return false;
+    if (active !== null) terminer(active);
+    setSearchParams(o === 'informations' ? {} : { onglet: o }, { replace: true });
+    return true;
+  };
+  const retourListe = () => {
+    if (occupe) return;
+    if (demanderNavigation('/appareils')) navigate('/appareils');
+  };
 
   const [showDeleteModal, setShowDeleteModal] = useState(false);
-  const [showEditModal, setShowEditModal] = useState(false);
   const jour = useTodayIso();
 
-  const { data: appareil } = useQuery({
-    queryKey: ['appareil', id],
+  const appareilKey = ['appareil', id] as const;
+  const { data: appareil, dataUpdatedAt } = useQuery({
+    queryKey: appareilKey,
     queryFn: () => api.appareil.get(appareilId),
     enabled: !!id,
   });
@@ -132,7 +157,7 @@ export default function AppareilFiche() {
 
   return (
     <div className="space-y-4">
-      <button onClick={() => navigate('/appareils')} className="inline-flex items-center gap-1.5 text-textSoft text-[13px] hover:text-text">
+      <button type="button" onClick={retourListe} className="inline-flex items-center gap-1.5 text-textSoft text-[13px] hover:text-text">
         <ChevronLeft size={14} /> Appareils
       </button>
 
@@ -150,9 +175,6 @@ export default function AppareilFiche() {
               {statut === 'a_prevoir' && 'À prévoir'}
               {statut === 'en_retard' && 'En retard'}
             </Badge>
-            <Button className="inline-flex items-center gap-1.5" onClick={() => setShowEditModal(true)}>
-              <Pencil size={14} /> Modifier
-            </Button>
             <Button variant="dangerGhost" className="inline-flex items-center gap-1.5" onClick={() => setShowDeleteModal(true)}>
               <Trash2 size={14} /> Supprimer
             </Button>
@@ -175,8 +197,7 @@ export default function AppareilFiche() {
               if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
               const i = ONGLETS.findIndex(x => x.id === onglet);
               const suivant = ONGLETS[(i + (e.key === 'ArrowRight' ? 1 : ONGLETS.length - 1)) % ONGLETS.length].id;
-              choisirOnglet(suivant);
-              setTimeout(() => document.getElementById(`onglet-${suivant}`)?.focus(), 0);
+              if (choisirOnglet(suivant)) setTimeout(() => document.getElementById(`onglet-${suivant}`)?.focus(), 0);
             }}
             className={[
               'px-3.5 py-2 text-[13.5px] font-medium -mb-px border-b-2 transition-colors',
@@ -197,39 +218,7 @@ export default function AppareilFiche() {
       <div role="tabpanel" id={`panneau-${onglet}`} aria-labelledby={`onglet-${onglet}`} tabIndex={0}>
         {onglet === 'informations' && (
           <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-3.5">
-              <Card>
-                <CardHead>
-                  <CardTitle>Informations générales</CardTitle>
-                </CardHead>
-                <CardBody className="grid grid-cols-2 gap-y-3.5 gap-x-5">
-                  <ReadField label="Marque" value={appareil.marque} />
-                  <ReadField label="Modèle" value={appareil.modele} />
-                  <div className="col-span-2">
-                    <ReadField label="Numéro de série" value={appareil.numero_serie} mono />
-                  </div>
-                  <ReadField label="Type" value={appareilTypeLabel(appareil.type_)} />
-                  <ReadField
-                    label="Mise en service"
-                    value={appareil.date_mise_en_service ? formatDateFr(appareil.date_mise_en_service) : appareil.annee_mise_en_service?.toString()}
-                  />
-                  <div className="col-span-2">
-                    <ReadField label="Lieu d'utilisation" value={appareil.lieu_utilisation} />
-                  </div>
-                  <ReadField label="Utilisation partagée" value={appareil.utilisation_partagee ? 'Oui' : 'Non'} />
-                </CardBody>
-              </Card>
-
-              <Card>
-                <CardHead>
-                  <CardTitle>Caractéristiques techniques</CardTitle>
-                </CardHead>
-                <CardBody className="grid grid-cols-2 gap-y-3.5 gap-x-5">
-                  <ReadField mono label="Tension nominale (kV)" value={appareil.tension_nominale_kv ? `${appareil.tension_nominale_kv} kV` : null} />
-                  <ReadField mono label="Intensité maximale (mA)" value={appareil.intensite_maximale_ma ? `${appareil.intensite_maximale_ma} mA` : null} />
-                </CardBody>
-              </Card>
-            </div>
+            <AppareilInformations appareil={appareil} dataUpdatedAt={dataUpdatedAt} cle={appareilKey} />
             <TravailleursAffectes appareilId={appareil.id} designation={appareil.designation} />
           </div>
         )}
@@ -246,8 +235,6 @@ export default function AppareilFiche() {
           <MaintenancesOnglet appareilId={appareil.id} pannes={pannes} preventives={preventives} documents={donnees.documents} />
         )}
       </div>
-
-      {showEditModal && <AppareilFormModal appareil={appareil} onClose={() => setShowEditModal(false)} />}
 
       {showDeleteModal && (
         <div style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={() => setShowDeleteModal(false)}>

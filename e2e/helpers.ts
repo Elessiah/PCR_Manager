@@ -137,10 +137,13 @@ function installPageHelpers() {
     );
     return lab ? norm(lab.nextElementSibling!.textContent) : null;
   };
-  /** Badge (span.rounded-full) à côté du bouton « Modifier » de l'en-tête de page (hors modale). */
+  /**
+   * Badge (span.rounded-full) à côté du bouton « Supprimer » de l'en-tête de page (hors modale).
+   * Lot O2 : les fiches n'ont plus de « Modifier » global (édition section par section).
+   */
   const headerBadge = (): string => {
     const btn = Array.from(document.querySelectorAll('button')).find(
-      b => norm(b.textContent) === 'Modifier' && !b.closest('.fixed.inset-0'),
+      b => norm(b.textContent) === 'Supprimer' && !b.closest('.fixed.inset-0'),
     );
     const badge = btn?.parentElement?.querySelector(':scope > span.rounded-full');
     return norm(badge?.textContent);

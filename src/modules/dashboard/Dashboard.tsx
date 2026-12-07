@@ -531,6 +531,11 @@ export default function Dashboard() {
     await qc.invalidateQueries({ queryKey: ['etablissement'] });
     await qc.invalidateQueries({ queryKey: ['travailleurs'] });
     await qc.invalidateQueries({ queryKey: ['appareils'] });
+    // Fiches en cache (['travailleur', id], ['appareil', id]) : sans cela, une section de fiche
+    // rouverte avant leur péremption repartirait des valeurs d'avant l'import et les réécrirait
+    // (ex. date de mise en service ou numéros de dosimétrie complétés par l'import, lot O2).
+    await qc.invalidateQueries({ queryKey: ['travailleur'] });
+    await qc.invalidateQueries({ queryKey: ['appareil'] });
     await qc.invalidateQueries({ queryKey: ['verifications'] });
     await qc.invalidateQueries({ queryKey: ['controles'] });
     await qc.invalidateQueries({ queryKey: ['habilitation'] });

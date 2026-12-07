@@ -4,9 +4,9 @@
  *  1. Ajout : nom vide, date « 03251985 » (jour/mois inversés), email sans domaine,
  *     téléphone court → messages sous les champs, la modale reste ouverte
  *  2. Correction → création ; la fiche affiche la date en JJ/MM/AAAA
- *  3. Modification : NSS à clé fausse refusé, puis NSS valide → affiché groupé
+ *  3. Modification section par section (lot O2) : NSS à clé fausse refusé, puis NSS valide → affiché groupé
  *  4. Début d'activité tapé caractère par caractère (JJ/MM/AAAA, jour inexistant refusé)
- *  5. Échap ferme la modale sans enregistrer
+ *  5. Échap annule la section sans enregistrer ; confirmation avant de changer d'onglet
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { Page } from 'puppeteer';
@@ -20,6 +20,7 @@ import {
   goto,
   nssKey,
   openSession,
+  ouvrirSection,
   pressEnterIn,
   pressEscape,
   readField,
@@ -31,6 +32,11 @@ import {
   waitForText,
   type Session,
 } from './helpers';
+
+/** Section refermée après enregistrement ou annulation : le focus revient à son « Modifier ». */
+async function sectionFermee(page: Page, section: string): Promise<void> {
+  await page.waitForFunction((id: string) => document.activeElement?.id === id, {}, `modifier-${section}`);
+}
 
 const NSS_BODY = '1850375123456';
 const NSS_KEY = nssKey(NSS_BODY);
@@ -101,30 +107,33 @@ describe('Travailleur — formulaires et erreurs (E2E)', { timeout: 180_000 }, (
   });
 
   it('refuse un NSS à clé fausse en modification, puis enregistre un NSS valide affiché groupé', async () => {
-    await clickButton(page, 'Modifier', { exact: true });
-    await waitForText(page, 'Modifier le travailleur');
-    // Préremplissage : la date est réaffichée en JJ/MM/AAAA.
-    await waitForFieldValue(page, 'Date de naissance', '25/03/1985');
-
+    // Lot O2 : chaque section de la fiche a son propre « Modifier ».
+    await ouvrirSection(page, 'suivi', 'travailleur-numeroSecuriteSociale');
     await fill(page, 'N° sécurité sociale', `${NSS_BODY}${WRONG_KEY}`);
     await pressEnterIn(page, 'N° sécurité sociale');
     await waitForFieldError(page, 'N° sécurité sociale', 'La clé du n° de sécurité sociale');
-    await waitForText(page, 'Modifier le travailleur');
+    await waitForText(page, 'Certains champs sont à corriger');
 
     await fill(page, 'N° sécurité sociale', `${NSS_BODY}${NSS_KEY}`);
     await waitForNoFieldError(page, 'N° sécurité sociale');
+    await pressEnterIn(page, 'N° sécurité sociale');
+    await sectionFermee(page, 'suivi');
+    await waitForReadField(page, 'Numéro sécurité sociale', `1 85 03 75 123 456 ${NSS_KEY}`);
+
+    // Préremplissage : la date est réaffichée en JJ/MM/AAAA.
+    await ouvrirSection(page, 'identite', 'travailleur-nom');
+    await waitForFieldValue(page, 'Date de naissance', '25/03/1985');
     await fill(page, 'Lieu de naissance', 'Lyon');
     await pressEnterIn(page, 'Lieu de naissance');
-    await waitForModalClosed(page);
+    await sectionFermee(page, 'identite');
 
-    await waitForReadField(page, 'Numéro sécurité sociale', `1 85 03 75 123 456 ${NSS_KEY}`);
-    expect(await readField(page, 'Lieu de naissance')).toBe('Lyon');
+    await waitForReadField(page, 'Lieu de naissance', 'Lyon');
     expect(await readField(page, 'Date de naissance')).toBe('25/03/1985');
+    expect(await readField(page, 'Numéro sécurité sociale')).toBe(`1 85 03 75 123 456 ${NSS_KEY}`);
   });
 
   it("saisie du début d'activité caractère par caractère : jamais de plantage, JJ/MM/AAAA partout (lot B)", async () => {
-    await clickButton(page, 'Modifier', { exact: true });
-    await waitForText(page, 'Modifier le travailleur');
+    await ouvrirSection(page, 'activite', 'travailleur-fonction');
     await fill(page, "Date de début d'activité", '');
 
     // Chaque frappe : la saisie partielle reste affichée telle quelle, « / » insérés.
@@ -139,28 +148,38 @@ describe('Travailleur — formulaires et erreurs (E2E)', { timeout: 180_000 }, (
     await page.keyboard.type('99');
     await waitForFieldValue(page, "Date de début d'activité", '02/11/2016');
 
-    // Jour inexistant : message en français sous le champ, modale ouverte.
+    // Jour inexistant : message en français sous le champ, section toujours ouverte.
     await fill(page, "Date de début d'activité", '31022016');
     await pressEnterIn(page, "Date de début d'activité");
     await waitForFieldError(page, "Date de début d'activité", "n'existe pas dans le calendrier");
-    await waitForText(page, 'Modifier le travailleur');
+    await waitForText(page, 'Certains champs sont à corriger');
 
     await fill(page, "Date de début d'activité", '02112016');
     await waitForNoFieldError(page, "Date de début d'activité");
     await pressEnterIn(page, "Date de début d'activité");
-    await waitForModalClosed(page);
+    await sectionFermee(page, 'activite');
 
     await waitForReadField(page, "Date de début d'activité", '02/11/2016');
     expect(await readField(page, 'Date de naissance')).toBe('25/03/1985');
     await waitForText(page, 'Depuis 2016');
   });
 
-  it('Échap ferme la modale de modification sans enregistrer', async () => {
-    await clickButton(page, 'Modifier', { exact: true });
-    await waitForText(page, 'Modifier le travailleur');
+  it('Échap annule la section ouverte sans enregistrer', async () => {
+    await ouvrirSection(page, 'identite', 'travailleur-nom');
     await fill(page, 'Lieu de naissance', 'Marseille');
     await pressEscape(page);
-    await waitForModalClosed(page);
+    await sectionFermee(page, 'identite');
     expect(await readField(page, 'Lieu de naissance')).toBe('Lyon');
+  });
+
+  it("modifications non enregistrées : confirmation avant de changer d'onglet", async () => {
+    await ouvrirSection(page, 'coordonnees', 'travailleur-email');
+    await fill(page, 'Email', 'autre@clinique.fr');
+    await clickButton(page, 'Habilitation', { exact: true });
+    await waitForText(page, 'Les modifications de « Coordonnées » ne sont pas enregistrées.');
+    await clickButton(page, "Abandonner et ouvrir l'onglet « Habilitation »", { exact: true });
+    await waitForText(page, "Items d'habilitation");
+    await clickButton(page, 'Données personnelles', { exact: true });
+    await waitForReadField(page, 'Email', 'claire.durand@clinique.fr');
   });
 });
