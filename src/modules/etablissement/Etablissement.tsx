@@ -16,7 +16,6 @@ import {
   ETAB_EXAMPLES,
   ETAB_FIELD_ORDER,
   STATUTS_JURIDIQUES,
-  focusFirstError,
   normalizeEtablissement,
   validateEtablissement,
   validateEtablissementField,
@@ -67,6 +66,7 @@ const estSectionEtablissement = (id: string | null): id is SectionEtablissement 
 type ChampCorrigeable = EtablissementField | 'statut_juridique';
 type ErreursFiche = EtablissementErrors & { statut_juridique?: string };
 
+const MSG_CHAMPS_A_CORRIGER = 'Certains champs sont à corriger : voir les messages en rouge sous les champs.';
 const STATUT_MSG = 'Statut juridique non pris en charge : choisissez une valeur de la liste.';
 
 /** Statut enregistré hors de la liste (donnée ancienne, restaurée ou importée) : refusé par `etablissement_update`. */
@@ -104,6 +104,17 @@ export function champsACorrigerAilleurs(
     ech.push('irsn_date_echeance');
   }
   return { champs: aCorriger, echeances: ech };
+}
+
+/** Focus sur le premier champ en erreur dans l'ordre de la page (champs de la section avant le bloc de corrections). */
+function focusPremiereErreur(champs: string[]) {
+  let premier: HTMLElement | null = null;
+  for (const f of champs) {
+    const el = document.getElementById(`${ID_PREFIX}${f}`);
+    if (!el) continue;
+    if (!premier || (premier.compareDocumentPosition(el) & 2) !== 0) premier = el; // 2 = el précède premier
+  }
+  premier?.focus();
 }
 
 const LIBELLES_CORRECTION: Record<ChampCorrigeable | EcheanceField, string> = {
@@ -248,6 +259,11 @@ function EtablissementPage() {
     },
   });
 
+  // Le message « champs à corriger » disparaît dès que plus aucune erreur n'est affichée.
+  React.useEffect(() => {
+    if (formError === MSG_CHAMPS_A_CORRIGER && !Object.values(errors).some(Boolean) && !Object.values(echeanceErrors).some(Boolean)) setFormError(null);
+  }, [formError, errors, echeanceErrors]);
+
   const handleChange = (field: keyof FormValues, value: string | null) => {
     const next = { ...formData, [field]: value };
     setFormData(next);
@@ -337,10 +353,8 @@ function EtablissementPage() {
     setErrors(errs);
     setEcheanceErrors(echErrs);
     if (Object.keys(errs).length > 0 || Object.keys(echErrs).length > 0) {
-      setFormError('Certains champs sont à corriger : voir les messages en rouge sous les champs.');
-      if (errs.statut_juridique) document.getElementById(`${ID_PREFIX}statut_juridique`)?.focus();
-      else if (Object.keys(errs).length > 0) focusFirstError(errs, ID_PREFIX);
-      else document.getElementById(`${ID_PREFIX}${ECHEANCE_FIELD_ORDER.find(f => echErrs[f])}`)?.focus();
+      setFormError(MSG_CHAMPS_A_CORRIGER);
+      focusPremiereErreur([...Object.keys(errs), ...Object.keys(echErrs)].filter(f => (errs as Record<string, string | undefined>)[f] || (echErrs as Record<string, string | undefined>)[f]));
       return;
     }
     setFormError(null);

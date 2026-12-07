@@ -476,4 +476,46 @@ describe('Etablissement — édition section par section', () => {
     expect(await within(adresse).findByText(/Impossible d'enregistrer l'établissement/)).toBeInTheDocument();
     expect(ville).toHaveValue('Lyon');
   });
+
+  it('Etablissement_invalidOwnAndElsewhere_focusGoesToFirstErrorOfPage', async () => {
+    // Date d'envoi IRSN invalide (section ouverte) + SIRET invalide ailleurs : le focus va
+    // au premier champ en erreur dans l'ordre de la page (la section ouverte, pas le bloc).
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case 'etablissement_get': return { ...etab, siret: '123' };
+        case 'document_list_for_entity': return [];
+        default: return undefined;
+      }
+    });
+    const user = await rendre();
+    await user.click(modifier('Inventaire IRSN'));
+    const irsn = screen.getByRole('region', { name: 'Inventaire IRSN' });
+    const envoi = within(irsn).getByLabelText("Date d'envoi");
+    await user.clear(envoi);
+    await user.type(envoi, '2024-13-45');
+    await user.click(within(irsn).getByRole('button', { name: /Enregistrer/ }));
+    expect(await within(irsn).findByText(/Certains champs sont à corriger/)).toBeInTheDocument();
+    expect(within(irsn).getByLabelText('Numéro SIRET (section « Identification »)')).toBeInvalid();
+    expect(document.activeElement).toBe(envoi);
+    expect(calls('etablissement_update')).toHaveLength(0);
+  });
+
+  it('Etablissement_errorBanner_disappearsWhenAllErrorsFixed', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case 'etablissement_get': return { ...etab, siret: '123' };
+        case 'document_list_for_entity': return [];
+        default: return undefined;
+      }
+    });
+    const user = await rendre();
+    await user.click(modifier('Coordonnées'));
+    const coord = screen.getByRole('region', { name: 'Coordonnées' });
+    await user.click(within(coord).getByRole('button', { name: /Enregistrer/ }));
+    expect(await within(coord).findByText(/Certains champs sont à corriger/)).toBeInTheDocument();
+    const siret = within(coord).getByLabelText('Numéro SIRET (section « Identification »)');
+    await user.clear(siret);
+    await user.type(siret, '73282932000074');
+    await waitFor(() => expect(within(coord).queryByText(/Certains champs sont à corriger/)).not.toBeInTheDocument());
+  });
 });
