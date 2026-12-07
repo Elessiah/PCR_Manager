@@ -111,7 +111,11 @@ pub(crate) fn lire_historique(conn: &rusqlite::Connection, appareil_id: Option<i
         crate::commands::maintenance::ligne_preventive,
     )?;
     let verification_ids: HashSet<i64> = verifications.iter().map(|v| v.id).collect();
-    let mut grilles = crate::commands::vt_interne::lister_grilles(conn)?;
+    // Une fiche ne relit que les grilles de son appareil (filtre SQL), la page les lit toutes.
+    let mut grilles = match appareil_id {
+        Some(id) => crate::commands::vt_interne::lister_grilles_appareil(conn, id)?,
+        None => crate::commands::vt_interne::lister_grilles(conn)?,
+    };
     grilles.retain(|g| verification_ids.contains(&g.verification_id));
     grilles.sort_by(|a, b| {
         a.appareil_id
@@ -129,12 +133,19 @@ pub(crate) fn lire_historique(conn: &rusqlite::Connection, appareil_id: Option<i
         .chain(pannes.iter().map(|p| ("panne", p.id)))
         .chain(preventives.iter().map(|p| ("preventive", p.id)))
         .collect();
+    // Filtre SQL par appareil (ligne rattachée) : une fiche ne relit pas les documents de tout
+    // le parc ; le filtre Rust garde ensuite les seules lignes renvoyées.
     let documents = conn
         .prepare(
-            "SELECT id, entity_type, entity_id, type_document, nom_fichier, chemin_relatif, uploaded_at FROM document \
-             WHERE entity_type IN ('controle_qualite', 'verification', 'panne', 'preventive') ORDER BY id",
+            "SELECT d.id, d.entity_type, d.entity_id, d.type_document, d.nom_fichier, d.chemin_relatif, d.uploaded_at \
+             FROM document d WHERE d.entity_type IN ('controle_qualite', 'verification', 'panne', 'preventive') AND (?1 IS NULL OR \
+             (d.entity_type = 'controle_qualite' AND d.entity_id IN (SELECT id FROM controle_qualite WHERE appareil_id = ?1)) OR \
+             (d.entity_type = 'verification' AND d.entity_id IN (SELECT id FROM verification_technique WHERE appareil_id = ?1)) OR \
+             (d.entity_type = 'panne' AND d.entity_id IN (SELECT id FROM panne WHERE appareil_id = ?1)) OR \
+             (d.entity_type = 'preventive' AND d.entity_id IN (SELECT id FROM maintenance_preventive WHERE appareil_id = ?1))) \
+             ORDER BY d.id",
         )?
-        .query_map([], ligne_document)?
+        .query_map([appareil_id], ligne_document)?
         .collect::<rusqlite::Result<Vec<_>>>()?
         .into_iter()
         .filter(|d| entites.contains(&(d.entity_type.as_str(), d.entity_id)))
@@ -306,6 +317,10 @@ mod tests {
         assert!(h.pannes.is_empty());
         assert_eq!(ids(&h.preventives, |p| p.id), vec![11]);
         assert!(h.documents.is_empty());
+        // Appareil 10 : ses seuls rapports (filtre SQL), et ses grilles seulement.
+        let dix = lire_historique(&conn, Some(10)).unwrap();
+        assert_eq!(ids(&dix.documents, |d| d.id), vec![100, 101]);
+        assert!(dix.grilles.is_empty());
         let vide = lire_historique(&conn, Some(999)).unwrap();
         assert!(vide.appareils.is_empty() && vide.controles.is_empty() && vide.verifications.is_empty());
     }

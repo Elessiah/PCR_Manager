@@ -198,7 +198,7 @@ Toutes commencent par `ensure_authenticated` ; création, modification et suppre
 
 | Commande | Entrée | Sortie |
 |----------|--------|--------|
-| `historique_controles` | `appareil_id: Option<i64>` (`null` : tous) | `Result<HistoriqueControles, String>` : appareils (par désignation), CQ, VT, grilles, pannes, préventives (par appareil puis du plus récent au plus ancien) et les seuls documents de ces lignes, en un appel (lecture seule) |
+| `historique_controles` | `appareil_id: Option<i64>` (`null` : tous) | `Result<HistoriqueControles, String>` : appareils (par désignation), CQ, VT, grilles, pannes, préventives (par appareil puis du plus récent au plus ancien) et les seuls documents de ces lignes, en un appel (lecture seule) ; pour un appareil, grilles et documents sont filtrés en SQL (`vt_interne::lister_grilles_appareil`) |
 | `historique_pdf_enregistrer` | `nom_fichier`, `file_b64` | `Result<bool, String>` (boîte d'enregistrement ; `false` si annulée ; en-tête `%PDF-` et 20 Mo au plus vérifiés ; aucun fichier temporaire ; journal : `LECTURE historique_pdf`, sans contenu) |
 
 Les deux commencent par `ensure_authenticated` et passent par `state.get()?`. Un appareil supprimé n'a plus d'historique (ON DELETE CASCADE). Aucune migration.

@@ -39,6 +39,17 @@ describe('RapportPdf helpers', () => {
     ];
     expect(rapportDe(docs, 'panne', 5)?.id).toBe(2);
   });
+
+  it('rapportDe_sameUploadDate_highestIdWins_andNewListRebuildsIndex', () => {
+    const docs = [doc({ id: 7, uploaded_at: '2025-01-01' }), doc({ id: 9, uploaded_at: '2025-01-01' }), doc({ id: 8, uploaded_at: '2025-01-01' })];
+    expect(rapportDe(docs, 'panne', 5)?.id).toBe(9);
+    expect(rapportDe(docs, 'panne', 99)).toBeNull();
+    expect(rapportDe(docs, 'verification', 5)).toBeNull();
+    // Nouvelle liste (après un rafraîchissement) : nouvel index, pas de résultat périmé.
+    const apres = [...docs, doc({ id: 10, uploaded_at: '2025-06-01' })];
+    expect(rapportDe(apres, 'panne', 5)?.id).toBe(10);
+    expect(rapportDe(docs, 'panne', 5)?.id).toBe(9);
+  });
 });
 
 describe('RapportPdf', () => {
@@ -97,6 +108,28 @@ describe('ArFaitModal', () => {
   });
 });
 
+describe('RapportPdf lectureSeule (historique, lot R)', () => {
+  it('RapportPdf_lectureSeule_openAndSaveAsOnly', async () => {
+    const user = userEvent.setup();
+    vi.mocked(invoke).mockResolvedValue(true);
+    const d = doc({ id: 4, entity_type: 'verification', entity_id: 7, type_document: 'rapport', nom_fichier: 'vt.pdf' });
+    renderWithProviders(<RapportPdf entite="verification" entiteId={7} documents={[d]} libelle="VT du 10/03/2025" lectureSeule />);
+    expect(screen.getByText('vt.pdf')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Remplacer|Retirer|Joindre/ })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Ouvrir le PDF — VT du 10/03/2025' }));
+    await waitFor(() => expect(calls('document_open')).toHaveLength(1));
+    await user.click(screen.getByRole('button', { name: 'Enregistrer sous — VT du 10/03/2025' }));
+    await waitFor(() => expect(calls('document_save_as')).toHaveLength(1));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Enregistrer sous — VT du 10/03/2025' })).toBeEnabled());
+  });
+
+  it('RapportPdf_lectureSeule_noDocument_badgeOnly', () => {
+    renderWithProviders(<RapportPdf entite="panne" entiteId={7} documents={[]} libelle="Panne" lectureSeule />);
+    expect(screen.getByText("Bon d'intervention manquant")).toBeInTheDocument();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+});
+
 describe('MaintenancesOnglet', () => {
   it('MaintenancesOnglet_showsOnlyLatestPanne_withLinkToHistorique', () => {
     // Décision du 07/12/2026 : la carte ne montre que la dernière panne, le reste est dans
@@ -135,6 +168,8 @@ describe('MaintenancesOnglet', () => {
     expect(within(carte).getByText('Récent')).toBeInTheDocument();
     expect(within(carte).queryByText('Ancien')).toBeNull();
     expect(within(carte).getByTestId('lien-historique')).toHaveTextContent('(2 plus anciennes)');
+    // Aucune panne : pas de lien sur la carte vide.
+    expect(within(screen.getByLabelText('Pannes')).queryByTestId('lien-historique')).toBeNull();
   });
 });
 

@@ -15,7 +15,7 @@ import {
   libelleFiltreType,
 } from '../historique';
 import { historiquePdfInput, buildHistoriquePdf, nomFichierHistorique } from '../pdf/historiquePdf';
-import { donneesMultiAnnees, appareil, cq, vt, panne } from './historiqueFixtures';
+import { donneesMultiAnnees, appareil, cq, vt, panne, grille } from './historiqueFixtures';
 
 const cles = (s: ReturnType<typeof sectionsHistorique>[number]) => s.entrees.map(e => e.cle);
 
@@ -179,5 +179,20 @@ describe('PDF de l\'historique', () => {
     expect(String.fromCharCode(...Array.from(octets.slice(0, 5)))).toBe('%PDF-');
     expect(nomFichierHistorique('2026-12-07')).toBe('Historique_controles_2026-12-07.pdf');
     expect(nomFichierHistorique('2026-12-07', 'Salle 1 / Arceau')).toBe('Historique_Salle_1_Arceau_2026-12-07.pdf');
+  });
+});
+
+describe('intervenant d’une VT interne', () => {
+  const avec = (intervenantGrille: string) => {
+    const g = { ...grille(7, 1, '2024-03-01', ['C']), intervenant: intervenantGrille };
+    const h = { appareils: [appareil(1, 'A')], controles: [], verifications: [vt(7, 1, 'annuelle_interne', '2024-03-01', { realise_par: 'M. Durand' })], grilles: [g], pannes: [], preventives: [], documents: [] };
+    return sectionsHistorique(h)[0].entrees[0].intervenants;
+  };
+  it('celui de la grille quand il est rempli', () => {
+    expect(avec('Mme Petit')).toBe('Mme Petit');
+  });
+  it('grille sans intervenant (vide ou espaces) : celui de la vérification', () => {
+    expect(avec('')).toBe('M. Durand');
+    expect(avec('   ')).toBe('M. Durand');
   });
 });

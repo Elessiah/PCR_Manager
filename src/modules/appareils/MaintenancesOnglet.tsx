@@ -105,7 +105,7 @@ export default function MaintenancesOnglet({ appareilId, pannes, preventives, do
               <LignePanne panne={dernierePanne} documents={documents} onModifier={() => setModale({ kind: 'panne', panne: dernierePanne })} />
             </ul>
           )}
-          <LienHistorique appareilId={appareilId} plus={Math.max(0, pannes.length - 1)} quoi="pannes" />
+          {pannes.length > 0 && <LienHistorique appareilId={appareilId} plus={pannes.length - 1} quoi="pannes" />}
         </CardBody>
       </Card>
 
@@ -124,7 +124,7 @@ export default function MaintenancesOnglet({ appareilId, pannes, preventives, do
               <LignePreventive preventive={dernierePreventive} documents={documents} onModifier={() => setModale({ kind: 'preventive', preventive: dernierePreventive })} />
             </ul>
           )}
-          <LienHistorique appareilId={appareilId} plus={Math.max(0, preventives.length - 1)} quoi="maintenances préventives" />
+          {preventives.length > 0 && <LienHistorique appareilId={appareilId} plus={preventives.length - 1} quoi="maintenances préventives" />}
         </CardBody>
       </Card>
 

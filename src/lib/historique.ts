@@ -76,8 +76,6 @@ export interface EntreeHistorique {
   derniereDeSonType: boolean;
   panne: Panne | null;
   preventive: MaintenancePreventive | null;
-  /** Onglet de la fiche où se trouve la ligne. */
-  onglet: 'controles' | 'maintenances';
 }
 
 export interface ContexteCq {
@@ -160,7 +158,6 @@ function entreeCq(
     controle: c,
     cq: { ...cq, echeance },
     ...SANS_LIGNE,
-    onglet: 'controles',
   };
 }
 
@@ -224,7 +221,8 @@ export function entreesVt(verifications: VerificationTechnique[], grilles: VtInt
       libelle: LIBELLES_SOUS_TYPE[interne ? 'vt_interne' : 'vt_externe'],
       resultat: grille ? { kind: 'grille', resume: resumeGrille(grille) } : { kind: 'saisie_simple' },
       noteDate: null,
-      intervenants: intervenants(grille?.intervenant ?? v.realise_par, v.organisme),
+      // Intervenant de la grille, ou à défaut (champ vide) celui de la vérification.
+      intervenants: intervenants((grille?.intervenant ?? '').trim() || v.realise_par, v.organisme),
       texte: (v.observations ?? '').trim() || null,
       ar: (grille?.items ?? []).filter(i => i.cotation === 'AR').map(i => ({
         libelle: vtItemLibelle(i.code),
@@ -241,7 +239,6 @@ export function entreesVt(verifications: VerificationTechnique[], grilles: VtInt
       derniereDeSonType: v.id === (interne ? derniereInterne : derniereExterne)?.id,
       panne: null,
       preventive: null,
-      onglet: 'controles',
     };
   });
 }
@@ -250,7 +247,7 @@ export function entreesMaintenances(pannes: Panne[], preventives: MaintenancePre
   const commun = {
     resultat: { kind: 'maintenance' } as ResultatHistorique,
     noteDate: null, ar: [], grille: null, controle: null, cq: null, verification: null, derniereDeSonType: false,
-    onglet: 'maintenances' as const, categorie: 'maintenance' as const,
+    categorie: 'maintenance' as const,
   };
   return [
     ...pannes.map((p): EntreeHistorique => ({

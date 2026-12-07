@@ -107,6 +107,23 @@ function FicheAppareil() {
     [appareil, donnees.verifications, donnees.controles, donnees.grilles, donnees.documents, donnees.pannes, donnees.preventives, config, jour],
   );
 
+  // Onglet « Historique » : les données déjà chargées (et rafraîchies par chaque saisie),
+  // recalculées seulement quand elles changent (l'onglet regroupe des années d'entrées).
+  const historiqueAppareil = useMemo<DonneesHistorique | null>(() => {
+    if (!appareil) return null;
+    const verifs = donnees.verifications.filter(v => v.appareil_id === appareil.id);
+    const verificationIds = new Set(verifs.map(v => v.id));
+    return {
+      appareils: [appareil],
+      controles: donnees.controles.filter(c => c.appareil_id === appareil.id),
+      verifications: verifs,
+      grilles: donnees.grilles.filter(g => verificationIds.has(g.verification_id)),
+      pannes: donnees.pannes.filter(p => p.appareil_id === appareil.id),
+      preventives: donnees.preventives.filter(p => p.appareil_id === appareil.id),
+      documents: donnees.documents,
+    };
+  }, [appareil, donnees.verifications, donnees.controles, donnees.grilles, donnees.pannes, donnees.preventives, donnees.documents]);
+
   // Formations supprimées avec l'appareil (lot G) : nombre annoncé dans la confirmation.
   const { data: nombreFormations, isError: nombreFormationsInconnu, isFetching: nombreFormationsEnCours } = useQuery({
     queryKey: ['formations', 'count', appareilId],
@@ -140,17 +157,6 @@ function FicheAppareil() {
   const controles = donnees.controles.filter(c => c.appareil_id === appareil.id);
   const pannes = donnees.pannes.filter(p => p.appareil_id === appareil.id);
   const preventives = donnees.preventives.filter(p => p.appareil_id === appareil.id);
-  // Onglet « Historique » : les données déjà chargées (et rafraîchies par chaque saisie).
-  const verificationIds = new Set(verifications.map(v => v.id));
-  const historiqueAppareil: DonneesHistorique = {
-    appareils: [appareil],
-    controles,
-    verifications,
-    grilles: donnees.grilles.filter(g => verificationIds.has(g.verification_id)),
-    pannes,
-    preventives,
-    documents: donnees.documents,
-  };
   const entites = new Set([
     ...verifications.map(v => `verification:${v.id}`),
     ...controles.map(c => `controle_qualite:${c.id}`),
@@ -250,7 +256,7 @@ function FicheAppareil() {
           <MaintenancesOnglet appareilId={appareil.id} pannes={pannes} preventives={preventives} documents={donnees.documents} />
         )}
 
-        {onglet === 'historique' && (
+        {onglet === 'historique' && historiqueAppareil && (
           <HistoriqueControles donnees={historiqueAppareil} />
         )}
       </div>

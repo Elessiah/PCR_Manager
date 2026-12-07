@@ -49,7 +49,9 @@ import { ControleInterneRealisationModal, VerificationFormModal } from '../appar
 import { useVtInternePdf } from '../appareils/useVtInternePdf';
 import type { Appareil, ControleQualite, Document, HistoriqueControles as DonneesHistorique, MaintenancePreventive, Panne, VerificationTechnique, VtInterneGrille } from '../../types/domain';
 
-const NOM_ONGLET = { controles: 'Contrôles', maintenances: 'Maintenances' } as const;
+/** Lignes affichées d'abord par appareil (puis « Afficher les suivantes ») : des années
+ *  d'historique restent rapides à afficher, même dans le WebKit des Mac anciens. */
+export const LIGNES_PAR_PAGE = 50;
 
 function identification(a: Appareil): string {
   return [a.marque, a.modele, a.numero_serie].filter(x => (x ?? '').trim()).join(' · ');
@@ -187,7 +189,8 @@ function ContenuLigne({ e, appareil, documents, exporter, exportEnCours, dansLaF
   const libelle = libelleAccessible(e);
   const avecRapport = e.categorie !== 'cq' || e.resultat.kind === 'realise';
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+    // Marges plutôt que `gap` : pas de repli flex-gap à recalculer sur chaque ligne (Safari 13).
+    <div className="flex flex-wrap items-center [&>*]:mr-4 [&>*]:my-0.5">
       <div className="font-mono text-[13px] w-24 shrink-0">{e.date ? formatDateFr(e.date) : e.dateBrute || '—'}</div>
       <div className="flex-1 min-w-48">
         <div className="text-[13px] font-medium">{e.libelle}</div>
@@ -207,21 +210,23 @@ function ContenuLigne({ e, appareil, documents, exporter, exportEnCours, dansLaF
           size="sm"
           variant="ghost"
           type="button"
-          className="inline-flex items-center gap-1.5"
+          className="inline-flex items-center"
           disabled={exportEnCours !== null}
           onClick={() => e.grille && exporter(e.grille, appareil)}
           aria-label={`Exporter en PDF : ${libelle}`}
         >
-          <FileDown size={12} /> {exportEnCours === e.grille.verification_id ? 'Export…' : 'Exporter en PDF'}
+          <FileDown size={12} className="mr-1.5" /> {exportEnCours === e.grille.verification_id ? 'Export…' : 'Exporter en PDF'}
         </Button>
       ) : avecRapport ? (
         <RapportPdf entite={e.entite} entiteId={e.entiteId} documents={documents} libelle={libelle} lectureSeule />
       ) : null}
       {!dansLaFiche && (
+        // Onglet « Historique » de la fiche : il liste chaque entrée avec ses actions (les autres
+        // onglets ne montrent que les dernières).
         <Link
-          to={`/appareils/${appareil.id}?onglet=${e.onglet}`}
+          to={`/appareils/${appareil.id}?onglet=historique`}
           className="text-[12.5px] text-accent hover:underline"
-          aria-label={`Ouvrir la fiche ${appareil.designation}, onglet ${NOM_ONGLET[e.onglet]} : ${libelle}`}
+          aria-label={`Ouvrir la fiche ${appareil.designation}, onglet Historique : ${libelle}`}
         >
           Fiche
         </Link>
@@ -238,12 +243,15 @@ function Entrees({ section, documents, dansLaFiche, ouvrir = null }: {
   ouvrir?: ((m: Modale) => void) | null;
 }) {
   const { exporter, enCours } = useVtInternePdf();
+  const [limite, setLimite] = useState(LIGNES_PAR_PAGE);
+  const affichees = useMemo(() => parAnnee(section.entrees.slice(0, limite)), [section.entrees, limite]);
   if (section.entrees.length === 0) {
     return <p className="px-3 py-2 text-[13px] text-textSoft">Aucun contrôle ni maintenance enregistré pour cet appareil.</p>;
   }
+  const reste = section.entrees.length - limite;
   return (
     <div className="space-y-3">
-      {parAnnee(section.entrees).map(g => {
+      {affichees.map(g => {
         const titre = g.annee === null ? 'Date illisible' : String(g.annee);
         return (
           <div key={titre}>
@@ -256,6 +264,19 @@ function Entrees({ section, documents, dansLaFiche, ouvrir = null }: {
           </div>
         );
       })}
+      {reste > 0 && (
+        <div className="px-3">
+          <Button
+            size="sm"
+            variant="ghost"
+            type="button"
+            onClick={() => setLimite(l => l + LIGNES_PAR_PAGE)}
+            aria-label={`Afficher les entrées suivantes de ${section.appareil.designation} (${reste} restantes)`}
+          >
+            Afficher les suivantes ({reste} {reste > 1 ? 'restantes' : 'restante'})
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -354,7 +375,7 @@ function Filtres({ filtres, setFiltres, annees, appareils, appareilFiltre, setAp
             setFiltres({ ...filtres, anneeMax: max, anneeMin: max !== null && filtres.anneeMin !== null && filtres.anneeMin > max ? max : filtres.anneeMin });
           }}
         >
-          <option value="">Aujourd'hui</option>
+          <option value="">Fin</option>
           {annees.map(a => <option key={a} value={a}>{a}</option>)}
         </Select>
       </div>
@@ -404,7 +425,6 @@ export default function HistoriqueControles({ donnees, ouvrirInitial = null }: {
   });
   const data = donnees ?? requete.data;
   const isLoading = !dansLaFiche && requete.isLoading;
-  const isError = !dansLaFiche && requete.isError;
   const error = requete.error;
   const [modale, setModale] = useState<Modale>(null);
   const [filtres, setFiltres] = useState<FiltresHistorique>(FILTRES_PAR_DEFAUT);
@@ -463,7 +483,8 @@ export default function HistoriqueControles({ donnees, ouvrirInitial = null }: {
   };
 
   if (isLoading) return <p className="text-[13px] text-textSoft">Chargement de l'historique…</p>;
-  if (isError || !data) return <FormError>{getErrorMessage(error, "Impossible de charger l'historique des contrôles")}</FormError>;
+  // Échec d'un rafraîchissement : les données déjà affichées restent (erreur seulement sans données).
+  if (!data) return <FormError>{getErrorMessage(error, "Impossible de charger l'historique des contrôles")}</FormError>;
 
   if (!dansLaFiche && data.appareils.length === 0) {
     return (

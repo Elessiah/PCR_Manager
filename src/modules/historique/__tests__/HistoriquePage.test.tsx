@@ -5,7 +5,10 @@ import userEvent from '@testing-library/user-event';
 import { invoke } from '@tauri-apps/api/core';
 import HistoriquePage, { appareilAOuvrir } from '../HistoriquePage';
 import { renderWithProviders } from '../../../test/test-utils';
-import { appareil, donneesMultiAnnees } from '../../../lib/__tests__/historiqueFixtures';
+import { focusManager } from '@tanstack/react-query';
+import { act } from '@testing-library/react';
+import { appareil, donneesMultiAnnees, preventive } from '../../../lib/__tests__/historiqueFixtures';
+import { LIGNES_PAR_PAGE } from '../HistoriqueControles';
 import type { HistoriqueControles } from '../../../types/domain';
 
 vi.mock('@tauri-apps/api/core');
@@ -72,10 +75,12 @@ describe('HistoriquePage', () => {
     await user.click(await bouton('Mobile B'));
     expect(screen.queryByRole('button', { name: /Modifier|Supprimer|Joindre|Remplacer|Retirer|Saisir/ })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Ouvrir la fiche Arceau A' })).toHaveAttribute('href', '/appareils/1');
-    const lienPanne = screen.getByRole('link', { name: /^Ouvrir la fiche Mobile B, onglet Maintenances : Panne : Générateur du 15\/06\/2024/ });
-    expect(lienPanne).toHaveAttribute('href', '/appareils/2?onglet=maintenances');
-    const lienVt = screen.getByRole('link', { name: /^Ouvrir la fiche Arceau A, onglet Contrôles : Vérification technique externe du 01\/05\/2022/ });
-    expect(lienVt).toHaveAttribute('href', '/appareils/1?onglet=controles');
+    // Chaque entrée mène à l'onglet « Historique » de la fiche, qui liste toutes les entrées
+    // avec leurs actions (les autres onglets ne montrent que les dernières).
+    const lienPanne = screen.getByRole('link', { name: /^Ouvrir la fiche Mobile B, onglet Historique : Panne : Générateur du 15\/06\/2024/ });
+    expect(lienPanne).toHaveAttribute('href', '/appareils/2?onglet=historique');
+    const lienVt = screen.getByRole('link', { name: /^Ouvrir la fiche Arceau A, onglet Historique : Vérification technique externe du 01\/05\/2022/ });
+    expect(lienVt).toHaveAttribute('href', '/appareils/1?onglet=historique');
     // Rapport joint : consultable (ouvrir / enregistrer), sans le remplacer.
     expect(screen.getAllByRole('button', { name: /Ouvrir/ }).length).toBeGreaterThan(0);
   });
@@ -178,5 +183,55 @@ describe('HistoriquePage', () => {
     // Aucun appel réseau ni écriture ailleurs : seule la commande d'enregistrement reçoit le PDF.
     const autres = vi.mocked(invoke).mock.calls.filter(([, a]) => JSON.stringify(a ?? {}).includes(fileB64.slice(0, 40)));
     expect(autres).toHaveLength(1);
+  });
+
+  it("beaucoup d'entrées : les premières seulement, puis « Afficher les suivantes »", async () => {
+    const user = userEvent.setup();
+    const total = LIGNES_PAR_PAGE * 2 + 7;
+    const preventives = Array.from({ length: total }, (_, i) => preventive(i + 1, 5, `${2000 + Math.floor(i / 5)}-0${(i % 5) + 1}-10`));
+    mockHistorique({ appareils: [appareil(5, 'Ancien')], controles: [], verifications: [], grilles: [], pannes: [], preventives, documents: [] });
+    renderWithProviders(<HistoriquePage />, { route: '/historique' });
+    await bouton('Ancien');
+    const lignes = () => document.querySelectorAll('#historique-panneau-5 [data-entree]').length;
+    expect(lignes()).toBe(LIGNES_PAR_PAGE);
+    // Les plus récentes d'abord.
+    expect(screen.getAllByRole('heading', { level: 3 })[0]).toHaveTextContent(String(2000 + Math.floor((total - 1) / 5)));
+    await user.click(screen.getByRole('button', { name: `Afficher les entrées suivantes de Ancien (${total - LIGNES_PAR_PAGE} restantes)` }));
+    expect(lignes()).toBe(LIGNES_PAR_PAGE * 2);
+    await user.click(screen.getByRole('button', { name: /^Afficher les entrées suivantes de Ancien \(7 restantes\)/ }));
+    expect(lignes()).toBe(total);
+    expect(screen.queryByRole('button', { name: /Afficher les entrées suivantes/ })).not.toBeInTheDocument();
+  });
+
+  it('borne haute de la période : « Fin » (aucune année maximale)', async () => {
+    mockHistorique(donneesMultiAnnees());
+    renderWithProviders(<HistoriquePage />, { route: '/historique' });
+    await bouton('Arceau A');
+    const max = screen.getByLabelText("À l'année") as HTMLSelectElement;
+    expect(max.options[0].textContent).toBe('Fin');
+    expect(max.value).toBe('');
+    expect(screen.queryByRole('option', { name: "Aujourd'hui" })).not.toBeInTheDocument();
+  });
+
+  it("échec d'un rafraîchissement : les données affichées restent, sans message d'erreur", async () => {
+    mockHistorique(donneesMultiAnnees());
+    renderWithProviders(<HistoriquePage />, { route: '/historique' });
+    await bouton('Arceau A');
+    vi.mocked(invoke).mockImplementation(() => Promise.reject(new Error('base fermée')));
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() => expect(vi.mocked(invoke).mock.calls.filter(c => c[0] === 'historique_controles').length).toBeGreaterThanOrEqual(2));
+    await new Promise(r => setTimeout(r, 20));
+    expect(await bouton('Arceau A')).toBeInTheDocument();
+    expect(screen.queryByText(/Impossible de charger l'historique/)).not.toBeInTheDocument();
+    focusManager.setFocused(undefined);
+  });
+
+  it("premier chargement en échec : message d'erreur", async () => {
+    vi.mocked(invoke).mockImplementation(() => Promise.reject(new Error('base fermée')));
+    renderWithProviders(<HistoriquePage />, { route: '/historique' });
+    expect(await screen.findByText(/base fermée|Impossible de charger l'historique/)).toBeInTheDocument();
   });
 });

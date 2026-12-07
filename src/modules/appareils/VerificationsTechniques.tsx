@@ -192,7 +192,8 @@ export default function VerificationTechniqueCard({ appareil, type, echeances, v
             })}
           </ul>
         ) : null}
-        <LienHistorique appareilId={appareil.id} plus={Math.max(0, nombre - 1)} quoi={titre.toLowerCase()} />
+        {/* Rien à voir de plus sans aucune vérification : pas de lien sur une carte vide. */}
+        {nombre > 0 && <LienHistorique appareilId={appareil.id} plus={Math.max(0, nombre - 1)} quoi={titre.toLowerCase()} />}
         {liste.length === 0 && (
           <p className="text-[13px] text-textSoft">
             Aucune vérification enregistrée.{interne ? ' Remplissez la grille, ou faites une saisie simple (date et rapport PDF).' : ' Cliquez sur « Saisir » (date et rapport PDF).'}

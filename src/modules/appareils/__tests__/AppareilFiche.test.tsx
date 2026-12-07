@@ -887,6 +887,25 @@ describe('AppareilFiche', () => {
         { id: 61, appareil_id: 1, date_maintenance: '2023-10-01', constat: null, intervenant: 'Fournisseur ancien', created_at: '' },
       ];
 
+      it("cartes vides : pas de lien « Voir tout l'historique », message vide seulement", async () => {
+        // Une seule VT interne : la carte VT externe (vide) n'a pas de lien.
+        mockFiche({ verifs: [vtsAnnees[0]] });
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
+        const vtInterne = await screen.findByRole('region', { name: /Vérification technique interne/ });
+        expect(within(vtInterne).getByTestId('lien-historique')).toHaveTextContent(/^Voir tout l'historique$/);
+        const vtExterne = screen.getByRole('region', { name: /Vérification technique externe/ });
+        expect(within(vtExterne).queryByTestId('lien-historique')).toBeNull();
+        expect(within(vtExterne).getByText(/Aucune vérification enregistrée/)).toBeInTheDocument();
+      });
+
+      it("maintenances vides : aucun lien vers l'historique", async () => {
+        mockFiche();
+        renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=maintenances' });
+        expect(await screen.findByText('Aucune panne enregistrée.')).toBeInTheDocument();
+        expect(screen.getByText('Aucune maintenance préventive enregistrée.')).toBeInTheDocument();
+        expect(screen.queryByTestId('lien-historique')).toBeNull();
+      });
+
       it('onglet à droite de « Maintenances », flèches du clavier', async () => {
         expect(ONGLETS.map(o => o.id)).toEqual(['informations', 'controles', 'maintenances', 'historique']);
         const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
