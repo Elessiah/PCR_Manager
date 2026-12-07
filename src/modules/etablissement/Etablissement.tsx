@@ -63,8 +63,20 @@ export const SECTIONS_ETABLISSEMENT: Readonly<Record<SectionEtablissement, {
 const estSectionEtablissement = (id: string | null): id is SectionEtablissement =>
   id !== null && Object.prototype.hasOwnProperty.call(SECTIONS_ETABLISSEMENT, id);
 
+/** Champs d'identité à corriger avant l'envoi (le statut juridique est contrôlé par le backend : liste fermée). */
+type ChampCorrigeable = EtablissementField | 'statut_juridique';
+type ErreursFiche = EtablissementErrors & { statut_juridique?: string };
+
+const STATUT_MSG = 'Statut juridique non pris en charge : choisissez une valeur de la liste.';
+
+/** Statut enregistré hors de la liste (donnée ancienne, restaurée ou importée) : refusé par `etablissement_update`. */
+export const statutInvalide = (s: string | null | undefined): boolean => {
+  const t = (s ?? '').trim();
+  return t !== '' && STATUTS_JURIDIQUES.indexOf(t) < 0;
+};
+
 /** Section qui contient un champ (identité ou échéance). */
-const sectionDuChamp = (f: EtablissementField | EcheanceField): SectionEtablissement =>
+const sectionDuChamp = (f: ChampCorrigeable | EcheanceField): SectionEtablissement =>
   (Object.keys(SECTIONS_ETABLISSEMENT) as SectionEtablissement[]).find(s =>
     (SECTIONS_ETABLISSEMENT[s].champs as readonly string[]).indexOf(f) >= 0
     || (SECTIONS_ETABLISSEMENT[s].echeances as readonly string[]).indexOf(f) >= 0,
@@ -79,18 +91,24 @@ const sectionDuChamp = (f: EtablissementField | EcheanceField): SectionEtablisse
 export function champsACorrigerAilleurs(
   e: EtablissementType,
   section: SectionEtablissement,
-): { champs: EtablissementField[]; echeances: EcheanceField[] } {
+): { champs: ChampCorrigeable[]; echeances: EcheanceField[] } {
   const errs = validateEtablissement(fromEtablissement(e));
   const echErrs = validateEcheances(echeancesFromEtablissement(e));
   const { champs, echeances } = SECTIONS_ETABLISSEMENT[section];
-  return {
-    champs: ETAB_FIELD_ORDER.filter(f => errs[f] && champs.indexOf(f) < 0),
-    echeances: ECHEANCE_FIELD_ORDER.filter(f => echErrs[f] && echeances.indexOf(f) < 0),
-  };
+  const aCorriger: ChampCorrigeable[] = ETAB_FIELD_ORDER.filter(f => errs[f] && champs.indexOf(f) < 0);
+  if (statutInvalide(e.statut_juridique) && champs.indexOf('statut_juridique') < 0) aCorriger.unshift('statut_juridique');
+  const ech = ECHEANCE_FIELD_ORDER.filter(f => echErrs[f] && echeances.indexOf(f) < 0);
+  // Date d'envoi IRSN à corriger : l'échéance (pré-remplie à envoi + 1 an, contrôlée par rapport
+  // à l'envoi) l'accompagne, sinon elle resterait cachée, non enregistrée ou refusée par le backend.
+  if (ech.indexOf('irsn_date_envoi') >= 0 && ech.indexOf('irsn_date_echeance') < 0 && echeances.indexOf('irsn_date_echeance') < 0) {
+    ech.push('irsn_date_echeance');
+  }
+  return { champs: aCorriger, echeances: ech };
 }
 
-const LIBELLES_CORRECTION: Record<EtablissementField | EcheanceField, string> = {
+const LIBELLES_CORRECTION: Record<ChampCorrigeable | EcheanceField, string> = {
   denomination: 'Dénomination / raison sociale',
+  statut_juridique: 'Statut juridique',
   siret: 'Numéro SIRET',
   telephone: 'Téléphone',
   email: 'Email',
@@ -136,7 +154,7 @@ function EtablissementPage() {
   const queryClient = useQueryClient();
   const { active, terminer } = useEditionSections();
   const sectionActive = estSectionEtablissement(active) ? active : null;
-  const [errors, setErrors] = useState<EtablissementErrors>({});
+  const [errors, setErrors] = useState<ErreursFiche>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [formData, setFormData] = useState<FormValues>({
     denomination: '',
@@ -293,9 +311,10 @@ function EtablissementPage() {
    */
   const handleSave = (section: SectionEtablissement) => {
     if (!etablissement) return;
-    if (dataUpdatedAt < enregistreA.current) {
-      // Données d'avant le dernier enregistrement : rechargées d'abord (jamais de valeur périmée envoyée).
-      setFormError("Les données de l'établissement n'ont pas pu être rechargées après le dernier enregistrement. Réessayez dans un instant.");
+    // Données d'avant le dernier enregistrement, ou invalidées (import, restauration…) sans
+    // rechargement réussi : rechargées d'abord, jamais de valeur périmée envoyée.
+    if (dataUpdatedAt < enregistreA.current || queryClient.getQueryState(['etablissement', 1])?.isInvalidated) {
+      setFormError("Les données de l'établissement n'ont pas pu être rechargées (ou sont en cours de rechargement). Réessayez dans un instant.");
       void queryClient.invalidateQueries({ queryKey: ['etablissement'] });
       return;
     }
@@ -310,7 +329,8 @@ function EtablissementPage() {
 
     const toutes = validateEtablissement(valeurs);
     const toutesEch = validateEcheances(ech);
-    const errs: EtablissementErrors = {};
+    const errs: ErreursFiche = {};
+    if (champs.indexOf('statut_juridique') >= 0 && statutInvalide(valeurs.statut_juridique)) errs.statut_juridique = STATUT_MSG;
     for (const f of ETAB_FIELD_ORDER) if (champs.indexOf(f) >= 0 && toutes[f]) errs[f] = toutes[f];
     const echErrs: EcheancesErrors = {};
     for (const f of ECHEANCE_FIELD_ORDER) if (champsEch.indexOf(f) >= 0 && toutesEch[f]) echErrs[f] = toutesEch[f];
@@ -318,7 +338,8 @@ function EtablissementPage() {
     setEcheanceErrors(echErrs);
     if (Object.keys(errs).length > 0 || Object.keys(echErrs).length > 0) {
       setFormError('Certains champs sont à corriger : voir les messages en rouge sous les champs.');
-      if (Object.keys(errs).length > 0) focusFirstError(errs, ID_PREFIX);
+      if (errs.statut_juridique) document.getElementById(`${ID_PREFIX}statut_juridique`)?.focus();
+      else if (Object.keys(errs).length > 0) focusFirstError(errs, ID_PREFIX);
       else document.getElementById(`${ID_PREFIX}${ECHEANCE_FIELD_ORDER.find(f => echErrs[f])}`)?.focus();
       return;
     }
@@ -359,13 +380,17 @@ function EtablissementPage() {
   // Champs d'autres sections à corriger (valeur enregistrée invalide), dans la section ouverte.
   const blocCorrections = (section: SectionEtablissement) => {
     if (!edition(section) || corrections.champs.length + corrections.echeances.length === 0) return null;
-    const suffixe = (f: EtablissementField | EcheanceField) => `${LIBELLES_CORRECTION[f]} (section « ${SECTIONS_ETABLISSEMENT[sectionDuChamp(f)].titre} »)`;
+    const suffixe = (f: ChampCorrigeable | EcheanceField) => `${LIBELLES_CORRECTION[f]} (section « ${SECTIONS_ETABLISSEMENT[sectionDuChamp(f)].titre} »)`;
     return (
       <div role="group" aria-labelledby="etab-corrections-titre" className="p-3 rounded border border-warnBorder bg-warnBg space-y-3.5">
         <p id="etab-corrections-titre" className="text-sm text-warn leading-snug">
           Valeurs enregistrées à corriger dans d'autres sections : elles empêchent l'enregistrement et partiront avec cette section.
         </p>
-        {corrections.champs.map(f => (
+        {corrections.champs.map(f => f === 'statut_juridique' ? (
+          <FormField key={f} label={suffixe(f)} error={errors.statut_juridique}>
+            <SelectStatut id={`${ID_PREFIX}${f}`} value={formData.statut_juridique} onChange={v => handleChange('statut_juridique', v)} />
+          </FormField>
+        ) : (
           <FormField key={f} label={suffixe(f)} error={errors[f]}>
             <Input
               id={`${ID_PREFIX}${f}`}
@@ -449,19 +474,12 @@ function EtablissementPage() {
             )}
 
             {edition('identification') ? (
-              <FormField label="Statut juridique" hint="Forme juridique indiquée sur le Kbis">
-                <Select
+              <FormField label="Statut juridique" hint="Forme juridique indiquée sur le Kbis" error={errors.statut_juridique}>
+                <SelectStatut
                   id={`${ID_PREFIX}statut_juridique`}
-                  value={formData.statut_juridique || ''}
-                  onChange={e => handleChange('statut_juridique', e.target.value || null)}
-                >
-                  <option value="">Sélectionner…</option>
-                  {STATUTS_JURIDIQUES.map(statut => (
-                    <option key={statut} value={statut}>
-                      {statut}
-                    </option>
-                  ))}
-                </Select>
+                  value={formData.statut_juridique}
+                  onChange={v => handleChange('statut_juridique', v)}
+                />
               </FormField>
             ) : (
               <Field>
@@ -687,6 +705,29 @@ function EtablissementPage() {
         />
       </div>
     </div>
+  );
+}
+
+/**
+ * Liste des statuts juridiques. Un statut enregistré hors liste reste affiché (option
+ * désactivée) au lieu d'un « Sélectionner… » trompeur : il est à remplacer avant d'enregistrer.
+ */
+function SelectStatut({ id, value, onChange }: { id: string; value: string | null; onChange: (v: string | null) => void }) {
+  const horsListe = statutInvalide(value);
+  return (
+    <Select id={id} value={value || ''} onChange={e => onChange(e.target.value || null)}>
+      <option value="">Sélectionner…</option>
+      {horsListe && (
+        <option value={value as string} disabled>
+          {`${value} (non pris en charge)`}
+        </option>
+      )}
+      {STATUTS_JURIDIQUES.map(statut => (
+        <option key={statut} value={statut}>
+          {statut}
+        </option>
+      ))}
+    </Select>
   );
 }
 

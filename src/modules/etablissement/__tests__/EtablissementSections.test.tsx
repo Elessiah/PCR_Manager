@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import { invoke } from '@tauri-apps/api/core';
+import { act } from 'react';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { renderWithProviders, screen, waitFor, within } from '../../../test/test-utils';
 import Etablissement from '../Etablissement';
 import type { Etablissement as EtablissementT } from '../../../types/domain';
@@ -175,6 +177,103 @@ describe('Etablissement — édition section par section', () => {
     await user.click(modifier('Adresse'));
     expect(screen.queryByText(/Valeurs enregistrées à corriger/)).not.toBeInTheDocument();
     expect(screen.getByLabelText('Code postal')).toHaveValue('750');
+  });
+
+  it('Etablissement_invalidSavedStatutElsewhere_correctedInOpenSection', async () => {
+    // Statut hors liste (donnée ancienne ou restaurée) : le backend refuserait toute section.
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case 'etablissement_get': return { ...etab, statut_juridique: 'SNC' };
+        case 'document_list_for_entity': return [];
+        default: return undefined;
+      }
+    });
+    const user = await rendre();
+    await user.click(modifier('Coordonnées'));
+    const coord = screen.getByRole('region', { name: 'Coordonnées' });
+    const statut = within(coord).getByLabelText('Statut juridique (section « Identification »)');
+    expect(statut).toHaveValue('SNC');
+    expect(within(coord).getByRole('option', { name: 'SNC (non pris en charge)' })).toBeDisabled();
+    await user.click(within(coord).getByRole('button', { name: /Enregistrer/ }));
+    expect(await within(coord).findByText(/Statut juridique non pris en charge/)).toBeInTheDocument();
+    expect(document.activeElement).toBe(statut);
+    expect(calls('etablissement_update')).toHaveLength(0);
+    await user.selectOptions(statut, 'SARL');
+    await user.click(within(coord).getByRole('button', { name: /Enregistrer/ }));
+    await waitFor(() => expect(calls('etablissement_update')).toHaveLength(1));
+    expect(calls('etablissement_update')[0][1]).toEqual({ ...PAYLOAD_INCHANGE, statutJuridique: 'SARL' });
+  });
+
+  it('Etablissement_invalidSavedStatutInOwnSection_errorShownNoCall', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case 'etablissement_get': return { ...etab, statut_juridique: 'SNC' };
+        case 'document_list_for_entity': return [];
+        default: return undefined;
+      }
+    });
+    const user = await rendre();
+    await user.click(modifier('Identification'));
+    expect(screen.queryByText(/Valeurs enregistrées à corriger/)).not.toBeInTheDocument();
+    const statut = screen.getByLabelText('Statut juridique');
+    expect(statut).toHaveValue('SNC');
+    await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+    expect(await screen.findByText(/Statut juridique non pris en charge/)).toBeInTheDocument();
+    expect(calls('etablissement_update')).toHaveLength(0);
+  });
+
+  it('Etablissement_invalidSavedIrsnEnvoiElsewhere_echeanceShownWithIt', async () => {
+    // Date d'envoi invalide corrigée ailleurs : l'échéance (contrôlée par rapport à l'envoi) est
+    // proposée avec elle, sinon son erreur resterait cachée et le backend refuserait tout.
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case 'etablissement_get': return { ...etab, irsn_date_envoi: 'abc', irsn_date_echeance: '2025-06-01' };
+        case 'document_list_for_entity': return [];
+        default: return undefined;
+      }
+    });
+    const user = await rendre();
+    await user.click(modifier('Identification'));
+    const identification = screen.getByRole('region', { name: 'Identification' });
+    const envoi = within(identification).getByLabelText("Date d'envoi de l'inventaire IRSN (section « Inventaire IRSN »)");
+    const echeance = within(identification).getByLabelText("Date d'échéance de l'inventaire IRSN (section « Inventaire IRSN »)");
+    await user.clear(envoi);
+    await user.type(envoi, '15/01/2026');
+    await user.click(within(identification).getByRole('button', { name: /Enregistrer/ }));
+    expect(await within(identification).findByText(/doit être postérieure à sa date d'envoi/)).toBeInTheDocument();
+    expect(calls('etablissement_update')).toHaveLength(0);
+    await user.clear(echeance);
+    await user.type(echeance, '15/01/2027');
+    await user.click(within(identification).getByRole('button', { name: /Enregistrer/ }));
+    await waitFor(() => expect(calls('etablissement_update')).toHaveLength(1));
+    expect(calls('etablissement_update')[0][1]).toEqual(PAYLOAD_INCHANGE);
+  });
+
+  it('Etablissement_invalidatedReloadFailed_saveNeverSendsStaleValues', async () => {
+    // Fiche invalidée (import, restauration) puis rechargement échoué : le cache est périmé,
+    // l'enregistrer écraserait les valeurs importées.
+    let getEchoue = false;
+    let qc: QueryClient | null = null;
+    function Sonde() { qc = useQueryClient(); return null; }
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case 'etablissement_get':
+          if (getEchoue) throw 'database is locked';
+          return etab;
+        case 'document_list_for_entity': return [];
+        default: return undefined;
+      }
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<><Sonde /><Etablissement /></>, { route: '/etablissement' });
+    await screen.findByText('Clinique Saint-Louis');
+    getEchoue = true;
+    await act(async () => { await qc!.invalidateQueries({ queryKey: ['etablissement'] }); });
+    await user.click(modifier('Adresse'));
+    await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+    const adresse = screen.getByRole('region', { name: 'Adresse' });
+    expect(await within(adresse).findByText(/n'ont pas pu être rechargées/)).toBeInTheDocument();
+    expect(calls('etablissement_update')).toHaveLength(0);
   });
 
   it('Etablissement_reloadFailedAfterSave_nextSaveNeverSendsStaleValues', async () => {
