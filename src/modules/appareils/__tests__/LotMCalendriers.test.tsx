@@ -174,7 +174,8 @@ describe('Lot M — fenêtres travailleur : fond défilant, fenêtre centrée pa
   const FOND = /className="fixed inset-0 bg-black\/50[^"]*"/;
   it.each([
     ['src/modules/travailleurs/HabilitationTab.tsx', 3],
-    ['src/modules/travailleurs/TravailleurFiche.tsx', 1],
+    // Lot O2 : la fiche travailleur se modifie section par section (plus de fenêtre à formulaire).
+    ['src/modules/travailleurs/TravailleurFiche.tsx', 0],
     ['src/modules/travailleurs/TravailleursList.tsx', 1],
   ] as const)('%s', (fichier, attendues) => {
     const lignes = readFileSync(resolve(__dirname, '../../../..', fichier), 'utf-8').split('\n');

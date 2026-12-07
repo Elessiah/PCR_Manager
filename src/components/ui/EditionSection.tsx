@@ -17,7 +17,7 @@ import { cn } from '../../lib/cn';
 
 type Demande =
   | { kind: 'section'; id: string; titre: string }
-  | { kind: 'navigation'; href: string };
+  | { kind: 'navigation'; href: string; libelle?: string };
 
 interface EditionSectionsCtx {
   /** Section en édition (une seule à la fois), ou null. */
@@ -45,11 +45,15 @@ export const idFormulaireSection = (id: string) => `section-${id}-form`;
  * `demanderNavigation`, qui rend false et affiche la confirmation si une section a des
  * modifications non enregistrées.
  */
-let gardeNavigation: ((href: string) => boolean) | null = null;
+let gardeNavigation: ((href: string, libelle?: string) => boolean) | null = null;
 
-/** true : la navigation peut avoir lieu ; false : confirmation affichée dans la section ouverte. */
-export function demanderNavigation(href: string): boolean {
-  return gardeNavigation ? gardeNavigation(href) : true;
+/**
+ * true : la navigation peut avoir lieu ; false : confirmation affichée dans la section ouverte.
+ * `libelle` : texte du bouton d'abandon (défaut « Abandonner et quitter la page »), ex. pour un
+ * changement d'onglet de la fiche (lot O2).
+ */
+export function demanderNavigation(href: string, libelle?: string): boolean {
+  return gardeNavigation ? gardeNavigation(href, libelle) : true;
 }
 
 /** Lien interne cliqué (barre latérale…) : chemin cible, ou null s'il ne faut pas l'intercepter. */
@@ -136,9 +140,9 @@ export function EditionSectionsProvider({ children }: { children: React.ReactNod
       e.preventDefault();
       setDemande({ kind: 'navigation', href });
     };
-    const garde = (href: string) => {
+    const garde = (href: string, libelle?: string) => {
       if (href === chemin) return true;
-      setDemande({ kind: 'navigation', href });
+      setDemande({ kind: 'navigation', href, libelle });
       return false;
     };
     document.addEventListener('click', surClic, true);
@@ -188,7 +192,7 @@ function GardeModifications({ titre }: { titre: string }) {
   if (!demande) return null;
   const libelleAbandon = demande.kind === 'section'
     ? `Abandonner et modifier « ${demande.titre} »`
-    : 'Abandonner et quitter la page';
+    : demande.libelle || 'Abandonner et quitter la page';
   return (
     <div
       ref={zone}

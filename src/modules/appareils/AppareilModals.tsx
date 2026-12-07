@@ -1,4 +1,4 @@
-// Modales de saisie du module appareils : appareil (création / modification),
+// Modales de saisie du module appareils : appareil (création ; champs partagés avec la fiche),
 // vérification technique, contrôle qualité externe (cycle) et réalisation d'un contrôle interne.
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -127,7 +127,18 @@ export interface AppareilFormValues {
   intensiteMaximaleMa: string;
 }
 
-function valuesFromAppareil(a?: Appareil): AppareilFormValues {
+export type AppareilChamp = keyof AppareilFormValues;
+
+/** Tous les champs de la fiche, dans l'ordre d'affichage. */
+export const APPAREIL_CHAMPS: readonly AppareilChamp[] = [
+  'designation', 'marque', 'modele', 'numeroSerie', 'type', 'dateMiseEnService', 'lieuUtilisation', 'utilisationPartagee',
+  'tensionNominaleKv', 'intensiteMaximaleMa',
+];
+
+/** id DOM d'un champ de l'appareil (focus sur la première erreur). */
+export const appareilChampId = (f: AppareilChamp) => `app-${f}`;
+
+export function valuesFromAppareil(a?: Appareil): AppareilFormValues {
   const validType = APPAREIL_TYPES.some(t => t.value === a?.type_) ? a!.type_! : '';
   return {
     designation: a?.designation ?? '',
@@ -140,6 +151,22 @@ function valuesFromAppareil(a?: Appareil): AppareilFormValues {
     utilisationPartagee: Boolean(a?.utilisation_partagee),
     tensionNominaleKv: a?.tension_nominale_kv?.toString().replace('.', ',') ?? '',
     intensiteMaximaleMa: a?.intensite_maximale_ma?.toString().replace('.', ',') ?? '',
+  };
+}
+
+/** Valeurs envoyées à `appareil_create` / `appareil_update` (trim, décimales à la française). */
+export function appareilPayload(values: AppareilFormValues) {
+  return {
+    designation: values.designation.trim(),
+    marque: values.marque.trim() || null,
+    modele: values.modele.trim() || null,
+    numeroSerie: values.numeroSerie.trim() || null,
+    type: values.type || null,
+    dateMiseEnService: values.dateMiseEnService || null,
+    lieuUtilisation: values.lieuUtilisation.trim() || null,
+    utilisationPartagee: values.utilisationPartagee ? 1 : 0,
+    tensionNominaleKv: parseDecimalFr(values.tensionNominaleKv),
+    intensiteMaximaleMa: parseDecimalFr(values.intensiteMaximaleMa),
   };
 }
 
@@ -169,10 +196,149 @@ export function validateAppareil(v: AppareilFormValues, others: Appareil[] = [])
   return errors;
 }
 
-export function AppareilFormModal({ appareil, onClose }: { appareil?: Appareil; onClose: () => void }) {
+/**
+ * Champs de l'appareil, partagés entre la fenêtre de création et les sections de la fiche
+ * (lot O2). Grille à deux colonnes (`gap` de grille, pris en charge par Safari 13) ;
+ * `uneColonne` : chaque champ sur toute la largeur (bloc de corrections).
+ */
+export function ChampsAppareil({ values, set, blur, erreur, champs = APPAREIL_CHAMPS, suffixe, uneColonne, autoFocus }: {
+  values: AppareilFormValues;
+  set: <K extends AppareilChamp>(k: K, val: AppareilFormValues[K]) => void;
+  blur: (k: AppareilChamp) => void;
+  /** Message affiché sous le champ (null/undefined : aucun). */
+  erreur: (k: AppareilChamp) => string | undefined;
+  champs?: readonly AppareilChamp[];
+  /** Ajouté à chaque libellé, ex. « (section « Informations générales ») ». */
+  suffixe?: string;
+  uneColonne?: boolean;
+  /** Focus sur la désignation à l'ouverture (fenêtre de création). */
+  autoFocus?: boolean;
+}) {
+  const l = (libelle: string) => (suffixe ? `${libelle} ${suffixe}` : libelle);
+  const large = uneColonne ? undefined : 'col-span-2';
+  const rendu: Record<AppareilChamp, React.ReactNode> = {
+    designation: (
+      <FormField key="designation" className={large} label={l('Désignation')} required hint="Nom usuel de l'appareil. Ex. Arceau de bloc Philips Zenition." error={erreur('designation')}>
+        <Input
+          id="app-designation"
+          value={values.designation}
+          onChange={e => set('designation', e.target.value)}
+          onBlur={() => blur('designation')}
+          placeholder="Ex. Arceau de bloc opératoire"
+          autoFocus={autoFocus}
+        />
+      </FormField>
+    ),
+    marque: (
+      <FormField key="marque" label={l('Marque')} hint="Ex. Philips, Siemens, GE">
+        <Input id="app-marque" value={values.marque} onChange={e => set('marque', e.target.value)} placeholder="Ex. Philips" />
+      </FormField>
+    ),
+    modele: (
+      <FormField key="modele" label={l('Modèle')} hint="Ex. Allura Xper FD20">
+        <Input id="app-modele" value={values.modele} onChange={e => set('modele', e.target.value)} placeholder="Ex. Allura Xper FD20" />
+      </FormField>
+    ),
+    numeroSerie: (
+      <FormField key="numeroSerie" className={large} label={l('Numéro de série')} hint="Inscrit sur la plaque signalétique. Ex. SN-2019-004512." error={erreur('numeroSerie')}>
+        <Input
+          id="app-numeroSerie"
+          value={values.numeroSerie}
+          onChange={e => set('numeroSerie', e.target.value)}
+          onBlur={() => blur('numeroSerie')}
+          placeholder="Ex. SN-2019-004512"
+          className="font-mono"
+        />
+      </FormField>
+    ),
+    type: (
+      <FormField key="type" label={l("Type d'installation")}>
+        <Select id="app-type" value={values.type} onChange={e => set('type', e.target.value)}>
+          <option value="">— Non précisé —</option>
+          {APPAREIL_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
+        </Select>
+      </FormField>
+    ),
+    dateMiseEnService: (
+      <FormField key="dateMiseEnService" label={l('Date de mise en service')} hint="Ex. 15/03/2019. Sans contrôle saisi, elle fixe les premières échéances." error={erreur('dateMiseEnService')}>
+        <DateInput
+          id="app-dateMiseEnService"
+          value={values.dateMiseEnService}
+          onChange={v => set('dateMiseEnService', v)}
+          onBlur={() => blur('dateMiseEnService')}
+          max={todayIso()}
+        />
+      </FormField>
+    ),
+    lieuUtilisation: (
+      <FormField key="lieuUtilisation" className={large} label={l("Lieu d'utilisation")} hint="Ex. Salle 2 – Bloc opératoire, Cabinet dentaire A">
+        <Input id="app-lieuUtilisation" value={values.lieuUtilisation} onChange={e => set('lieuUtilisation', e.target.value)} placeholder="Ex. Salle 2 – Bloc opératoire" />
+      </FormField>
+    ),
+    utilisationPartagee: (
+      <button
+        key="utilisationPartagee"
+        id="app-utilisationPartagee"
+        type="button"
+        onClick={() => set('utilisationPartagee', !values.utilisationPartagee)}
+        aria-pressed={values.utilisationPartagee}
+        className={[
+          'flex items-center gap-3 w-full px-3 py-2.5 rounded border text-sm font-medium transition-colors duration-150',
+          large ?? '',
+          values.utilisationPartagee
+            ? 'border-accent bg-accentSoft text-accent'
+            : 'border-border bg-surface text-textMuted hover:bg-surfaceHover',
+        ].join(' ')}
+      >
+        <span className={[
+          'relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors duration-200',
+          values.utilisationPartagee ? 'bg-accent' : 'bg-border',
+        ].join(' ')}>
+          <span className={[
+            'absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform duration-200',
+            values.utilisationPartagee ? 'translate-x-4' : 'translate-x-0',
+          ].join(' ')} />
+        </span>
+        <Users size={14} className="shrink-0" />
+        {l('Utilisation partagée')}
+      </button>
+    ),
+    tensionNominaleKv: (
+      <FormField key="tensionNominaleKv" label={l('Tension nominale (kV)')} hint="En kilovolts. Ex. 70 ou 125" error={erreur('tensionNominaleKv')}>
+        <Input
+          id="app-tensionNominaleKv"
+          inputMode="decimal"
+          value={values.tensionNominaleKv}
+          onChange={e => set('tensionNominaleKv', e.target.value)}
+          onBlur={() => blur('tensionNominaleKv')}
+          placeholder="Ex. 125"
+        />
+      </FormField>
+    ),
+    intensiteMaximaleMa: (
+      <FormField key="intensiteMaximaleMa" label={l('Intensité maximale (mA)')} hint="En milliampères. Ex. 8 ou 500" error={erreur('intensiteMaximaleMa')}>
+        <Input
+          id="app-intensiteMaximaleMa"
+          inputMode="decimal"
+          value={values.intensiteMaximaleMa}
+          onChange={e => set('intensiteMaximaleMa', e.target.value)}
+          onBlur={() => blur('intensiteMaximaleMa')}
+          placeholder="Ex. 500"
+        />
+      </FormField>
+    ),
+  };
+  return (
+    <div className={`grid ${uneColonne ? 'grid-cols-1' : 'grid-cols-2'} gap-x-3 gap-y-4`}>
+      {APPAREIL_CHAMPS.filter(f => champs.indexOf(f) >= 0).map(f => rendu[f])}
+    </div>
+  );
+}
+
+/** Fenêtre d'ajout d'un appareil (la fiche se modifie section par section, lot O2). */
+export function AppareilFormModal({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient();
-  const isEdit = Boolean(appareil);
-  const [values, setValues] = useState<AppareilFormValues>(() => valuesFromAppareil(appareil));
+  const [values, setValues] = useState<AppareilFormValues>(() => valuesFromAppareil());
   const [attempted, setAttempted] = useState(false);
   const [touched, setTouched] = useState<Partial<Record<AppareilField, boolean>>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -181,40 +347,23 @@ export function AppareilFormModal({ appareil, onClose }: { appareil?: Appareil; 
     queryKey: ['appareils'],
     queryFn: () => api.appareil.list(),
   });
-  const others = (Array.isArray(allAppareils) ? allAppareils : []).filter(a => a.id !== appareil?.id);
+  const others = Array.isArray(allAppareils) ? allAppareils : [];
 
   const errors = validateAppareil(values, others);
-  const shown = (k: AppareilField) => (attempted || touched[k] ? errors[k] : undefined);
-  const set = <K extends keyof AppareilFormValues>(k: K, val: AppareilFormValues[K]) => setValues(v => ({ ...v, [k]: val }));
-  const blur = (k: AppareilField) => () => setTouched(t => ({ ...t, [k]: true }));
+  const shown = (k: AppareilChamp) => (attempted || touched[k as AppareilField] ? errors[k as AppareilField] : undefined);
+  const set = <K extends AppareilChamp>(k: K, val: AppareilFormValues[K]) => setValues(v => ({ ...v, [k]: val }));
+  const blur = (k: AppareilChamp) => setTouched(t => ({ ...t, [k]: true }));
 
   const mutation = useMutation({
     mutationFn: async (): Promise<void> => {
-      const payload = {
-        designation: values.designation.trim(),
-        marque: values.marque.trim() || null,
-        modele: values.modele.trim() || null,
-        numeroSerie: values.numeroSerie.trim() || null,
-        type: values.type || null,
-        dateMiseEnService: values.dateMiseEnService || null,
-        lieuUtilisation: values.lieuUtilisation.trim() || null,
-        utilisationPartagee: values.utilisationPartagee ? 1 : 0,
-        tensionNominaleKv: parseDecimalFr(values.tensionNominaleKv),
-        intensiteMaximaleMa: parseDecimalFr(values.intensiteMaximaleMa),
-      };
-      if (appareil) {
-        await api.appareil.update({ id: appareil.id, etablissementId: appareil.etablissement_id, ...payload });
-      } else {
-        await api.appareil.create({ etablissementId: 1, ...payload });
-      }
+      await api.appareil.create({ etablissementId: 1, ...appareilPayload(values) });
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['appareils'] });
-      if (appareil) qc.invalidateQueries({ queryKey: ['appareil', String(appareil.id)] });
       onClose();
     },
     onError: (err: unknown) => {
-      setSubmitError(getErrorMessage(err, isEdit ? 'Impossible d\'enregistrer les modifications' : 'Impossible d\'ajouter l\'appareil'));
+      setSubmitError(getErrorMessage(err, 'Impossible d\'ajouter l\'appareil'));
     },
   });
 
@@ -230,103 +379,11 @@ export function AppareilFormModal({ appareil, onClose }: { appareil?: Appareil; 
   };
 
   return (
-    <ModalShell title={isEdit ? 'Modifier l\'appareil' : 'Ajouter un appareil'} onClose={onClose}>
+    <ModalShell title="Ajouter un appareil" onClose={onClose}>
       <form onSubmit={handleSubmit} className="space-y-4" noValidate>
-        <FormField label="Désignation" required hint="Nom usuel de l'appareil. Ex. Arceau de bloc Philips Zenition." error={shown('designation')}>
-          <Input
-            id="app-designation"
-            value={values.designation}
-            onChange={e => set('designation', e.target.value)}
-            onBlur={blur('designation')}
-            placeholder="Ex. Arceau de bloc opératoire"
-            autoFocus
-          />
-        </FormField>
-        <div className="grid grid-cols-2 gap-3">
-          <FormField label="Marque" hint="Ex. Philips, Siemens, GE">
-            <Input id="app-marque" value={values.marque} onChange={e => set('marque', e.target.value)} placeholder="Ex. Philips" />
-          </FormField>
-          <FormField label="Modèle" hint="Ex. Allura Xper FD20">
-            <Input id="app-modele" value={values.modele} onChange={e => set('modele', e.target.value)} placeholder="Ex. Allura Xper FD20" />
-          </FormField>
-        </div>
-        <FormField label="Numéro de série" hint="Inscrit sur la plaque signalétique. Ex. SN-2019-004512." error={shown('numeroSerie')}>
-          <Input
-            id="app-numeroSerie"
-            value={values.numeroSerie}
-            onChange={e => set('numeroSerie', e.target.value)}
-            onBlur={blur('numeroSerie')}
-            placeholder="Ex. SN-2019-004512"
-            className="font-mono"
-          />
-        </FormField>
-        <div className="grid grid-cols-2 gap-3">
-          <FormField label="Type d'installation">
-            <Select id="app-type" value={values.type} onChange={e => set('type', e.target.value)}>
-              <option value="">— Non précisé —</option>
-              {APPAREIL_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
-            </Select>
-          </FormField>
-          <FormField label="Date de mise en service" hint="Ex. 15/03/2019. Sans contrôle saisi, elle fixe les premières échéances." error={shown('dateMiseEnService')}>
-            <DateInput
-              id="app-dateMiseEnService"
-              value={values.dateMiseEnService}
-              onChange={v => set('dateMiseEnService', v)}
-              onBlur={blur('dateMiseEnService')}
-              max={todayIso()}
-            />
-          </FormField>
-        </div>
-        <FormField label="Lieu d'utilisation" hint="Ex. Salle 2 – Bloc opératoire, Cabinet dentaire A">
-          <Input id="app-lieuUtilisation" value={values.lieuUtilisation} onChange={e => set('lieuUtilisation', e.target.value)} placeholder="Ex. Salle 2 – Bloc opératoire" />
-        </FormField>
-        <button
-          type="button"
-          onClick={() => set('utilisationPartagee', !values.utilisationPartagee)}
-          aria-pressed={values.utilisationPartagee}
-          className={[
-            'flex items-center gap-3 w-full px-3 py-2.5 rounded border text-sm font-medium transition-colors duration-150',
-            values.utilisationPartagee
-              ? 'border-accent bg-accentSoft text-accent'
-              : 'border-border bg-surface text-textMuted hover:bg-surfaceHover',
-          ].join(' ')}
-        >
-          <span className={[
-            'relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors duration-200',
-            values.utilisationPartagee ? 'bg-accent' : 'bg-border',
-          ].join(' ')}>
-            <span className={[
-              'absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform duration-200',
-              values.utilisationPartagee ? 'translate-x-4' : 'translate-x-0',
-            ].join(' ')} />
-          </span>
-          <Users size={14} className="shrink-0" />
-          Utilisation partagée
-        </button>
-        <div className="grid grid-cols-2 gap-3">
-          <FormField label="Tension nominale (kV)" hint="En kilovolts. Ex. 70 ou 125" error={shown('tensionNominaleKv')}>
-            <Input
-              id="app-tensionNominaleKv"
-              inputMode="decimal"
-              value={values.tensionNominaleKv}
-              onChange={e => set('tensionNominaleKv', e.target.value)}
-              onBlur={blur('tensionNominaleKv')}
-              placeholder="Ex. 125"
-            />
-          </FormField>
-          <FormField label="Intensité maximale (mA)" hint="En milliampères. Ex. 8 ou 500" error={shown('intensiteMaximaleMa')}>
-            <Input
-              id="app-intensiteMaximaleMa"
-              inputMode="decimal"
-              value={values.intensiteMaximaleMa}
-              onChange={e => set('intensiteMaximaleMa', e.target.value)}
-              onBlur={blur('intensiteMaximaleMa')}
-              placeholder="Ex. 500"
-            />
-          </FormField>
-        </div>
+        <ChampsAppareil values={values} set={set} blur={blur} erreur={shown} autoFocus />
         <FormError>{submitError}</FormError>
-        <FormActions onCancel={onClose} pending={mutation.isPending} submitLabel={isEdit ? 'Enregistrer' : 'Ajouter'} />
+        <FormActions onCancel={onClose} pending={mutation.isPending} submitLabel="Ajouter" />
       </form>
     </ModalShell>
   );

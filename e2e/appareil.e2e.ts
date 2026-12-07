@@ -24,6 +24,7 @@ import {
   isoToFr,
   isoToKeys,
   openSession,
+  ouvrirSection,
   pressEnterIn,
   pressEscape,
   todayIso,
@@ -33,6 +34,7 @@ import {
   waitForModalClosed,
   waitForModalOpen,
   waitForNoFieldError,
+  waitForReadField,
   waitForText,
   type Session,
 } from './helpers';
@@ -142,8 +144,25 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
     await waitForText(page, 'Arceau E2E B');
   });
 
-  it('badge « À compléter » sur une fiche sans aucune vérification', async () => {
+  it('fiche : caractéristiques modifiées en place, n° de série en double refusé (lot O2)', async () => {
     await clickRow(page, 'Arceau E2E A');
+    await ouvrirSection(page, 'caracteristiques', 'app-tensionNominaleKv');
+    await fill(page, 'Tension nominale (kV)', '125');
+    await pressEnterIn(page, 'Tension nominale (kV)');
+    // Section refermée : le focus revient à son bouton « Modifier ».
+    await page.waitForFunction(() => document.activeElement?.id === 'modifier-caracteristiques');
+    await waitForReadField(page, 'Tension nominale (kV)', '125 kV');
+
+    await ouvrirSection(page, 'generales', 'app-designation');
+    await fill(page, 'Numéro de série', 'sn-e2e-002');
+    await pressEnterIn(page, 'Numéro de série');
+    await waitForFieldError(page, 'Numéro de série', "déjà utilisé par l'appareil « Arceau E2E B »");
+    await pressEscape(page);
+    await page.waitForFunction(() => document.activeElement?.id === 'modifier-generales');
+    await waitForReadField(page, 'Numéro de série', 'SN-E2E-001');
+  });
+
+  it('badge « À compléter » sur une fiche sans aucune vérification', async () => {
     await ouvrirOnglet(page, 'controles');
     await waitForText(page, 'Vérification technique interne');
     await waitForHeaderBadge(page, 'À compléter');
