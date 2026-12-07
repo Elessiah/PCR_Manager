@@ -68,6 +68,10 @@ export interface AppareilEcheance {
   controleId?: number;
   /** Date de la VT interne de l'item AR (borne basse de « Marquer comme fait »). */
   depuis?: string;
+  /** Élément jamais réalisé (aucune VT de ce type, aucun CQ de ce type réalisé) : le statut
+   *  global de l'appareil est « À venir », pas « Valide » (décision du 07/12/2026). Sans effet
+   *  sur l'échéance, son statut et la page Actions. */
+  jamaisFait?: boolean;
 }
 
 export interface DonneesAppareils {
@@ -149,14 +153,20 @@ export function appareilEcheances(
   const controles = donnees.controles.filter(c => c.appareil_id === id);
   const mes = appareil.date_mise_en_service ?? null;
 
-  const push = (e: Omit<AppareilEcheance, 'status' | 'appareilId'> & { status?: StatusColor }) =>
-    out.push({ ...e, appareilId: id, status: e.status ?? statusFromDate(e.deadline, e.alertMonths) });
+  const push = (e: Omit<AppareilEcheance, 'status' | 'appareilId'> & { status?: StatusColor }) => {
+    const { jamaisFait, ...reste } = e;
+    // `jamaisFait` seulement quand il est vrai (les autres échéances restent inchangées).
+    out.push({ ...reste, appareilId: id, status: e.status ?? statusFromDate(e.deadline, e.alertMonths), ...(jamaisFait ? { jamaisFait: true } : {}) });
+  };
+  /** Aucun CQ de ce type n'a jamais été réalisé pour cet appareil. */
+  const cqJamaisFait = (type: string) => !controles.some(c => c.type_ === type && isRealise(c));
 
   // Vérifications techniques.
   (['annuelle_interne', 'triennale_externe'] as const).forEach((type) => {
     const { deadline } = echeanceVt(verifs, type, mes);
     const item = type === 'annuelle_interne' ? 'vt_interne' : 'vt_externe';
-    push({ id: `${item}-${id}`, kind: item, categorie: 'verification', libelle: LIBELLE_VT[type], deadline, alertMonths: appareilAlertDelay(item, config) });
+    const jamaisFait = !verifs.some(v => v.type_ === type);
+    push({ id: `${item}-${id}`, kind: item, categorie: 'verification', libelle: LIBELLE_VT[type], deadline, alertMonths: appareilAlertDelay(item, config), jamaisFait });
   });
 
   // Contrôle qualité en chaîne (cycle courant seulement).
@@ -165,19 +175,19 @@ export function appareilEcheances(
   if (current) {
     const chaine = chaineCq(current);
     if (!isRealise(current.externe)) {
-      push({ id: `cq-${current.externe.id}`, kind: 'cq_externe', categorie: 'controle', libelle: 'Contrôle qualité externe', deadline: jourIso(current.externe.date_echeance) || null, alertMonths: delaiCq, controleId: current.externe.id });
+      push({ id: `cq-${current.externe.id}`, kind: 'cq_externe', categorie: 'controle', libelle: 'Contrôle qualité externe', deadline: jourIso(current.externe.date_echeance) || null, alertMonths: delaiCq, controleId: current.externe.id, jamaisFait: cqJamaisFait('externe') });
     }
     for (const i of current.internes) {
       if (isRealise(i)) continue;
-      push({ id: `cq-${i.id}`, kind: 'cq_interne', categorie: 'controle', libelle: interneLabel(i, current), deadline: chaine.internes.get(i.id) ?? null, alertMonths: delaiCq, controleId: i.id });
+      push({ id: `cq-${i.id}`, kind: 'cq_interne', categorie: 'controle', libelle: interneLabel(i, current), deadline: chaine.internes.get(i.id) ?? null, alertMonths: delaiCq, controleId: i.id, jamaisFait: cqJamaisFait(i.type_) });
     }
     if (chaine.prochainExterne) {
-      push({ id: `cq_externe_suivant-${id}`, kind: 'cq_externe', categorie: 'controle', libelle: 'Contrôle qualité externe', deadline: chaine.prochainExterne, alertMonths: delaiCq });
+      push({ id: `cq_externe_suivant-${id}`, kind: 'cq_externe', categorie: 'controle', libelle: 'Contrôle qualité externe', deadline: chaine.prochainExterne, alertMonths: delaiCq, jamaisFait: cqJamaisFait('externe') });
     }
   } else {
     // Aucun CQ saisi : premier externe à la mise en service + 12 mois, sinon « Non renseigné »
     // (comme les VT sans date de mise en service).
-    push({ id: `cq_externe_suivant-${id}`, kind: 'cq_externe', categorie: 'controle', libelle: 'Contrôle qualité externe', deadline: mes ? plus(mes, CQ_CYCLE_MOIS) : null, alertMonths: delaiCq });
+    push({ id: `cq_externe_suivant-${id}`, kind: 'cq_externe', categorie: 'controle', libelle: 'Contrôle qualité externe', deadline: mes ? plus(mes, CQ_CYCLE_MOIS) : null, alertMonths: delaiCq, jamaisFait: true });
   }
 
   // Éléments « À réaliser » de la dernière VT interne (une VT interne suivante les clôt).
@@ -225,18 +235,59 @@ export function urlFicheAppareil(appareilId: number, echeanceId?: string): strin
   return `/appareils/${appareilId}?onglet=${maintenance ? 'maintenances' : 'controles'}`;
 }
 
-export type AppareilGlobalStatus = 'valide' | 'a_prevoir' | 'en_retard' | 'incomplet';
+export type AppareilGlobalStatus = 'valide' | 'a_venir' | 'a_prevoir' | 'en_retard' | 'incomplet';
+
+/** Libellés du statut global (fiche, tableau de bord, liste). */
+export const LIBELLE_STATUT_GLOBAL: Record<AppareilGlobalStatus, string> = {
+  en_retard: 'En retard',
+  a_prevoir: 'À prévoir',
+  incomplet: 'À compléter',
+  a_venir: 'À venir',
+  valide: 'À jour',
+};
+
+/** Échéance « Non renseigné » : VT ou CQ externe jamais saisis, sans date de mise en service. */
+export function echeanceInconnue(e: AppareilEcheance): boolean {
+  return (e.kind === 'vt_interne' || e.kind === 'vt_externe' || e.kind === 'cq_externe') && e.status === 'non_applicable';
+}
+
+/** Priorité d'un ensemble d'échéances (décision du 07/12/2026), de la plus forte à la plus faible :
+ *  1. « En retard » ; 2. « À prévoir » (échéance proche, AR ouvert) ;
+ *  3. « Incomplet » : une échéance ne peut pas être calculée (jamais fait ET sans date de mise en
+ *     service, statut `non_applicable`) ;
+ *  4. « À venir » : un élément n'a jamais été fait, mais son échéance est connue et lointaine ;
+ *  5. « Valide » : tout a été fait au moins une fois et rien n'est dû. */
+export function prioriteEcheances(
+  utiles: AppareilEcheance[],
+  inconnue: (e: AppareilEcheance) => boolean = echeanceInconnue,
+): Exclude<AppareilGlobalStatus, 'incomplet'> | 'non_renseigne' {
+  const statuts = utiles.map(e => e.status);
+  if (statuts.includes('en_retard')) return 'en_retard';
+  if (statuts.includes('a_prevoir')) return 'a_prevoir';
+  if (utiles.some(inconnue)) return 'non_renseigne';
+  if (utiles.some(e => e.jamaisFait)) return 'a_venir';
+  return 'valide';
+}
 
 /** Statut de l'appareil : VT interne, VT externe, cycle CQ (CQ externe suivant compris) et AR ouverts. */
 export function statutAppareil(echeances: AppareilEcheance[]): AppareilGlobalStatus {
   const utiles = echeances.filter(e => e.kind !== 'rapport_manquant');
-  const statuts = utiles.map(e => e.status);
-  if (statuts.includes('en_retard')) return 'en_retard';
-  if (statuts.includes('a_prevoir')) return 'a_prevoir';
+  const p = prioriteEcheances(utiles);
+  if (p === 'en_retard' || p === 'a_prevoir') return p;
   const sansCq = !utiles.some(e => e.kind === 'cq_externe' || e.kind === 'cq_interne');
-  // Échéance « Non renseigné » (VT ou CQ externe jamais saisis, sans date de mise en service).
-  const inconnue = utiles.some(e => (e.kind === 'vt_interne' || e.kind === 'vt_externe' || e.kind === 'cq_externe') && e.status === 'non_applicable');
-  return sansCq || inconnue ? 'incomplet' : 'valide';
+  if (sansCq || p === 'non_renseigne') return 'incomplet';
+  return p;
+}
+
+/** Éléments jamais réalisés (libellés, sans doublon) : info-bulle du statut « À venir ». */
+export function elementsJamaisFaits(echeances: AppareilEcheance[]): string[] {
+  const libelles: string[] = [];
+  for (const e of echeances) {
+    if (!e.jamaisFait || e.kind === 'rapport_manquant') continue;
+    const l = e.kind === 'cq_interne' ? e.libelle.replace(/ \(.*\)$/, '') : e.libelle;
+    if (libelles.indexOf(l) < 0) libelles.push(l);
+  }
+  return libelles;
 }
 
 /** Actions à faire : en retard, à prévoir, jamais saisi, AR ouverts, rapports manquants. */

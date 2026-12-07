@@ -420,9 +420,10 @@ describe('AppareilFiche', () => {
     });
 
     it("tout saisi et valide : « À jour », sans title, et sans texte d'aide CQ", async () => {
+      // Chaque élément suivi a été réalisé au moins une fois (CQ complet interne compris).
       mockFiche({
         verifs: [verif(1, 'annuelle_interne', '2025-12-01'), verif(2, 'triennale_externe', '2024-06-01')],
-        controles: [externeOk, ...internesOk],
+        controles: [externeOk, internesOk[0], cq(12, 'complet_interne', '2026-07-10', 'realise', { date_realisation: '2026-02-25' }), internesOk[2]],
       });
       renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
       const badge = await headerBadge('À jour');
@@ -430,6 +431,29 @@ describe('AppareilFiche', () => {
       expect(badge).toHaveClass('bg-okBg');
       expect(screen.queryByText('À compléter')).not.toBeInTheDocument();
       expect(screen.queryByText(/Aucun contrôle qualité enregistré/)).not.toBeInTheDocument();
+    });
+
+    it('un élément jamais réalisé (CQ complet interne à venir) : « À venir », pas « À jour »', async () => {
+      mockFiche({
+        verifs: [verif(1, 'annuelle_interne', '2025-12-01'), verif(2, 'triennale_externe', '2024-06-01')],
+        controles: [externeOk, ...internesOk],
+      });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
+      const badge = await headerBadge('À venir');
+      expect(badge).toHaveClass('bg-accentSoft');
+      expect(badge).toHaveAttribute('title', 'Jamais réalisé : Contrôle qualité complet interne');
+      expect(screen.queryByTestId('statut-appareil')).toHaveTextContent('À venir');
+    });
+
+    it('VT jamais réalisée, échéance depuis la mise en service lointaine : « À venir »', async () => {
+      // Mise en service récente : la VT externe (3 ans) n'a jamais été faite, son échéance est loin.
+      mockFiche({
+        appareil: { ...mockAppareil, date_mise_en_service: '2025-12-01' },
+        verifs: [verif(1, 'annuelle_interne', '2025-12-01')],
+        controles: [externeOk, internesOk[0], cq(12, 'complet_interne', '2026-07-10', 'realise', { date_realisation: '2026-02-25' }), internesOk[2]],
+      });
+      renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
+      expect(await headerBadge('À venir')).toHaveAttribute('title', 'Jamais réalisé : Vérification technique externe');
     });
 
     it('« En retard » est prioritaire sur « À compléter »', async () => {
@@ -489,6 +513,7 @@ describe('AppareilFiche', () => {
         cq(3, 'complet_interne', '2025-07-10', 'planifie', { controle_externe_id: 1 }),
         cq(4, 'partiel_interne', '2025-10-10', 'planifie', { controle_externe_id: 1 }),
       ];
+      // Aucun CQ complet interne jamais réalisé : statut global « À venir » (décision du 07/12/2026).
       const cycleCourant = [
         cq(10, 'externe', '2025-09-01', 'realise'),
         // Lot H, en chaîne : 6 mois = réalisation du 3 mois (20/02/2026) + 3 mois = 20/05/2026.
@@ -501,7 +526,7 @@ describe('AppareilFiche', () => {
       it("le statut ignore un interne en retard d'un ancien cycle ; le bloc CQ n'affiche que le cycle courant", async () => {
         mockFiche({ verifs: verifsOk, controles: [...ancienCycle, ...cycleCourant] });
         renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
-        expect(await headerBadge('À jour')).toHaveClass('bg-okBg');
+        expect(await headerBadge('À venir')).toHaveClass('bg-accentSoft');
         expect(screen.getByText(/Dernier contrôle externe : 01\/09\/2025/)).toBeInTheDocument();
         expect(screen.queryByText('En retard')).not.toBeInTheDocument();
         expect(screen.getByText('Contrôle qualité partiel interne (3 mois)')).toBeInTheDocument();
@@ -534,14 +559,14 @@ describe('AppareilFiche', () => {
         expect(document.querySelector('[data-entree="cq-11"]')).not.toBeNull();
         expect(document.querySelector('[data-entree="cq-12"]')).toBeNull();
         // Toujours aucune alerte globale.
-        expect(await headerBadge('À jour')).toBeInTheDocument();
+        expect(await headerBadge('À venir')).toBeInTheDocument();
       });
 
       it("carte CQ : seulement le cycle courant et le lien « Voir tout l'historique » vers l'onglet", async () => {
         const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
         mockFiche({ verifs: verifsOk, controles: [...ancienCycle, ...cycleCourant] });
         renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
-        await headerBadge('À jour');
+        await headerBadge('À venir');
         expect(screen.queryByText('Manqué')).not.toBeInTheDocument();
         const cartes = screen.getAllByTestId('lien-historique');
         const lienCq = cartes.find(l => /contrôle qualité/.test(l.getAttribute('aria-label') ?? ''))!;
@@ -557,7 +582,7 @@ describe('AppareilFiche', () => {
           controles: [...cycleCourant, cq(5, 'partiel_interne', '2025-01-01', 'planifie', { controle_externe_id: null })],
         });
         renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=historique' });
-        expect(await headerBadge('À jour')).toBeInTheDocument();
+        expect(await headerBadge('À venir')).toBeInTheDocument();
         await waitFor(() => expect(document.querySelector('[data-entree="cq-5"]')).not.toBeNull());
         expect(within(entree('cq-5')).getByText(/\(détaché\)/)).toBeInTheDocument();
         expect(within(entree('cq-5')).getByText('Non réalisé (cycle clos)')).toBeInTheDocument();
@@ -634,7 +659,7 @@ describe('AppareilFiche', () => {
           renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
           expect(await screen.findByText('Date à compléter')).toBeInTheDocument();
           expect(screen.getByText('Date de réalisation non saisie')).toBeInTheDocument();
-          await headerBadge('À jour');
+          await headerBadge('À venir');
           await user.click(screen.getByRole('button', { name: /^Compléter la date : Contrôle qualité partiel interne/ }));
           const date = screen.getByLabelText(/Date de réalisation/);
           expect(date).toHaveValue('');
@@ -773,7 +798,7 @@ describe('AppareilFiche', () => {
       it("sans ancien cycle ni orphelin : pas de section Historique", async () => {
         mockFiche({ verifs: verifsOk, controles: cycleCourant });
         renderWithProviders(<AppareilFiche />, { route: '/appareils/1?onglet=controles' });
-        await headerBadge('À jour');
+        await headerBadge('À venir');
         expect(screen.queryByRole('button', { name: /Historique/ })).not.toBeInTheDocument();
       });
 

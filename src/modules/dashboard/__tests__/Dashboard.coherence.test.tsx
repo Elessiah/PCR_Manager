@@ -323,7 +323,7 @@ describe('Dashboard — cohérence avec la page Actions et la fiche appareil', (
       expect(parcCount('Valide')).toBe('0')
     })
 
-    it('tout renseigné et valide → « Valide »', async () => {
+    it('tout renseigné, mais un CQ interne jamais réalisé → « À venir », pas « Valide »', async () => {
       setup({
         appareils: [appareil(1, 'Arceau bloc')],
         verifications: [verif(1, 1, 'annuelle_interne', '2026-10-01'), verif(2, 1, 'triennale_externe', '2025-06-01')],
@@ -331,8 +331,52 @@ describe('Dashboard — cohérence avec la page Actions et la fiche appareil', (
       })
       renderWithProviders(<Dashboard />, { route: '/' })
       await screen.findByText('Incomplet / non renseigné')
-      expect(parcCount('Valide')).toBe('1')
+      expect(parcCount('À venir')).toBe('1')
+      expect(parcCount('Valide')).toBe('0')
       expect(parcCount('Incomplet / non renseigné')).toBe('0')
+    })
+
+    it('chaque élément réalisé au moins une fois et rien de dû → « Valide »', async () => {
+      setup({
+        appareils: [appareil(1, 'Arceau bloc')],
+        verifications: [verif(1, 1, 'annuelle_interne', '2026-10-01'), verif(2, 1, 'triennale_externe', '2025-06-01')],
+        controles: [
+          cq(1, 1, 'externe', '2026-10-01', 'realise'),
+          cq(2, 1, 'partiel_interne', '2026-10-20', 'realise', 1),
+          cq(3, 1, 'complet_interne', '2026-11-10', 'realise', 1),
+          cq(4, 1, 'partiel_interne', '2027-06-01', 'planifie', 1),
+        ],
+      })
+      renderWithProviders(<Dashboard />, { route: '/' })
+      await screen.findByText('Incomplet / non renseigné')
+      expect(parcCount('Valide')).toBe('1')
+      expect(parcCount('À venir')).toBe('0')
+    })
+
+    it('totaux : chaque appareil compté une fois ; « À venir » ne prend qu’aux « Valide »', async () => {
+      setup({
+        appareils: [appareil(1, 'Retard'), appareil(2, 'Jamais saisi'), appareil(3, 'À venir'), appareil(4, 'Valide')],
+        verifications: [
+          verif(1, 1, 'annuelle_interne', '2025-01-01'),
+          verif(3, 3, 'annuelle_interne', '2026-10-01'), verif(4, 3, 'triennale_externe', '2025-06-01'),
+          verif(5, 4, 'annuelle_interne', '2026-10-01'), verif(6, 4, 'triennale_externe', '2025-06-01'),
+        ],
+        controles: [
+          cq(1, 1, 'externe', '2026-10-01', 'realise'),
+          cq(3, 3, 'externe', '2027-10-01', 'realise'), cq(4, 3, 'partiel_interne', '2027-06-01', 'planifie', 3),
+          cq(5, 4, 'externe', '2026-10-01', 'realise'), cq(6, 4, 'partiel_interne', '2026-10-20', 'realise', 5),
+          cq(7, 4, 'complet_interne', '2026-11-10', 'realise', 5), cq(8, 4, 'partiel_interne', '2027-06-01', 'planifie', 5),
+        ],
+      })
+      renderWithProviders(<Dashboard />, { route: '/' })
+      await screen.findByText('Incomplet / non renseigné')
+      const n = (testId: string) => Number(screen.getByTestId(testId).textContent)
+      expect(n('parc-en-retard')).toBe(1)
+      expect(n('parc-incomplet')).toBe(1)
+      expect(n('parc-a-venir')).toBe(1)
+      expect(n('parc-valide')).toBe(1)
+      expect(n('parc-a-prevoir')).toBe(0)
+      expect(n('parc-valide') + n('parc-a-venir') + n('parc-a-prevoir') + n('parc-en-retard') + n('parc-incomplet')).toBe(4)
     })
   })
 

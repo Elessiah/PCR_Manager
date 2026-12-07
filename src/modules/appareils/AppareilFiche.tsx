@@ -16,7 +16,7 @@ import { FormError } from '../../components/ui/FormField';
 import { EditionSectionsProvider, demanderNavigation, useEditionSections } from '../../components/ui/EditionSection';
 import { getErrorMessage } from '../../lib/errors';
 import { useTodayIso } from '../../hooks/useMidnightRefresh';
-import { appareilEcheances, statutAppareil, useDonneesAppareils, type AppareilEcheance } from '../../lib/appareilEcheances';
+import { LIBELLE_STATUT_GLOBAL, appareilEcheances, elementsJamaisFaits, statutAppareil, useDonneesAppareils, type AppareilEcheance } from '../../lib/appareilEcheances';
 import { useAlertDelayConfig } from '../../lib/alertDelays';
 import AppareilInformations from './AppareilInformations';
 import { useEscapeKey } from './labels';
@@ -188,13 +188,12 @@ function FicheAppareil() {
         actions={
           <>
             <Badge
-              variant={statut === 'incomplet' ? 'neutral' : statusToBadgeVariant[statut]}
-              title={statut === 'incomplet' ? `Jamais saisi : ${manquants.join(', ')}` : undefined}
+              variant={statut === 'incomplet' ? 'neutral' : statut === 'a_venir' ? 'accent' : statusToBadgeVariant[statut]}
+              icon={statut === 'a_venir' ? null : undefined}
+              title={statut === 'incomplet' ? `Jamais saisi : ${manquants.join(', ')}` : statut === 'a_venir' ? `Jamais réalisé : ${elementsJamaisFaits(echeances).join(', ')}` : undefined}
+              data-testid="statut-appareil"
             >
-              {statut === 'incomplet' && 'À compléter'}
-              {statut === 'valide' && 'À jour'}
-              {statut === 'a_prevoir' && 'À prévoir'}
-              {statut === 'en_retard' && 'En retard'}
+              {LIBELLE_STATUT_GLOBAL[statut]}
             </Badge>
             <Button variant="dangerGhost" className="inline-flex items-center gap-1.5" onClick={() => setShowDeleteModal(true)}>
               <Trash2 size={14} /> Supprimer

@@ -341,7 +341,8 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
     // 1re VT interne à +1 an, VT externe à +3 ans, 1er CQ externe à +12 mois.
     await waitForText(page, isoToFr(addMonthsIso(MISE_EN_SERVICE, 12)));
     await waitForText(page, isoToFr(addMonthsIso(MISE_EN_SERVICE, 36)));
-    await waitForHeaderBadge(page, 'À jour');
+    // Rien n'a encore été réalisé, échéances lointaines : « À venir », pas « À jour » (07/12/2026).
+    await waitForHeaderBadge(page, 'À venir');
   });
 
   it('VT interne par la grille : un élément « À réaliser » devient une action, puis « Marquer comme fait »', async () => {
@@ -384,7 +385,8 @@ describe('Appareil — création, vérifications et contrôles qualité (E2E)', 
     await pressEnterIn(page, 'Date de réalisation');
     await waitForModalClosed(page);
     await page.waitForFunction(() => !document.querySelector('button[aria-label^="Marquer comme fait :"]'));
-    await waitForHeaderBadge(page, 'À jour');
+    // AR fait ; VT externe et CQ jamais réalisés : « À venir » (décision du 07/12/2026).
+    await waitForHeaderBadge(page, 'À venir');
     await page.waitForFunction(
       (n: number) => {
         const lien = Array.from(document.querySelectorAll('nav a')).find(a => a.textContent?.includes('Actions'));
