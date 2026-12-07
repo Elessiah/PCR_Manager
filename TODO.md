@@ -189,6 +189,7 @@ Demande (07/12/2026) : remplir les formulaires (évaluations, validations intern
   - Fait : outil de diagnostic `outils/diagnostic-telephone/` (programme séparé de l'application, aucune donnée, construit par la CI en binaire universel macOS 10.15+, artefact `pcr-diagnostic-telephone-macos`) : trois autorités jetables (sans contrainte / contrainte compatible / contrainte incompatible, clés abandonnées après signature), profil `.mobileconfig` par AirDrop ou par le partage de connexion (HTTP limité à 172.20.10.0/28, un envoi, 5 min), serveur TLS sur le réseau local seulement (filtre des sources, `Host` / `Origin`, arrêt sur `q` et au bout de 60 min), page de tests sur l'iPhone (version d'iOS, contexte sécurisé, Web Crypto avec vecteurs officiels, clé non extractible dans IndexedDB et après relance, service worker et hors ligne, caméra, `.local` / IP, *Name Constraints*, IPv4 / IPv6) et codes de résultat. Guide pas à pas et grille de résultats : `docs/saisie-telephone-diagnostic.md`. **En attente des résultats de l'utilisateur** (décision 13).
 - [ ] **P2 · Serveur de saisie Mac** : actif seulement session ouverte + mode activé, interface locale, port fixe, limites, bouton d'arrêt, indicateur, clés dans la base SQLCipher, hors sauvegardes (effacées aussi par la réinitialisation du lot L).
 - [ ] **P3 · Appairage et chiffrement** : table `telephone_appaire`, QR, code de vérification, acceptation, liste / révocation, journal, chiffrement de bout en bout et séquences.
+  - Post-quantique (décision du 07/12/2026, voir `CLAUDE.md`) : échange de clés **hybride P-256 + ML-KEM-768** à intégrer à la conception (`docs/saisie-telephone.md`) avant P3, et TLS hybride si la pile Rust du serveur et iOS le permettent (à vérifier, ne pas supposer).
 - [ ] **P4 · PWA coquille** (`mobile/`) : build séparé embarqué dans Tauri (aucune ressource distante), service worker statique, écran d'accueil, scan du QR, aucun stockage des saisies (tests).
 - [ ] **P5 · Évaluation depuis le téléphone** : code partagé, liste abrégée et collisions, saisie lancée par le Mac ou le téléphone, boîte « Saisies reçues ».
 - [ ] **P6 · Grille VT interne depuis le téléphone**.
@@ -205,6 +206,13 @@ Demande (07/12/2026) : remplir les formulaires (évaluations, validations intern
   9. Pièces jointes PDF depuis le téléphone (tranche 2) ?
   13. Si iOS n'applique pas *Name Constraints* (vérifié en P1) : option B acceptée (clé d'autorité gardée sur le Mac, capable de signer pour n'importe quel site) ou pas de saisie sur ce réseau ?
 - [ ] **Pour le gestionnaire : `CLAUDE.md` section « iPhone Auth Protocol » obsolète** (code retiré en `71aab32` : `auth_iphone.rs`, `ecies.rs`, serveur HTTP local) ; à retirer ou réécrire.
+
+## Lot Q — Préparation post-quantique (sécurité)
+
+Décision de l'utilisateur (07/12/2026) : l'application doit être prête pour le post-quantique dans la mesure du possible avec le Mac sous macOS Catalina (règle dans `CLAUDE.md`).
+
+- [ ] **Q1 · Inventaire** : toute la cryptographie actuelle (SQLCipher, clés du Trousseau, format et dérivation des sauvegardes chiffrées, exports, lot P) classée en résistant / hybride possible / limite acceptée. Ajouter la section « Post-quantique » de `docs/security.md`. Aucun changement de code dans cet item.
+- [ ] **Q2 · Corrections** issues de Q1 (version d'algorithme dans les formats, paramètres de dérivation…), migrations et imports sans perte des formats existants.
 
 ## Hors lot
 

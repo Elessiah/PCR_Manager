@@ -18,6 +18,14 @@ PCR Manager contient des **données ultra sensibles** : données de santé et de
   - même dans ces cas, n'envoyer que le strict minimum de données.
 - **Échanges entre postes uniquement par sauvegardes chiffrées** : export / import de fichiers de sauvegarde chiffrés protégés par un code. Jamais de donnée en clair hors de la base SQLCipher (fichiers, logs, messages d'erreur, presse-papiers, exports non chiffrés).
 - Ne jamais affaiblir le chiffrement (SQLCipher, ECIES, clés dans le Secure Enclave / Trousseau), l'authentification iPhone ou `ensure_authenticated`.
+- **Prêt pour le post-quantique, dans la mesure du possible avec le vieux Mac** (décision utilisateur du 07/12/2026). Les données de santé doivent rester confidentielles pendant des décennies : la menace « collecter maintenant, déchiffrer plus tard » compte.
+  - **Symétrique et hachage** : AES-256 (GCM), clés de 256 bits, SHA-256 au minimum, dérivation lente et robuste pour les codes de sauvegarde.
+  - **Échange de clés et chiffrement asymétrique** (ECDH / ECIES, canal du téléphone, TLS) : mode **hybride** classique + ML-KEM-768 (FIPS 203) partout où les deux bouts le permettent. C'est la priorité, avant les signatures.
+  - **Signatures** (ECDSA) : ML-DSA (FIPS 204) en hybride quand c'est possible. Priorité moindre, car une signature ne peut pas être cassée après coup pour lire des données.
+  - **Jamais** de post-quantique seul à la place du classique, jamais d'algorithme non normalisé, et jamais de retrait ni d'affaiblissement de la cryptographie classique pour ajouter le post-quantique.
+  - **Limites du Mac** : macOS Catalina (10.15) ne fournit aucun algorithme post-quantique (TLS du système, CryptoKit, Web Crypto de Safari 13), et le Secure Enclave ne gère que P-256. Il faut donc des implémentations en Rust embarquées (crates maintenues, vecteurs officiels en tests, MSRV et macOS 10.15 vérifiés). Côté téléphone, une implémentation embarquée si Web Crypto ne fournit pas ML-KEM. Aucune bibliothèque n'est chargée par le réseau.
+  - Ce qui reste classique faute de support est écrit dans `docs/security.md` comme limite acceptée, avec la raison.
+  - **Agilité** : chaque format chiffré (sauvegardes, clés enveloppées, messages) porte une version d'algorithme, pour migrer plus tard sans perte de données.
 - **Toute demande allant à l'encontre de ces règles** (ajouter un serveur, une API en ligne, une synchronisation cloud, un export en clair, des logs de données personnelles, retirer un chiffrement…) : **demander à l'utilisateur une confirmation explicite** en rappelant le risque, avant toute modification. Ne jamais l'appliquer sur une simple demande implicite.
 
 ## Commands
