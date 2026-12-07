@@ -236,9 +236,23 @@ Demande (07/12/2026) : l'historique garde tous les PDF sans limite de date. Impa
 
 - [ ] **S1 · Format `PCREXP03` par morceaux** (décision du 07/12/2026 : « Nouveau format sans limite ») : écrit et lu au fil de l'eau, sans charger toute la sauvegarde ni tous les documents en mémoire ; tous les PDF inclus quelle que soit la taille totale (bornes anti-abus gardées par document et par nombre, à justifier). Chiffrement par morceaux authentifiés (AES-256-GCM, nonce dérivé et unique par morceau, ordre et fin de flux authentifiés : ni réordonnancement, ni troncature, ni morceau rejoué), dérivation Argon2id du code identique à `PCREXP02`, en-tête versionné authentifié (règle post-quantique : version d'algorithme). Lecture conservée de `PCREXP01` / `PCREXP02` ; une version antérieure refuse `PCREXP03` (mettre à jour les deux postes). Import toujours tout ou rien (aucun import partiel), fichiers temporaires chiffrés uniquement et nettoyés, enregistrement sûr du lot Q conservé. Mémoire bornée vérifiée par un test (sauvegarde de plusieurs centaines de Mo). Compatible macOS 10.15.
 
+## Lot T — Plusieurs entreprises (feat)
+
+Demande (07/12/2026) : « Faire en sorte de pouvoir avoir plusieurs entreprises en permettant de switch facilement entre différentes. » Le schéma rattache déjà travailleurs et appareils à un `etablissement_id` et `etablissement_list` existe, mais l'interface ne gère qu'un établissement.
+
+- [ ] **T1 · Plusieurs établissements et changement rapide** : création d'un établissement supplémentaire, sélecteur toujours visible (barre latérale ou en-tête) pour passer de l'un à l'autre, toutes les pages (tableau de bord, travailleurs, appareils, évaluations, actions, historique) filtrées sur l'établissement actif, rappels et compteurs par établissement. Vérifier sauvegardes (export / import de plusieurs établissements, bornes `MAX_ETABLISSEMENTS`), délais d'alerte par établissement, réinitialisation, documents. Migrations et imports sans perte.
+- décision requise :
+  1. Une seule base chiffrée et un seul code de connexion pour toutes les entreprises, ou une base séparée par entreprise ?
+  2. Un travailleur ou un appareil peut-il être partagé entre plusieurs entreprises ?
+  3. Sauvegarde : toutes les entreprises ensemble, ou au choix une seule ?
+  4. Suppression d'une entreprise (avec toutes ses données) : autorisée ?
+
 ## Hors lot
 
 <!-- Problèmes trouvés en dehors du périmètre d'un lot. -->
+
+- [ ] **Email trop long qui dépasse de sa case** (constaté en production le 07/12/2026) : un e-mail long sort de son cadre. Affichages concernés à vérifier : fiche établissement (Coordonnées), fiche travailleur (Coordonnées), formulaires. Correction attendue : retour à la ligne (`overflow-wrap: anywhere` / `break-all`, compatible Safari 13) ou troncature avec l'adresse complète au survol, à 1024 px et 1440 px.
+- [ ] **E2E `e2e/habilitation-status.e2e.ts` instable** : 3 tests ont échoué sur `main` (7cf76f3) et sur la PR #139 (badge « Partielle » au lieu de « À jour »), puis sont passés en relançant. À fiabiliser (dépendance à la date du jour ou attente insuffisante ?).
 
 - [ ] **Page Actions : la barre de filtres dépasse la largeur à 1024 px** (défilement horizontal de `<main>`, constaté en revue UI du lot M) : à examiner (décision UX : retour à la ligne des filtres).
 - [x] **H15 · Bouton calendrier inopérant sur les anciens macOS (lot J)** : sur macOS Monterey 12.7.6, aucun bouton calendrier n'ouvrait de calendrier. Cause : `DateInput` appelait `showPicker?.()` sur un champ date natif caché ; `showPicker()` n'existe qu'à partir de Safari 16, l'appel ne faisait donc rien, sans erreur. Signalé par l'utilisateur le 05/12/2026.
