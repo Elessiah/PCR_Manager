@@ -165,6 +165,36 @@ Signalé par l'utilisateur le 06/12/2026 : Mac sous macOS Catalina 10.15.x. L'in
   - Fait : l'en-tête est le premier élément de la colonne flex défilante `<main>` (`AppShell.tsx`) ; sans `flex-shrink: 0`, une page plus longue que la fenêtre le comprimait (mesuré dans Chromium : 56 px → 37 px) ; le WebKit de Catalina le comprime davantage (pas de hauteur minimale automatique fiable des éléments flex en colonne), et le chemin et la cloche, centrés verticalement, débordaient au-dessus, rognés contre la barre de titre. Correction : `shrink-0` sur l'en-tête (`Topbar.tsx`) et sur le contenu de la page ; aucune modification de la fenêtre native (`tauri.conf.json` inchangé). Test dans `AppShell.test.tsx`. Cause déduite du code et de la mesure dans Chromium : **à vérifier sur le Mac**.
   - Revue UI cycle 1 : `space-y-*` des pages donnait `margin-top: 16px` aux fonds `fixed inset-0` des fenêtres (bande de 16 px non assombrie en haut de l'écran, déjà présente avant le lot) : `marginTop: 0` sur tous les fonds plein écran ; grille de `AppShell` bornée (`grid-rows-[minmax(0,1fr)]`, `min-h-0` sur `<main>`) pour que la colonne défilante ne dépasse jamais la fenêtre sur un WebKit ancien. Tests dans `LotMCalendriers.test.tsx` et `AppShell.test.tsx`.
 
+## Lot P — Saisie depuis le téléphone (feat)
+
+Demande (07/12/2026) : remplir les formulaires (évaluations, validations internes…) depuis le téléphone, sans compte développeur Apple, sans affaiblir la sécurité. Décisions (07/12/2026) : échange local chiffré Mac ↔ téléphone (« Oui, avec chiffrement »), dans le cadre de la règle réseau du 07/12/2026 (appareils vérifiés du système PCR Manager, aucune bibliothèque récupérée en ligne, envois minimaux) ; saisie lancée par le Mac et par le téléphone ; liste des travailleurs abrégée « Ker. H. » + identifiant opaque par session ; téléphone reconnu par un jeton d'appairage (pas l'adresse MAC) ; aucune donnée conservée sur le téléphone après l'envoi. Conception : `docs/saisie-telephone.md` (PWA et API servies par le Mac, Raspberry Pi non utilisé).
+
+- [x] **P0 · Fait : conception (`docs/saisie-telephone.md`)** — architecture, flux, cryptographie (certificat local, chiffrement de bout en bout P-256 / HKDF / AES-GCM, séquences anti-rejeu), installation du profil sur l'iPhone, modèle de menace, minimisation des données, inventaire des formulaires, découpage. Revue de sécurité 1 (07/12/2026) : profil par AirDrop seulement (plus de port HTTP en clair), limites du chiffrement de bout en bout écrites, transcript et confirmation de clé, accusé idempotent, révocation immédiate, en-têtes `Host` / `Origin`, réalisme de l'effacement côté téléphone. Revue de sécurité 2 (07/12/2026) : API en `POST` seulement (`Origin`), CSP en en-tête, sessions à demi ouvertes, `ref` stables pendant l'exécution du serveur, table `saisie_id_recu` dédiée, effacements prioritaires sur l'accusé, IPv6, tables hors sauvegardes. Compatibilité macOS Catalina vérifiée (§ 12) : clés dans SQLCipher et non dans le trousseau « cet appareil uniquement » (exige un compte développeur Apple), QR calculé en Rust, AirDrop de profil / `.local` / pare-feu à prouver en P1. Revue de sécurité 3 (07/12/2026) : filtre IPv6 précis (zone, `/64`, adresse stable), redémarrage réseau sans perte des `ref`, `Host` comparé en minuscules, tables vérifiées hors sauvegardes et effacement `secure_delete`, CSP gardée par le service worker, profil écrit dans un dossier privé et empreinte calculée en mémoire, IP réservée en option B, nom du Mac dans le certificat, signature auto-signée sans effet sur le trousseau « cet appareil uniquement » (décision 14).
+- [ ] **P1 · Preuve sur le réseau réel** : serveur TLS minimal sans donnée, autorité locale + certificat `.local`, test sur le Mac Catalina et l'iPhone (résolution `.local`, confiance du profil, service worker, Web Crypto, caméra dans la PWA, *Name Constraints*) ; choisit l'option A ou B du certificat. Attend les décisions 2 et 3.
+- [ ] **P2 · Serveur de saisie Mac** : actif seulement session ouverte + mode activé, interface locale, port fixe, limites, bouton d'arrêt, indicateur, clés dans la base SQLCipher, hors sauvegardes (effacées aussi par la réinitialisation du lot L).
+- [ ] **P3 · Appairage et chiffrement** : table `telephone_appaire`, QR, code de vérification, acceptation, liste / révocation, journal, chiffrement de bout en bout et séquences.
+- [ ] **P4 · PWA coquille** (`mobile/`) : build séparé embarqué dans Tauri (aucune ressource distante), service worker statique, écran d'accueil, scan du QR, aucun stockage des saisies (tests).
+- [ ] **P5 · Évaluation depuis le téléphone** : code partagé, liste abrégée et collisions, saisie lancée par le Mac ou le téléphone, boîte « Saisies reçues ».
+- [ ] **P6 · Grille VT interne depuis le téléphone**.
+- [ ] **P7 · Documentation utilisateur et `docs/security.md`** alignés sur le protocole réel.
+- [ ] **P8 · Tranches 2 et 3** (AR fait, CQ, VT externe, pannes, préventives, formation appareil, habilitation) selon décisions.
+- décision requise (détails dans `docs/saisie-telephone.md` § 11) :
+  1. « Validations internes » = grille de vérification technique interne, ou contrôles qualité internes ?
+  2. Version d'iOS du téléphone.
+  3. Réseau utilisé (box, Wi-Fi de l'établissement avec isolation des clients ?, partage de connexion).
+  4. Collisions « Ker. H. » : suffixe neutre + correction sur le Mac (proposé), fonction abrégée ou prénom allongé ?
+  5. Saisie reçue : validation obligatoire sur le Mac (proposé) ou enregistrement direct ?
+  6. Liste abrégée envoyée seulement après autorisation par session sur le Mac (proposé) ?
+  7. Durée tolérée en arrière-plan sur le téléphone avant effacement (proposé : 60 s).
+  8. Libellé d'un appareil envoyé au téléphone.
+  9. Pièces jointes PDF depuis le téléphone (tranche 2) ?
+  10. Visite médicale exclue du téléphone (proposé) ?
+  11. Un seul téléphone en session à la fois (proposé) ?
+  12. AirDrop indisponible : repli par téléchargement du profil en clair (risque : autorité d'un attaquant approuvée sur le téléphone si l'empreinte n'est pas comparée) ou pas de saisie sur ce téléphone ? (revue de sécurité du 07/12/2026 : AirDrop seul par défaut)
+  13. Si iOS n'applique pas *Name Constraints* (vérifié en P1) : option B acceptée (clé d'autorité gardée sur le Mac, capable de signer pour n'importe quel site) ou pas de saisie sur ce réseau ?
+  14. Clés de la saisie téléphone côté Mac : base SQLCipher (proposé) ou élément du trousseau fichier (possible sans demande répétée grâce à la signature auto-signée, mais pas « cet appareil uniquement », qui exige un profil de provisionnement Apple) ?
+- [ ] **Pour le gestionnaire : `CLAUDE.md` section « iPhone Auth Protocol » obsolète** (code retiré en `71aab32` : `auth_iphone.rs`, `ecies.rs`, serveur HTTP local) ; à retirer ou réécrire.
+
 ## Hors lot
 
 <!-- Problèmes trouvés en dehors du périmètre d'un lot. -->
