@@ -1,0 +1,30 @@
+[package]
+name = "pcr-diagnostic-telephone"
+version = "0.1.0"
+edition = "2024"
+description = "PCR Manager — diagnostic réseau de la saisie depuis le téléphone (lot P1, aucune donnée)"
+publish = false
+
+[[bin]]
+name = "pcr-diagnostic-telephone"
+path = "src/main.rs"
+
+[dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
+if-addrs = "0.15"
+sha2 = "0.10"
+rand = "0.9"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+time = "0.3"
+
+[dev-dependencies]
+x509-parser = { version = "0.18", features = ["verify"] }
+tempfile = "3"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1

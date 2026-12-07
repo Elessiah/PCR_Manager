@@ -611,6 +611,7 @@ Chaque lot est autonome et relu seul (pipeline habituel : impl, revues UI / donn
   d'accueil, caméra dans la PWA, autorité visible dans *Réglages des certificats* (CN, *Basic
   Constraints*), *Name Constraints*, transfert du profil par AirDrop depuis le Mac Catalina.
   Décide option A / B.
+  Outil et guide de test : `outils/diagnostic-telephone/`, `docs/saisie-telephone-diagnostic.md`.
 - **P2 · Serveur de saisie Mac** : démarrage / arrêt liés à la session, interface locale, port
   fixe, limites, bouton d'arrêt, indicateur, clés dans la base SQLCipher ; tests Rust (arrêt à la
   déconnexion, refus hors sous-réseau, limites).

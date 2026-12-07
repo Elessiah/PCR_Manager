@@ -30,6 +30,20 @@ updates:
       cargo-minor-patch:
         update-types: [minor, patch]
 
+  # Outil de diagnostic du lot P1 (hors application) : outillage → chore.
+  - package-ecosystem: cargo
+    directory: /outils/diagnostic-telephone
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      cargo-diagnostic-minor-patch:
+        update-types: [minor, patch]
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
