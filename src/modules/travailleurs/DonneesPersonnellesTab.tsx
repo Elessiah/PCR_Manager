@@ -88,7 +88,7 @@ export default function DonneesPersonnellesTab({ travailleur, dataUpdatedAt, cle
   });
 
   const formatDate = (date: string | null | undefined) => formatDateFr(date, '');
-  const sexeLabel = travailleur.sexe === 'M' ? 'Masculin' : travailleur.sexe === 'F' ? 'Féminin' : travailleur.sexe === 'Autre' ? 'Autre' : null;
+  const sexeLabel = travailleur.sexe === 'M' ? 'Masculin' : travailleur.sexe === 'F' ? 'Féminin' : travailleur.sexe === 'Autre' ? 'Autre' : travailleur.sexe || null;
 
   const champs = (section: SectionTravailleur) => fiche.valeurs && (
     <div className="space-y-4">

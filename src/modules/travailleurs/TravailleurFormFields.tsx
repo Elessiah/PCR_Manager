@@ -38,6 +38,12 @@ export default function TravailleurFormFields({
 }: TravailleurFormFieldsProps) {
   const shown = new Set(fields);
   const l = (libelle: string) => (labelSuffix ? `${libelle} ${labelSuffix}` : libelle);
+  // Valeur enregistrée hors de la liste (donnée ancienne ou importée) : affichée telle quelle
+  // plutôt qu'un choix vide trompeur ; elle est conservée tant qu'aucune autre n'est choisie.
+  const horsListe = (valeur: string, connues: string[]) =>
+    valeur && connues.indexOf(valeur) < 0
+      ? <option value={valeur} disabled>{`${valeur} (non pris en charge)`}</option>
+      : null;
   const text = (f: TravailleurField) => ({
     id: travailleurFieldId(f),
     value: values[f],
@@ -68,6 +74,7 @@ export default function TravailleurFormFields({
       <FormField key="sexe" label={l("Sexe")} error={errors.sexe}>
         <Select {...text('sexe')}>
           <option value="">— Sélectionner —</option>
+          {horsListe(values.sexe, ['M', 'F', 'Autre'])}
           <option value="M">Masculin</option>
           <option value="F">Féminin</option>
           <option value="Autre">Autre</option>
@@ -93,6 +100,7 @@ export default function TravailleurFormFields({
       <FormField key="fonction" label={l("Fonction")} error={errors.fonction}>
         <Select {...text('fonction')}>
           <option value="">— Sélectionner —</option>
+          {horsListe(values.fonction, ['Cardiologue', 'Cardiologue_liberal', 'MERM', 'Infirmier'])}
           <option value="Cardiologue">Cardiologue</option>
           <option value="Cardiologue_liberal">Cardiologue libéral</option>
           <option value="MERM">MERM</option>
@@ -109,6 +117,7 @@ export default function TravailleurFormFields({
       <FormField key="categorieReglementaire" label={l("Catégorie réglementaire")} hint="A : plus de 6 mSv/an · B : plus de 1 mSv/an" error={errors.categorieReglementaire}>
         <Select {...text('categorieReglementaire')}>
           <option value="">— Sélectionner —</option>
+          {horsListe(values.categorieReglementaire, ['A', 'B'])}
           <option value="A">A</option>
           <option value="B">B</option>
         </Select>

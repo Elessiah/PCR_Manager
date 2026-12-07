@@ -5,7 +5,7 @@ import { act } from 'react';
 import { Link, useLocation, useNavigationType } from 'react-router';
 import { toast } from 'sonner';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { renderWithProviders, screen, waitFor, within } from '../../../test/test-utils';
+import { fireEvent, renderWithProviders, screen, waitFor, within } from '../../../test/test-utils';
 import TravailleurFiche from '../TravailleurFiche';
 import type { Travailleur } from '../../../types/domain';
 
@@ -465,5 +465,37 @@ describe('TravailleurFiche — édition section par section', () => {
     await user.clear(tel);
     await user.type(tel, '06 12 34 56 78');
     await waitFor(() => expect(within(suivi).queryByText(/Certains champs sont à corriger/)).not.toBeInTheDocument());
+  });
+  it('TravailleurFiche_legacyListValues_shownAndKeptWhenAnotherFieldSaved', async () => {
+    // Valeurs hors des listes (donnée ancienne ou importée) : jamais effacées par une section.
+    mock(() => ({ ...trav, sexe: 'H', fonction: 'Médecin du travail', categorie_reglementaire: 'Non classé' }));
+    const user = await rendre();
+    const identite = screen.getByRole('region', { name: 'Identité' });
+    expect(within(identite).getByText('H')).toBeInTheDocument();
+    await user.click(modifier('Identité'));
+    expect(screen.getByLabelText('Sexe')).toHaveDisplayValue('H (non pris en charge)');
+    const lieu = screen.getByLabelText('Lieu de naissance');
+    await user.clear(lieu);
+    await user.type(lieu, 'Lyon{Enter}');
+    await waitFor(() => expect(calls('travailleur_update')).toHaveLength(1));
+    expect(calls('travailleur_update')[0][1]).toEqual({
+      ...PAYLOAD_INCHANGE, lieuNaissance: 'Lyon', sexe: 'H', fonction: 'Médecin du travail', categorieReglementaire: 'Non classé',
+    });
+    await waitFor(() => expect(modifier('Activité professionnelle')).toBeEnabled());
+    await user.click(modifier('Activité professionnelle'));
+    expect(screen.getByLabelText('Fonction')).toHaveDisplayValue('Médecin du travail (non pris en charge)');
+    expect(screen.getByLabelText('Catégorie réglementaire')).toHaveDisplayValue('Non classé (non pris en charge)');
+  });
+
+  it('TravailleurFiche_doubleSubmitBeforeRender_sentOnce', async () => {
+    const user = await rendre();
+    await user.click(modifier('Coordonnées'));
+    const form = document.getElementById('section-coordonnees-form')!;
+    act(() => {
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+    });
+    await waitFor(() => expect(modifier('Coordonnées')).toBeInTheDocument());
+    expect(calls('travailleur_update')).toHaveLength(1);
   });
 });

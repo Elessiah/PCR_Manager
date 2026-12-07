@@ -99,6 +99,9 @@ export function useEditionFiche<T, V, F extends keyof V & string, S extends stri
   // Heure du dernier enregistrement réussi : une charge utile ne part jamais de données
   // chargées avant lui (rechargement échoué), sinon elle effacerait la section enregistrée.
   const enregistreA = useRef(0);
+  // Envoi en cours, connu dès l'appel : deux validations rapprochées (double clic, Entrée
+  // répétée) avant le rendu suivant n'envoient la fiche qu'une fois.
+  const envoi = useRef(false);
 
   const mutation = useMutation({
     mutationFn: async ({ v }: { section: S; v: V }) => {
@@ -123,6 +126,9 @@ export function useEditionFiche<T, V, F extends keyof V & string, S extends stri
       const msg = getErrorMessage(err, opts.current.messageErreur);
       setErreur(msg);
       toast.error(msg);
+    },
+    onSettled: () => {
+      envoi.current = false;
     },
   });
 
@@ -180,7 +186,7 @@ export function useEditionFiche<T, V, F extends keyof V & string, S extends stri
   };
 
   const enregistrer = (section: S) => {
-    if (!donnees || mutation.isPending) return;
+    if (!donnees || mutation.isPending || envoi.current) return;
     // Données d'avant le dernier enregistrement, ou invalidées (import, restauration…) sans
     // rechargement réussi : rechargées d'abord, jamais de valeur périmée envoyée.
     if (o.dataUpdatedAt < enregistreA.current || queryClient.getQueryState(o.cle)?.isInvalidated) {
@@ -199,6 +205,7 @@ export function useEditionFiche<T, V, F extends keyof V & string, S extends stri
       focusPremierChamp(enErreur.map(o.idChamp));
       return;
     }
+    envoi.current = true;
     mutation.mutate({ section, v });
   };
 
