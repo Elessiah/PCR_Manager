@@ -40,9 +40,9 @@ L'état intermédiaire d'authentification est conservé en mémoire dans une `Ha
 
 ## Chiffrement de la base
 
-La base SQLite est chiffrée au repos en AES-256 via SQLCipher (crate `rusqlite` 0.31, feature `bundled-sqlcipher-vendored-openssl`). SQLCipher fournit un chiffrement transparent : toutes les pages du fichier `.db` sont chiffrées et déchiffrées automatiquement. À chaque ouverture de la base de données, la clé est appliquée immédiatement via `PRAGMA key` avant d'accéder à toute table, sans intervention de l'utilisateur.
+La base SQLite est chiffrée au repos par SQLCipher 4 (crate `rusqlite` 0.43, feature `bundled-sqlcipher-vendored-openssl` : SQLCipher 4.20 et OpenSSL embarqués). Paramètres par défaut de SQLCipher 4, jamais modifiés par l'application : chaque page est chiffrée en AES-256-CBC et authentifiée par HMAC-SHA512 ; la clé de page est dérivée de la clé fournie par PBKDF2-HMAC-SHA512 (256 000 itérations). À chaque ouverture, la clé est appliquée par `PRAGMA key` avant tout accès.
 
-**Dérivation de la clé** : actuellement en phase de développement, la clé est statique. En production, elle devra être dérivée de manière sécurisée (voir section Bonnes pratiques opérationnelles).
+**Clé de la base** : 32 octets aléatoires du système (`OsRng`), écrits en 64 caractères hexadécimaux (`db::generate_db_key`), jamais choisis par l'utilisateur ni écrits dans le code. Elle est rangée dans le trousseau (`secrets_v2`, modes legacy et TOTP) ou enveloppée par la clé du mode Mac (`mac_wrapped_db_key.bin`) : voir les sections suivantes et « Post-quantique ». Une base créée par la 1.0.0 (SQLCipher 4.5.3) s'ouvre toujours (test `test_opens_database_created_by_v1_sqlcipher_4_5`).
 
 ## Trousseau macOS : une seule demande d'accès par connexion (lot I)
 
@@ -247,6 +247,114 @@ Les données utilisateur (dont numéros de sécurité sociale, données dosimét
 ## Limitation et considérations futures
 
 En phase 2, un mécanisme de récupération d'accès (recovery codes, second authenticateur) et une dérivation de clé robuste seront implémentés pour renforcer la sécurité opérationnelle.
+
+## Post-quantique (lot Q, 07/12/2026)
+
+Règle : `CLAUDE.md`, « Prêt pour le post-quantique, dans la mesure du possible avec le vieux Mac ».
+
+### La menace : « collecter maintenant, déchiffrer plus tard »
+
+Un attaquant peut copier aujourd'hui un fichier chiffré (sauvegarde `.pcrexp` envoyée par erreur,
+disque copié, échange réseau enregistré) et attendre un ordinateur quantique capable de casser la
+cryptographie asymétrique classique (ECDH, ECDSA, RSA : algorithme de Shor). Les données de santé
+des travailleurs doivent rester confidentielles pendant des décennies : tout ce qui protège des
+données stockées ou transmises par un échange de clés classique est donc exposé à long terme.
+Le chiffrement symétrique et les hachages ne sont qu'affaiblis (algorithme de Grover : sécurité
+divisée par deux en bits) : AES-256 et SHA-256 gardent une marge suffisante.
+
+### Inventaire (vérifié dans le code le 07/12/2026)
+
+Classement : **(a)** déjà résistant (symétrique 256 bits, hachage) ; **(b)** hybride possible
+maintenant ; **(c)** limite acceptée, avec la raison.
+
+| Usage | Algorithmes | Classe | Commentaire |
+|-------|-------------|--------|-------------|
+| Base SQLCipher (`pcr.db`) | AES-256-CBC, HMAC-SHA512 par page, PBKDF2-HMAC-SHA512 (256 000 itérations) sur une clé aléatoire de 256 bits | (a) | La clé n'est pas un mot de passe : sa dérivation n'a pas à être lente. Format SQLCipher 4 : en-tête et paramètres gérés par SQLCipher (version portée par la bibliothèque, base 1.0.0 toujours lue). |
+| Clé de la base, modes legacy et TOTP (trousseau, `secrets_v2` ; anciens éléments `db_encryption_key`, `totp_secret`) | Rangement par macOS (trousseau de session) | (c) | Algorithmes du trousseau choisis par macOS, hors de portée de l'application (à vérifier : chiffrement du fichier de trousseau sous Catalina). Le contenu JSON porte sa version dans le nom du compte (`secrets_v2`). |
+| Clé de la base, mode Mac (`mac_wrapped_db_key.bin`) | ECIES d'Apple `kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM` avec une clé **P-256 du trousseau** (`com.pcrmanager.mac.db-wrap`, Touch ID ou mot de passe macOS) | (b) → **décision requise** | Seul usage **actuel** d'asymétrique sur une donnée stockée. Malgré son nom dans le code (« Secure Enclave »), la clé est créée sans `kSecAttrTokenIDSecureEnclave` : c'est une clé logicielle du trousseau (compatible avec tous les Mac). Un attaquant qui copie le disque (fichier enveloppé + base + trousseau) et disposera d'un ordinateur quantique pourrait retrouver la clé de la base. Selon l'en-tête `SecKey.h` d'Apple, cette variante ECIES utilise AES-GCM **128 bits** avec une clé P-256 (à vérifier sur le Mac) : sous la règle AES-256. Le fichier ne porte pas de version, mais il est reconnaissable (sortie ECIES d'Apple : point éphémère non compressé de 65 octets commençant par `0x04`) : une future version pourra le relire et le remplacer sans perte. Voir « Décisions requises ». |
+| Sauvegarde chiffrée `.pcrexp` (`export_import.rs`) | Argon2id v1.3 (code de 10 caractères) → AES-256-GCM, sel 128 bits, nonce 96 bits aléatoires | (a) | Corrigé par le lot Q (Q2) : format versionné `PCREXP02` (voir ci-dessous). Le maillon faible n'est ni AES ni le quantique, mais l'entropie du code (≈ 49,5 bits). |
+| Secret TOTP | HMAC-SHA1 (RFC 6238, 6 chiffres, 30 s), secret de 160 bits aléatoires dans le trousseau | (c) | Authentification seulement (aucune donnée chiffrée) : un code expire en 30 s, rien à déchiffrer plus tard ; HMAC-SHA1 reste sûr comme fonction pseudo-aléatoire. SHA-1 imposé par la compatibilité des applications d'authentification (`algorithm=SHA1` dans le QR) ; passer à SHA-256 obligerait à reconfigurer le TOTP, et sa prise en charge par chaque application est à vérifier : **décision requise** si l'on veut le changer. |
+| Réinitialisation (lot L) | Aucune cryptographie | — | Efface seulement (base, documents, éléments du trousseau, clé du mode Mac, fichiers d'état). |
+| Logo de l'établissement | Dans la base SQLCipher | (a) | Jamais en fichier en clair. |
+| Documents joints et rapports (`documents/`) | **Aucun chiffrement par l'application** | (c) | En clair sur le disque par décision de l'utilisateur (05/12/2026) ; protection laissée au chiffrement du disque de macOS (FileVault). Chiffrés dans la sauvegarde `.pcrexp`. |
+| PDF et fichiers « Enregistrer sous… » | Aucun chiffrement | (c) | Écrits en clair à l'endroit choisi par l'utilisateur (décisions antérieures). |
+| Aléa | `OsRng` (générateur du système, crate `rand` 0.9 / `getrandom`), `uuid` v4 | (a) | Clés, sels, nonces, codes, noms de documents. |
+| Ancien protocole iPhone (`auth_iphone.rs`, `ecies.rs`, P-256 + HKDF + AES-GCM, serveur HTTP local) | — | Retiré | Vérifié : supprimés par `71aab32` avec les crates `p256`, `sha2`, `hkdf` ; plus aucun code ECIES en Rust (seul reste l'appel ECIES d'Apple du mode Mac). `docs/auth-iphone-architecture.md` et la section « iPhone Auth Protocol » de `CLAUDE.md` décrivent ce code disparu. |
+| Outil de diagnostic du téléphone (lot P1, `outils/diagnostic-telephone/`) | TLS 1.3 et 1.2 par `rustls` 0.23 avec le fournisseur `ring` (échange X25519, P-256 ou P-384) ; autorité et certificat ECDSA P-256 / SHA-256 (`rcgen`) ; empreintes SHA-256 ; Web Crypto testé côté téléphone (SHA-256, AES-GCM, ECDH P-256, HKDF) | (c) pour l'outil | L'outil ne transporte **aucune donnée** : rien à protéger à long terme. Vérifié dans les sources de `rustls` 0.23.48 : le fournisseur `ring` n'a aucun échange post-quantique ; seul le fournisseur `aws-lc-rs` offre `X25519MLKEM768` et `SECP256R1MLKEM768` (hybrides). |
+| Saisie depuis le téléphone (lot P, conçue, non implémentée) | TLS + chiffrement de bout en bout ECDH P-256 / HKDF-SHA-256 / AES-256-GCM | (b) | Le lot P3 doit intégrer l'échange hybride P-256 + ML-KEM-768 décrit dans [saisie-telephone.md](./saisie-telephone.md#54-post-quantique--échange-de-clés-hybride-version-2-du-protocole). |
+
+### Sauvegardes chiffrées : formats versionnés (Q2)
+
+Fichier `.pcrexp` = base64( version (8 octets) ‖ sel (16) ‖ nonce (12) ‖ chiffré AES-256-GCM avec
+étiquette de 16 octets ). La version fixe à elle seule tous les algorithmes et paramètres : un
+fichier ne choisit jamais ses paramètres (un fichier piégé ne peut pas imposer une dérivation
+démesurée).
+
+| Version | Écrite par | Dérivation du code | Données associées AES-GCM |
+|---------|-----------|--------------------|---------------------------|
+| `PCREXP01` | jusqu'à la 1.6 | Argon2id v1.3, 19 Mio, 2 passes, 1 voie (valeurs par défaut de la crate `argon2` 0.5, figées dans le code) | aucune |
+| `PCREXP02` | depuis le lot Q | Argon2id v1.3, 64 Mio, 3 passes, 4 voies (RFC 9106 § 4, second jeu recommandé, pour une mémoire limitée) | en-tête complet (version, sel, nonce) |
+
+- L'import lit les deux versions (fixtures `src-tauri/tests/fixtures/sauvegarde_pcrexp01.pcrexp`,
+  produite par le code d'avant le lot Q, et `sauvegarde_pcrexp02.pcrexp`) ; une version inconnue
+  commençant par `PCREXP` est refusée avec « version plus récente », sans rien modifier.
+- Une sauvegarde `PCREXP02` n'est pas lisible par une version antérieure au lot Q (refus « pas un
+  export valide », aucune donnée modifiée) : mettre à jour les deux postes.
+- Pourquoi ces paramètres : l'OWASP (*Password Storage Cheat Sheet*) donne 19 Mio / 2 passes comme
+  **minimum** pour le hachage de mots de passe d'un serveur ; ici le secret est un code de 10
+  caractères et le fichier peut être attaqué hors ligne sans limite d'essais. Le jeu de la RFC 9106
+  coûte environ 5 fois plus de calcul à l'attaquant (64 Mio × 3 passes au lieu de 19 Mio × 2) en
+  restant supportable sur un Mac ancien (64 Mio de mémoire, de l'ordre d'une fraction de seconde ;
+  0,1 s mesuré sur un PC de développement récent, à mesurer sur le Mac de l'utilisateur). La
+  dérivation est faite une fois à l'export et deux fois à l'import (analyse puis import).
+- Le code est tiré uniformément (tirage par rejet) : l'ancien tirage par modulo favorisait
+  légèrement 8 des 31 symboles.
+- Effet du quantique : aucun échange de clés asymétrique ; l'algorithme de Grover appliqué au code
+  devrait évaluer Argon2id (64 Mio de mémoire) dans un circuit quantique, ce qui n'apporte pas de
+  menace pratique supérieure au calcul classique. Le vrai levier est la longueur du code (voir
+  « Décisions requises »).
+
+### Limites acceptées
+
+- **macOS Catalina (10.15)** : aucun algorithme post-quantique dans le système (TLS du système,
+  CryptoKit, Web Crypto de Safari 13) ; le Secure Enclave ne gère que P-256. Tout post-quantique
+  devra donc venir de crates Rust embarquées (maintenues, vecteurs officiels FIPS 203 en tests,
+  MSRV et compilation pour macOS 10.15 vérifiées, `cargo audit` propre).
+- **Trousseau de macOS** : algorithmes choisis par macOS, hors de portée de l'application.
+- **Documents joints en clair** (décision du 05/12/2026) : seul FileVault les protège sur le disque.
+- **TOTP en HMAC-SHA1** : authentification seulement, rien à déchiffrer après coup.
+- **Signatures ECDSA** (certificats du lot P) : une signature ne se casse pas après coup pour lire
+  des données ; ML-DSA en hybride seulement si iOS l'accepte (à vérifier en P2/P3).
+
+### Décisions requises
+
+1. **Mode Mac (`mac_wrapped_db_key.bin`)** : seul usage actuel d'asymétrique sur une donnée stockée
+   (P-256 classique, et AES-GCM 128 bits selon `SecKey.h`, à vérifier). Proposition : nouveau
+   format versionné du fichier enveloppé, avec la clé de la base enveloppée par un hybride
+   (ECIES actuel ‖ ML-KEM-768 dont la clé privée serait rangée dans le trousseau avec le même
+   contrôle d'accès, combinées par HKDF-SHA-256 → AES-256-GCM), relecture de l'ancien format
+   (reconnaissable par son premier octet `0x04`) et migration au premier déverrouillage. Touche à
+   la clé de la base et ne se teste que sur un vrai Mac : **pas implémenté sans accord**.
+   Alternative plus simple à évaluer : ranger la clé de la base dans le trousseau comme les modes
+   legacy et TOTP (aucun asymétrique), en gardant Touch ID par le contrôle d'accès.
+2. **Longueur du code de sauvegarde** : 10 caractères ≈ 49,5 bits. Passer à 16 caractères
+   (≈ 79 bits, format `XXXX-XXXX-XXXX-XXXX`) rendrait la force brute hors de portée pour très
+   longtemps, au prix d'un code plus long à recopier. Changement visible (écran d'export, aide,
+   exemples) : décision de l'utilisateur.
+3. **TOTP en SHA-256** : seulement si l'utilisateur le souhaite (reconfiguration de l'application
+   d'authentification, compatibilité à vérifier).
+
+### Ce que le lot P3 doit faire
+
+- Échange de clés **hybride P-256 + ML-KEM-768** dans le chiffrement de bout en bout, avec une
+  version de protocole (voir [saisie-telephone.md](./saisie-telephone.md#54-post-quantique--échange-de-clés-hybride-version-2-du-protocole)) ;
+  jamais ML-KEM seul, jamais de repli silencieux vers le classique seul.
+- **TLS hybride** si possible : `rustls` avec le fournisseur `aws-lc-rs` (`X25519MLKEM768`,
+  `SECP256R1MLKEM768`) au lieu de `ring` ; compilation pour macOS 10.15, MSRV et `cargo audit` à
+  vérifier en P2/P3, ainsi que la prise en charge de ces groupes par Safari sur l'iPhone (le
+  groupe réellement négocié peut être journalisé par l'outil de diagnostic, sans donnée).
+- Crates ML-KEM candidates à évaluer en P3 (pure Rust de préférence, vecteurs FIPS 203 en
+  tests) : à choisir alors, rien n'est ajouté par le lot Q.
 
 ## Liens
 

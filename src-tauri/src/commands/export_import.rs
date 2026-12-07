@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use crate::commands::controle_qualite::{date_trim, non_realise};
 use aes_gcm::{Aes256Gcm, Key, Nonce};
-use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::aead::{Aead, KeyInit, Payload};
 use argon2::Argon2;
 use base64::{engine::general_purpose, Engine};
 use flate2::Compression;
@@ -15,6 +15,7 @@ use rand::{RngCore, TryRngCore};
 use rand::rngs::OsRng;
 use std::fs;
 use std::io::{Read, Write};
+use zeroize::Zeroizing;
 
 /// Désignation de l'appareil `a` dans les libellés « à vérifier », suivie de son n° de série
 /// (sinon de son lieu d'utilisation) pour distinguer deux appareils de même désignation.
@@ -27,7 +28,6 @@ macro_rules! libelle_appareil {
 /// Libellé SQL d'un appareil (alias `a`), pour les autres modules.
 pub(crate) const LIBELLE_APPAREIL_SQL: &str = libelle_appareil!();
 
-const MAGIC: &[u8] = b"PCREXP01";
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -183,12 +183,22 @@ pub struct ExportEncryptedResult {
 // Export chiffré (v2 complet)
 // ────────────────────────────────────────────────────────────────────────────
 
+/// Code de 10 caractères tirés uniformément dans `CODE_ALPHABET` (31 symboles, ≈ 49,5 bits).
+/// Tirage par rejet : un octet ≥ 248 (plus grand multiple de 31 ≤ 256) est retiré, sinon les
+/// 8 premiers symboles de l'alphabet sortiraient plus souvent que les autres.
 fn generate_short_code() -> String {
-    let mut code = [0u8; 10];
-    OsRng.unwrap_err().fill_bytes(&mut code);
-    code.iter()
-        .map(|&b| CODE_ALPHABET[(b as usize) % CODE_ALPHABET.len()] as char)
-        .collect::<String>()
+    let n = CODE_ALPHABET.len();
+    let limite = 256 - (256 % n);
+    let mut code = String::with_capacity(10);
+    let mut octet = [0u8; 1];
+    while code.len() < 10 {
+        OsRng.unwrap_err().fill_bytes(&mut octet);
+        let b = octet[0] as usize;
+        if b < limite {
+            code.push(CODE_ALPHABET[b % n] as char);
+        }
+    }
+    code
 }
 
 fn format_short_code(code: &str) -> String {
@@ -203,6 +213,165 @@ fn format_short_code(code: &str) -> String {
     }
 }
 
+/// Code saisi normalisé (majuscules, tirets et espaces retirés), tel que passé à la dérivation.
+fn code_normalise(code: &str) -> Zeroizing<String> {
+    let code_upper = Zeroizing::new(code.to_uppercase());
+    Zeroizing::new(code_upper.chars().filter(|c| c.is_alphanumeric()).collect())
+}
+
+// ── Format chiffré des sauvegardes (`.pcrexp`) ──────────────────────────────
+//
+// Fichier = base64( en-tête ‖ chiffré AES-256-GCM avec son étiquette de 16 octets ),
+// en-tête = version (8 octets) ‖ sel (16 octets) ‖ nonce (12 octets).
+// La version désigne à elle seule tous les algorithmes et paramètres : le fichier ne choisit
+// jamais ses paramètres de dérivation (un fichier piégé ne peut pas imposer un coût énorme).
+// - `PCREXP01` (jusqu'à la 1.6) : Argon2id v1.3, m = 19 Mio, t = 2, p = 1 (paramètres par défaut
+//   de la crate `argon2` 0.5, figés ici pour toujours relire ces fichiers) ; pas de données
+//   associées.
+// - `PCREXP02` (lot Q, 07/12/2026) : Argon2id v1.3, m = 64 Mio, t = 3, p = 4 (second jeu
+//   recommandé par la RFC 9106 § 4 quand la mémoire est limitée) ; l'en-tête complet est
+//   authentifié (données associées AES-GCM).
+// Une sauvegarde `PCREXP02` n'est pas lisible par une version antérieure au lot Q (refus
+// « pas un export valide », aucune donnée modifiée). Toute nouvelle version garde la lecture
+// des précédentes.
+
+/// Longueur de la version en tête de fichier.
+const LONGUEUR_VERSION: usize = 8;
+const LONGUEUR_SEL: usize = 16;
+const LONGUEUR_NONCE: usize = 12;
+/// Version + sel + nonce.
+const LONGUEUR_EN_TETE: usize = LONGUEUR_VERSION + LONGUEUR_SEL + LONGUEUR_NONCE;
+/// Préfixe commun à toutes les versions (reconnaît un fichier d'une version plus récente).
+const PREFIXE_VERSION: &[u8] = b"PCREXP";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FormatChiffrement {
+    V1,
+    V2,
+}
+
+/// Format écrit par l'export.
+const FORMAT_CHIFFREMENT_ECRIT: FormatChiffrement = FormatChiffrement::V2;
+
+impl FormatChiffrement {
+    fn version(self) -> &'static [u8; LONGUEUR_VERSION] {
+        match self {
+            FormatChiffrement::V1 => b"PCREXP01",
+            FormatChiffrement::V2 => b"PCREXP02",
+        }
+    }
+
+    fn depuis_version(octets: &[u8]) -> Option<Self> {
+        [FormatChiffrement::V1, FormatChiffrement::V2]
+            .into_iter()
+            .find(|f| f.version().as_slice() == octets)
+    }
+
+    /// (mémoire en Kio, passes, parallélisme) d'Argon2id v1.3.
+    fn parametres_argon2(self) -> (u32, u32, u32) {
+        match self {
+            FormatChiffrement::V1 => (19 * 1024, 2, 1),
+            FormatChiffrement::V2 => (64 * 1024, 3, 4),
+        }
+    }
+
+    /// Données associées AES-GCM : l'en-tête complet à partir de la v2.
+    fn donnees_associees(self, en_tete: &[u8]) -> &[u8] {
+        match self {
+            FormatChiffrement::V1 => &[],
+            FormatChiffrement::V2 => en_tete,
+        }
+    }
+}
+
+const ERREUR_DERIVATION: &str = "Erreur interne lors de la préparation du chiffrement. Réessayez ; si le problème persiste, redémarrez l'application.";
+const ERREUR_PAS_UN_EXPORT: &str = "Ce fichier n'est pas un export PCR Manager valide. Choisissez le fichier .pcrexp produit par « Exporter les données » (sans l'ouvrir ni le modifier).";
+const ERREUR_VERSION_RECENTE: &str = "Ce fichier d'export a été chiffré par une version plus récente de PCR Manager. Mettez à jour PCR Manager sur ce poste puis réessayez.";
+const ERREUR_TRONQUE: &str = "Le fichier d'export est incomplet (tronqué). Refaites l'export sur le poste d'origine et transférez-le à nouveau.";
+const ERREUR_CODE: &str = "Code incorrect ou fichier modifié. Vérifiez le code à 10 caractères affiché lors de l'export (format XXXXX-XXXXX, les tirets et la casse sont ignorés) et que le fichier .pcrexp est bien celui correspondant à ce code.";
+
+/// Clé AES-256 dérivée du code normalisé et du sel, selon le format.
+fn deriver_cle(format: FormatChiffrement, code: &str, sel: &[u8]) -> Result<Zeroizing<[u8; 32]>, String> {
+    let (m, t, p) = format.parametres_argon2();
+    let params = argon2::Params::new(m, t, p, Some(32)).map_err(|e| {
+        eprintln!("[export/import] argon2: {}", e);
+        ERREUR_DERIVATION.to_string()
+    })?;
+    let mut cle = Zeroizing::new([0u8; 32]);
+    Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+        .hash_password_into(code.as_bytes(), sel, cle.as_mut())
+        .map_err(|e| {
+            eprintln!("[export/import] argon2: {}", e);
+            ERREUR_DERIVATION.to_string()
+        })?;
+    Ok(cle)
+}
+
+/// Chiffre `clair` (JSON compressé) avec `code` dans le format `format` : octets du fichier.
+fn chiffrer_sauvegarde_format(format: FormatChiffrement, clair: &[u8], code: &str) -> Result<Vec<u8>, String> {
+    let code = code_normalise(code);
+    let mut en_tete = Vec::with_capacity(LONGUEUR_EN_TETE);
+    en_tete.extend_from_slice(format.version());
+    let mut sel = [0u8; LONGUEUR_SEL];
+    OsRng.unwrap_err().fill_bytes(&mut sel);
+    en_tete.extend_from_slice(&sel);
+    let mut nonce = [0u8; LONGUEUR_NONCE];
+    OsRng.unwrap_err().fill_bytes(&mut nonce);
+    en_tete.extend_from_slice(&nonce);
+
+    let cle = deriver_cle(format, &code, &sel)?;
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(cle.as_ref()));
+    let chiffre = cipher
+        .encrypt(
+            &Nonce::from(nonce),
+            Payload { msg: clair, aad: format.donnees_associees(&en_tete) },
+        )
+        .map_err(|e| {
+            eprintln!("[export] chiffrement: {}", e);
+            "Erreur interne lors du chiffrement de l'export. Réessayez.".to_string()
+        })?;
+
+    let mut fichier = en_tete;
+    fichier.extend_from_slice(&chiffre);
+    Ok(fichier)
+}
+
+/// Chiffre une sauvegarde dans le format actuel (`FORMAT_CHIFFREMENT_ECRIT`).
+fn chiffrer_sauvegarde(clair: &[u8], code: &str) -> Result<Vec<u8>, String> {
+    chiffrer_sauvegarde_format(FORMAT_CHIFFREMENT_ECRIT, clair, code)
+}
+
+/// Déchiffre les octets d'un fichier `.pcrexp` de n'importe quelle version connue.
+fn dechiffrer_sauvegarde(fichier: &[u8], code: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+    if fichier.len() < LONGUEUR_VERSION {
+        return Err(ERREUR_PAS_UN_EXPORT.to_string());
+    }
+    let format = match FormatChiffrement::depuis_version(&fichier[..LONGUEUR_VERSION]) {
+        Some(f) => f,
+        None if fichier.starts_with(PREFIXE_VERSION) => return Err(ERREUR_VERSION_RECENTE.to_string()),
+        None => return Err(ERREUR_PAS_UN_EXPORT.to_string()),
+    };
+    if fichier.len() < LONGUEUR_EN_TETE {
+        return Err(ERREUR_TRONQUE.to_string());
+    }
+    let (en_tete, chiffre) = fichier.split_at(LONGUEUR_EN_TETE);
+    let sel = &en_tete[LONGUEUR_VERSION..LONGUEUR_VERSION + LONGUEUR_SEL];
+    let nonce: [u8; LONGUEUR_NONCE] = en_tete[LONGUEUR_VERSION + LONGUEUR_SEL..]
+        .try_into()
+        .expect("nonce de 12 octets");
+
+    let code = code_normalise(code);
+    let cle = deriver_cle(format, &code, sel)?;
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(cle.as_ref()));
+    cipher
+        .decrypt(
+            &Nonce::from(nonce),
+            Payload { msg: chiffre, aad: format.donnees_associees(en_tete) },
+        )
+        .map(Zeroizing::new)
+        .map_err(|_| ERREUR_CODE.to_string())
+}
+
 #[cfg(test)]
 fn encrypt_payload(payload: &ExportPayload, code: &str) -> Result<(String, String), String> {
     let json_str = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
@@ -215,37 +384,9 @@ fn encrypt_json(json_str: &str, code: &str) -> Result<(String, String), String> 
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(json_str.as_bytes()).map_err(|e| e.to_string())?;
     let plaintext = encoder.finish().map_err(|e| e.to_string())?;
-
-    let code_upper = code.to_uppercase();
-    let code_clean: String = code_upper.chars()
-        .filter(|c| c.is_alphanumeric())
-        .collect();
-    let code_formatted = format_short_code(&code_clean);
-
-    let mut salt = [0u8; 16];
-    OsRng.unwrap_err().fill_bytes(&mut salt);
-
-    let mut key = [0u8; 32];
-    Argon2::default()
-        .hash_password_into(code_clean.as_bytes(), &salt, &mut key)
-        .map_err(|e| { eprintln!("[export/import] argon2: {}", e); "Erreur interne lors de la préparation du chiffrement. Réessayez ; si le problème persiste, redémarrez l'application.".to_string() })?;
-
-    let mut nonce_bytes = [0u8; 12];
-    OsRng.unwrap_err().fill_bytes(&mut nonce_bytes);
-    let nonce = Nonce::from(nonce_bytes);
-    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(key));
-    let ciphertext = cipher
-        .encrypt(&nonce, plaintext.as_ref())
-        .map_err(|e| { eprintln!("[export] chiffrement: {}", e); "Erreur interne lors du chiffrement de l'export. Réessayez.".to_string() })?;
-
-    let mut file_bytes = Vec::new();
-    file_bytes.extend_from_slice(MAGIC);
-    file_bytes.extend_from_slice(&salt);
-    file_bytes.extend_from_slice(&nonce_bytes);
-    file_bytes.extend_from_slice(&ciphertext);
-
+    let file_bytes = chiffrer_sauvegarde(&plaintext, code)?;
     let file_b64 = general_purpose::STANDARD.encode(&file_bytes);
-    Ok((file_b64, code_formatted))
+    Ok((file_b64, format_short_code(&code_normalise(code))))
 }
 
 #[cfg(test)]
@@ -254,34 +395,7 @@ fn decrypt_payload(file_b64: &str, code: &str) -> Result<ExportPayload, String> 
         .decode(file_b64)
         .map_err(|e| { eprintln!("[import] base64: {}", e); "Ce fichier n'est pas un export PCR Manager valide (encodage incorrect). Choisissez le fichier .pcrexp produit par « Exporter les données ».".to_string() })?;
 
-    if file_bytes.len() < 8 || &file_bytes[..8] != MAGIC {
-        return Err("Ce fichier n'est pas un export PCR Manager valide. Choisissez le fichier .pcrexp produit par « Exporter les données » (sans l'ouvrir ni le modifier).".to_string());
-    }
-
-    if file_bytes.len() < 36 {
-        return Err("Le fichier d'export est incomplet (tronqué). Refaites l'export sur le poste d'origine et transférez-le à nouveau.".to_string());
-    }
-
-    let salt = &file_bytes[8..24];
-    let nonce_bytes = &file_bytes[24..36];
-    let ciphertext = &file_bytes[36..];
-
-    let code_upper = code.to_uppercase();
-    let code_clean: String = code_upper.chars()
-        .filter(|c| c.is_alphanumeric())
-        .collect();
-
-    let mut key = [0u8; 32];
-    Argon2::default()
-        .hash_password_into(code_clean.as_bytes(), salt, &mut key)
-        .map_err(|e| { eprintln!("[export/import] argon2: {}", e); "Erreur interne lors de la préparation du chiffrement. Réessayez ; si le problème persiste, redémarrez l'application.".to_string() })?;
-
-    let nonce_arr: [u8; 12] = nonce_bytes.try_into().expect("nonce 12 bytes");
-    let nonce = Nonce::from(nonce_arr);
-    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(key));
-    let plaintext = cipher
-        .decrypt(&nonce, ciphertext)
-        .map_err(|_| "Code incorrect ou fichier modifié. Vérifiez le code à 10 caractères affiché lors de l'export (format XXXXX-XXXXX, les tirets et la casse sont ignorés) et que le fichier .pcrexp est bien celui correspondant à ce code.".to_string())?;
+    let plaintext = dechiffrer_sauvegarde(&file_bytes, code)?;
 
     let mut decoder = GzDecoder::new(&plaintext[..]);
     let mut json_str = String::new();
@@ -574,31 +688,9 @@ pub async fn data_export_encrypted(
     encoder.write_all(json_str.as_bytes()).map_err(|e| e.to_string())?;
     let plaintext = encoder.finish().map_err(|e| e.to_string())?;
 
-    // Générer code et dériver clé
+    // Générer le code, dériver la clé et chiffrer (format `FORMAT_CHIFFREMENT_ECRIT`)
     let code = generate_short_code();
-    let mut salt = [0u8; 16];
-    OsRng.unwrap_err().fill_bytes(&mut salt);
-
-    let mut key = [0u8; 32];
-    Argon2::default()
-        .hash_password_into(code.as_bytes(), &salt, &mut key)
-        .map_err(|e| { eprintln!("[export/import] argon2: {}", e); "Erreur interne lors de la préparation du chiffrement. Réessayez ; si le problème persiste, redémarrez l'application.".to_string() })?;
-
-    // Chiffrer
-    let mut nonce_bytes = [0u8; 12];
-    OsRng.unwrap_err().fill_bytes(&mut nonce_bytes);
-    let nonce = Nonce::from(nonce_bytes);
-    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(key));
-    let ciphertext = cipher
-        .encrypt(&nonce, plaintext.as_ref())
-        .map_err(|e| { eprintln!("[export] chiffrement: {}", e); "Erreur interne lors du chiffrement de l'export. Réessayez.".to_string() })?;
-
-    // Construire fichier
-    let mut file_bytes = Vec::new();
-    file_bytes.extend_from_slice(MAGIC);
-    file_bytes.extend_from_slice(&salt);
-    file_bytes.extend_from_slice(&nonce_bytes);
-    file_bytes.extend_from_slice(&ciphertext);
+    let file_bytes = chiffrer_sauvegarde(&plaintext, &code)?;
 
     let file_b64 = general_purpose::STANDARD.encode(&file_bytes);
     if file_b64.len() > MAX_B64 {
@@ -649,37 +741,8 @@ pub(crate) fn lire_fichier_import(file_b64: &str, code: &str) -> Result<ExportPa
         .decode(file_b64)
         .map_err(|e| { eprintln!("[import] base64: {}", e); "Ce fichier n'est pas un export PCR Manager valide (encodage incorrect). Choisissez le fichier .pcrexp produit par « Exporter les données ».".to_string() })?;
 
-    // Vérifier magic
-    if file_bytes.len() < 8 || &file_bytes[..8] != MAGIC {
-        return Err("Ce fichier n'est pas un export PCR Manager valide. Choisissez le fichier .pcrexp produit par « Exporter les données » (sans l'ouvrir ni le modifier).".to_string());
-    }
-
-    if file_bytes.len() < 36 {
-        return Err("Le fichier d'export est incomplet (tronqué). Refaites l'export sur le poste d'origine et transférez-le à nouveau.".to_string());
-    }
-
-    let salt = &file_bytes[8..24];
-    let nonce_bytes = &file_bytes[24..36];
-    let ciphertext = &file_bytes[36..];
-
-    // Normaliser et dériver clé
-    let code_upper = code.to_uppercase();
-    let code_clean: String = code_upper.chars()
-        .filter(|c| c.is_alphanumeric())
-        .collect();
-
-    let mut key = [0u8; 32];
-    Argon2::default()
-        .hash_password_into(code_clean.as_bytes(), salt, &mut key)
-        .map_err(|e| { eprintln!("[export/import] argon2: {}", e); "Erreur interne lors de la préparation du chiffrement. Réessayez ; si le problème persiste, redémarrez l'application.".to_string() })?;
-
-    // Déchiffrer
-    let nonce_arr: [u8; 12] = nonce_bytes.try_into().expect("nonce 12 bytes");
-    let nonce = Nonce::from(nonce_arr);
-    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(key));
-    let plaintext = cipher
-        .decrypt(&nonce, ciphertext)
-        .map_err(|_| "Code incorrect ou fichier modifié. Vérifiez le code à 10 caractères affiché lors de l'export (format XXXXX-XXXXX, les tirets et la casse sont ignorés) et que le fichier .pcrexp est bien celui correspondant à ce code.".to_string())?;
+    // Déchiffrer (toute version connue du format chiffré)
+    let plaintext = dechiffrer_sauvegarde(&file_bytes, code)?;
 
     // Décompresser (borne anti-zip-bomb: on ne lit jamais plus que la limite + 1 octet)
     let mut decoder = GzDecoder::new(&plaintext[..]).take(MAX_JSON_DEC + 1);
@@ -3799,6 +3862,151 @@ mod tests {
         let result = decrypt_payload(&file_b64, "WRONGCODE5");
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("Code incorrect"));
+    }
+
+    // ── Format chiffré des sauvegardes (lot Q) ──────────────────────────────
+
+    /// Sauvegarde `PCREXP01` produite par le code de la 1.6 (avant le lot Q), code `FIXTR-V1AB2`.
+    const FIXTURE_PCREXP01: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/sauvegarde_pcrexp01.pcrexp"));
+    /// Sauvegarde `PCREXP02` produite par le lot Q, même contenu, code `FIXTR-V2CD3`.
+    const FIXTURE_PCREXP02: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/sauvegarde_pcrexp02.pcrexp"));
+
+    fn octets(b64: &str) -> Vec<u8> {
+        general_purpose::STANDARD.decode(b64.trim()).unwrap()
+    }
+
+    fn verifier_contenu_fixture(p: &ExportPayload) {
+        assert_eq!(p.version, 4);
+        assert_eq!(p.etablissements.len(), 1);
+        assert_eq!(p.etablissements[0]["denomination"], "Établissement fictif (fixture)");
+        assert_eq!(p.travailleurs[0]["nom"], "Fictif");
+        assert_eq!(p.travailleurs[0]["prenom"], "Alice");
+    }
+
+    #[test]
+    fn sauvegarde_pcrexp01_d_avant_le_lot_q_toujours_lue() {
+        assert!(octets(FIXTURE_PCREXP01).starts_with(b"PCREXP01"));
+        let p = lire_fichier_import(FIXTURE_PCREXP01.trim(), "fixtr-v1ab2").unwrap();
+        verifier_contenu_fixture(&p);
+        let err = lire_fichier_import(FIXTURE_PCREXP01.trim(), "FIXTR-V1AB3").unwrap_err();
+        assert_eq!(err, ERREUR_CODE);
+    }
+
+    #[test]
+    fn sauvegarde_pcrexp02_fixture_lue() {
+        assert!(octets(FIXTURE_PCREXP02).starts_with(b"PCREXP02"));
+        let p = lire_fichier_import(FIXTURE_PCREXP02.trim(), "FIXTR V2CD3").unwrap();
+        verifier_contenu_fixture(&p);
+        assert_eq!(lire_fichier_import(FIXTURE_PCREXP02.trim(), "FIXTR-V1AB2").unwrap_err(), ERREUR_CODE);
+    }
+
+    #[test]
+    fn export_ecrit_le_format_pcrexp02() {
+        let (b64, code) = encrypt_payload(&payload_vide(), "ABCDE-FGHJK").unwrap();
+        let f = octets(&b64);
+        assert!(f.starts_with(b"PCREXP02"));
+        // en-tête (36) + gzip non vide + étiquette GCM (16)
+        assert!(f.len() > LONGUEUR_EN_TETE + 16);
+        assert_eq!(decrypt_payload(&b64, &code).unwrap().version, 2);
+    }
+
+    #[test]
+    fn parametres_argon2_des_formats_figes() {
+        // v1 = paramètres par défaut de la crate argon2 0.5 au moment de l'écriture des fichiers.
+        assert_eq!(FormatChiffrement::V1.parametres_argon2(), (19456, 2, 1));
+        assert_eq!(
+            FormatChiffrement::V1.parametres_argon2(),
+            (argon2::Params::DEFAULT_M_COST, argon2::Params::DEFAULT_T_COST, argon2::Params::DEFAULT_P_COST)
+        );
+        // v2 = RFC 9106 § 4, second jeu recommandé (64 Mio, 3 passes, 4 voies).
+        assert_eq!(FormatChiffrement::V2.parametres_argon2(), (65536, 3, 4));
+        assert_eq!(FORMAT_CHIFFREMENT_ECRIT, FormatChiffrement::V2);
+    }
+
+    #[test]
+    fn derivation_v1_identique_a_l_ancien_argon2_default() {
+        let sel = [7u8; 16];
+        let mut ancienne = [0u8; 32];
+        Argon2::default().hash_password_into(b"ABCDEFGHJK", &sel, &mut ancienne).unwrap();
+        assert_eq!(*deriver_cle(FormatChiffrement::V1, "ABCDEFGHJK", &sel).unwrap(), ancienne);
+        assert_ne!(*deriver_cle(FormatChiffrement::V2, "ABCDEFGHJK", &sel).unwrap(), ancienne);
+    }
+
+    #[test]
+    fn ancien_format_v1_ecrit_puis_relu() {
+        let clair = b"contenu compresse fictif";
+        let f = chiffrer_sauvegarde_format(FormatChiffrement::V1, clair, "abcde-fghjk").unwrap();
+        assert!(f.starts_with(b"PCREXP01"));
+        assert_eq!(dechiffrer_sauvegarde(&f, "ABCDEFGHJK").unwrap().as_slice(), clair);
+    }
+
+    #[test]
+    fn en_tete_v2_authentifie() {
+        let clair = b"contenu";
+        let f = chiffrer_sauvegarde(clair, "ABCDEFGHJK").unwrap();
+        assert_eq!(dechiffrer_sauvegarde(&f, "ABCDEFGHJK").unwrap().as_slice(), clair);
+        // Sel, nonce ou chiffré modifiés : refus.
+        for i in [LONGUEUR_VERSION, LONGUEUR_VERSION + LONGUEUR_SEL, LONGUEUR_EN_TETE, f.len() - 1] {
+            let mut g = f.clone();
+            g[i] ^= 1;
+            assert_eq!(dechiffrer_sauvegarde(&g, "ABCDEFGHJK").unwrap_err(), ERREUR_CODE, "octet {i}");
+        }
+        // Version rabaissée en v1 : jamais déchiffrée (paramètres et données associées différents).
+        let mut g = f.clone();
+        g[..LONGUEUR_VERSION].copy_from_slice(b"PCREXP01");
+        assert_eq!(dechiffrer_sauvegarde(&g, "ABCDEFGHJK").unwrap_err(), ERREUR_CODE);
+    }
+
+    #[test]
+    fn version_inconnue_tronque_ou_autre_fichier_refuses() {
+        let f = chiffrer_sauvegarde(b"x", "ABCDEFGHJK").unwrap();
+        let mut recente = f.clone();
+        recente[..LONGUEUR_VERSION].copy_from_slice(b"PCREXP03");
+        assert_eq!(dechiffrer_sauvegarde(&recente, "ABCDEFGHJK").unwrap_err(), ERREUR_VERSION_RECENTE);
+        assert_eq!(dechiffrer_sauvegarde(b"%PDF-1.7 fichier", "ABCDEFGHJK").unwrap_err(), ERREUR_PAS_UN_EXPORT);
+        assert_eq!(dechiffrer_sauvegarde(b"PCREX", "ABCDEFGHJK").unwrap_err(), ERREUR_PAS_UN_EXPORT);
+        assert_eq!(dechiffrer_sauvegarde(&f[..LONGUEUR_EN_TETE - 1], "ABCDEFGHJK").unwrap_err(), ERREUR_TRONQUE);
+        // En-tête seul : chiffré vide sans étiquette, refusé comme fichier modifié.
+        assert_eq!(dechiffrer_sauvegarde(&f[..LONGUEUR_EN_TETE], "ABCDEFGHJK").unwrap_err(), ERREUR_CODE);
+        // Message d'import inchangé pour un fichier qui n'est pas une sauvegarde.
+        let b64 = general_purpose::STANDARD.encode(b"pas une sauvegarde");
+        assert_eq!(lire_fichier_import(&b64, "ABCDEFGHJK").unwrap_err(), ERREUR_PAS_UN_EXPORT);
+    }
+
+    #[test]
+    fn deux_exports_meme_code_sel_et_nonce_differents() {
+        let a = chiffrer_sauvegarde(b"x", "ABCDEFGHJK").unwrap();
+        let b = chiffrer_sauvegarde(b"x", "ABCDEFGHJK").unwrap();
+        assert_ne!(a[LONGUEUR_VERSION..LONGUEUR_EN_TETE], b[LONGUEUR_VERSION..LONGUEUR_EN_TETE]);
+    }
+
+    #[test]
+    fn code_genere_dans_l_alphabet_et_sans_biais_flagrant() {
+        let mut compte = [0usize; 256];
+        for _ in 0..2000 {
+            let c = generate_short_code();
+            assert_eq!(c.len(), 10);
+            for b in c.bytes() {
+                assert!(CODE_ALPHABET.contains(&b), "{c}");
+                compte[b as usize] += 1;
+            }
+        }
+        // 20 000 tirages sur 31 symboles : ≈ 645 chacun ; tous présents, aucun écart grossier.
+        for &s in CODE_ALPHABET {
+            let n = compte[s as usize];
+            assert!((450..=850).contains(&n), "{} tiré {n} fois", s as char);
+        }
+    }
+
+    /// Génère `tests/fixtures/sauvegarde_pcrexp02.pcrexp` (à ne relancer que pour une nouvelle
+    /// version : la fixture d'une version publiée ne se régénère jamais).
+    #[test]
+    #[ignore]
+    fn generer_fixture_pcrexp02() {
+        let json = r#"{"version":4,"exported_at":"2026-12-07T10:00:00+00:00","etablissements":[{"id":1,"denomination":"Établissement fictif (fixture)"}],"travailleurs":[{"id":1,"etablissement_id":1,"nom":"Fictif","prenom":"Alice"}],"appareils":[],"habilitations":[],"verifications":[],"controles_qualite":[],"travailleurs_appareils":[]}"#;
+        let (b64, code) = encrypt_json(json, "FIXTR-V2CD3").unwrap();
+        assert_eq!(code, "FIXTR-V2CD3");
+        std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/sauvegarde_pcrexp02.pcrexp"), b64).unwrap();
     }
 
     #[test]

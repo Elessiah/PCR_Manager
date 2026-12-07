@@ -341,6 +341,9 @@ l'option A (clé détruite) et le retrait du profil quand la saisie n'est plus u
 
 ### 5.3 Chiffrement de bout en bout (en plus de TLS)
 
+Ce paragraphe décrit la partie classique ; le protocole implémenté sera la **version 2**, qui y
+ajoute l'échange hybride ML-KEM-768 du § 5.4 (post-quantique).
+
 TLS protège le transport ; une seconde couche applicative **authentifie les deux appareils**
 (le téléphone appairé et le Mac épinglé), protège contre le rejeu et rend inutile une simple
 connexion au port. **Limite à ne pas cacher** : le code de la PWA est lui-même livré par TLS ; si
@@ -350,7 +353,8 @@ chiffrement. La seconde couche ne remplace donc pas la vérification de l'autori
 protège contre un tiers qui n'a **pas** de certificat accepté (faux serveur, mDNS empoisonné,
 écoute), et sert de preuve d'identité du téléphone pour le Mac.
 
-- Primitives Web Crypto retenues : **ECDH P-256**, **HKDF-SHA-256**, **AES-256-GCM** (X25519 n'est
+- Primitives Web Crypto retenues : **ECDH P-256**, **HKDF-SHA-256**, **AES-256-GCM**, plus
+  **ML-KEM-768** en hybride (§ 5.4 : Web Crypto ou bibliothèque embarquée) (X25519 n'est
   arrivé que tardivement dans Safari : non retenu ; versions exactes à vérifier sur la table de
   compatibilité MDN une fois la version d'iOS connue, et en P1 sur le téléphone).
 - **Clés longues** : Mac `M` (P-256, privée dans la base SQLCipher, publique dans le QR
@@ -363,7 +367,8 @@ protège contre un tiers qui n'a **pas** de certificat accepté (faux serveur, m
   déchiffre pas une session passée) ;
   `IKM = ECDH(T, M) ‖ ECDH(t, m)` (Web Crypto : `deriveBits`, concaténés puis importés comme clé
   HKDF), `sel = nonce_tel ‖ nonce_mac` (2 × 128 bits aléatoires),
-  `transcript = SHA-256("PCRManager-saisie-v1" ‖ id_appairage ‖ T_pub ‖ M_pub ‖ t_pub ‖ m_pub)`
+  `transcript = SHA-256("PCRManager-saisie-v1" ‖ id_appairage ‖ T_pub ‖ M_pub ‖ t_pub ‖ m_pub)` (version 2 : étiquette `"PCRManager-saisie-v2"`, `ss_pq` ajouté à `IKM`, `ek_t` et `ct`
+  ajoutés au transcript, § 5.4)
   (champs de longueur fixe : `id_appairage` 16 octets, clés publiques non compressées de
   65 octets, donc concaténation sans ambiguïté) ;
   deux clés AES-256-GCM distinctes, `info = transcript ‖ "tel->mac"` et `info = transcript ‖
@@ -418,6 +423,63 @@ protège contre un tiers qui n'a **pas** de certificat accepté (faux serveur, m
   créer un doublon (sous réserve des effacements de § 4.2, qui priment).
 - **Durée** : session close après 15 min sans message, à l'arrêt du serveur et à la déconnexion du
   Mac ; clés de session effacées (`zeroize` côté Rust, références abandonnées côté PWA).
+
+### 5.4 Post-quantique : échange de clés hybride (version 2 du protocole)
+
+Règle du 07/12/2026 (`CLAUDE.md`) et lot Q ([security.md](./security.md#post-quantique-lot-q-07122026)) :
+une saisie enregistrée aujourd'hui sur le Wi-Fi ne doit pas pouvoir être déchiffrée plus tard par
+un ordinateur quantique. L'ECDH P-256 du § 5.3 seul ne le garantit pas. **Conception seulement**,
+à prouver en P2/P3 ; rien n'est implémenté.
+
+- **Version du protocole** : la version 1 (§ 5.3, ECDH seul) **n'est jamais déployée**. Le seul
+  protocole implémenté est la **version 2** : chaque ouverture de session porte `v = 2` en clair
+  (dans TLS) ; le Mac refuse toute autre valeur (« mettez à jour l'application »), sans repli vers
+  le classique seul. Une version future (3…) se négociera de la même façon, l'ancienne n'étant
+  acceptée que si elle reste hybride.
+- **Primitives** : celles du § 5.3 **plus ML-KEM-768** (FIPS 203). Jamais ML-KEM seul : le
+  secret de session dépend toujours des deux échanges (classique **et** post-quantique) ; casser
+  l'un ne suffit pas.
+- **Échange (un aller-retour, comme au § 5.3)** :
+  1. à l'ouverture, le téléphone génère en plus une paire ML-KEM-768 **éphémère** `(dk_t, ek_t)` et
+     envoie `ek_t` (1 184 octets) avec `t_pub` et `nonce_tel` ;
+  2. le Mac encapsule vers `ek_t` : `(ct, ss_pq) = ML-KEM.Encaps(ek_t)` et renvoie `ct`
+     (1 088 octets) avec `m_pub` et `nonce_mac` ;
+  3. le téléphone décapsule `ss_pq = ML-KEM.Decaps(dk_t, ct)` puis efface `dk_t`.
+  `IKM = ECDH(T, M) ‖ ECDH(t, m) ‖ ss_pq` (32 + 32 + 32 octets) ;
+  `transcript = SHA-256("PCRManager-saisie-v2" ‖ id_appairage ‖ T_pub ‖ M_pub ‖ t_pub ‖ m_pub ‖
+  ek_t ‖ ct)` (toutes les longueurs sont fixes, concaténation sans ambiguïté) ; dérivation HKDF et
+  clés par sens inchangées (§ 5.3). Lier `ek_t` et `ct` au transcript empêche un tiers de les
+  remplacer sans être détecté.
+- **Authentification** : reste classique (`ECDH(T, M)`, clé `M` épinglée par le QR, confirmation
+  de clé du § 5.3). Elle n'a besoin de tenir que **pendant** la session : un attaquant actif devrait
+  déjà disposer d'un ordinateur quantique au moment de l'échange. La menace « collecter maintenant,
+  déchiffrer plus tard » est passive : la partie ML-KEM éphémère y répond, avec un secret de
+  session persistant après coup (`dk_t` effacé).
+- **Taille et coût** : environ 2,3 Ko de plus par ouverture de session ; une génération de clé, une
+  encapsulation et une décapsulation ML-KEM par session. Coût sur le Mac Catalina et sur l'iPhone
+  à mesurer en P2 (attendu faible, **à prouver**).
+- **Implémentations** (aucune bibliothèque chargée par le réseau) :
+  - **Mac (Rust)** : crate ML-KEM embarquée, maintenue, de préférence en Rust pur, testée avec les
+    vecteurs officiels FIPS 203, MSRV compatible avec la CI, compilation pour macOS 10.15 et
+    `cargo audit` propres. Choix de la crate : **à vérifier en P2/P3**.
+  - **Téléphone (PWA)** : prise en charge de ML-KEM par le Web Crypto de Safari sur l'iPhone
+    (iOS 27) : **à vérifier en P2/P3** (ne pas la supposer). À défaut, bibliothèque JavaScript
+    embarquée dans la coquille servie par le Mac (maintenue, vecteurs FIPS 203 en tests,
+    `dk_t` jamais persistée). Le choix de la bibliothèque et son audit sont **à vérifier en P2/P3**.
+  - L'outil de diagnostic (P1) pourra tester la présence de ML-KEM dans le Web Crypto du téléphone
+    comme il teste déjà ECDH et HKDF (sans donnée).
+- **Clé longue `M` du Mac** : reste P-256 (authentification). Une clé longue ML-KEM n'est pas
+  nécessaire pour la confidentialité (l'éphémère suffit) ; ML-DSA pour l'authentification est de
+  priorité moindre (une signature ou une authentification ne se casse pas après coup).
+- **TLS** : `rustls` 0.23 propose les groupes hybrides `X25519MLKEM768` et `SECP256R1MLKEM768`
+  uniquement avec le fournisseur `aws-lc-rs` (vérifié dans les sources 0.23.48 ; le fournisseur
+  `ring` de l'outil P1 n'en a aucun). À vérifier en P2/P3 : compilation de `aws-lc-rs` pour
+  macOS 10.15 (code C, cible minimale), MSRV, `cargo audit`, et prise en charge de ces groupes par
+  Safari sur l'iPhone (groupe négocié journalisable par l'outil de diagnostic, sans donnée). TLS
+  hybride ne remplace pas le chiffrement de bout en bout hybride : les deux sont prévus.
+- **Certificats** : restent ECDSA P-256 / SHA-256 (exigences d'iOS, § 5.1) ; un certificat
+  post-quantique ou hybride accepté par iOS est **à vérifier**, et n'est pas prioritaire (pas de
+  déchiffrement après coup).
 
 ## 6. Minimisation des données (tranche 1)
 
@@ -682,6 +744,7 @@ démarrent au moins sous Big Sur) et peu puissant. Vérification de toute la con
 | Pare-feu applicatif | S'il est activé, macOS demande d'autoriser les connexions entrantes de PCR Manager (application non signée par une autorité) ; tant que l'alerte n'a pas de réponse, les connexions sont refusées. Avec « Bloquer toutes les connexions entrantes », la saisie est impossible : l'application l'explique sans proposer de modifier le pare-feu. Signature ad hoc changeant à chaque version : la demande peut revenir après une mise à jour. | Apple, *Bloquer les connexions avec un pare-feu* (mh34041) ; P1. |
 | App Nap et veille | Une application masquée peut être ralentie par App Nap (réponses tardives à l'attente longue). Pendant que le serveur est actif, l'application déclare une activité (`NSProcessInfo.beginActivity`, présent depuis 10.9) ; la mise en veille du Mac coupe la saisie (le téléphone affiche « Mac non joignable ») : empêcher la veille n'est **pas** proposé. | P2 (mesure). |
 | Interface Mac ajoutée (préparation de l'iPhone, QR, empreinte, fenêtre d'acceptation, boîte « Saisies reçues », indicateur et bouton d'arrêt) | Soumise aux règles Safari 13 / 13.1 de `CLAUDE.md` : composants de fenêtre existants (pas de `<dialog>`), pas de `gap` flex écrit à la main, pas de `replaceAll` / `BigInt` / `randomUUID` côté interface (l'aléa vient de Rust). Le QR est calculé en **Rust** (`qrcode`) et dessiné en `<svg>` par React, pour ne pas ajouter de bibliothèque JavaScript de QR (`BigInt` fréquent). Gardé par `src/test/safari13-compat.test.ts`, à étendre aux nouveaux fichiers. | `CLAUDE.md` ; P2 / P5. |
+| Post-quantique (§ 5.4) | macOS Catalina ne fournit aucun algorithme post-quantique (TLS du système, CryptoKit, Web Crypto de Safari 13) : ML-KEM-768 et TLS hybride viennent de crates Rust embarquées (le serveur TLS est `rustls`, indépendant du TLS du système). Compilation de la crate ML-KEM et de `aws-lc-rs` pour macOS 10.15 et coût sur le Mac : **à vérifier en P2/P3**. | `rustls` 0.23.48 (sources) ; P2/P3. |
 | Coût processeur | Une poignée de main TLS ECDSA P-256 et un ECDH par session, AES-GCM (accéléré par AES-NI sur Intel) sur quelques centaines d'octets, attente longue au repos : coût négligeable, sans fil actif en dehors des requêtes. Seuls coûts notables : la génération des clés (une fois) et l'envoi de la coquille (quelques centaines de Ko, une fois). Mesure prévue en P1 sur le Mac Catalina. | P1. |
 
 Seul point bloquant trouvé : le stockage des clés dans le trousseau « cet appareil uniquement »
