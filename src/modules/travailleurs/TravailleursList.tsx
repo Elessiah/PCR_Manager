@@ -10,6 +10,7 @@ import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
 import { FormError } from '../../components/ui/FormField';
 import { getErrorMessage } from '../../lib/errors';
+import { useClicFond } from '../../hooks/useClicFond';
 import TravailleurFormFields from './TravailleurFormFields';
 import { CREATE_FIELDS, emptyTravailleurValues, normalizeTravailleur, useTravailleurForm } from './travailleurForm';
 import { Plus, Search, ChevronRight } from 'lucide-react';
@@ -172,6 +173,9 @@ function AddTravailleurModal({ onClose }: { onClose: () => void }) {
     },
   });
 
+  // Fond : ne ferme que pour un vrai clic à côté (ni barre de défilement, ni sélection relâchée).
+  const fond = useClicFond(onClose);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (isPending || !form.checkBeforeSubmit()) return;
@@ -180,7 +184,7 @@ function AddTravailleurModal({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 overflow-y-auto py-8" onClick={onClose}>
+    <div ref={fond.fondRef} style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 overflow-y-auto py-8" onMouseDown={fond.onMouseDown} onClick={fond.onClick}>
       <div
         className="bg-surface border border-border rounded-lg shadow-lg w-full max-w-md p-6 m-auto"
         onClick={(e) => e.stopPropagation()}

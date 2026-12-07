@@ -977,7 +977,7 @@ export default function Dashboard() {
 
       {/* Export Modal */}
       {exportModalOpen && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+        <div style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           <div className="bg-surface rounded-lg shadow-lg max-w-md w-full p-6 max-h-[90vh] overflow-y-auto">
             {!exportCode && (
               <div>
@@ -1092,7 +1092,7 @@ export default function Dashboard() {
 
       {/* Import Modal */}
       {importModalOpen && (
-        <div role="dialog" aria-modal="true" aria-labelledby="import-titre" className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+        <div role="dialog" aria-modal="true" aria-labelledby="import-titre" style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           <div className={`bg-surface rounded-lg shadow-lg ${importConflits ? 'max-w-2xl' : 'max-w-md'} w-full p-6 max-h-[90vh] overflow-y-auto`}>
             <h2 id="import-titre" className="text-lg font-semibold mb-4">Importer les données</h2>
             {/* Conteneur permanent : le texte est ajouté après coup, donc annoncé par les lecteurs d'écran. */}
