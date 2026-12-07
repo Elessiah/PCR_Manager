@@ -148,7 +148,7 @@ export function useEditionSections(): EditionSectionsCtx {
 
 /** Avertissement « modifications non enregistrées », affiché dans la section ouverte. */
 function GardeModifications({ titre }: { titre: string }) {
-  const { demande, abandonner, continuer } = useEditionSections();
+  const { demande, abandonner, continuer: fermer } = useEditionSections();
   const zone = useRef<HTMLDivElement>(null);
   const premier = useRef<HTMLButtonElement>(null);
 
@@ -157,6 +157,17 @@ function GardeModifications({ titre }: { titre: string }) {
     zone.current?.scrollIntoView?.({ block: 'center' });
     premier.current?.focus();
   }, [demande]);
+
+  // Retour à la saisie : le bouton qui avait le focus disparaît, le focus revient au premier
+  // champ de la section au lieu de se perdre dans la page.
+  const continuer = () => {
+    const formulaire = zone.current?.closest('form');
+    fermer();
+    setTimeout(() => {
+      const champ = formulaire?.querySelector<HTMLElement>('input:not([disabled]), select:not([disabled]), textarea:not([disabled])');
+      champ?.focus();
+    }, 0);
+  };
 
   if (!demande) return null;
   const libelleAbandon = demande.kind === 'section'
@@ -254,7 +265,8 @@ export function SectionEditable({
 
   return (
     <Card className={className} role="region" aria-labelledby={titreId}>
-      <CardHead>
+      {/* Hauteur fixe de l'en-tête : il ne se contracte pas quand « Modifier » disparaît. */}
+      <CardHead className="min-h-[65px]">
         <CardTitle id={titreId}>{titre}</CardTitle>
         {!enEdition && (
           <Button

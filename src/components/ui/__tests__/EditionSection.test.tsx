@@ -92,6 +92,8 @@ describe('SectionEditable — édition en place', () => {
     await user.click(screen.getByRole('button', { name: 'Continuer la saisie' }));
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Champ Section un')).toHaveValue('AZ');
+    // Le bouton cliqué disparaît : le focus revient au champ (pas perdu sur le body).
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Champ Section un')));
   });
 
   it('EditionSection_otherSectionWhenDirty_abandonOpensOtherAndDropsInput', async () => {
@@ -118,6 +120,16 @@ describe('SectionEditable — édition en place', () => {
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Champ Section un')).toHaveValue('AZ');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Champ Section un')));
+  });
+
+  it('EditionSection_header_keepsMinHeightWhenModifierHidden', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<Page />, { route: '/page' });
+    const entete = () => screen.getByRole('region', { name: 'Section un' }).firstElementChild as HTMLElement;
+    expect(entete().className).toContain('min-h-[65px]');
+    await user.click(modifier('Section un'));
+    expect(entete().className).toContain('min-h-[65px]');
   });
 
   it('EditionSection_escape_cancelsAndFocusesModifier', async () => {
