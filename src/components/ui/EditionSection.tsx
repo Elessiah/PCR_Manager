@@ -298,7 +298,14 @@ export function SectionEditable({
       setTimeout(() => {
         const actif = document.activeElement;
         if (actif && actif !== document.body && document.body.contains(actif)) return;
-        document.getElementById(premierChamp)?.focus();
+        const champ = document.getElementById(premierChamp);
+        champ?.focus();
+        // Le focus peut laisser le champ sous l'en-tête collant (la page se raccourcit quand
+        // la section précédente se referme) : le recentrer dans ce cas seulement.
+        if (champ) {
+          const r = champ.getBoundingClientRect();
+          if (r.top < 80 || r.bottom > window.innerHeight) centrerDansLaVue(champ);
+        }
       }, 0);
     } else if (!enEdition && etaitEnEdition.current) {
       focusModifierEnAttente.current = true;

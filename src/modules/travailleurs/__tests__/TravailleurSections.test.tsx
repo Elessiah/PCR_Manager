@@ -286,6 +286,27 @@ describe('TravailleurFiche — édition section par section', () => {
     await waitFor(() => expect(document.activeElement).toBe(document.getElementById('onglet-travailleur-hab')));
   });
 
+  it('TravailleurFiche_openedFieldHiddenUnderStickyHeader_isRecentred', async () => {
+    const user = await rendre();
+    const racine = (document.scrollingElement || document.documentElement) as HTMLElement;
+    let defilement = 500;
+    Object.defineProperty(racine, 'scrollTop', { configurable: true, get: () => defilement, set: (v: number) => { defilement = v; } });
+    // Le champ s'ouvre à 13 px du haut, sous l'en-tête collant de la page.
+    const spy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const top = this.id === 'travailleur-email' ? 13 : 300;
+      return { top, bottom: top + 40, left: 0, right: 100, width: 100, height: 40, x: 0, y: top, toJSON: () => ({}) } as DOMRect;
+    });
+    try {
+      await user.click(modifier('Coordonnées'));
+      await waitFor(() => expect(document.activeElement).toBe(document.getElementById('travailleur-email')));
+      // Recentré à la main : 500 + (13 - (innerHeight - 40) / 2).
+      await waitFor(() => expect(defilement).toBe(500 + 13 - (window.innerHeight - 40) / 2));
+    } finally {
+      spy.mockRestore();
+      delete (racine as unknown as Record<string, unknown>).scrollTop;
+    }
+  });
+
   it('TravailleurFiche_savePending_tabAndBackDoNothing', async () => {
     let finir: () => void = () => {};
     mock(undefined, { travailleur_update: () => new Promise<void>(r => { finir = r; }) });
