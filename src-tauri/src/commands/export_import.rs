@@ -167,8 +167,10 @@ pub struct ImportResultExtended {
     pub(crate) documents_a_ecrire: Vec<crate::commands::import_maintenance::DocumentAEcrire>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct ExportEncryptedResult {
+    /// Code de la sauvegarde : effacé de la mémoire après l'envoi à la fenêtre (`Drop`), jamais
+    /// affiché par `Debug`.
     pub code: String,
     pub file_b64: String,
     /// Documents dont le fichier est introuvable dans l'application : non exportés (lot H).
@@ -177,6 +179,25 @@ pub struct ExportEncryptedResult {
     pub documents_trop_volumineux: usize,
     /// Ces documents, un par ligne : « nom du fichier — élément (taille, raison) » (affichés, jamais écrits).
     pub documents_exclus: Vec<String>,
+}
+
+impl Drop for ExportEncryptedResult {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.code.zeroize();
+    }
+}
+
+impl std::fmt::Debug for ExportEncryptedResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExportEncryptedResult")
+            .field("code", &"<masqué>")
+            .field("file_b64_len", &self.file_b64.len())
+            .field("documents_manquants", &self.documents_manquants)
+            .field("documents_trop_volumineux", &self.documents_trop_volumineux)
+            .field("documents_exclus", &self.documents_exclus)
+            .finish()
+    }
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -208,18 +229,20 @@ fn generate_short_code() -> Zeroizing<String> {
 
 /// Code affiché : groupes de 4 séparés par des tirets (`XXXX-XXXX-XXXX-XXXX`) ; un ancien code de
 /// 10 caractères garde son affichage d'origine `XXXXX-XXXXX`.
+/// Aucune copie intermédiaire du code n'est laissée en mémoire (code normalisé effacé, résultat
+/// écrit directement à sa taille finale).
 fn format_short_code(code: &str) -> String {
-    let code_clean: Vec<char> = code
-        .chars()
-        .flat_map(char::to_uppercase)
-        .filter(|c| c.is_alphanumeric())
-        .collect();
-    let taille = if code_clean.len() == 10 { 5 } else { 4 };
-    code_clean
-        .chunks(taille)
-        .map(|g| g.iter().collect::<String>())
-        .collect::<Vec<_>>()
-        .join("-")
+    let code_clean = code_normalise(code);
+    let n = code_clean.chars().count();
+    let taille = if n == 10 { 5 } else { 4 };
+    let mut affiche = String::with_capacity(code_clean.len() + n / taille);
+    for (i, c) in code_clean.chars().enumerate() {
+        if i > 0 && i % taille == 0 {
+            affiche.push('-');
+        }
+        affiche.push(c);
+    }
+    affiche
 }
 
 /// Code saisi normalisé (majuscules, tirets et espaces retirés), tel que passé à la dérivation.
@@ -708,14 +731,16 @@ pub async fn data_export_encrypted(
         (payload, documents.manquants, documents.trop_volumineux)
     };
 
-    // Sérialiser et compresser
-    let json_str = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+    // Sérialiser et compresser (contenu en clair effacé de la mémoire après usage).
+    let json_str = Zeroizing::new(serde_json::to_string(&payload).map_err(|e| e.to_string())?);
+    drop(payload);
     if json_str.len() as u64 > MAX_JSON_DEC {
         return Err(EXPORT_TROP_VOLUMINEUX.to_string());
     }
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(json_str.as_bytes()).map_err(|e| e.to_string())?;
-    let plaintext = encoder.finish().map_err(|e| e.to_string())?;
+    drop(json_str);
+    let plaintext = Zeroizing::new(encoder.finish().map_err(|e| e.to_string())?);
 
     // Générer le code, dériver la clé et chiffrer (format `FORMAT_CHIFFREMENT_ECRIT`).
     let code = generate_short_code();
@@ -776,7 +801,8 @@ pub(crate) fn lire_fichier_import(file_b64: &str, code: &str) -> Result<ExportPa
 
     // Décompresser (borne anti-zip-bomb: on ne lit jamais plus que la limite + 1 octet)
     let mut decoder = GzDecoder::new(&plaintext[..]).take(MAX_JSON_DEC + 1);
-    let mut json_str = String::new();
+    // Contenu en clair effacé de la mémoire après la lecture.
+    let mut json_str = Zeroizing::new(String::new());
     decoder.read_to_string(&mut json_str)
         .map_err(|e| { eprintln!("[import] décompression: {}", e); "Le contenu du fichier d'export est illisible (décompression impossible). Refaites l'export sur le poste d'origine.".to_string() })?;
 
@@ -811,7 +837,7 @@ pub(crate) fn reprendre_base_apres_lecture<'a>(
 /// revérifiée après la dérivation Argon2id : après une déconnexion pendant ce temps, ni le
 /// fichier chiffré ni son code ne sont rendus à la fenêtre (le code permettrait de le lire).
 pub(crate) async fn chiffrer_sauvegarde_hors_verrou(
-    plaintext: Vec<u8>,
+    plaintext: Zeroizing<Vec<u8>>,
     code: Zeroizing<String>,
     session: &auth_totp::SessionState,
 ) -> Result<Vec<u8>, String> {
@@ -3815,9 +3841,9 @@ fn ecrire_fichier_atomique(dest: &std::path::Path, contenu: &[u8]) -> std::io::R
         _ => dest.to_path_buf(),
     };
     let dest = dest_reel.as_path();
-    if let Ok(m) = fs::metadata(dest)
-        && m.is_file()
-        && fichier_non_modifiable(dest, &m)
+    let existant = fs::metadata(dest).ok().filter(|m| m.is_file());
+    if let Some(m) = &existant
+        && fichier_non_modifiable(dest, m)
     {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
@@ -3836,14 +3862,26 @@ fn ecrire_fichier_atomique(dest: &std::path::Path, contenu: &[u8]) -> std::io::R
     nom_tmp.push(format!(".{}.tmp", suffixe));
     let tmp = dest.with_file_name(nom_tmp);
 
-    let mut f = match fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+    // Temporaire créé lisible par le seul utilisateur (0600), sans suivre de lien (`create_new`).
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut f = match options.open(&tmp) {
         Ok(f) => f,
         // Aucune entrée ne peut être créée dans ce dossier : écriture directe, comme avant
         // (refusée à son tour si le fichier lui-même n'est pas modifiable).
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return fs::write(dest, contenu),
         Err(e) => return Err(e),
     };
-    let resultat = f.write_all(contenu).and_then(|_| synchroniser(&f));
+    // Fichier remplacé : ses droits sont gardés, comme avec `fs::write` ; nouveau fichier : 0600.
+    let resultat = f
+        .write_all(contenu)
+        .and_then(|_| match &existant {
+            Some(m) => f.set_permissions(m.permissions()),
+            None => Ok(()),
+        })
+        .and_then(|_| synchroniser(&f));
     drop(f);
     let resultat = resultat.and_then(|_| fs::rename(&tmp, dest));
     if resultat.is_err() {
@@ -4306,7 +4344,7 @@ mod tests {
         let session = auth_totp::SessionState::new();
         let chiffrer = |s: &auth_totp::SessionState| {
             tauri::async_runtime::block_on(chiffrer_sauvegarde_hors_verrou(
-                b"contenu".to_vec(),
+                Zeroizing::new(b"contenu".to_vec()),
                 Zeroizing::new("AB3KD7XQ2MPR9TW4".to_string()),
                 s,
             ))
@@ -4358,6 +4396,43 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
         assert_eq!(fs::read(&dest).unwrap(), b"ancien");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    /// Revue sécurité lot Q, cycle 1 : un nouveau fichier (et son temporaire) n'est lisible que
+    /// par l'utilisateur ; un fichier remplacé garde ses droits, comme avec `fs::write`.
+    #[cfg(unix)]
+    #[test]
+    fn ecriture_atomique_droits_0600_pour_un_nouveau_fichier_gardes_sinon() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let neuf = dir.path().join("neuf.pcrexp");
+        ecrire_fichier_atomique(&neuf, b"chiffre").unwrap();
+        assert_eq!(fs::metadata(&neuf).unwrap().permissions().mode() & 0o777, 0o600);
+        let ancien = dir.path().join("ancien.pcrexp");
+        fs::write(&ancien, b"ancien").unwrap();
+        fs::set_permissions(&ancien, fs::Permissions::from_mode(0o640)).unwrap();
+        ecrire_fichier_atomique(&ancien, b"nouveau").unwrap();
+        assert_eq!(fs::read(&ancien).unwrap(), b"nouveau");
+        assert_eq!(fs::metadata(&ancien).unwrap().permissions().mode() & 0o777, 0o640);
+    }
+
+    /// Le code n'apparaît jamais dans `Debug` du résultat d'export, et le code affiché est bien
+    /// celui de la dérivation (groupes de 4, ou 5 pour un ancien code de 10 caractères).
+    #[test]
+    fn resultat_export_masque_le_code_et_format_inchange() {
+        let r = ExportEncryptedResult {
+            code: "AB3K-D7XQ-2MPR-9TW4".to_string(),
+            file_b64: "eA==".to_string(),
+            documents_manquants: 0,
+            documents_trop_volumineux: 0,
+            documents_exclus: vec![],
+        };
+        let debug = format!("{r:?}");
+        assert!(!debug.contains("AB3K") && debug.contains("<masqué>"), "{debug}");
+        assert_eq!(format_short_code("aaaa-bbbb-cc"), "AAAAB-BBBCC");
+        assert_eq!(format_short_code("ab3kd7xq2mp"), "AB3K-D7XQ-2MP");
+        assert_eq!(format_short_code(""), "");
+        assert_eq!(format_short_code("AB3K"), "AB3K");
     }
 
     #[test]

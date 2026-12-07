@@ -311,6 +311,29 @@ démesurée).
   fil bloquant et sans tenir le verrou de la base (les autres écrans restent utilisables).
 - Le code est tiré uniformément (tirage par rejet) : l'ancien tirage par modulo favorisait
   légèrement 8 des 31 symboles.
+- **Pas de rabaissement de version** : réécrire l'en-tête d'un fichier `PCREXP02` en `PCREXP01`
+  ne le fait pas lire avec les paramètres faibles. La version choisit les paramètres Argon2id et
+  les données associées : la clé dérivée et l'authentification AES-GCM changent, le fichier est
+  refusé (« code incorrect ou fichier modifié », test `en_tete_v2_authentifie`). Dans `PCREXP01`,
+  le sel et le nonce, sans être des données associées, sont liés par la dérivation et par le nonce
+  lui-même : les modifier fait aussi échouer le déchiffrement. Un attaquant ne peut fabriquer un
+  fichier `PCREXP01` valide qu'avec un code qu'il a choisi lui-même : il n'apprend rien d'une
+  sauvegarde existante.
+- Clé dérivée nouvelle à chaque export (sel aléatoire de 128 bits) : un nonce de 96 bits
+  aléatoire n'est jamais réutilisé avec la même clé.
+- En mémoire : code, clé dérivée, contenu en clair (JSON, gzip) et clé de `PRAGMA rekey` sont
+  effacés après usage (`zeroize`), au mieux : les valeurs JSON intermédiaires de la sauvegarde et
+  la copie du code envoyée à la fenêtre (affichage, bouton « Copier ») ne le sont pas. Le code
+  n'est jamais journalisé ni placé dans un message d'erreur ; il n'arrive dans le presse-papiers
+  que par le bouton « Copier ».
+- Session revérifiée après chaque dérivation Argon2id (faite sans le verrou de la base) : après
+  une déconnexion ou une réinitialisation pendant ce temps, l'export ne rend ni fichier ni code
+  et l'import n'écrit rien.
+- Enregistrement du fichier (`ecrire_fichier_atomique`) : temporaire voisin au nom aléatoire,
+  créé exclusivement (`O_EXCL`, aucun lien suivi) en `0600`, synchronisé sur disque puis renommé ;
+  seul le contenu chiffré y est écrit. Un fichier remplacé garde ses droits ; un lien symbolique
+  choisi dans la fenêtre d'enregistrement est suivi, comme avant (l'utilisateur choisit
+  l'emplacement).
 - Effet du quantique : aucun échange de clés asymétrique ; l'algorithme de Grover appliqué au code
   devrait évaluer Argon2id (64 Mio de mémoire) dans un circuit quantique, ce qui n'apporte pas de
   menace pratique supérieure au calcul classique. Le vrai levier est la longueur du code (voir
@@ -336,6 +359,11 @@ démesurée).
   MSRV et compilation pour macOS 10.15 vérifiées, `cargo audit` propre).
 - **Trousseau de macOS** : algorithmes choisis par macOS, hors de portée de l'application.
 - **Documents joints en clair** (décision du 05/12/2026) : seul FileVault les protège sur le disque.
+- **Anciennes sauvegardes** : une sauvegarde déjà écrite garde sa protection d'origine. Une
+  sauvegarde `PCREXP01`, ou `PCREXP02` avec un code de 10 caractères (≈ 49,5 bits), est bien moins
+  résistante à une recherche exhaustive hors ligne qu'une nouvelle (16 caractères, ≈ 79 bits) ;
+  refaire un export ne renforce pas les copies déjà faites : les supprimer quand elles ne servent
+  plus.
 - **Mode Mac (`mac_wrapped_db_key.bin`) laissé tel quel** (décision du 07/12/2026). La clé de la
   base reste enveloppée par l'ECIES d'Apple avec une clé P-256 logicielle du trousseau.
   Raison : changer ce format touche à la clé de la base et ne se teste que sur un vrai Mac ; une
