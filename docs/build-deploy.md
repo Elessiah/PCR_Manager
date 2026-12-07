@@ -199,9 +199,15 @@ téléchargeable dans les artefacts du run (*Actions → CI → run → Artifact
 Le premier job de `ci.yml` (`changes`) liste les fichiers modifiés (PR : depuis la base de
 fusion ; push sur `main` : depuis le commit précédent). Si **tous** sont de la documentation
 (`docs/**` ou `*.md`, sauf sous `src`, `src-tauri`, `public`, `outils`, `e2e`, `scripts`,
-`.github` et `.claude`), les jobs lourds (front, E2E, Rust, diagnostic, build macOS) sont
-sautés ; l'audit des dépendances tourne toujours. Dans le doute (diff impossible, liste vide,
-exécution manuelle ou hebdomadaire), tout est lancé.
+`ios`, `.github` et `.claude`), les jobs lourds (front, E2E, Rust, diagnostic, build macOS)
+sont sautés ; l'audit des dépendances tourne toujours. Dans le doute (diff impossible, liste
+vide, exécution manuelle), tout est lancé ; l'exécution hebdomadaire lance les tests et
+l'audit, sans build macOS ni CI OK (comme avant). Aucun build, test ni lint ne doit lire
+`docs/` (maquettes comprises) ; sinon, le retirer de la liste.
+
+Limite acceptée : sur `main`, seul le dernier push est examiné. Un push de documentation
+juste après un push de code en échec affiche CI OK vert sur ce commit : regarder aussi le
+run du commit de code.
 
 On ne filtre pas avec `paths-ignore` : le check obligatoire **CI OK** doit toujours rapporter.
 Il échoue si le tri échoue, si un job échoue ou est annulé, ou si un job est sauté alors que

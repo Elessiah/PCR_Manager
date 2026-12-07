@@ -28,9 +28,14 @@ jobs:
   # Une PR (ou un push sur main) qui ne touche QUE la documentation ne lance pas les jobs
   # lourds (front, E2E, Rust, diagnostic, build macOS) ; « CI OK » rapporte quand même.
   # Documentation = `docs/**` et `*.md`, sauf sous src, src-tauri, public, outils, e2e,
-  # scripts, .github et .claude (aucun .md n'y est lu au build ni à l'exécution aujourd'hui,
-  # mais par prudence ces dossiers comptent toujours comme du code). Dans le doute (diff
-  # impossible, liste vide, exécution manuelle ou planifiée), c'est du code.
+  # scripts, ios, .github et .claude (aucun .md n'y est lu au build ni à l'exécution
+  # aujourd'hui, mais par prudence ces dossiers comptent toujours comme du code). Aucun
+  # build, test ni lint ne doit lire `docs/` (maquettes comprises) : sinon, le retirer de la
+  # liste. Dans le doute (diff impossible, liste vide, SHA inconnu, exécution manuelle ou
+  # planifiée), c'est du code. Une erreur imprévue du script fait échouer ce job, donc
+  # « CI OK » : jamais de saut silencieux.
+  # Limite acceptée : sur main, seul le dernier push est examiné ; un push de documentation
+  # juste après un push de code en échec affiche « CI OK » vert sur ce commit.
   changes:
     name: Changements · code ou documentation seule
     runs-on: ubuntu-latest
@@ -55,7 +60,7 @@ jobs:
           est_sha() { [[ "$1" =~ ^[0-9a-f]{40}$ ]] && [[ "$1" != 0000000000000000000000000000000000000000 ]]; }
           est_doc() {
             case "$1" in
-              src/*|src-tauri/*|public/*|outils/*|e2e/*|scripts/*|.github/*|.claude/*) return 1 ;;
+              src/*|src-tauri/*|public/*|outils/*|e2e/*|scripts/*|ios/*|.github/*|.claude/*) return 1 ;;
               docs/*) return 0 ;;
               *.md) return 0 ;;
               *) return 1 ;;
