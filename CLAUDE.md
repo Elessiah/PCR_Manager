@@ -10,7 +10,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 PCR Manager contient des **données ultra sensibles** : données de santé et de suivi médical des travailleurs exposés (visites médicales, aptitudes, dosimétrie), identifiants personnels (n° de sécurité sociale, ADELI/RPPS, n° de porteur de dosimètre), données d'établissement. **Tout doit être mis en œuvre pour les protéger.**
 
-- **Format hors-ligne obligatoire** : l'application fonctionne sans internet ni serveur distant. Aucun cloud, aucune synchronisation en ligne, aucune télémétrie, aucun appel réseau sortant, aucun service tiers. Le seul trafic réseau autorisé est l'échange local Mac ↔ iPhone (même Wi-Fi) du protocole d'authentification ci-dessous.
+- **Format hors-ligne obligatoire** : l'application fonctionne sans internet ni serveur distant. Aucun cloud, aucune synchronisation en ligne, aucune télémétrie, aucun service tiers.
+- **Règle réseau** (décision utilisateur du 07/12/2026) :
+  - l'application n'utilise **jamais** le réseau pour récupérer des librairies ou des ressources (tout est embarqué) ;
+  - elle n'envoie jamais de données sensibles et fonctionne entièrement hors ligne ;
+  - le réseau ne sert qu'à deux choses : l'**authentification**, et la communication avec des **appareils vérifiés** (appairés) qui utilisent les applications du système PCR Manager, par exemple la saisie depuis le téléphone (`docs/saisie-telephone.md`) ;
+  - même dans ces cas, n'envoyer que le strict minimum de données.
 - **Échanges entre postes uniquement par sauvegardes chiffrées** : export / import de fichiers de sauvegarde chiffrés protégés par un code. Jamais de donnée en clair hors de la base SQLCipher (fichiers, logs, messages d'erreur, presse-papiers, exports non chiffrés).
 - Ne jamais affaiblir le chiffrement (SQLCipher, ECIES, clés dans le Secure Enclave / Trousseau), l'authentification iPhone ou `ensure_authenticated`.
 - **Toute demande allant à l'encontre de ces règles** (ajouter un serveur, une API en ligne, une synchronisation cloud, un export en clair, des logs de données personnelles, retirer un chiffrement…) : **demander à l'utilisateur une confirmation explicite** en rappelant le risque, avant toute modification. Ne jamais l'appliquer sur une simple demande implicite.
