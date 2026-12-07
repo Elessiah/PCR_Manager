@@ -82,3 +82,12 @@ describe('cartes de la fiche', () => {
     expect(within(carte).getByText('Valide')).toBeInTheDocument();
   });
 });
+
+describe('info-bulle « À compléter » (cycle 1 UI/UX)', () => {
+  it('donneesManquantes : un CQ interne sans date est nommé, pas une liste vide', async () => {
+    const { donneesManquantes } = await import('../AppareilFiche');
+    const e = (kind: AppareilEcheance['kind'], status: AppareilEcheance['status']) => ({ id: kind, kind, status, libelle: kind, deadline: null, alertMonths: 1, categorie: 'controle', appareilId: 1 }) as AppareilEcheance;
+    const liste = donneesManquantes([e('vt_interne', 'valide'), e('vt_externe', 'valide'), e('cq_externe', 'valide'), e('cq_interne', 'non_applicable')]);
+    expect(liste).toEqual(['date d\u2019un contrôle qualité interne']);
+  });
+});

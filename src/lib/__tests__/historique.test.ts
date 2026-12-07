@@ -174,6 +174,21 @@ describe('PDF de l\'historique', () => {
     expect(texte).toContain('fait le 01/03/2025');
   });
 
+  it('cycle 1 UI/UX : résultat vide (maintenance) affiché « — », jamais une cellule vide', () => {
+    const input = historiquePdfInput('Clinique', filtrerSections(sections, { type: 'maintenance', anneeMin: null, anneeMax: null }), [], rapport);
+    const lignes = input.sections.flatMap(s => s.annees.flatMap(a => a.lignes));
+    expect(lignes.length).toBeGreaterThan(0);
+    for (const l of lignes) expect(l[2]).not.toBe('');
+  });
+
+  it('cycle 1 UI/UX : un long tableau passe sur plusieurs pages sans erreur (rappel « suite »)', () => {
+    const entrees = Array.from({ length: 80 }, (_, i) => ({ ...sections[0].entrees[0], cle: `x-${i}` }));
+    const long = [{ ...sections[0], entrees }];
+    const octets = new Uint8Array(buildHistoriquePdf(historiquePdfInput('Clinique', long, ['Filtres'], rapport)));
+    const texte = new TextDecoder('latin1').decode(octets);
+    expect((texte.match(/\/Type \/Page(?![a-z])/g) ?? []).length).toBeGreaterThan(2);
+  });
+
   it('PDF produit (en-tête %PDF-) et nom de fichier sans caractère risqué', () => {
     const octets = new Uint8Array(buildHistoriquePdf(historiquePdfInput('Clinique', sections, ['Filtres'], rapport)));
     expect(String.fromCharCode(...Array.from(octets.slice(0, 5)))).toBe('%PDF-');

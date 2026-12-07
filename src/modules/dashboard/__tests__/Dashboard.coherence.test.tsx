@@ -162,7 +162,7 @@ function sourceRow(label: string): HTMLElement {
 
 /** Compteur d'une ligne de légende du parc d'appareils. */
 function parcCount(label: string): string {
-  const legend = screen.getByText('Incomplet / non renseigné').parentElement!.parentElement as HTMLElement
+  const legend = screen.getByText('À compléter').parentElement!.parentElement as HTMLElement
   const row = within(legend).getByText(label).parentElement as HTMLElement
   return row.lastElementChild!.textContent ?? ''
 }
@@ -305,38 +305,38 @@ describe('Dashboard — cohérence avec la page Actions et la fiche appareil', (
     it('vérification annuelle échue → « En retard » (même si un CQ est seulement à prévoir)', async () => {
       setup(scenarioNavigateur)
       renderWithProviders(<Dashboard />, { route: '/' })
-      await screen.findByText('Incomplet / non renseigné')
+      await screen.findByText('À compléter')
       expect(parcCount('En retard')).toBe('1')
       expect(parcCount('À prévoir')).toBe('0')
-      expect(parcCount('Valide')).toBe('0')
+      expect(parcCount('À jour')).toBe('0')
     })
 
-    it('vérification jamais saisie → « Incomplet / non renseigné », pas « Valide »', async () => {
+    it('vérification jamais saisie → « À compléter », pas « À jour »', async () => {
       setup({
         appareils: [appareil(1, 'Arceau bloc')],
         verifications: [verif(1, 1, 'annuelle_interne', '2026-10-01')], // à jour, pas de triennale
         controles: [cq(1, 1, 'externe', '2027-10-01', 'realise')],
       })
       renderWithProviders(<Dashboard />, { route: '/' })
-      await screen.findByText('Incomplet / non renseigné')
-      expect(parcCount('Incomplet / non renseigné')).toBe('1')
-      expect(parcCount('Valide')).toBe('0')
+      await screen.findByText('À compléter')
+      expect(parcCount('À compléter')).toBe('1')
+      expect(parcCount('À jour')).toBe('0')
     })
 
-    it('tout renseigné, mais un CQ interne jamais réalisé → « À venir », pas « Valide »', async () => {
+    it('tout renseigné, mais un CQ interne jamais réalisé → « À venir », pas « À jour »', async () => {
       setup({
         appareils: [appareil(1, 'Arceau bloc')],
         verifications: [verif(1, 1, 'annuelle_interne', '2026-10-01'), verif(2, 1, 'triennale_externe', '2025-06-01')],
         controles: [cq(1, 1, 'externe', '2027-10-01', 'realise'), cq(2, 1, 'partiel_interne', '2027-06-01', 'planifie', 1)],
       })
       renderWithProviders(<Dashboard />, { route: '/' })
-      await screen.findByText('Incomplet / non renseigné')
+      await screen.findByText('À compléter')
       expect(parcCount('À venir')).toBe('1')
-      expect(parcCount('Valide')).toBe('0')
-      expect(parcCount('Incomplet / non renseigné')).toBe('0')
+      expect(parcCount('À jour')).toBe('0')
+      expect(parcCount('À compléter')).toBe('0')
     })
 
-    it('chaque élément réalisé au moins une fois et rien de dû → « Valide »', async () => {
+    it('chaque élément réalisé au moins une fois et rien de dû → « À jour »', async () => {
       setup({
         appareils: [appareil(1, 'Arceau bloc')],
         verifications: [verif(1, 1, 'annuelle_interne', '2026-10-01'), verif(2, 1, 'triennale_externe', '2025-06-01')],
@@ -348,12 +348,12 @@ describe('Dashboard — cohérence avec la page Actions et la fiche appareil', (
         ],
       })
       renderWithProviders(<Dashboard />, { route: '/' })
-      await screen.findByText('Incomplet / non renseigné')
-      expect(parcCount('Valide')).toBe('1')
+      await screen.findByText('À compléter')
+      expect(parcCount('À jour')).toBe('1')
       expect(parcCount('À venir')).toBe('0')
     })
 
-    it('totaux : chaque appareil compté une fois ; « À venir » ne prend qu’aux « Valide »', async () => {
+    it('totaux : chaque appareil compté une fois ; « À venir » ne prend qu’aux « À jour »', async () => {
       setup({
         appareils: [appareil(1, 'Retard'), appareil(2, 'Jamais saisi'), appareil(3, 'À venir'), appareil(4, 'Valide')],
         verifications: [
@@ -369,7 +369,7 @@ describe('Dashboard — cohérence avec la page Actions et la fiche appareil', (
         ],
       })
       renderWithProviders(<Dashboard />, { route: '/' })
-      await screen.findByText('Incomplet / non renseigné')
+      await screen.findByText('À compléter')
       const n = (testId: string) => Number(screen.getByTestId(testId).textContent)
       expect(n('parc-en-retard')).toBe(1)
       expect(n('parc-incomplet')).toBe(1)

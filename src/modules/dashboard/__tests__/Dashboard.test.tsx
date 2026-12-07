@@ -320,7 +320,7 @@ describe('Dashboard', () => {
     renderWithProviders(<Dashboard />, { route: '/' });
 
     await waitFor(() => {
-      expect(screen.getByText('Valide')).toBeInTheDocument();
+      expect(screen.getByTestId('parc-valide').previousElementSibling).toHaveTextContent('À jour');
     });
 
     expect(screen.getAllByText('À prévoir').length).toBeGreaterThan(0);

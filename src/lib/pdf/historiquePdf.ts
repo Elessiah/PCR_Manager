@@ -55,7 +55,7 @@ export function historiquePdfInput(
         lignes: g.entrees.map((e): LignePdf => [
           e.date ? formatDateFr(e.date) : e.dateBrute || '—',
           e.libelle,
-          [texteResultat(e.resultat), e.noteDate, ...e.ar.map(a => `À réaliser : ${a.libelle} (${a.etat})`)].filter(Boolean).join('\n'),
+          [texteResultat(e.resultat), e.noteDate, ...e.ar.map(a => `À réaliser : ${a.libelle} (${a.etat})`)].filter(Boolean).join('\n') || '—',
           e.intervenants || '—',
           etatRapport(e),
         ]),
@@ -67,7 +67,7 @@ export function historiquePdfInput(
 const BLEU: [number, number, number] = [31, 78, 121];
 const GRIS: [number, number, number] = [235, 235, 235];
 const MARGE = 15;
-const LARGEURS = [22, 52, 46, 42, 18];
+const LARGEURS = [22, 48, 46, 41, 23];
 
 export function buildHistoriquePdf(input: HistoriquePdfInput): ArrayBuffer {
   const doc = new jsPDF({ unit: 'mm', format: 'a4', compress: true });
@@ -152,12 +152,23 @@ export function buildHistoriquePdf(input: HistoriquePdfInput): ArrayBuffer {
       doc.text(latin1(groupe.annee), MARGE, y + 4.5);
       y += 6;
       enteteTableau();
+      /** Nouvelle page au milieu d'un tableau : rappel de l'appareil et de l'année. */
+      const rappel = () => {
+        doc.setFont('helvetica', 'italic');
+        doc.setFontSize(8.5);
+        doc.text(latin1(`${section.titre} - ${groupe.annee} (suite)`), MARGE, y + 3.5);
+        y += 5;
+      };
       for (const ligne of groupe.lignes) {
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(8.5);
-        const cellules = ligne.map((v, k) => doc.splitTextToSize(latin1(v), LARGEURS[k] - 3) as string[]);
+        // `latin1` aplatit les retours à la ligne : on découpe d'abord, une ligne par information.
+        const cellules = ligne.map((v, k) => v.split('\n').reduce<string[]>((acc, partie) => acc.concat(doc.splitTextToSize(latin1(partie), LARGEURS[k] - 3) as string[]), []));
         const h = Math.max(6, 2.6 + 3.6 * Math.max(...cellules.map(c => c.length)));
-        if (place(h)) enteteTableau();
+        if (place(h)) {
+          rappel();
+          enteteTableau();
+        }
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(8.5);
         let x = MARGE;

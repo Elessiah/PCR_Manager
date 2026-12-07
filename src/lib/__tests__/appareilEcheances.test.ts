@@ -241,12 +241,13 @@ describe('statut global « À venir » (décision du 07/12/2026)', () => {
           let attendu: string;
           if (utiles.some(e => e.status === 'en_retard')) attendu = 'en_retard';
           else if (utiles.some(e => e.status === 'a_prevoir')) attendu = 'a_prevoir';
-          else if (avant === 'incomplet') attendu = 'incomplet';
+          else if (avant === 'incomplet' || utiles.some(e => e.kind === 'cq_interne' && e.status === 'non_applicable')) attendu = 'incomplet';
           else if (utiles.some(e => e.jamaisFait)) attendu = 'a_venir';
           else attendu = 'valide';
           expect(apres).toBe(attendu);
-          // Seul l'ancien « Valide » se répartit entre « Valide » et « À venir » : les totaux restent égaux.
-          if (avant === 'valide') expect(['valide', 'a_venir']).toContain(apres);
+          // Seul l'ancien « Valide » se répartit (« À venir », ou « À compléter » pour un CQ interne
+          // sans date, d'accord avec la colonne CQ de la liste) : les totaux restent égaux.
+          if (avant === 'valide') expect(['valide', 'a_venir', 'incomplet']).toContain(apres);
           else expect(apres).toBe(avant);
           vus.add(apres);
           n++;
@@ -270,7 +271,9 @@ describe('statut global « À venir » (décision du 07/12/2026)', () => {
 
   it('prioriteEcheances : règle « inconnue » paramétrable (liste des appareils)', () => {
     const interneInconnu = [echeance({ kind: 'cq_interne', status: 'non_applicable' })];
-    expect(prioriteEcheances(interneInconnu)).toBe('valide');
+    expect(prioriteEcheances(interneInconnu)).toBe('non_renseigne');
+    // CQ interne jamais fait, date à compléter : « À compléter » (pas « À venir »), comme la liste.
+    expect(statutAppareil([echeance({ kind: 'cq_externe' }), echeance({ kind: 'vt_interne' }), echeance({ kind: 'cq_interne', status: 'non_applicable', jamaisFait: true })])).toBe('incomplet');
     expect(prioriteEcheances(interneInconnu, e => e.status === 'non_applicable')).toBe('non_renseigne');
     expect(prioriteEcheances([echeance({ jamaisFait: true })])).toBe('a_venir');
   });
@@ -294,11 +297,12 @@ describe('statut global « À venir » (décision du 07/12/2026)', () => {
     expect(statutAppareil(list)).toBe('incomplet');
   });
 
-  it('CQ interne dont la date reste à compléter : jamais « À jour » s\u2019il n\u2019a jamais été fait, jamais « À compléter »', () => {
+  it('CQ interne dont la date reste à compléter : « À compléter », comme la colonne CQ de la liste (cycle 1 UI/UX)', () => {
     const base = [echeance({ kind: 'cq_externe' }), echeance({ kind: 'vt_interne' }), echeance({ kind: 'vt_externe' })];
-    expect(statutAppareil([...base, echeance({ kind: 'cq_interne', status: 'non_applicable', jamaisFait: true })])).toBe('a_venir');
-    // Déjà réalisé une fois : comportement d'avant la décision (« À jour »), totaux inchangés.
-    expect(statutAppareil([...base, echeance({ kind: 'cq_interne', status: 'non_applicable' })])).toBe('valide');
+    expect(statutAppareil([...base, echeance({ kind: 'cq_interne', status: 'non_applicable', jamaisFait: true })])).toBe('incomplet');
+    expect(statutAppareil([...base, echeance({ kind: 'cq_interne', status: 'non_applicable' })])).toBe('incomplet');
+    // Un retard ou un « À prévoir » reste prioritaire.
+    expect(statutAppareil([...base, echeance({ kind: 'cq_interne', status: 'non_applicable' }), echeance({ kind: 'vt_interne', status: 'a_prevoir' })])).toBe('a_prevoir');
   });
 
   it('appareilEcheances : CQ interne jamais fait selon son type, même hors du cycle courant', () => {

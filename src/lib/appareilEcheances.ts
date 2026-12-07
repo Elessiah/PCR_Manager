@@ -247,9 +247,11 @@ export const LIBELLE_STATUT_GLOBAL: Record<AppareilGlobalStatus, string> = {
   valide: 'À jour',
 };
 
-/** Échéance « Non renseigné » : VT ou CQ externe jamais saisis, sans date de mise en service. */
+/** Échéance « Non renseigné » : VT ou CQ (externe ou interne) dont la date ne peut pas être calculée
+ *  (jamais saisi, sans date de mise en service ; CQ interne dont la date reste à compléter). Même règle
+ *  que la colonne CQ de la liste : le statut global et la liste disent « À compléter » ensemble. */
 export function echeanceInconnue(e: AppareilEcheance): boolean {
-  return (e.kind === 'vt_interne' || e.kind === 'vt_externe' || e.kind === 'cq_externe') && e.status === 'non_applicable';
+  return (e.kind === 'vt_interne' || e.kind === 'vt_externe' || e.kind === 'cq_externe' || e.kind === 'cq_interne') && e.status === 'non_applicable';
 }
 
 /** Priorité d'un ensemble d'échéances (décision du 07/12/2026), de la plus forte à la plus faible :
@@ -257,8 +259,7 @@ export function echeanceInconnue(e: AppareilEcheance): boolean {
  *  3. « Incomplet » : une échéance ne peut pas être calculée (jamais fait ET sans date de mise en
  *     service, statut `non_applicable`) ;
  *  4. « À venir » : un élément n'a jamais été fait, et rien d'autre n'est dû ni incalculable
- *     (échéance lointaine ; ou CQ interne dont la date reste à compléter, qui n'a jamais compté
- *     comme « incomplet » : seul l'ancien « Valide » se répartit, les totaux restent égaux) ;
+ *     (échéance lointaine) ;
  *  5. « Valide » : tout a été fait au moins une fois et rien n'est dû. */
 export function prioriteEcheances(
   utiles: AppareilEcheance[],

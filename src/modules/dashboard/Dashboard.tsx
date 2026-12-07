@@ -430,7 +430,7 @@ export default function Dashboard() {
   // Statut global de chaque appareil : mêmes règles que la fiche et la liste des appareils
   // (VT interne, VT externe, cycle CQ et éléments « À réaliser » ; « incomplet » si une VT ou le
   // contrôle qualité ne peut pas être calculé ; « à venir » si un élément n'a jamais été réalisé,
-  // décision du 07/12/2026 : l'ancien « Valide » se répartit entre « Valide » et « À venir »).
+  // décision du 07/12/2026 : l'ancien « À jour » se répartit entre « À jour », « À venir » et « À compléter »).
   const appareilsStats = useMemo(() => {
     const stats: Record<AppareilGlobalStatus, number> = { valide: 0, a_venir: 0, a_prevoir: 0, en_retard: 0, incomplet: 0 };
     appareils.forEach(app => {
@@ -964,7 +964,7 @@ export default function Dashboard() {
                   <div className="flex flex-col gap-1.5 text-xs">
                     <div className="flex items-center gap-2">
                       <Dot variant="ok" />
-                      <span className="flex-1">Valide</span>
+                      <span className="flex-1">À jour</span>
                       <span className="font-mono tabular-nums text-textSoft" data-testid="parc-valide">{appareilsStats.valide}</span>
                     </div>
                     <div className="flex items-center gap-2" title="Un élément suivi n'a encore jamais été réalisé (échéance lointaine)">
@@ -982,9 +982,9 @@ export default function Dashboard() {
                       <span className="flex-1">En retard</span>
                       <span className="font-mono tabular-nums text-textSoft" data-testid="parc-en-retard">{appareilsStats.en_retard}</span>
                     </div>
-                    <div className="flex items-center gap-2" title="Vérification annuelle, triennale ou CQ externe jamais saisi">
+                    <div className="flex items-center gap-2" title="Vérification annuelle, triennale ou contrôle qualité jamais saisi ou dont la date reste à compléter">
                       <Dot variant="neutral" />
-                      <span className="flex-1">Incomplet / non renseigné</span>
+                      <span className="flex-1">À compléter</span>
                       <span className="font-mono tabular-nums text-textSoft" data-testid="parc-incomplet">{appareilsStats.incomplet}</span>
                     </div>
                   </div>

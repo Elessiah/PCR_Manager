@@ -152,7 +152,7 @@ function Ligne({ e, appareil, documents, exporter, exportEnCours, dansLaFiche, o
   if (ouvrir && e.controle && e.cq?.position === 'detache' && e.resultat.kind !== 'realise') {
     const libelle = `${e.libelle.replace(/ \(détaché\)$/, '')} non réalisé, échéance du ${formatDateFr(e.cq.echeance)}`;
     return (
-      <li className="py-2.5 px-3" data-entree={e.cle}>
+      <li className={dansLaFiche ? 'py-2.5' : 'py-2.5 px-3'} data-entree={e.cle}>
         <CqDetacheSuppression controleId={e.controle.id} libelle={libelle} onDeleted={focusApresSuppression}>
           {bouton => <ContenuLigne e={e} appareil={appareil} documents={documents} exporter={exporter} exportEnCours={exportEnCours} dansLaFiche={dansLaFiche} ouvrir={ouvrir} fin={bouton} />}
         </CqDetacheSuppression>
@@ -162,7 +162,7 @@ function Ligne({ e, appareil, documents, exporter, exportEnCours, dansLaFiche, o
   if (ouvrir && e.controle && e.cq && e.cq.position !== 'detache' && e.sousType === 'cq_externe') {
     const cq = e.cq;
     return (
-      <li className="py-2.5 px-3" data-entree={e.cle}>
+      <li className={dansLaFiche ? 'py-2.5' : 'py-2.5 px-3'} data-entree={e.cle}>
         <CqExterneSuppression externe={e.controle} internes={cq.internes} referenceSuivanteDate={cq.referenceSuivanteDate} onDeleted={focusApresSuppression}>
           {bouton => <ContenuLigne e={e} appareil={appareil} documents={documents} exporter={exporter} exportEnCours={exportEnCours} dansLaFiche={dansLaFiche} ouvrir={ouvrir} fin={bouton} />}
         </CqExterneSuppression>
@@ -170,7 +170,7 @@ function Ligne({ e, appareil, documents, exporter, exportEnCours, dansLaFiche, o
     );
   }
   return (
-    <li className="py-2.5 px-3" data-entree={e.cle}>
+    <li className={dansLaFiche ? 'py-2.5' : 'py-2.5 px-3'} data-entree={e.cle}>
       <ContenuLigne e={e} appareil={appareil} documents={documents} exporter={exporter} exportEnCours={exportEnCours} dansLaFiche={dansLaFiche} ouvrir={ouvrir} />
     </li>
   );
