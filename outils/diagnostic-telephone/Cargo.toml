@@ -17,7 +17,7 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "crypt
 if-addrs = "0.15"
 sha2 = "0.10"
 rand = "0.9"
-base64 = "0.22"
+base64 = "0.23"
 uuid = { version = "1", features = ["v4"] }
 zeroize = "1"
 time = "0.3"
