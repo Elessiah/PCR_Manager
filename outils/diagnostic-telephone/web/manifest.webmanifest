@@ -1,0 +1,11 @@
+{
+  "name": "PCR Manager diagnostic",
+  "short_name": "PCR diag",
+  "lang": "fr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#1e3a5f",
+  "icons": [{ "src": "/icone.png", "sizes": "128x128", "type": "image/png" }]
+}
