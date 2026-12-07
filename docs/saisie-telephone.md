@@ -113,9 +113,17 @@ flowchart LR
   fermeture et sur le **bouton d'arrêt** toujours visible.
 - **Interface d'écoute** : l'adresse de l'interface du réseau local (jamais `0.0.0.0`, jamais une
   adresse publique) ; refus de toute connexion dont l'adresse source n'est pas dans le même
-  sous-réseau privé (RFC 1918 / lien local).
+  sous-réseau privé (RFC 1918 / lien local). **IPv6** : Bonjour publie aussi les adresses IPv6 du
+  Mac pour `<nom>.local` et iOS essaie souvent IPv6 d'abord ; soit le serveur écoute aussi sur
+  l'adresse IPv6 lien local / ULA (`fe80::/10`, `fd00::/8`) de la même interface avec le même
+  filtre de source, soit IPv4 seul (repli d'iOS, plus lent) : à trancher en P1. Si l'adresse de
+  l'interface change (DHCP, autre Wi-Fi), le serveur s'arrête et se relance sur la nouvelle
+  adresse (jamais d'élargissement à `0.0.0.0`).
+- **TLS** : TLS 1.2 et 1.3 seulement (seules versions de `rustls`), suites AEAD.
 - **Limites** (proposition) : 4 connexions simultanées, 1 téléphone en session à la fois,
-  10 requêtes / s par adresse, corps limité à 64 Ko, délais de lecture / écriture de 10 s, 5 échecs
+  10 requêtes / s par adresse, corps limité à 64 Ko, délais de lecture / écriture de 10 s (lecture
+  de la requête et écriture de la réponse ; une attente longue est tenue au plus 25 s, l'attente de
+  l'acceptation d'un appairage au plus 2 min, puis réponse vide et nouvelle requête), 5 échecs
   d'authentification → adresse bloquée 5 min. Le pare-feu applicatif de macOS (s'il est activé)
   demandera d'autoriser les connexions entrantes de PCR Manager. Une connexion qui n'a pas encore
   ouvert de session chiffrée (§ 5.3) est fermée en premier quand la limite est atteinte (sinon
@@ -125,7 +133,10 @@ flowchart LR
 - **En-têtes** (défense en profondeur contre le *DNS rebinding* et les appels d'autres sites) :
   l'en-tête `Host` doit valoir exactement `<nom>.local:47820` (ou l'IP du certificat en option B),
   l'en-tête `Origin` des requêtes `/api/*` exactement l'origine de la PWA ; sinon 421 / 403 sans
-  détail. Aucun cookie, aucune authentification ambiante (l'API n'accepte que des messages chiffrés
+  détail. Toutes les routes `/api/*` sont en **`POST` seulement** (autre méthode → 405) et une
+  requête `/api/*` sans `Origin` est refusée : les navigateurs n'ajoutent pas `Origin` à une requête
+  `GET` / `HEAD` de même origine (MDN, *Origin*), une API en `GET` obligerait donc à accepter son
+  absence et affaiblirait ce contrôle. Aucun cookie, aucune authentification ambiante (l'API n'accepte que des messages chiffrés
   avec la clé de session), aucun en-tête CORS (`Access-Control-Allow-*` jamais émis) ;
   `Cache-Control: no-store` et `X-Content-Type-Options: nosniff` sur toutes les réponses de l'API.
 - **Indicateur** dans l'application : « Saisie téléphone active — iPhone de … » + « Arrêter ». Les
@@ -156,8 +167,12 @@ flowchart LR
   par le serveur Rust, jamais depuis Internet).
 - **Aucune bibliothèque récupérée sur le réseau** (règle réseau du 07/12/2026) : pas de CDN, pas
   d'import distant, pas de police ou d'icône en ligne ; tout (React, décodeur de QR, polices) est
-  empaqueté au build dans `dist-mobile/`, servi par le Mac seul. CSP de la PWA `default-src 'self'`
-  (aucune origine distante), gardée par un test comme `src/test/offline-assets.test.ts`.
+  empaqueté au build dans `dist-mobile/`, servi par le Mac seul. CSP de la PWA envoyée en
+  **en-tête HTTP** (une balise `<meta>` ne peut pas porter `frame-ancestors`) :
+  `default-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' blob:;
+  object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` (aucune origine
+  distante, aucun script en ligne ni `eval`, PWA impossible à encadrer par un autre site), gardée
+  par un test comme `src/test/offline-assets.test.ts`.
 - **Partage** avec `src/` : grilles et validateurs déplacés dans un dossier commun
   (`src/shared/` : `evaluationGrille.ts`, codes et libellés de la grille VT, formats JJ/MM/AAAA).
   Le Rust reste l'autorité (validation refaite côté Mac).
@@ -170,6 +185,10 @@ flowchart LR
 - **Effacement** de l'état en mémoire à l'envoi réussi, à « Annuler », après 10 min d'inactivité,
   et après un passage en arrière-plan (`visibilitychange` → `hidden`) de plus de 60 s (proposition :
   un appel téléphonique court ne fait pas perdre la saisie). **Décision requise** : durée tolérée.
+  Ces effacements **priment** sur l'attente de l'accusé (§ 5.3) : une saisie pas encore acceptée
+  par le Mac (Mac injoignable, serveur arrêté) est effacée quand même, conformément à la règle
+  « rien de conservé sur le téléphone ». La PWA l'annonce avant (« Saisie non envoyée — effacée
+  dans N min », bouton « Renvoyer ») pour que la perte ne soit jamais silencieuse.
 - Seul contenu persistant : en IndexedDB, la **clé privée d'appairage non extractible**
   (`CryptoKey`, `extractable: false`), la clé publique du Mac et l'identifiant d'appairage. Aucune
   donnée de travailleur, d'appareil ni de saisie.
@@ -220,7 +239,9 @@ flowchart LR
 
 Exigences iOS (Apple, *Requirements for trusted certificates in iOS 13 and macOS 10.15*,
 support.apple.com/103769) : clés RSA ≥ 2048 bits, signature SHA-2, nom **dans le SAN** (le CN n'est
-plus lu), EKU `id-kp-serverAuth`, validité **≤ 825 jours**.
+plus lu), EKU `id-kp-serverAuth`, validité **≤ 825 jours**. La limite plus courte de 398 jours
+(2020) ne s'applique pas aux autorités ajoutées par l'utilisateur ou l'administrateur (Apple,
+*About upcoming limits on trusted certificates*, support.apple.com/102028).
 
 Schéma proposé (généré par l'application sur le Mac de l'utilisateur, jamais dans le dépôt) :
 
@@ -302,18 +323,27 @@ protège contre un tiers qui n'a **pas** de certificat accepté (faux serveur, m
   compatibilité MDN une fois la version d'iOS connue, et en P1 sur le téléphone).
 - **Clés longues** : Mac `M` (P-256, privée dans le Trousseau, publique dans le QR d'appairage) ;
   téléphone `T` (P-256 générée dans la PWA, `extractable: false`, publique envoyée à l'appairage).
+  `id_appairage` = 128 bits aléatoires (jamais l'id de la table), envoyé en clair dans TLS à
+  l'ouverture de session pour que le Mac retrouve `T_pub`.
 - **Clé de session** : à chaque ouverture, le téléphone génère une clé éphémère `t`, le Mac une clé
   éphémère `m` (secret de session persistant après coup : la fuite ultérieure de `T` ou `M` ne
   déchiffre pas une session passée) ;
   `IKM = ECDH(T, M) ‖ ECDH(t, m)` (Web Crypto : `deriveBits`, concaténés puis importés comme clé
   HKDF), `sel = nonce_tel ‖ nonce_mac` (2 × 128 bits aléatoires),
-  `transcript = SHA-256("PCRManager-saisie-v1" ‖ id_appairage ‖ T_pub ‖ M_pub ‖ t_pub ‖ m_pub)` ;
+  `transcript = SHA-256("PCRManager-saisie-v1" ‖ id_appairage ‖ T_pub ‖ M_pub ‖ t_pub ‖ m_pub)`
+  (champs de longueur fixe : `id_appairage` 16 octets, clés publiques non compressées de
+  65 octets, donc concaténation sans ambiguïté) ;
   deux clés AES-256-GCM distinctes, `info = transcript ‖ "tel->mac"` et `info = transcript ‖
   "mac->tel"` (lier les clés publiques éphémères et statiques au calcul évite qu'un tiers les
   échange sans être détecté).
 - **Confirmation de clé** : la réponse du Mac à l'ouverture contient un premier message chiffré
   (`seq = 0`, sens mac→tel, contenu fixe + `id_session`) ; le téléphone n'envoie **aucune** donnée
   tant qu'il ne l'a pas déchiffré. Un faux serveur est ainsi détecté avant le moindre envoi.
+  Dans l'autre sens, le Mac ne connaît le téléphone qu'au premier message `tel->mac` valide :
+  jusque-là la session est **à demi ouverte** (n'importe qui connaissant un `id_appairage` peut en
+  créer une) ; elle ne compte pas pour « 1 téléphone en session », ne remplace pas une session
+  confirmée du même téléphone et est détruite après 10 s sans message valide. Une nouvelle session
+  du même téléphone ne remplace l'ancienne qu'une fois confirmée.
   La clé publique `M` vient **du QR** (jamais du réseau) : un faux serveur qui se ferait passer pour
   le Mac (IP usurpée, mDNS empoisonné) ne peut pas calculer `ECDH(T, M)` → échec. C'est
   l'**épinglage** du Mac, indépendant du certificat TLS.
@@ -321,17 +351,33 @@ protège contre un tiers qui n'a **pas** de certificat accepté (faux serveur, m
   inclus dans les données associées (AAD) avec l'id de session, le sens et le **type de message**
   (route : liste, saisie, attente…), pour qu'un message chiffré ne puisse pas être rejoué sur une
   autre route ; IV de 96 bits = `seq` sur 96 bits (clé propre à chaque sens, donc jamais deux fois
-  le même IV avec la même clé) ; session close avant 2³² messages. Le récepteur refuse tout `seq` ≤
+  le même IV avec la même clé), étiquette GCM de 128 bits ; session close avant 2³² messages.
+  Le récepteur refuse tout `seq` ≤
   dernier accepté → **protection contre le rejeu et le réordonnancement**. Conséquence : le
   téléphone **sérialise** ses requêtes (une seule en vol : l'attente longue est annulée avant un
   envoi de saisie), sinon une requête plus ancienne arrivée en retard serait refusée ; un refus de
   `seq` ferme la session et le téléphone en rouvre une (la saisie reste en mémoire).
+- **Demande lancée par le Mac** (§ 7.2) : si l'attente longue est annulée ou coupée, la réponse qui
+  portait la demande peut être perdue. Le Mac garde donc la demande en attente tant que le
+  téléphone ne l'a pas confirmée (chaque requête du téléphone porte le dernier `seq` mac→tel
+  déchiffré) et la renvoie dans la réponse suivante, sous un nouveau `seq`.
+- **Durée de vie des `ref`** (§ 6) : la correspondance `ref` → id est liée au **téléphone appairé
+  et à l'exécution du serveur**, pas à la session chiffrée : une session rouverte (refus de `seq`,
+  coupure Wi-Fi, 15 min sans message) garde les mêmes `ref`, sinon la saisie restée en mémoire ne
+  pourrait plus être rattachée. Elle est détruite à l'arrêt du serveur, à la déconnexion du Mac et
+  à la révocation du téléphone ; l'ordre des suffixes de collision (« Ker. H. (1) ») est fixé pour
+  la même durée. `ref` inconnue (serveur relancé entre-temps) → refus « travailleur à choisir de
+  nouveau » : le téléphone garde les cotations, l'utilisateur rechoisit dans la nouvelle liste, et
+  le Mac affiche le nom complet à la validation (§ 6.3). Jamais de rattachement automatique par
+  libellé.
 - **Envoi idempotent** : chaque saisie porte un `id_saisie` aléatoire de 128 bits, contrôlé
   **avant** la résolution de `ref` ; un `id_saisie` déjà reçu renvoie **le même accusé** (pas une
-  erreur), même dans une nouvelle session et après un redémarrage du Mac (les `id_saisie` reçus sont
-  gardés en base, table `saisie_recue` ou table dédiée, 30 jours). Le téléphone n'efface la saisie
+  erreur), même dans une nouvelle session et après un redémarrage du Mac. Les `id_saisie` reçus sont
+  gardés 30 jours dans une **table dédiée** (`saisie_id_recu` : `id_saisie`, date de réception,
+  rien d'autre), **pas** dans `saisie_recue` dont la ligne est supprimée à la validation (§ 6.3) :
+  sinon un renvoi après validation recréerait la saisie. Le téléphone n'efface une saisie envoyée
   **qu'à réception de l'accusé** : un accusé perdu (coupure Wi-Fi) ne fait ni perdre la saisie ni
-  créer un doublon.
+  créer un doublon (sous réserve des effacements de § 4.2, qui priment).
 - **Durée** : session close après 15 min sans message, à l'arrêt du serveur et à la déconnexion du
   Mac ; clés de session effacées (`zeroize` côté Rust, références abandonnées côté PWA).
 
@@ -341,7 +387,7 @@ protège contre un tiers qui n'a **pas** de certificat accepté (faux serveur, m
 
 | Sens | Champ | Forme | Remarque |
 |------|-------|-------|----------|
-| Mac → tél. | travailleur | `{ ref: "r_8f3a…", label: "Ker. H." }` | `ref` = 128 bits aléatoires, correspondance gardée **en mémoire du Mac**, détruite en fin de session ; jamais l'id de la base. |
+| Mac → tél. | travailleur | `{ ref: "r_8f3a…", label: "Ker. H." }` | `ref` = 128 bits aléatoires, correspondance gardée **en mémoire du Mac**, détruite en fin de session de saisie (arrêt du serveur, déconnexion, révocation : la « session » de la décision du 07/12/2026, pas la session chiffrée de § 5.3) ; jamais l'id de la base. |
 | Mac → tél. | date proposée | date du jour | Aucune date du travailleur. |
 | Mac → tél. | grille | **rien** | Les 14 items sont dans la PWA (code partagé) ; seul le code de grille est vérifié. |
 | tél. → Mac | `ref`, `date_evaluation` (ISO), `cotations` (14 × code → A / E / N / NV), `brouillon` | quelques centaines d'octets | Ni nom, ni fonction, ni NIR. |
@@ -382,7 +428,10 @@ existant pré-rempli (`EvaluationForm`, `VtGrilleModal`), vérifie, puis enregis
 habituelle ; la ligne reçue est alors supprimée. Aucun enregistrement définitif sans action sur le
 Mac. Alternative : enregistrement direct (en brouillon pour une évaluation). **Décision requise :
 validation obligatoire sur le Mac ou enregistrement direct.** Les saisies reçues ne sont jamais
-exportées dans les sauvegardes (proposé) : conséquence à afficher, une saisie reçue mais pas encore
+exportées dans les sauvegardes (proposé), pas plus que `saisie_id_recu` ni la table des
+téléphones appairés `telephone_appaire` (la clé `M` est « cet appareil uniquement » : restaurés
+sur un autre Mac, ces appairages ne serviraient à rien et laisseraient croire à un téléphone
+reconnu) ; conséquence à afficher, une saisie reçue mais pas encore
 validée est perdue si le Mac est perdu ou réinitialisé avant validation ; l'application affiche le
 nombre de saisies en attente (tableau de bord, et avertissement avant une sauvegarde ou une
 réinitialisation). Une saisie reçue est contrôlée par les validateurs Rust **à la réception**
@@ -424,7 +473,9 @@ Précisions :
   donne accès au certificat TLS, la PWA ne pourrait pas la vérifier.
 - La réponse `{ id_appairage }` est chiffrée avec une clé
   `HKDF-SHA256(IKM = ECDH(T, M), sel = C, info = "PCRManager-appairage-v1" ‖ T_pub ‖ M_pub)` : seul
-  le téléphone qui détient `T` la lit, et la déchiffrer prouve que le serveur détient `M`.
+  le téléphone qui détient `T` la lit, et la déchiffrer prouve que le serveur détient `M`. Cette clé
+  ne chiffre qu'**un seul** message (`C` est à usage unique) : IV aléatoire de 96 bits joint au
+  message, AAD = `"appairage"`.
 - `C` est consommé par la **première** requête valide : une seconde requête avec le même `C`
   (QR photographié, regard par-dessus l'épaule) annule l'appairage en cours et affiche une alerte
   sur le Mac ; le code de vérification à 6 chiffres permet de voir qu'un autre appareil a répondu.
@@ -478,6 +529,8 @@ depuis le Mac sont possibles. **Décision requise.**
 | Attaquant sur le même Wi-Fi (actif) | Se connecte au port du Mac, tente d'appairer | Appairage impossible sans le code `C` du QR + acceptation sur le Mac + code de vérification ; limites de débit ; serveur éteint par défaut. |
 | Faux serveur « Mac » | Usurpation d'IP / de réponse mDNS, point d'accès pirate | Certificat d'une autorité locale dont la clé est détruite (option A) + clé `M_pub` épinglée depuis le QR : sans `M`, aucune clé de session. |
 | Rejeu / réordonnancement | Renvoi d'une saisie capturée | `seq` strictement croissant dans l'AAD, sessions éphémères, `id_saisie` refusé une seconde fois. |
+| Sessions à demi ouvertes | Un tiers qui connaît un `id_appairage` ouvre des sessions pour occuper la place du vrai téléphone | Session comptée seulement après le premier message `tel->mac` valide, détruite après 10 s sinon (§ 5.3). |
+| Saisie rattachée au mauvais travailleur | Session rouverte, `ref` perdue, nouvel ordre des suffixes « (1) » / « (2) » | `ref` stables pendant l'exécution du serveur, jamais de rattachement par libellé, nom complet affiché sur le Mac (§ 5.3, § 6.3). |
 | Téléphone volé / déverrouillé | Accès à la PWA | Aucune donnée stockée (seulement la clé d'appairage) ; aucune session si le Mac n'a pas activé la saisie ; révocation depuis le Mac (ferme la session en cours) ; liste abrégée seulement si autorisée ; les saisies envoyées passent par la boîte « Saisies reçues » (si la décision 5 la retient), ce qui bloque une saisie fabriquée. |
 | Autorité d'un attaquant approuvée sur le téléphone | Profil substitué à l'installation, ou téléphone géré (MDM) avec proxy d'entreprise | Profil par AirDrop seulement + comparaison d'empreinte (§ 5.2). **Non couvert** par le chiffrement de bout en bout (le code de la PWA viendrait de l'attaquant). Téléphone géré par un MDM tiers : déconseillé pour la saisie (à écrire dans la documentation utilisateur). |
 | QR d'appairage photographié | Un tiers scanne le QR avant le vrai téléphone | `C` à usage unique, seconde tentative = alerte et annulation, code de vérification à 6 chiffres, acceptation sur le Mac. |
@@ -572,6 +625,10 @@ Chaque lot est autonome et relu seul (pipeline habituel : impl, revues UI / donn
   https://support.apple.com/102390
 - Apple — *Requirements for trusted certificates in iOS 13 and macOS 10.15* :
   https://support.apple.com/103769
+- Apple — *About upcoming limits on trusted certificates* (398 jours, sauf autorités ajoutées par
+  l'utilisateur) : https://support.apple.com/102028
+- MDN — en-tête `Origin` (absent des `GET` / `HEAD` de même origine) :
+  https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Origin
 - Apple — *Use private Wi-Fi addresses on iPhone* : https://support.apple.com/102509
 - WebKit — *Full Third-Party Cookie Blocking and More* (plafond de 7 jours, applications d'écran
   d'accueil) : https://webkit.org/blog/10218/full-third-party-cookie-blocking-and-more/
