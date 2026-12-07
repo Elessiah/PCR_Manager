@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { renderWithProviders, screen, waitFor } from '../../../test/test-utils'
+import { renderWithProviders, screen, waitFor, fireEvent } from '../../../test/test-utils'
 import userEvent from '@testing-library/user-event'
 import { invoke } from '@tauri-apps/api/core'
 import TravailleurFiche from '../TravailleurFiche'
@@ -215,6 +215,28 @@ describe('TravailleurFiche', () => {
       await openEdit()
       expect(screen.getByLabelText(/N° porteur dosimétrie passive/)).toHaveAttribute('maxLength', '50')
       expect(screen.getByLabelText(/N° dosimétrie opérationnelle/)).toHaveAttribute('maxLength', '50')
+    })
+
+    // Lot M (revue sécurité cycle 1) : sélection relâchée hors de la fenêtre ou barre de
+    // défilement du fond : la modification en cours n'est pas perdue.
+    it('le fond ne ferme la fenêtre que pour un vrai clic à côté', async () => {
+      const user = await openEdit()
+      const naissance = screen.getByLabelText(/Date de naissance/)
+      await user.clear(naissance)
+      await user.type(naissance, '16/01/1980')
+      const fond = screen.getByRole('heading', { name: /Modifier le travailleur/ }).parentElement!.parentElement!
+      expect(fond.className).toMatch(/fixed inset-0/)
+      fireEvent.mouseDown(naissance)
+      fireEvent.click(fond)
+      expect(screen.getByLabelText(/Date de naissance/)).toHaveValue('16/01/1980')
+      Object.defineProperty(fond, 'offsetWidth', { configurable: true, value: 1000 })
+      Object.defineProperty(fond, 'clientWidth', { configurable: true, value: 985 })
+      fireEvent.mouseDown(fond, { clientX: 995 })
+      fireEvent.click(fond, { clientX: 995 })
+      expect(screen.getByLabelText(/Date de naissance/)).toHaveValue('16/01/1980')
+      fireEvent.mouseDown(fond, { clientX: 10 })
+      fireEvent.click(fond, { clientX: 10 })
+      expect(screen.queryByRole('heading', { name: /Modifier le travailleur/ })).toBeNull()
     })
 
     it('affiche la date de naissance au format JJ/MM/AAAA', async () => {

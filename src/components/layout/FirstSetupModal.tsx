@@ -133,7 +133,7 @@ export default function FirstSetupModal() {
   if (etablissement && etablissement.denomination.trim() !== '' && etablissement.denomination !== 'Cabinet Cardio Démo') return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
+    <div style={{ marginTop: 0 }} className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
       <div
         role="dialog"
         aria-modal="true"

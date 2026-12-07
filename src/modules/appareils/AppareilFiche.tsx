@@ -250,7 +250,7 @@ export default function AppareilFiche() {
       {showEditModal && <AppareilFormModal appareil={appareil} onClose={() => setShowEditModal(false)} />}
 
       {showDeleteModal && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={() => setShowDeleteModal(false)}>
+        <div style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={() => setShowDeleteModal(false)}>
           <div role="dialog" aria-modal="true" aria-label="Supprimer l'appareil" className="bg-surface border border-border rounded-lg shadow-lg w-full max-w-sm p-6" onClick={e => e.stopPropagation()}>
             <h2 className="text-lg font-semibold mb-2">Supprimer l'appareil</h2>
             <p className="text-sm text-textMuted mb-3">

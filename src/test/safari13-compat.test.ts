@@ -134,6 +134,27 @@ describe('bundle de production : CSS et regex compatibles Safari 13', () => {
     expect(fautives).toEqual([]);
   });
 
+  // Vérification Catalina (lot M, 07/12/2026) : unités et propriétés absentes de Safari 13.1
+  // (caniuse « viewport-unit-variants » : Safari 15.4 ; « css-overscroll-behavior » : Safari 16 ;
+  // MDN « scrollbar-gutter » : Safari 18.2 ; « content-visibility » : Safari 18).
+  it('aucune unité dvh/svh/lvh ni propriété overscroll-behavior / scrollbar-gutter / content-visibility', () => {
+    expect(css).not.toMatch(/\d(dvh|svh|lvh|dvw|svw|lvw)\b/);
+    expect(css).not.toMatch(/[;{](overscroll-behavior(-[xy])?|scrollbar-gutter|content-visibility):/);
+  });
+
+  // Lot M : mise en page bornée et fenêtres défilant par leur fond, en CSS connu de Safari 13
+  // (Grid : Safari 10.1 ; flex-shrink, min-height, margin:auto en flex : Safari 9 ; sticky
+  // sans préfixe : Safari 13, caniuse « css-sticky »).
+  it('les classes du lot M produisent des déclarations connues de Safari 13', () => {
+    expect(css).toContain(String.raw`.grid-rows-\[minmax\(0\,1fr\)\]{grid-template-rows:minmax(0,1fr)}`);
+    expect(css).toMatch(/\.min-h-0\{min-height:0px\}/);
+    expect(css).toMatch(/\.min-h-full\{min-height:100%\}/);
+    expect(css).toMatch(/\.shrink-0\{flex-shrink:0\}/);
+    expect(css).toMatch(/\.m-auto\{margin:auto\}/);
+    expect(css).toMatch(/\.inset-0\{top:0;right:0;bottom:0;left:0\}/);
+    expect(css).toMatch(/\.sticky\{position:sticky\}/);
+  });
+
   it('le bouton du préambule Tailwind garde son fond transparent', () => {
     expect(css).toMatch(/(^|\})button\{-webkit-appearance:button;background-color:transparent/);
   });

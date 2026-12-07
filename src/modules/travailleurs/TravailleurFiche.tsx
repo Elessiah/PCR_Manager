@@ -8,6 +8,7 @@ import { Button } from '../../components/ui/Button';
 import { FormError } from '../../components/ui/FormField';
 import { toast } from 'sonner';
 import { getErrorMessage } from '../../lib/errors';
+import { useClicFond } from '../../hooks/useClicFond';
 import TravailleurFormFields from './TravailleurFormFields';
 import { normalizeTravailleur, travailleurToValues, useTravailleurForm } from './travailleurForm';
 import { ChevronLeft, Users, Shield, Pencil, Trash2 } from 'lucide-react';
@@ -184,7 +185,7 @@ export default function TravailleurFiche() {
       )}
 
       {deleteOpen && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={() => setDeleteOpen(false)}>
+        <div style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={() => setDeleteOpen(false)}>
           <div className="bg-surface border border-border rounded-lg shadow-lg w-full max-w-sm p-6" onClick={e => e.stopPropagation()}>
             <h2 className="text-lg font-semibold mb-2">Supprimer le travailleur</h2>
             <p className="text-sm text-textMuted mb-6">
@@ -232,6 +233,9 @@ function EditTravailleurModal({ travailleur, onClose, onSaved }: {
     onError: (err: unknown) => setError(getErrorMessage(err, "Impossible d'enregistrer les modifications")),
   });
 
+  // Fond : ne ferme que pour un vrai clic à côté (ni barre de défilement, ni sélection relâchée).
+  const fond = useClicFond(onClose);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (isPending || !form.checkBeforeSubmit()) return;
@@ -240,7 +244,7 @@ function EditTravailleurModal({ travailleur, onClose, onSaved }: {
   };
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 overflow-y-auto py-8" onClick={onClose}>
+    <div ref={fond.fondRef} style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 overflow-y-auto py-8" onMouseDown={fond.onMouseDown} onClick={fond.onClick}>
       <div className="bg-surface border border-border rounded-lg shadow-lg w-full max-w-2xl p-6 m-auto" onClick={e => e.stopPropagation()}>
         <h2 className="text-lg font-semibold mb-1">Modifier le travailleur</h2>
         <p className="text-xs text-textSoft mb-4">
