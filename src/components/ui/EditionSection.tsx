@@ -6,7 +6,8 @@
 // Entrée enregistre (formulaire), Échap annule ; le focus va au premier champ à l'ouverture
 // et revient au bouton « Modifier » après l'enregistrement ou l'annulation.
 // Compatible Safari 13 (WKWebView de macOS Catalina) : pas de <dialog>, pas de window.confirm,
-// Element.closest / scrollIntoView (Safari 9+) seulement.
+// Element.closest seulement ; centrage à la main (`centrerDansLaVue`, options de scrollIntoView
+// ignorées avant Safari 14).
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { AlertTriangle, Pencil, Save } from 'lucide-react';
@@ -14,10 +15,11 @@ import { Button } from './Button';
 import { Card, CardBody, CardHead, CardTitle } from './Card';
 import { FormError } from './FormField';
 import { cn } from '../../lib/cn';
+import { centrerDansLaVue } from '../../lib/defilement';
 
 type Demande =
   | { kind: 'section'; id: string; titre: string }
-  | { kind: 'navigation'; href: string; libelle?: string };
+  | { kind: 'navigation'; href: string; libelle?: string; replace?: boolean; focus?: string };
 
 interface EditionSectionsCtx {
   /** Section en édition (une seule à la fois), ou null. */
@@ -45,15 +47,24 @@ export const idFormulaireSection = (id: string) => `section-${id}-form`;
  * `demanderNavigation`, qui rend false et affiche la confirmation si une section a des
  * modifications non enregistrées.
  */
-let gardeNavigation: ((href: string, libelle?: string) => boolean) | null = null;
+let gardeNavigation: ((href: string, options?: OptionsNavigation) => boolean) | null = null;
+
+export interface OptionsNavigation {
+  /** Texte du bouton d'abandon (défaut « Abandonner et quitter la page »). */
+  libelle?: string;
+  /** Remplace l'entrée de l'historique (changement d'onglet de la fiche), comme sans saisie. */
+  replace?: boolean;
+  /** id de l'élément à focaliser après la navigation (ex. l'onglet ouvert). */
+  focus?: string;
+}
 
 /**
- * true : la navigation peut avoir lieu ; false : confirmation affichée dans la section ouverte.
- * `libelle` : texte du bouton d'abandon (défaut « Abandonner et quitter la page »), ex. pour un
- * changement d'onglet de la fiche (lot O2).
+ * true : la navigation peut avoir lieu ; false : confirmation affichée dans la section ouverte
+ * (`options` : libellé du bouton d'abandon, historique, focus après l'abandon ; ex. changement
+ * d'onglet de la fiche, lot O2).
  */
-export function demanderNavigation(href: string, libelle?: string): boolean {
-  return gardeNavigation ? gardeNavigation(href, libelle) : true;
+export function demanderNavigation(href: string, options?: OptionsNavigation): boolean {
+  return gardeNavigation ? gardeNavigation(href, options) : true;
 }
 
 /** Lien interne cliqué (barre latérale…) : chemin cible, ou null s'il ne faut pas l'intercepter. */
@@ -122,7 +133,11 @@ export function EditionSectionsProvider({ children }: { children: React.ReactNod
     } else {
       setActive(null);
       // Après le rendu : la page quitte l'édition, puis la navigation a lieu.
-      setTimeout(() => navigate(d.href), 0);
+      setTimeout(() => {
+        navigate(d.href, d.replace ? { replace: true } : undefined);
+        const focus = d.focus;
+        if (focus) setTimeout(() => document.getElementById(focus)?.focus(), 0);
+      }, 0);
     }
   }, [navigate]);
 
@@ -140,9 +155,9 @@ export function EditionSectionsProvider({ children }: { children: React.ReactNod
       e.preventDefault();
       setDemande({ kind: 'navigation', href });
     };
-    const garde = (href: string, libelle?: string) => {
+    const garde = (href: string, options?: OptionsNavigation) => {
       if (href === chemin) return true;
-      setDemande({ kind: 'navigation', href, libelle });
+      setDemande({ kind: 'navigation', href, ...options });
       return false;
     };
     document.addEventListener('click', surClic, true);
@@ -174,7 +189,7 @@ function GardeModifications({ titre }: { titre: string }) {
 
   useEffect(() => {
     if (!demande) return;
-    zone.current?.scrollIntoView?.({ block: 'center' });
+    centrerDansLaVue(zone.current);
     premier.current?.focus();
   }, [demande]);
 

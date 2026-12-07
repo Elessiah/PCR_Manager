@@ -2,13 +2,15 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import { invoke } from '@tauri-apps/api/core';
 import { act } from 'react';
-import { Link, useLocation } from 'react-router';
+import { Link, useLocation, useNavigationType } from 'react-router';
+import { toast } from 'sonner';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { renderWithProviders, screen, waitFor, within } from '../../../test/test-utils';
 import AppareilFiche from '../AppareilFiche';
 import type { Appareil, Travailleur } from '../../../types/domain';
 
 vi.mock('@tauri-apps/api/core');
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 // Lot O2 : fiche appareil modifiable en place, section par section (comme l'établissement, lot O).
 const app: Appareil = {
@@ -71,7 +73,8 @@ beforeEach(() => {
 
 function Emplacement() {
   const l = useLocation();
-  return <div data-testid="emplacement">{`${l.pathname}${l.search}`}</div>;
+  const type = useNavigationType();
+  return <><div data-testid="emplacement">{`${l.pathname}${l.search}`}</div><div data-testid="type-navigation">{type}</div></>;
 }
 
 async function rendre(route = '/appareils/1') {
@@ -307,6 +310,97 @@ describe('AppareilFiche — édition section par section', () => {
     expect(screen.queryByLabelText(/Désignation/)).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Arceau bloc 2' })).toBeInTheDocument();
     expect(calls('appareil_update')).toHaveLength(0);
+  });
+
+  it.each([
+    ['Caractéristiques techniques'],
+    ['Informations générales'],
+  ])('AppareilFiche_legacyTypeOutsideList_keptWhenSaving_%s', async titre => {
+    // Type enregistré hors de la liste (ancienne valeur « Volant ») : jamais effacé par une
+    // section qui ne le modifie pas (revue de code, lot O2).
+    mock(() => ({ ...app, type_: 'Volant' }));
+    const user = await rendre();
+    await user.click(modifier(titre));
+    await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+    await waitFor(() => expect(calls('appareil_update')).toHaveLength(1));
+    expect(calls('appareil_update')[0][1]).toEqual({ ...PAYLOAD_INCHANGE, type: 'Volant' });
+  });
+
+  it('AppareilFiche_legacyTypeOutsideList_replacedWhenATypeIsChosen', async () => {
+    mock(() => ({ ...app, type_: 'Volant' }));
+    const user = await rendre();
+    await user.click(modifier('Informations générales'));
+    expect(screen.getByLabelText("Type d'installation")).toHaveValue('');
+    await user.selectOptions(screen.getByLabelText("Type d'installation"), 'Deplacable');
+    await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+    await waitFor(() => expect(calls('appareil_update')).toHaveLength(1));
+    expect(calls('appareil_update')[0][1]).toEqual({ ...PAYLOAD_INCHANGE, type: 'Deplacable' });
+  });
+
+  it('AppareilFiche_reloadFailsRightAfterSave_userToldSavedButNotReloaded', async () => {
+    let getEchoue = false;
+    mock(() => {
+      if (getEchoue) throw 'database is locked';
+      return app;
+    }, { appareil_update: () => { getEchoue = true; return null; } });
+    const user = await rendre();
+    await user.click(modifier('Caractéristiques techniques'));
+    const kv = screen.getByLabelText(/Tension nominale/);
+    await user.clear(kv);
+    await user.type(kv, '90{Enter}');
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/^Modifications enregistrées, mais la fiche n'a pas pu être rechargée/)), { timeout: 15000 });
+    expect(toast.success).not.toHaveBeenCalled();
+  }, 20000);
+
+  it('AppareilFiche_reloadSucceeds_noReloadWarning', async () => {
+    const user = await rendre();
+    await user.click(modifier('Caractéristiques techniques'));
+    await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+    await waitFor(() => expect(document.activeElement).toBe(modifier('Caractéristiques techniques')));
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('AppareilFiche_abandonBeforeTabSwitch_replacesHistoryAndFocusesTab', async () => {
+    const user = await rendre();
+    await user.click(modifier('Informations générales'));
+    await user.type(screen.getByLabelText('Marque'), 'X');
+    await user.click(screen.getByRole('tab', { name: /Contrôles/ }));
+    await user.click(screen.getByRole('button', { name: "Abandonner et ouvrir l'onglet « Contrôles »" }));
+    await waitFor(() => expect(screen.getByTestId('emplacement')).toHaveTextContent('/appareils/1?onglet=controles'));
+    expect(screen.getByTestId('type-navigation')).toHaveTextContent('REPLACE');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('tab', { name: /Contrôles/ })));
+  });
+
+  it('AppareilFiche_savePending_tabAndBackDoNothing', async () => {
+    let finir: () => void = () => {};
+    mock(undefined, { appareil_update: () => new Promise<void>(r => { finir = r; }) });
+    const user = await rendre();
+    await user.click(modifier('Caractéristiques techniques'));
+    await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Enregistrement…/ })).toBeDisabled());
+    await user.click(screen.getByRole('tab', { name: /Maintenances/ }));
+    await user.click(screen.getByRole('button', { name: /^Appareils$/ }));
+    expect(screen.getByTestId('emplacement')).toHaveTextContent(/^\/appareils\/1$/);
+    expect(screen.getByRole('region', { name: 'Caractéristiques techniques' })).toBeInTheDocument();
+    await act(async () => { finir(); });
+    await waitFor(() => expect(modifier('Informations générales')).toBeEnabled());
+  });
+
+  it('AppareilFiche_listNotLoaded_backendDuplicateSerialShownInSection', async () => {
+    // Liste des appareils indisponible : le contrôle de doublon du backend
+    // (`check_numero_serie_unique`) reste la garantie ; son message s'affiche dans la section.
+    mock(undefined, {
+      appareil_list: () => Promise.reject('database is locked'),
+      appareil_update: () => Promise.reject('Ce numéro de série est déjà utilisé par un autre appareil'),
+    });
+    const user = await rendre();
+    await user.click(modifier('Informations générales'));
+    const ns = screen.getByLabelText(/Numéro de série/);
+    await user.clear(ns);
+    await user.type(ns, 'SN-2{Enter}');
+    const gen = screen.getByRole('region', { name: 'Informations générales' });
+    expect(await within(gen).findByText(/déjà utilisé/)).toBeInTheDocument();
+    expect(ns).toHaveValue('SN-2');
   });
 
   it('AppareilFiche_dateFormatted_JJMMAAAA', async () => {

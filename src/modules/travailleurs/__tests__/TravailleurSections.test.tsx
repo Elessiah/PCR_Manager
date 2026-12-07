@@ -2,11 +2,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import { invoke } from '@tauri-apps/api/core';
 import { act } from 'react';
-import { Link, useLocation } from 'react-router';
+import { Link, useLocation, useNavigationType } from 'react-router';
+import { toast } from 'sonner';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { renderWithProviders, screen, waitFor, within } from '../../../test/test-utils';
 import TravailleurFiche from '../TravailleurFiche';
 import type { Travailleur } from '../../../types/domain';
+
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 // Lot O2 : fiche travailleur modifiable en place, section par section (comme l'établissement, lot O).
 const trav: Travailleur = {
@@ -90,7 +93,8 @@ beforeEach(() => {
 
 function Emplacement() {
   const l = useLocation();
-  return <div data-testid="emplacement">{`${l.pathname}${l.search}`}</div>;
+  const type = useNavigationType();
+  return <><div data-testid="emplacement">{`${l.pathname}${l.search}`}</div><div data-testid="type-navigation">{type}</div></>;
 }
 
 async function rendre(route = '/travailleurs/1') {
@@ -270,6 +274,45 @@ describe('TravailleurFiche — édition section par section', () => {
     expect(modifier('Suivi réglementaire')).toBeEnabled();
     expect(calls('travailleur_update')).toHaveLength(0);
   });
+
+  it('TravailleurFiche_abandonBeforeTabSwitch_replacesHistoryAndFocusesTab', async () => {
+    const user = await rendre();
+    await user.click(modifier('Coordonnées'));
+    await user.type(screen.getByLabelText('Email'), 'x');
+    await user.click(screen.getByRole('button', { name: /Habilitation/ }));
+    await user.click(screen.getByRole('button', { name: "Abandonner et ouvrir l'onglet « Habilitation »" }));
+    await waitFor(() => expect(screen.getByTestId('emplacement')).toHaveTextContent('/travailleurs/1?tab=hab'));
+    expect(screen.getByTestId('type-navigation')).toHaveTextContent('REPLACE');
+    await waitFor(() => expect(document.activeElement).toBe(document.getElementById('onglet-travailleur-hab')));
+  });
+
+  it('TravailleurFiche_savePending_tabAndBackDoNothing', async () => {
+    let finir: () => void = () => {};
+    mock(undefined, { travailleur_update: () => new Promise<void>(r => { finir = r; }) });
+    const user = await rendre();
+    await user.click(modifier('Coordonnées'));
+    await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Enregistrement…/ })).toBeDisabled());
+    await user.click(screen.getByRole('button', { name: /Habilitation/ }));
+    await user.click(screen.getByRole('button', { name: /^Travailleurs$/ }));
+    expect(screen.getByTestId('emplacement')).toHaveTextContent(/^\/travailleurs\/1$/);
+    expect(screen.getByRole('region', { name: 'Coordonnées' })).toBeInTheDocument();
+    await act(async () => { finir(); });
+    await waitFor(() => expect(modifier('Identité')).toBeEnabled());
+  });
+
+  it('TravailleurFiche_reloadFailsRightAfterSave_userToldSavedButNotReloaded', async () => {
+    let getEchoue = false;
+    mock(() => {
+      if (getEchoue) throw 'database is locked';
+      return trav;
+    }, { travailleur_update: () => { getEchoue = true; return null; } });
+    const user = await rendre();
+    await user.click(modifier('Coordonnées'));
+    await user.type(screen.getByLabelText('Email'), 'x');
+    await user.click(screen.getByRole('button', { name: /Enregistrer/ }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/^Modifications enregistrées, mais la fiche n'a pas pu être rechargée/)), { timeout: 15000 });
+  }, 20000);
 
   it('TravailleurFiche_cleanSection_tabSwitchClosesIt', async () => {
     const user = await rendre();

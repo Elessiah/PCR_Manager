@@ -49,6 +49,8 @@ const API_INTERDITES: [string, RegExp][] = [
   ['Blob.text / arrayBuffer / stream', /\b(blob|file|fichier)\.(text|arrayBuffer|stream)\(/i],
   ['MediaQueryList.addEventListener', /matchMedia\([^)]*\)\.addEventListener/],
   ['regex lookbehind (Safari 16.4)', /\(\?<[=!]/],
+  // Options ignorées avant Safari 14 (élément placé en haut, sous l'en-tête) : centrerDansLaVue.
+  ['scrollIntoView avec options (Safari 14)', /scrollIntoView\??\.?\(\s*\{/],
 ];
 
 describe('code source : API et regex connues de Safari 13', () => {

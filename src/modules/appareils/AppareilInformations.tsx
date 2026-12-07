@@ -42,6 +42,18 @@ export const SECTIONS_APPAREIL: Readonly<Record<SectionAppareil, DefinitionSecti
 const sectionDuChamp = (f: AppareilChamp): SectionAppareil =>
   SECTIONS_APPAREIL.generales.champs.indexOf(f) >= 0 ? 'generales' : 'caracteristiques';
 
+/**
+ * Charge utile d'`appareil_update` : un type enregistré hors de la liste (ancienne valeur, ex.
+ * « Fixe ») apparaît vide dans le formulaire ; tant qu'aucun type n'est choisi, il est renvoyé
+ * tel quel au lieu d'être effacé (une section qui ne montre même pas le type ne doit pas le
+ * perdre ; aucune perte de donnée après 1.5.0).
+ */
+export function payloadConservantType(appareil: Appareil, v: AppareilFormValues) {
+  const p = appareilPayload(v);
+  if (!v.type && appareil.type_ && !valuesFromAppareil(appareil).type) p.type = appareil.type_;
+  return p;
+}
+
 export default function AppareilInformations({ appareil, dataUpdatedAt, cle }: {
   appareil: Appareil;
   /** `dataUpdatedAt` et clé de la requête de la fiche (jamais d'envoi depuis un cache périmé). */
@@ -63,7 +75,7 @@ export default function AppareilInformations({ appareil, dataUpdatedAt, cle }: {
     valider: v => validateAppareil(v, autres),
     normaliser: appareilPayload,
     // Même appel que l'ancienne fenêtre « Modifier l'appareil » (fiche complète).
-    enregistrer: v => api.appareil.update({ id: appareil.id, etablissementId: appareil.etablissement_id, ...appareilPayload(v) }),
+    enregistrer: v => api.appareil.update({ id: appareil.id, etablissementId: appareil.etablissement_id, ...payloadConservantType(appareil, v) }),
     apresEnregistrement: () => Promise.all([
       qc.invalidateQueries({ queryKey: ['appareils'] }),
       qc.invalidateQueries({ queryKey: cle }),

@@ -9,6 +9,7 @@ import {
   validatePhone,
   validateSiret,
 } from '../../lib/formats';
+import { centrerDansLaVue } from '../../lib/defilement';
 
 export const STATUTS_JURIDIQUES = [
   'SAS',
@@ -139,6 +140,6 @@ export function focusFirstError(
   const el = document.getElementById(`${prefix}${first}`);
   if (el) {
     el.focus();
-    el.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    centrerDansLaVue(el);
   }
 }

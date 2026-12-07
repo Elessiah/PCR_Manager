@@ -65,20 +65,24 @@ function FicheAppareil() {
   const appareilId = Number(id);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { active, terminer } = useEditionSections();
+  const { active, terminer, occupe } = useEditionSections();
   const [searchParams, setSearchParams] = useSearchParams();
   const ongletParam = searchParams.get('onglet');
   const onglet: Onglet = estOnglet(ongletParam) ? ongletParam : 'informations';
   /** false : section modifiée, confirmation affichée dans la section (l'onglet ne change pas). */
+  // Pendant un enregistrement, l'onglet ne change pas (section démontée en cours d'envoi sinon).
   const choisirOnglet = (o: Onglet): boolean => {
     if (o === onglet) return true;
+    if (occupe) return false;
     const libelle = ONGLETS.find(x => x.id === o)!.label;
-    if (!demanderNavigation(`/appareils/${id}${o === 'informations' ? '' : `?onglet=${o}`}`, `Abandonner et ouvrir l'onglet « ${libelle} »`)) return false;
+    const href = `/appareils/${id}${o === 'informations' ? '' : `?onglet=${o}`}`;
+    if (!demanderNavigation(href, { libelle: `Abandonner et ouvrir l'onglet « ${libelle} »`, replace: true, focus: `onglet-${o}` })) return false;
     if (active !== null) terminer(active);
     setSearchParams(o === 'informations' ? {} : { onglet: o }, { replace: true });
     return true;
   };
   const retourListe = () => {
+    if (occupe) return;
     if (demanderNavigation('/appareils')) navigate('/appareils');
   };
 

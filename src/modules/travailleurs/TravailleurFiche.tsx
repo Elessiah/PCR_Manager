@@ -82,20 +82,24 @@ function FicheTravailleur() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const qc = useQueryClient();
-  const { active, terminer } = useEditionSections();
+  const { active, terminer, occupe } = useEditionSections();
   // Onglet dans l'adresse (?tab=hab) : l'abandon d'une saisie avant de changer d'onglet y navigue.
   const activeTab: OngletTravailleur = searchParams.get('tab') === 'hab' ? 'hab' : 'perso';
   const [deleteOpen, setDeleteOpen] = useState(false);
 
   // Changer d'onglet ou quitter la fiche avec une section modifiée : confirmation dans la section.
+  // Pendant un enregistrement, l'onglet ne change pas : la section et son éventuelle erreur
+  // resteraient sinon démontées en cours d'envoi.
   const changerOnglet = (onglet: OngletTravailleur) => {
-    if (onglet === activeTab) return;
+    if (onglet === activeTab || occupe) return;
     const libelle = ONGLETS_TRAVAILLEUR.find(o => o.value === onglet)!.label;
-    if (!demanderNavigation(`/travailleurs/${id}${onglet === 'hab' ? '?tab=hab' : ''}`, `Abandonner et ouvrir l'onglet « ${libelle} »`)) return;
+    const href = `/travailleurs/${id}${onglet === 'hab' ? '?tab=hab' : ''}`;
+    if (!demanderNavigation(href, { libelle: `Abandonner et ouvrir l'onglet « ${libelle} »`, replace: true, focus: `onglet-travailleur-${onglet}` })) return;
     if (active !== null) terminer(active);
     setSearchParams(onglet === 'hab' ? { tab: 'hab' } : {}, { replace: true });
   };
   const retourListe = () => {
+    if (occupe) return;
     if (demanderNavigation('/travailleurs')) navigate('/travailleurs');
   };
 
@@ -175,6 +179,7 @@ function FicheTravailleur() {
         {ONGLETS_TRAVAILLEUR.map(tab => (
           <button
             key={tab.value}
+            id={`onglet-travailleur-${tab.value}`}
             type="button"
             onClick={() => changerOnglet(tab.value)}
             className={`bg-transparent border-0 px-3.5 py-2.5 font-semibold text-[13.5px] inline-flex items-center gap-2 border-b-2 -mb-px transition-colors ${

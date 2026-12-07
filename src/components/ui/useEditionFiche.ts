@@ -15,6 +15,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient, type QueryKey } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { getErrorMessage } from '../../lib/errors';
+import { centrerDansLaVue } from '../../lib/defilement';
 import { useEditionSections } from './EditionSection';
 
 export interface DefinitionSection<F extends string> {
@@ -23,6 +24,9 @@ export interface DefinitionSection<F extends string> {
   /** id DOM du premier champ (focus à l'ouverture). */
   premierChamp: string;
 }
+
+export const MSG_ENREGISTRE_NON_RECHARGE =
+  "Modifications enregistrées, mais la fiche n'a pas pu être rechargée : les valeurs affichées peuvent être anciennes. Rouvrez la fiche dans un instant.";
 
 export const MSG_CHAMPS_A_CORRIGER = 'Certains champs sont à corriger : voir les messages en rouge sous les champs.';
 
@@ -62,7 +66,7 @@ export function focusPremierChamp(ids: string[]) {
     if (!premier || (premier.compareDocumentPosition(el) & 2) !== 0) premier = el; // 2 = el précède premier
   }
   premier?.focus();
-  premier?.scrollIntoView?.({ block: 'center' });
+  centrerDansLaVue(premier);
 }
 
 export function useEditionFiche<T, V, F extends keyof V & string, S extends string>(o: OptionsEditionFiche<T, V, F, S>) {
@@ -106,6 +110,13 @@ export function useEditionFiche<T, V, F extends keyof V & string, S extends stri
       await opts.current.apresEnregistrement();
       setErreur(null);
       terminer(section);
+      // Enregistré, mais la fiche n'a pas été rechargée (rechargement échoué) : la lecture
+      // montre encore les anciennes valeurs ; le dire plutôt que de laisser croire à une perte.
+      const etat = queryClient.getQueryState(opts.current.cle);
+      if (!etat || etat.dataUpdatedAt < enregistreA.current) {
+        toast.error(MSG_ENREGISTRE_NON_RECHARGE);
+        return;
+      }
       if (opts.current.messageSucces) toast.success(opts.current.messageSucces);
     },
     onError: err => {
