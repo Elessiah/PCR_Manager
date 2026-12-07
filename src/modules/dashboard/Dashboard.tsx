@@ -117,6 +117,8 @@ export default function Dashboard() {
   const [exportLoading, setExportLoading] = useState(false);
   // Copie de la sauvegarde à l'emplacement choisi (peut durer pour une grosse sauvegarde).
   const [exportEnregistrement, setExportEnregistrement] = useState(false);
+  // Dernier emplacement où le fichier a réellement été enregistré (vide : pas encore enregistré).
+  const [exportEnregistreDans, setExportEnregistreDans] = useState('');
   const [exportError, setExportError] = useState<string>('');
 
   // Import modal
@@ -172,6 +174,7 @@ export default function Dashboard() {
     setExportModalOpen(false);
     setExportCode('');
     setExportError('');
+    setExportEnregistreDans('');
   };
 
   // Page quittée : rien ne reste dans le dossier de l'application (y compris un export ou une
@@ -501,6 +504,7 @@ export default function Dashboard() {
         abandonnerExport();
         return;
       }
+      setExportEnregistreDans('');
       setExportCode(result.code);
       setExportDocumentsManquants(result.documents_manquants ?? 0);
       setExportDocumentsVolumineux(result.documents_trop_volumineux ?? 0);
@@ -533,6 +537,7 @@ export default function Dashboard() {
       setExportEnregistrement(true);
       await api.data.saveExportFile({ fichier, destPath });
       setExportError('');
+      setExportEnregistreDans(destPath);
       toast.success(`Fichier enregistré : ${destPath}`);
     } catch (err) {
       setExportError(exportErrorMessage(err, 'save'));
@@ -1061,12 +1066,12 @@ export default function Dashboard() {
 
       {/* Export Modal */}
       {exportModalOpen && (
-        <div style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+        <div role="dialog" aria-modal="true" aria-labelledby="export-titre" style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           <div className="bg-surface rounded-lg shadow-lg max-w-md w-full p-6 max-h-[90vh] overflow-y-auto">
             {!exportCode && (
               <div>
                 <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-lg font-semibold">Exporter les données</h2>
+                  <h2 id="export-titre" className="text-lg font-semibold">Exporter les données</h2>
                   <button
                     onClick={fermerExport}
                     disabled={exportLoading || exportEnregistrement}
@@ -1090,18 +1095,17 @@ export default function Dashboard() {
                 >
                   {exportLoading ? 'Préparation de la sauvegarde chiffrée…' : 'Générer l\'export'}
                 </button>
-                {exportLoading && (
-                  <p role="status" className="mt-2 text-xs text-textMuted" data-testid="export-en-cours">
-                    Les données et les documents joints sont chiffrés morceau par morceau : avec beaucoup de documents, cela peut prendre quelques minutes. Gardez cette fenêtre ouverte.
-                  </p>
-                )}
+                {/* Conteneur permanent : le texte ajouté après coup est annoncé par les lecteurs d'écran. */}
+                <p role="status" className={exportLoading ? 'mt-2 text-xs text-textMuted' : 'sr-only'} data-testid="export-en-cours">
+                  {exportLoading ? 'Les données et les documents joints sont chiffrés morceau par morceau : avec beaucoup de documents, cela peut prendre quelques minutes. Gardez cette fenêtre ouverte, elle ne peut pas être fermée avant la fin.' : ''}
+                </p>
               </div>
             )}
 
             {exportCode && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-lg font-semibold">Exporter les données</h2>
+                  <h2 id="export-titre" className="text-lg font-semibold">Exporter les données</h2>
                   <button
                     onClick={fermerExport}
                     disabled={exportLoading || exportEnregistrement}
@@ -1124,7 +1128,7 @@ export default function Dashboard() {
                     {exportDocumentsVolumineux} document(s) joint(s) trop volumineux (plus de 50 Mo, la limite d'un document joint) n'ont pas été inclus dans la sauvegarde.
                     Les autres données et documents sont bien exportés. Compressez ces documents puis joignez-les de nouveau depuis les fiches concernées.
                     {exportDocumentsExclus.length > 0 && (
-                      <ul className="mt-2 list-disc pl-5 space-y-0.5" data-testid="export-documents-exclus">
+                      <ul className="mt-2 list-disc pl-5 space-y-0.5 max-h-40 overflow-y-auto" data-testid="export-documents-exclus">
                         {exportDocumentsExclus.map((d, i) => <li key={i}>{d}</li>)}
                       </ul>
                     )}
@@ -1149,7 +1153,13 @@ export default function Dashboard() {
                 </div>
 
                 <p className="text-xs text-textMuted" data-testid="export-version-requise">
-                  Le poste qui importera cette sauvegarde doit avoir PCR Manager 1.8 ou plus récent : une version plus ancienne la refuse sans rien modifier (« version plus récente », « pas un export valide » ou « trop volumineux »). Mettez à jour les deux postes.
+                  Le poste qui importera cette sauvegarde doit avoir PCR Manager 1.8 ou plus récent. Une version plus ancienne la refuse sans rien modifier : mettez PCR Manager à jour sur les deux postes avant d'importer.
+                </p>
+
+                <p role="status" className={exportEnregistreDans ? 'p-3 bg-green-50 border border-green-200 rounded-md text-xs text-green-800' : 'text-xs text-orange-800'} data-testid="export-etat-fichier">
+                  {exportEnregistreDans
+                    ? `✓ Fichier enregistré : ${exportEnregistreDans}`
+                    : "Le fichier n'est pas encore enregistré : cliquez sur « Télécharger le fichier ». Si vous fermez cette fenêtre avant, la sauvegarde préparée est supprimée et son code ne sert plus à rien."}
                 </p>
 
                 <div>
@@ -1275,11 +1285,10 @@ export default function Dashboard() {
                 >
                   {importLoading ? (importProgression || 'Import en cours…') : 'Importer'}
                 </button>
-                {importLoading && importProgression && (
-                  <p role="status" className="text-xs text-textMuted" data-testid="import-progression">
-                    {importProgression} Gardez cette fenêtre ouverte : une grosse sauvegarde peut prendre quelques minutes.
-                  </p>
-                )}
+                {/* Conteneur permanent : le texte ajouté après coup est annoncé par les lecteurs d'écran. */}
+                <p aria-live="polite" className={importLoading && importProgression ? 'text-xs text-textMuted' : 'sr-only'} data-testid="import-progression">
+                  {importLoading && importProgression ? `${importProgression} Gardez cette fenêtre ouverte : une grosse sauvegarde peut prendre quelques minutes. En cas d'échec, aucune donnée n'est modifiée.` : ''}
+                </p>
 
                 <button
                   type="button"

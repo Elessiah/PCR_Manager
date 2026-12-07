@@ -273,3 +273,83 @@ describe('Dashboard - Menu Données', () => {
     });
   });
 });
+
+describe('Dashboard export : états et accessibilité (lot S, revue UI/UX)', () => {
+  const lancerExport = async (extra?: (cmd: string, args: unknown) => unknown) => {
+    const courant = mockInvoke.getMockImplementation();
+    mockInvoke.mockImplementation(async (cmd, args) => {
+      if (extra) {
+        const r = extra(cmd, args);
+        if (r !== undefined) return r;
+      }
+      if (cmd === 'data_export_encrypted') {
+        return { code: 'AB3K-D7XQ-2MPR-9TW4', fichier: '1'.repeat(32), taille: 1, documents_manquants: 0, documents_trop_volumineux: 0, documents_exclus: [] };
+      }
+      if (cmd === 'choose_save_path') return '/Users/x/Documents/pcr-export.pcrexp';
+      return courant?.(cmd, args);
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<Dashboard />, { route: '/' });
+    await user.click(await screen.findByRole('button', { name: /Données/i }));
+    await user.click(screen.getByText('Exporter (chiffré)'));
+    return user;
+  };
+
+  it('la fenêtre d\'export est une boîte de dialogue modale nommée', async () => {
+    await lancerExport();
+    const dialogue = await screen.findByRole('dialog', { name: 'Exporter les données' });
+    expect(dialogue).toHaveAttribute('aria-modal', 'true');
+  });
+
+  it('exportPret_fichierNonEnregistre_avertitQueFermerSupprimeLaSauvegarde', async () => {
+    const user = await lancerExport();
+    await user.click(await screen.findByRole('button', { name: "Générer l'export" }));
+    const etat = await screen.findByTestId('export-etat-fichier');
+    expect(etat).toHaveTextContent("Le fichier n'est pas encore enregistré");
+    expect(etat).toHaveTextContent('supprimée');
+    expect(etat).not.toHaveTextContent('✓');
+  });
+
+  it('exportEnregistre_confirmeLEmplacementDansLaFenetre', async () => {
+    const user = await lancerExport();
+    await user.click(await screen.findByRole('button', { name: "Générer l'export" }));
+    await user.click(await screen.findByRole('button', { name: 'Télécharger le fichier' }));
+    await waitFor(() => expect(screen.getByTestId('export-etat-fichier')).toHaveTextContent('✓ Fichier enregistré : /Users/x/Documents/pcr-export.pcrexp'));
+  });
+
+  it('exportEnregistrementAnnule_neSuggerePasQueLeFichierEstEnregistre', async () => {
+    const user = await lancerExport((cmd) => (cmd === 'choose_save_path' ? null : undefined));
+    await user.click(await screen.findByRole('button', { name: "Générer l'export" }));
+    await user.click(await screen.findByRole('button', { name: 'Télécharger le fichier' }));
+    expect(screen.getByTestId('export-etat-fichier')).toHaveTextContent("Le fichier n'est pas encore enregistré");
+  });
+
+  it('exportEnCours_zoneAnnoncee_permanenteEtFermetureBloqueeParEchap', async () => {
+    let finir: (v: unknown) => void = () => undefined;
+    const user = await lancerExport((cmd) => (cmd === 'data_export_encrypted'
+      ? new Promise(r => { finir = r; })
+      : undefined));
+    const zone = await screen.findByTestId('export-en-cours');
+    expect(zone).toHaveAttribute('role', 'status');
+    expect(zone).toBeEmptyDOMElement();
+    await user.click(screen.getByRole('button', { name: "Générer l'export" }));
+    await waitFor(() => expect(screen.getByTestId('export-en-cours')).toHaveTextContent('Gardez cette fenêtre ouverte'));
+    expect(screen.getByTestId('export-en-cours')).toBe(zone);
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('dialog', { name: 'Exporter les données' })).toBeInTheDocument();
+    finir({ code: 'AB3K-D7XQ-2MPR-9TW4', fichier: '2'.repeat(32), taille: 1, documents_manquants: 0, documents_trop_volumineux: 0, documents_exclus: [] });
+    await screen.findByTestId('export-etat-fichier');
+  });
+});
+
+describe('Dashboard import : zone de progression annoncée (lot S, revue UI/UX)', () => {
+  it('la zone de progression existe avant l\'import, vide, avec role=status', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<Dashboard />, { route: '/' });
+    await user.click(await screen.findByRole('button', { name: /Données/i }));
+    await user.click(screen.getByText('Importer (chiffré)'));
+    const zone = await screen.findByTestId('import-progression');
+    expect(zone).toHaveAttribute('aria-live', 'polite');
+    expect(zone).toBeEmptyDOMElement();
+  });
+});
