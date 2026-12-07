@@ -24,12 +24,13 @@ use crate::commands::export_import::{ExportPayload, IMPORT_FAIL, IMPORT_FAIL_DET
 
 /// Lignes au plus par liste du fichier (pannes, préventives, grilles).
 pub(crate) const MAX_LIGNES: usize = 100_000;
-/// Documents au plus dans un fichier.
-pub(crate) const MAX_DOCUMENTS: usize = 10_000;
-/// Taille maximale d'un document (comme à l'ajout d'un document).
+/// Documents au plus dans un fichier (borne anti-abus : leur description est gardée en mémoire
+/// pendant l'import, quelques centaines d'octets chacune ; même borne que les lignes).
+pub(crate) const MAX_DOCUMENTS: usize = 100_000;
+/// Taille maximale d'un document : celle de l'ajout d'un document (`document::TAILLE_MAX_DOCUMENT`),
+/// donc aucun document enregistré dans l'application n'est refusé. Aucune limite de taille
+/// totale (lot S).
 pub(crate) const DOCUMENT_MAX: usize = 50 * 1024 * 1024;
-/// Taille maximale de l'ensemble des documents d'une sauvegarde.
-pub(crate) const DOCUMENTS_TOTAL_MAX: usize = 150 * 1024 * 1024;
 pub(crate) const TROP_DE_LIGNES: &str = "Import refusé : le fichier contient trop de pannes, de maintenances ou de vérifications. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
 pub(crate) const TROP_DE_DOCUMENTS: &str = "Import refusé : le fichier contient trop de documents. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
 pub const MAINTENANCES_MODIFIEES: &str = "Import interrompu, aucune donnée n'a été modifiée : les pannes, maintenances ou vérifications techniques internes de ce poste ont été modifiées depuis l'analyse du fichier. Relancez l'import pour voir les valeurs à jour.";
@@ -77,14 +78,16 @@ pub(crate) fn exporter_grilles(conn: &rusqlite::Connection) -> rusqlite::Result<
         .collect()
 }
 
-/// Bilan de l'export des documents : contenus, et documents dont le fichier est introuvable
-/// (non exportés, signalés).
+/// Documents à exporter (lot S) : liste prise sous le verrou de la base, sans contenu ; chaque
+/// fichier est lu ensuite au fil de l'eau, directement dans la sauvegarde chiffrée
+/// (`sauvegarde_flux::ecrire_sauvegarde`). Documents dont le fichier est introuvable (non
+/// exportés, signalés) ou trop volumineux (signalés un par un).
 #[derive(Debug, Default)]
 pub(crate) struct DocumentsExportes {
-    pub documents: Vec<serde_json::Value>,
+    pub documents: Vec<crate::commands::sauvegarde_flux::DocumentAExporter>,
     pub manquants: usize,
-    /// Documents de plus de 50 Mo, ou au-delà de 150 Mo au total : non exportés, signalés un
-    /// par un (« nom du fichier — élément (taille, raison) »), dans l'ordre des documents.
+    /// Documents de plus de 50 Mo (limite d'un document, comme à l'ajout) : non exportés,
+    /// signalés un par un (« nom du fichier — élément (taille, raison) »), dans l'ordre.
     pub trop_volumineux: Vec<String>,
 }
 
@@ -131,16 +134,16 @@ fn element_du_document(conn: &rusqlite::Connection, entity_type: &str, entity_id
     }
 }
 
-/// Tous les documents avec leur contenu (base64), lus dans `base` (dossier de l'application).
-/// Un fichier introuvable ou illisible est compté dans `manquants` ; un fichier de plus de
-/// 50 Mo, ou qui ferait dépasser 150 Mo au total, dans `trop_volumineux` : jamais d'échec de
-/// toute la sauvegarde (les données et les autres documents restent exportés).
+/// Tous les documents (sans leur contenu), avec leur fichier dans `base` (dossier de
+/// l'application). Un fichier introuvable est compté dans `manquants` ; un fichier de plus de
+/// 50 Mo dans `trop_volumineux` : jamais d'échec de toute la sauvegarde (les données et les
+/// autres documents restent exportés). Aucune limite de taille totale (lot S).
 pub(crate) fn exporter_documents(conn: &rusqlite::Connection, base: &Path) -> Result<DocumentsExportes, String> {
-    exporter_documents_bornes(conn, base, DOCUMENT_MAX, DOCUMENTS_TOTAL_MAX)
+    exporter_documents_bornes(conn, base, DOCUMENT_MAX)
 }
 
-/// `exporter_documents` avec ses limites (par document, au total) en paramètres.
-fn exporter_documents_bornes(conn: &rusqlite::Connection, base: &Path, max_document: usize, max_total: usize) -> Result<DocumentsExportes, String> {
+/// `exporter_documents` avec sa limite par document en paramètre.
+fn exporter_documents_bornes(conn: &rusqlite::Connection, base: &Path, max_document: usize) -> Result<DocumentsExportes, String> {
     #[allow(clippy::type_complexity)]
     let lignes: Vec<(i64, String, i64, String, String, String, Option<String>)> = conn
         .prepare("SELECT id, entity_type, entity_id, type_document, nom_fichier, chemin_relatif, uploaded_at FROM document ORDER BY id")
@@ -150,58 +153,41 @@ fn exporter_documents_bornes(conn: &rusqlite::Connection, base: &Path, max_docum
         })
         .map_err(crate::validators::db_err("Impossible d'exporter les documents", "", ""))?;
     let mut bilan = DocumentsExportes::default();
-    let mut total = 0usize;
     for (id, entity_type, entity_id, type_document, nom_fichier, chemin, uploaded_at) in lignes {
-        let Ok(abs) = crate::commands::document::resolve_safe_document_path(base, &chemin) else {
-            bilan.manquants += 1;
-            continue;
-        };
-        let Ok(taille) = std::fs::metadata(&abs).map(|m| m.len() as usize) else {
+        let taille = crate::commands::document::resolve_safe_document_path(base, &chemin)
+            .ok()
+            .and_then(|abs| std::fs::metadata(abs).ok())
+            .filter(|m| m.is_file())
+            .map(|m| m.len());
+        let Some(taille) = taille else {
             // Ni chemin ni nom de fichier dans la trace.
             eprintln!("[export] document {id} : fichier introuvable, non exporté");
             bilan.manquants += 1;
             continue;
         };
-        let trop_gros = |taille: usize| taille > max_document || total + taille > max_total;
-        // Raison donnée pour chaque document : trop gros à lui seul, ou limite totale atteinte.
-        let exclure = |bilan: &mut DocumentsExportes, taille: usize| {
+        if taille > max_document as u64 {
             eprintln!("[export] document {id} : trop volumineux, non exporté");
-            let raison = if taille > max_document {
-                format!("plus de {} à lui seul", taille_lisible(max_document))
-            } else {
-                format!("au-delà de {} au total", taille_lisible(max_total))
-            };
+            let taille = usize::try_from(taille).unwrap_or(usize::MAX);
             bilan.trop_volumineux.push(format!(
-                "{} — {} ({}, {raison})",
+                "{} — {} ({}, plus de {} à lui seul)",
                 nom_fichier,
                 element_du_document(conn, &entity_type, entity_id),
-                taille_lisible(taille)
+                taille_lisible(taille),
+                taille_lisible(max_document)
             ));
-        };
-        if trop_gros(taille) {
-            exclure(&mut bilan, taille);
             continue;
         }
-        let Ok(octets) = std::fs::read(&abs) else {
-            eprintln!("[export] document {id} : fichier illisible, non exporté");
-            bilan.manquants += 1;
-            continue;
-        };
-        // Fichier grossi depuis la lecture de sa taille : trop volumineux, pas introuvable.
-        if trop_gros(octets.len()) {
-            exclure(&mut bilan, octets.len());
-            continue;
-        }
-        total += octets.len();
-        bilan.documents.push(json!({
-            "id": id,
-            "entity_type": entity_type,
-            "entity_id": entity_id,
-            "type_document": type_document,
-            "nom_fichier": nom_fichier,
-            "uploaded_at": uploaded_at,
-            "contenu": general_purpose::STANDARD.encode(&octets),
-        }));
+        bilan.documents.push(crate::commands::sauvegarde_flux::DocumentAExporter {
+            meta: json!({
+                "id": id,
+                "entity_type": entity_type,
+                "entity_id": entity_id,
+                "type_document": type_document,
+                "nom_fichier": nom_fichier,
+                "uploaded_at": uploaded_at,
+            }),
+            chemin_relatif: chemin,
+        });
     }
     Ok(bilan)
 }
@@ -1019,13 +1005,34 @@ pub(crate) fn importer_documents(
         let nom = crate::commands::document::nom_fichier_sur(d["nom_fichier"].as_str().unwrap_or(""), "document.pdf");
         let ext = Path::new(&nom).extension().and_then(|e| e.to_str()).map(str::to_lowercase).unwrap_or_default();
         // Extension acceptée, contenu décodable et conforme à son format (rapport : PDF).
-        let conforme = contenu_document(d)
-            .is_some_and(|octets| crate::validators::valider_contenu_document(entity_type, &ext, &octets).is_ok());
-        if !conforme {
-            non_importes += 1;
-            continue;
-        }
-        let chemin = format!("documents/{}.{}", uuid::Uuid::new_v4(), ext);
+        // Sauvegarde par morceaux (`PCREXP03`) : contenu déjà écrit dans `documents/` pendant la
+        // lecture du flux authentifié (`sauvegarde_flux::DocumentsPrepares`), sous un nom
+        // aléatoire et la même extension ; ce fichier devient celui du document.
+        let chemin = match &payload.documents_prepares {
+            Some(prepares) => match prepares.get(index).and_then(Option::as_ref) {
+                Some(p)
+                    if p.taille > 0
+                        && p.taille <= DOCUMENT_MAX as u64
+                        && p.chemin_relatif.ends_with(&format!(".{ext}"))
+                        && crate::validators::valider_contenu_document(entity_type, &ext, &p.debut).is_ok() =>
+                {
+                    p.chemin_relatif.clone()
+                }
+                _ => {
+                    non_importes += 1;
+                    continue;
+                }
+            },
+            None => {
+                let conforme = contenu_document(d)
+                    .is_some_and(|octets| crate::validators::valider_contenu_document(entity_type, &ext, &octets).is_ok());
+                if !conforme {
+                    non_importes += 1;
+                    continue;
+                }
+                format!("documents/{}.{}", uuid::Uuid::new_v4(), ext)
+            }
+        };
         tx.execute(
             "INSERT INTO document (entity_type, entity_id, type_document, nom_fichier, chemin_relatif) VALUES (?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![entity_type, cible, type_document, nom, chemin],
@@ -1042,10 +1049,32 @@ pub(crate) const ECHEC_ECRITURE_DOCUMENTS: &str = "Import interrompu, aucune don
 /// Écrit les fichiers des documents importés dans `base` (dossier de l'application). En cas
 /// d'échec, les fichiers déjà écrits sont supprimés et l'erreur est renvoyée (l'appelant
 /// annule la transaction).
+/// Sauvegarde par morceaux : fichiers déjà écrits pendant la lecture du flux ; seule leur
+/// présence est vérifiée (leur suppression en cas d'échec revient à `DocumentsPrepares`).
 pub(crate) fn ecrire_documents(base: &Path, payload: &ExportPayload, a_ecrire: &[DocumentAEcrire]) -> Result<Vec<String>, String> {
     const ECHEC: &str = ECHEC_ECRITURE_DOCUMENTS;
     let mut ecrits: Vec<String> = Vec::new();
     if a_ecrire.is_empty() {
+        return Ok(ecrits);
+    }
+    if let Some(prepares) = &payload.documents_prepares {
+        for d in a_ecrire {
+            let present = prepares
+                .get(d.index)
+                .and_then(Option::as_ref)
+                .filter(|p| p.chemin_relatif == d.chemin_relatif)
+                .and_then(|p| {
+                    let abs = crate::commands::document::resolve_safe_document_path(base, &p.chemin_relatif).ok()?;
+                    let m = std::fs::symlink_metadata(abs).ok()?;
+                    (m.is_file() && m.len() == p.taille).then_some(())
+                })
+                .is_some();
+            if !present {
+                eprintln!("[import] document préparé introuvable");
+                return Err(ECHEC.to_string());
+            }
+            ecrits.push(d.chemin_relatif.clone());
+        }
         return Ok(ecrits);
     }
     if std::fs::create_dir_all(base.join("documents")).is_err() {
@@ -1278,7 +1307,11 @@ mod tests {
         let bilan = exporter_documents(&conn, dir.path()).unwrap();
         assert_eq!(bilan.documents.len(), 1);
         assert_eq!(bilan.manquants, 2);
-        assert_eq!(contenu_document(&bilan.documents[0]).unwrap(), b"%PDF-1.4 a");
+        // Liste seule : le contenu est lu au fil de l'eau par l'écriture de la sauvegarde.
+        assert_eq!(bilan.documents[0].chemin_relatif, "documents/a.pdf");
+        assert_eq!(bilan.documents[0].meta["nom_fichier"], "n.pdf");
+        assert_eq!(bilan.documents[0].meta["type_document"], "notice");
+        assert!(bilan.documents[0].meta.get("contenu").is_none());
     }
 
     #[test]
@@ -1302,17 +1335,14 @@ mod tests {
             )
             .unwrap();
         }
-        // 10 octets par document, 12 au total : « gros » (11) dépasse la limite par document ;
-        // a (4) + b (5) = 9, c (3) = 12 tient, d (1) dépasserait le total.
-        let bilan = exporter_documents_bornes(&conn, dir.path(), 10, 12).unwrap();
-        let noms: Vec<&str> = bilan.documents.iter().map(|d| d["nom_fichier"].as_str().unwrap()).collect();
-        assert_eq!(noms, vec!["a.pdf", "b.pdf", "c.pdf"]);
+        // 10 octets par document : « gros » (11) dépasse la limite par document ; aucune limite
+        // totale (lot S) : a, b, c et d sont tous exportés.
+        let bilan = exporter_documents_bornes(&conn, dir.path(), 10).unwrap();
+        let noms: Vec<&str> = bilan.documents.iter().map(|d| d.meta["nom_fichier"].as_str().unwrap()).collect();
+        assert_eq!(noms, vec!["a.pdf", "b.pdf", "c.pdf", "d.pdf"]);
         assert_eq!(
             bilan.trop_volumineux,
-            vec![
-                "gros.pdf — Appareil Arceau (Bloc 2) (11 octets, plus de 10 octets à lui seul)",
-                "d.pdf — Appareil Arceau (Bloc 2) (1 octet, au-delà de 12 octets au total)",
-            ]
+            vec!["gros.pdf — Appareil Arceau (Bloc 2) (11 octets, plus de 10 octets à lui seul)"]
         );
         assert_eq!(bilan.manquants, 0);
     }
@@ -1384,6 +1414,59 @@ mod tests {
         assert!(noms.iter().all(|(_, ch)| ch.starts_with("documents/") && !ch.contains("..") && ch.ends_with(".pdf")));
         let ecrits = ecrire_documents(dir.path(), &p, &a_ecrire).unwrap();
         assert_eq!(std::fs::read(dir.path().join(&ecrits[0])).unwrap(), b"%PDF-1.4 x");
+    }
+
+    /// Sauvegarde par morceaux (lot S) : documents déjà écrits pendant la lecture du flux ; le
+    /// fichier préparé devient celui du document, après les mêmes contrôles (extension,
+    /// signature, taille), et doit encore être présent au moment de la validation.
+    #[test]
+    fn import_des_documents_prepares_pendant_la_lecture_du_flux() {
+        use crate::commands::sauvegarde_flux::DocumentPrepare;
+        let conn = db();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("documents")).unwrap();
+        std::fs::write(dir.path().join("documents/p1.pdf"), b"%PDF-1.4 x").unwrap();
+        std::fs::write(dir.path().join("documents/p2.pdf"), b"pas un pdf").unwrap();
+        let mut p = payload();
+        p.documents = vec![
+            json!({"entity_type": "appareil", "entity_id": 10, "type_document": "notice", "nom_fichier": "n.pdf"}),
+            json!({"entity_type": "appareil", "entity_id": 10, "type_document": "autre", "nom_fichier": "x.pdf"}),
+            json!({"entity_type": "appareil", "entity_id": 10, "type_document": "photo", "nom_fichier": "y.pdf"}),
+            json!({"entity_type": "appareil", "entity_id": 10, "type_document": "plan", "nom_fichier": "z.png"}),
+        ];
+        let prep = |chemin: &str, taille: u64, debut: &[u8]| Some(DocumentPrepare { chemin_relatif: chemin.to_string(), taille, debut: debut.to_vec() });
+        p.documents_prepares = Some(vec![
+            prep("documents/p1.pdf", 10, b"%PDF-1.4"),
+            // Fichier « .pdf » dont le contenu n'est pas un PDF : non importé.
+            prep("documents/p2.pdf", 10, b"pas un p"),
+            // Extension refusée ou document trop gros à la lecture : rien de préparé.
+            None,
+            // Extension du fichier préparé différente de celle du nom : non importé.
+            prep("documents/p1.pdf", 10, b"%PDF-1.4"),
+        ]);
+        let ok = |id: i64| id == 10;
+        let (vide, vide_set, etabs) = (HashMap::new(), HashSet::new(), HashMap::new());
+        let c = Correspondances {
+            etablissements: &etabs,
+            etablissements_fichier: &vide_set,
+            travailleurs: &vide_set,
+            appareil_ok: &ok,
+            controles: &vide,
+            verifications: &vide,
+            pannes: &vide,
+            preventives: &vide,
+        };
+        let (a_ecrire, non_importes, _) = importer_documents(&conn, &p, &c).unwrap();
+        assert_eq!(a_ecrire, vec![DocumentAEcrire { chemin_relatif: "documents/p1.pdf".to_string(), index: 0 }]);
+        assert_eq!(non_importes, 3);
+        let chemin: String = conn.query_row("SELECT chemin_relatif FROM document", [], |r| r.get(0)).unwrap();
+        assert_eq!(chemin, "documents/p1.pdf");
+        assert_eq!(ecrire_documents(dir.path(), &p, &a_ecrire).unwrap(), vec!["documents/p1.pdf".to_string()]);
+        // Fichier préparé modifié ou disparu avant la validation : import refusé.
+        std::fs::write(dir.path().join("documents/p1.pdf"), b"%PDF-1.4 x plus long").unwrap();
+        assert_eq!(ecrire_documents(dir.path(), &p, &a_ecrire).unwrap_err(), ECHEC_ECRITURE_DOCUMENTS);
+        std::fs::remove_file(dir.path().join("documents/p1.pdf")).unwrap();
+        assert_eq!(ecrire_documents(dir.path(), &p, &a_ecrire).unwrap_err(), ECHEC_ECRITURE_DOCUMENTS);
     }
 
     #[test]

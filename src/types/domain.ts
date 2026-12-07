@@ -323,10 +323,13 @@ export interface CotationSaisie {
 
 export interface ExportEncryptedResult {
   code: string;
-  file_b64: string;
+  /** Sauvegarde chiffrée préparée dans le dossier de l'application (identifiant, jamais un chemin). */
+  fichier: string;
+  /** Taille du fichier chiffré, en octets. */
+  taille: number;
   /** Documents référencés en base dont le fichier est introuvable (non exportés). */
   documents_manquants?: number;
-  /** Documents trop volumineux (plus de 50 Mo, ou au-delà de 150 Mo au total) : non exportés. */
+  /** Documents trop volumineux (plus de 50 Mo, la limite d'un document) : non exportés. */
   documents_trop_volumineux?: number;
   /** Ces documents, un par ligne : « nom du fichier — élément (taille, raison) ». */
   documents_exclus?: string[];

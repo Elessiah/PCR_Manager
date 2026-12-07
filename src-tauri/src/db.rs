@@ -145,6 +145,9 @@ pub fn open_and_migrate(app: &tauri::AppHandle, key: Option<&str>) -> Result<Con
     // Écritures de documents interrompues par un arrêt brutal (import, ajout) : fichiers non
     // enregistrés supprimés.
     crate::commands::document::nettoyer_ecritures_interrompues(&app_data_dir(app), &conn);
+    // Sauvegardes en cours d'une session précédente (export non enregistré, fichier d'import
+    // transmis) : chiffrées, mais plus d'aucun usage.
+    crate::commands::sauvegarde_flux::purger_tout(&app_data_dir(app));
     Ok(conn)
 }
 

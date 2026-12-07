@@ -293,7 +293,8 @@ démesurée).
 | Version | Écrite par | Dérivation du code | Données associées AES-GCM |
 |---------|-----------|--------------------|---------------------------|
 | `PCREXP01` | jusqu'à la 1.6 | Argon2id v1.3, 19 Mio, 2 passes, 1 voie (valeurs par défaut de la crate `argon2` 0.5, figées dans le code) | aucune |
-| `PCREXP02` | depuis le lot Q | Argon2id v1.3, 64 Mio, 3 passes, 4 voies (RFC 9106 § 4, second jeu recommandé, pour une mémoire limitée) | en-tête complet (version, sel, nonce) |
+| `PCREXP02` | lot Q (1.7) | Argon2id v1.3, 64 Mio, 3 passes, 4 voies (RFC 9106 § 4, second jeu recommandé, pour une mémoire limitée) | en-tête complet (version, sel, nonce) |
+| `PCREXP03` | depuis le lot S | identique à `PCREXP02` | en-tête complet (version, paramètres, sel, préfixe de nonce, taille des morceaux), pour chaque morceau |
 
 - L'import lit les deux versions (fixtures `src-tauri/tests/fixtures/sauvegarde_pcrexp01.pcrexp`,
   produite par le code d'avant le lot Q, et `sauvegarde_pcrexp02.pcrexp`) ; une version
@@ -301,6 +302,67 @@ démesurée).
   abîmée avec « pas un export valide », sans rien modifier.
 - Une sauvegarde `PCREXP02` n'est pas lisible par une version antérieure au lot Q (refus « pas un
   export valide », aucune donnée modifiée) : mettre à jour les deux postes.
+
+### Sauvegardes par morceaux : `PCREXP03` (lot S, 07/12/2026)
+
+Seul format écrit depuis le lot S (`src-tauri/src/commands/sauvegarde_flux.rs`). Aucune limite de
+taille totale : la sauvegarde n'est jamais tenue en mémoire en entier, elle est écrite et lue au
+fil de l'eau, et chaque document passe directement de son fichier au flux chiffré (et
+inversement).
+
+- **Fichier** (octets bruts) : en-tête de 47 octets en clair — `PCREXP03` ‖ Argon2id m, t, p
+  (3 × 4 octets) ‖ sel (16) ‖ préfixe de nonce (7) ‖ taille des morceaux (4) — puis des morceaux
+  chiffrés de 64 Kio + étiquette GCM de 16 octets (le dernier plus court). Les paramètres de
+  l'en-tête doivent être exactement ceux de la version (64 Mio, 3, 4 ; 64 Kio), sinon « pas un
+  export valide » sans aucune dérivation : un fichier piégé n'impose jamais son coût.
+- **Chiffrement** : clé AES-256 = Argon2id du code (mêmes paramètres et même normalisation que
+  `PCREXP02`) ; construction **STREAM** (Hoang, Reyhanitabar, Rogaway, Vizár, 2015) de la crate
+  `aead` de RustCrypto, déjà présente avec `aes-gcm` (aucune nouvelle crate) : nonce de 96 bits =
+  préfixe aléatoire (56 bits) ‖ numéro du morceau (32 bits) ‖ drapeau « dernier morceau ».
+  Chaque nonce est unique pour une clé (clé propre au fichier par son sel aléatoire, compteur
+  borné : la crate refuse de dépasser 2³² morceaux, soit 256 Tio). L'en-tête complet est la
+  donnée associée de chaque morceau.
+- **Ce qui est refusé** (tests `sauvegarde_flux::tests`) : octet modifié n'importe où, morceaux
+  réordonnés, dupliqués ou retirés, fichier coupé à la frontière d'un morceau (le dernier restant
+  n'a pas le drapeau), octets ajoutés après le dernier morceau, morceau pris dans une autre
+  sauvegarde, en-tête modifié, mauvais code. Message : « code incorrect ou fichier modifié », ou
+  « incomplet ou abîmé » quand le premier morceau s'authentifie mais pas la suite.
+- **Contenu en clair** : suite de cadres (type, longueur sur 8 octets, contenu) : données (JSON
+  gzip, sans les documents, 260 Mo au plus une fois décompressé), puis pour chaque document sa
+  description, son contenu par tranches de 1 Mio au plus et une fin (ou « abandonné » s'il est
+  devenu illisible pendant l'export), puis un cadre de fin obligatoire.
+- **Bornes anti-abus** (le format n'en a pas besoin, l'import si) : 50 Mo par document (la
+  limite d'un document ajouté dans l'application : un plus gros ne vient pas d'un export),
+  100 000 documents (bien au-delà d'une installation réelle, borne le nombre de fichiers créés),
+  description d'un document 64 Kio. Un document de plus de 50 Mo n'est pas exporté et il est
+  signalé (nom, élément, taille) ; jamais d'exclusion silencieuse ni de limite totale.
+- **Mémoire bornée** : un morceau de 64 Kio en chiffrement, un tampon de lecture de document ;
+  seules les données (sans les documents) sont en mémoire, comme avant. Le test
+  `memoire_bornee_sur_plus_de_300_mo_de_documents` mesure le pic d'allocation (moins de 8 Mio)
+  pour l'export, l'analyse et l'import d'une sauvegarde de plus de 300 Mo.
+- **Import tout ou rien** : le contenu d'un document n'est utilisé qu'une fois son morceau
+  authentifié ; les documents sont écrits dans `documents/` pendant la lecture, sous un marqueur
+  d'écritures en cours (`.ecritures-en-cours-*`), et supprimés si la suite du fichier est refusée,
+  si l'import échoue ou si l'application s'arrête (marqueur repris au démarrage, panique
+  comprise : suppression dans `Drop`). Seuls ceux que la transaction validée référence sont
+  gardés. L'analyse (première étape) lit tout le fichier sans rien écrire.
+- **Fichiers en cours** : la sauvegarde préparée à l'export et le fichier transmis par la fenêtre
+  à l'import sont dans `sauvegardes-en-cours/` du dossier de l'application (droits `0700` /
+  `0600`, nom aléatoire de 128 bits, aucun lien suivi), **toujours chiffrés** ; supprimés à la
+  fermeture de la fenêtre, à l'export ou à l'import suivant, au démarrage et par la
+  réinitialisation. Aucun contenu en clair n'est jamais écrit hors de `documents/` (où les
+  documents sont déjà en clair, décision du 05/12/2026). La fenêtre n'échange que des tranches
+  du fichier **chiffré** (4 Mo, en base64) et un identifiant, jamais un chemin.
+- **Enregistrement** : recopie au fil de l'eau avec l'enregistrement sûr du lot Q (temporaire
+  `O_EXCL` `0600`, synchronisation `F_FULLFSYNC` avec repli, renommage, fichier en lecture seule
+  refusé). Session revérifiée après la dérivation, avant chaque document et tous les 16 Mio.
+- **Compatibilité** : l'import lit toujours `PCREXP01` et `PCREXP02` (fixtures gardées, lues en
+  entier, 225 Mo au plus comme avant) et `PCREXP03` (fixture `sauvegarde_pcrexp03.pcrexp`,
+  base64 du fichier, un document joint). Une 1.7 refuse une sauvegarde `PCREXP03` avec « version
+  plus récente » (aucune donnée modifiée) ; une 1.6 ou plus ancienne avec « pas un export
+  valide », ou « trop volumineux » au-delà de 225 Mo : **mettre à jour les deux postes**.
+- **Post-quantique** : rien d'asymétrique ; AES-256 garde 128 bits de sécurité face à Grover ; la
+  version dans l'en-tête permet un futur format sans perte.
 - Pourquoi ces paramètres : l'OWASP (*Password Storage Cheat Sheet*) donne 19 Mio / 2 passes comme
   **minimum** pour le hachage de mots de passe d'un serveur ; ici le secret est un code de 16
   caractères (10 pour une sauvegarde plus ancienne) et le fichier peut être attaqué hors ligne sans limite d'essais. Le jeu de la RFC 9106
@@ -349,7 +411,8 @@ démesurée).
   `sauvegarde_pcrexp02.pcrexp`). La longueur saisie n'est jamais refusée, ni par l'écran ni par
   le Rust : c'est le déchiffrement qui dit si le code correspond au fichier. Tirets, espaces et
   minuscules sont ignorés à la saisie.
-- Le format du fichier ne change pas (`PCREXP02`) : seul le générateur du code change.
+- Le format du fichier ne change pas avec le code (`PCREXP02`, puis `PCREXP03` au lot S) : seul le
+  générateur du code change.
 
 ### Limites acceptées
 

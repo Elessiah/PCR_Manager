@@ -193,6 +193,28 @@ Retourne `HabilitationStatus { statut: "validee" \| "partielle" \| "non_validee"
 
 Toutes commencent par `ensure_authenticated` ; création, modification et suppression écrites dans `journal_acces` (identifiants seulement). `habilitation_alerte_propagate` accepte aussi `controle_qualite`, `vt_interne` et `vt_externe` (délais par établissement, 1 à 120 mois).
 
+### Sauvegardes chiffrées (lot S, format `PCREXP03`)
+
+La fenêtre n'échange jamais le contenu d'une sauvegarde en une fois : seulement un identifiant
+(32 caractères hexadécimaux, jamais un chemin) et des tranches du fichier **chiffré**. Fichiers en
+cours dans `sauvegardes-en-cours/` du dossier de l'application (chiffrés, `0600`), supprimés à la
+fermeture, à l'opération suivante, au démarrage et par la réinitialisation. Détails du format :
+[security.md](./security.md#sauvegardes-par-morceaux--pcrexp03-lot-s-07122026).
+
+| Commande | Entrée | Sortie |
+|----------|--------|--------|
+| `data_export_encrypted` | — | `{ code, fichier, taille, documents_manquants, documents_trop_volumineux, documents_exclus }` (sauvegarde écrite au fil de l'eau dans le dossier de l'application) |
+| `save_export_file` | `fichier`, `dest_path` | chemin enregistré (recopie au fil de l'eau, enregistrement sûr du lot Q) |
+| `data_export_abandonner` | `fichier` | sauvegarde préparée supprimée |
+| `data_import_fichier_debut` | — | identifiant du fichier transmis (fichiers d'import précédents supprimés) |
+| `data_import_fichier_ajouter` | `fichier`, `morceau` (base64, 16 Mo au plus avant encodage) | ajout en fin de fichier |
+| `data_import_fichier_abandonner` | `fichier` | fichier transmis supprimé |
+| `data_import_analyser` | `fichier`, `code` | conflits (rien n'est écrit ; fichier lu en entier et authentifié) |
+| `data_import_encrypted` | `fichier`, `code`, choix… | rapport d'import (tout ou rien ; fichier transmis supprimé après un import réussi) |
+
+Toutes commencent par `ensure_authenticated` ; la dérivation Argon2id et la lecture se font sur un
+fil bloquant sans le verrou de la base, la session est revérifiée ensuite et pendant la lecture.
+
 ### Formation aux appareils (lot G)
 
 | Commande | Entrée | Sortie |

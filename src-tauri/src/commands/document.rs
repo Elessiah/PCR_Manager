@@ -280,6 +280,15 @@ impl EcrituresEnCours {
         Ok(Self { marqueur })
     }
 
+    /// Ajoute `chemin` au marqueur AVANT la création de son fichier (documents d'une sauvegarde
+    /// par morceaux, écrits au fil de la lecture : lot S).
+    pub(crate) fn ajouter(&mut self, chemin: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().append(true).open(&self.marqueur)?;
+        f.write_all(format!("\n{chemin}").as_bytes())?;
+        f.flush()
+    }
+
     /// Transaction validée ou annulée (fichiers déjà supprimés) : marqueur retiré.
     pub(crate) fn terminer(self) {
         let _ = std::fs::remove_file(&self.marqueur);

@@ -10,12 +10,10 @@ export const IMPORT_CODE_LEGACY_LENGTH = 10;
 export const IMPORT_CODE_EXAMPLE = 'AB3K-D7XQ-2MPR-9TW4';
 
 /**
- * Le backend (export_import::lire_fichier_import) refuse un fichier dont l'encodage base64
- * dépasse 300 Mo (sauvegarde avec les documents joints, lot H), soit un fichier d'environ
- * 225 Mo sur le disque.
+ * Aucune limite de taille du fichier importé (lot S) : la sauvegarde est transmise par morceaux
+ * (`importUpload.ts`) et lue au fil de l'eau côté Rust. Seule une sauvegarde d'avant la 1.8
+ * (lue en entier) reste limitée à 225 Mo, avec un message du backend.
  */
-export const IMPORT_MAX_BYTES = Math.floor((300 * 1024 * 1024 * 3) / 4);
-export const IMPORT_MAX_LABEL = '225 Mo';
 const IMPORT_EXTENSIONS = ['.pcrexp', '.bin'];
 
 /** Majuscules, sans espaces ni tirets, 16 caractères max. */
@@ -81,10 +79,6 @@ export function validateImportCode(raw: string): string | null {
   return null;
 }
 
-function formatMo(bytes: number): string {
-  return `${(bytes / (1024 * 1024)).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} Mo`;
-}
-
 export function validateImportFile(file: File | null): string | null {
   if (!file) {
     return 'Choisissez le fichier d\'export (.pcrexp) créé via « Données › Exporter (chiffré) ».';
@@ -95,9 +89,6 @@ export function validateImportFile(file: File | null): string | null {
   }
   if (file.size === 0) {
     return `« ${file.name} » est vide. Refaites l'export depuis le Mac d'origine puis réessayez.`;
-  }
-  if (file.size > IMPORT_MAX_BYTES) {
-    return `Fichier trop volumineux (${formatMo(file.size)}) : la taille maximale est de ${IMPORT_MAX_LABEL}. Vérifiez que vous avez choisi le bon fichier d'export.`;
   }
   return null;
 }
@@ -150,9 +141,6 @@ export function importErrorMessage(err: unknown): string {
   if (/code incorrect/i.test(m)) {
     return `Code incorrect pour ce fichier. Vérifiez les 16 caractères (ex. ${IMPORT_CODE_EXAMPLE}), ou les 10 d'une sauvegarde plus ancienne : il doit s'agir du code affiché lors de CET export précis. `
       + 'Si le code est correct, le fichier a pu être abîmé pendant la copie : refaites l\'export depuis le Mac d\'origine.';
-  }
-  if (/trop volumineux/i.test(m)) {
-    return `Fichier trop volumineux : la taille maximale est de ${IMPORT_MAX_LABEL}. Vérifiez que vous avez choisi le bon fichier d'export.`;
   }
   if (/fichier invalide|fichier trop court|base64 invalide/i.test(m)) {
     return 'Ce fichier n\'est pas un export PCR Manager valide. Sélectionnez le fichier .pcrexp créé via « Données › Exporter (chiffré) ».';

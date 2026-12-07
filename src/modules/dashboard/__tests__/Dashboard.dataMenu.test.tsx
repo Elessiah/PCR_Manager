@@ -107,8 +107,36 @@ describe('Dashboard - Menu Données', () => {
     await user.click(screen.getByText('Exporter (chiffré)'));
 
     expect(await screen.findByTestId('export-documents-inclus')).toHaveTextContent(
-      "sont inclus dans la sauvegarde chiffrée, jusqu'à 50 Mo par document et 150 Mo au total",
+      'sont inclus dans la sauvegarde chiffrée, sans limite de taille totale. Seul un document de plus de 50 Mo',
     );
+    expect(screen.getByTestId('export-documents-inclus')).not.toHaveTextContent('150 Mo');
+  });
+
+  it('exportGenere_enregistre_puis_fermeture_sauvegardePrepareeEnregistreeEtSupprimee', async () => {
+    const courant = mockInvoke.getMockImplementation();
+    mockInvoke.mockImplementation(async (cmd, args) => {
+      if (cmd === 'data_export_encrypted') {
+        return { code: 'AB3K-D7XQ-2MPR-9TW4', fichier: 'f'.repeat(32), taille: 1234, documents_manquants: 0, documents_trop_volumineux: 0, documents_exclus: [] };
+      }
+      if (cmd === 'choose_save_path') return '/Users/x/pcr.pcrexp';
+      if (cmd === 'save_export_file') return '/Users/x/pcr.pcrexp';
+      if (cmd === 'data_export_abandonner') return undefined;
+      return courant?.(cmd, args);
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<Dashboard />, { route: '/' });
+    await user.click(await screen.findByRole('button', { name: /Données/i }));
+    await user.click(screen.getByText('Exporter (chiffré)'));
+    await user.click(await screen.findByRole('button', { name: "Générer l'export" }));
+    await screen.findByText('AB3K-D7XQ-2MPR-9TW4');
+
+    await user.click(screen.getByRole('button', { name: /Télécharger le fichier/i }));
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith('save_export_file', { fichier: 'f'.repeat(32), destPath: '/Users/x/pcr.pcrexp' }));
+    // Jamais le contenu du fichier dans un échange avec la fenêtre.
+    expect(mockInvoke.mock.calls.some(([, a]) => JSON.stringify(a ?? {}).includes('file_b64'))).toBe(false);
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith('data_export_abandonner', { fichier: 'f'.repeat(32) }));
   });
 
   it('exportGenere_documentsTropVolumineux_listeChaqueDocumentExclu', async () => {
@@ -116,7 +144,7 @@ describe('Dashboard - Menu Données', () => {
     mockInvoke.mockImplementation(async (cmd, args) => {
       if (cmd === 'data_export_encrypted') {
         return {
-          code: 'AB3K-D7XQ-2MPR-9TW4', file_b64: 'eA==', documents_manquants: 0, documents_trop_volumineux: 2,
+          code: 'AB3K-D7XQ-2MPR-9TW4', fichier: '0'.repeat(32), taille: 1, documents_manquants: 0, documents_trop_volumineux: 2,
           documents_exclus: ['notice.pdf — Appareil Arceau (Bloc 2) (60,0 Mo)', 'rapport.pdf — Contrôle qualité du 31/03/2026 — Arceau (Bloc 2) (12,5 Mo)'],
         };
       }
@@ -131,7 +159,7 @@ describe('Dashboard - Menu Données', () => {
 
     // Code de 16 caractères affiché par groupes de 4.
     expect(await screen.findByText('AB3K-D7XQ-2MPR-9TW4')).toBeInTheDocument();
-    expect(screen.getByTestId('export-version-requise')).toHaveTextContent('version à jour de PCR Manager');
+    expect(screen.getByTestId('export-version-requise')).toHaveTextContent('PCR Manager 1.8 ou plus récent');
     const alerte = await screen.findByTestId('export-documents-volumineux');
     expect(alerte).toHaveTextContent('2 document(s) joint(s) trop volumineux');
     const lignes = screen.getAllByRole('listitem');
