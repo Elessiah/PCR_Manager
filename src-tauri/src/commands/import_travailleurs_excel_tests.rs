@@ -1387,3 +1387,159 @@ fn xls_noms_et_autres_feuilles_retires_masquage_refuse() {
     let flux = flux_xls(&[("Travailleurs", feuille_xls(vec![ligne_xls(3)]))], false, &[xor]);
     assert_eq!(lire_classeur(&composite(&[("/Workbook", &flux)])).unwrap_err(), MSG_PROTEGE);
 }
+
+// ── Revue données, cycle 1 ──────────────────────────────────────────────────
+
+/// Une échéance du suivi médical recopiée sous la liste ne fait pas de lignes en erreur, ni un
+/// refus pour trop de lignes ; sur une ligne remplie, elle est lue même si elle précède dans le
+/// fichier la seule autre colonne remplie.
+#[test]
+fn echeance_seule_recopiee_sous_la_liste_ignoree() {
+    let mut donnees = vec![
+        ligne_complete(3),
+        // Échéance avant la seule autre colonne remplie (mise à jour de la visite).
+        (4, vec![(18, nombre(3.0)), (20, date(2025, 2, 1))]),
+    ];
+    donnees.extend((5..=LIGNES_MAX as u32 + 10).map(|l| (l, vec![(18, nombre(2.0))])));
+    let lignes = lire(&classeur(donnees));
+    assert_eq!(lignes.iter().map(|l| l.numero).collect::<Vec<_>>(), vec![3, 4]);
+    assert_eq!(lignes[1].cellules[C_VISITE_ECHEANCE], Valeur::Entier(3));
+    let conn = base();
+    let a = analyser(&conn, 1, &lignes, auj()).unwrap();
+    assert_eq!(a.a_importer.len(), 1, "{:?}", a.lignes);
+    // Ligne 4 : sans nom ni prénom, en erreur pour ces seules colonnes (l'échéance est gardée).
+    assert_eq!(statut(&a, 4).erreurs.len(), 2, "{:?}", statut(&a, 4));
+
+    // Seule l'échéance : borne propre, sans tout garder en mémoire.
+    let mut collecte = Collecte::new(false);
+    for l in 0..ECHEANCES_SEULES_MAX as u32 {
+        collecte.ajouter(2 + l, C_VISITE_ECHEANCE as u32, &DataRef::Float(2.0)).unwrap();
+    }
+    assert_eq!(
+        collecte.ajouter(2 + ECHEANCES_SEULES_MAX as u32, C_VISITE_ECHEANCE as u32, &DataRef::Float(2.0)).unwrap_err(),
+        MSG_DECOMPRESSE
+    );
+    assert!(collecte.lignes.is_empty());
+    // Une échéance en texte long n'est pas gardée (jamais une durée lisible).
+    let mut collecte = Collecte::new(false);
+    let long = "2".repeat(40);
+    collecte.ajouter(2, C_VISITE_ECHEANCE as u32, &DataRef::String(long)).unwrap();
+    assert_eq!(collecte.echeances.get(&2), Some(&Valeur::TropLong));
+}
+
+#[test]
+fn date_d_habilitation_avant_la_naissance_refusee() {
+    let conn = base();
+    let a = analyse(
+        &conn,
+        &classeur(vec![
+            (3, vec![(0, p("N")), (1, p("Avant")), (3, date(1990, 5, 1)), (12, date(1990, 4, 30))]),
+            (4, vec![(0, p("N")), (1, p("Jour")), (3, date(1990, 5, 1)), (20, date(1990, 5, 1))]),
+            (5, vec![(0, p("N")), (1, p("SansNaissance")), (12, date(1950, 1, 1))]),
+        ]),
+    );
+    let l = statut(&a, 3);
+    assert_eq!(l.statut, STATUT_ERREUR);
+    assert_eq!(l.erreurs[0].colonne, "DATE FORMATION (antérieure) (formation RP travailleurs)");
+    assert!(l.erreurs[0].message.contains("antérieure à la date de naissance"), "{l:?}");
+    assert_eq!(statut(&a, 4).statut, STATUT_A_IMPORTER);
+    assert_eq!(statut(&a, 5).statut, STATUT_A_IMPORTER);
+}
+
+#[test]
+fn numero_entier_trop_long_pour_excel_signale() {
+    assert!(lire_texte(&Valeur::Decimal(1.234_567_890_123_456e15)).unwrap_err().contains("saisissez-le comme texte"));
+    assert!(lire_texte(&Valeur::Decimal(12.5)).unwrap_err().contains("nombre à virgule"));
+}
+
+#[test]
+fn en_tete_avec_indicateur_ordinal_et_merm_en_toutes_lettres() {
+    assert_eq!(normaliser_en_tete("Nº sécu"), normaliser_en_tete("N° sécu"));
+    assert_eq!(fonction_reconnue("Manipulateur en électroradiologie médicale"), Some("MERM"));
+    assert_eq!(fonction_reconnue("manipulatrice en electroradiologie medicale"), Some("MERM"));
+}
+
+/// Travailleur saisi à l'écran avec les mêmes valeurs : fiche, puis habilitation enregistrée
+/// par la requête de `habilitation_update`, avec le délai d'alerte affiché par l'écran.
+fn saisie_a_l_ecran(conn: &rusqlite::Connection, nom: &str, t: &TravailleurImporte, delai: i64) -> i64 {
+    conn.execute(
+        "INSERT INTO travailleur (etablissement_id, nom, prenom, fonction, date_naissance, numero_securite_sociale, categorie_reglementaire, numero_suivi_medical, numero_porteur_dosimetrie_passive) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        rusqlite::params![nom, t.prenom, t.fonction, t.date_naissance, t.nss, t.categorie, t.carte_suivi, t.landauer],
+    )
+    .unwrap();
+    let id = conn.last_insert_rowid();
+    if t.formation_patients.is_none() && t.formation_travailleurs.is_none() && t.visite_medicale.is_none() {
+        return id;
+    }
+    crate::commands::habilitation::check_habilitation_bornes(t.visite_medicale.as_deref(), None, t.visite_duree_mois, &[("d", Some(delai))])
+        .unwrap();
+    conn.execute(
+        crate::commands::habilitation::SQL_HABILITATION_UPDATE,
+        rusqlite::params![id, t.formation_travailleurs, t.formation_patients, t.visite_medicale, t.visite_duree_mois, None::<String>, delai, delai, delai],
+    )
+    .unwrap();
+    id
+}
+
+/// Revue données, cycle 1 : un travailleur importé a les mêmes dates, la même durée de visite (donc
+/// les mêmes échéances) et le même statut que s'il avait été saisi à l'écran avec ces valeurs.
+#[test]
+fn import_identique_a_une_saisie_a_l_ecran() {
+    let mut conn = base();
+    // Statut calculé au jour réel : dates relatives au jour du poste.
+    let jour = aujourd_hui();
+    let il_y_a = |mois: u32| {
+        let d = jour.checked_sub_months(chrono::Months::new(mois)).unwrap();
+        X::Nombre(serie(d.year(), d.month(), d.day()), STYLE_DATE)
+    };
+    let octets = classeur(vec![
+        // À jour : visite il y a 6 mois tous les 2 ans, formations récentes.
+        (3, vec![(0, p("A")), (1, p("Ajour")), (3, date(1980, 1, 1)), (7, il_y_a(12)), (12, il_y_a(6)), (17, il_y_a(6)), (18, nombre(2.0))]),
+        // Visite annuelle dépassée, formation travailleurs dépassée (plus de 3 ans).
+        (4, vec![(0, p("B")), (1, p("Retard")), (12, il_y_a(40)), (17, il_y_a(13)), (18, nombre(1.0))]),
+        // Visite il y a 13 mois (mise à jour seule), échéance vide : 12 mois, dépassée.
+        (5, vec![(0, p("C")), (1, p("Vide")), (20, il_y_a(13))]),
+        // Visite il y a 13 mois, tous les 2 ans : valide.
+        (6, vec![(0, p("D")), (1, p("Deux")), (17, il_y_a(13)), (18, p("2 ans"))]),
+        // Sans aucune date.
+        (7, vec![(0, p("E")), (1, p("Rien"))]),
+    ]);
+    let (apercu, attente) = analyser_classeur(&conn, 1, lire(&octets), jour).unwrap();
+    let a = analyser(&conn, 1, &attente.lignes, jour).unwrap();
+    assert_eq!(appliquer(&mut conn, &attente, 1, apercu.a_importer).unwrap(), 5);
+    type Dates = Option<(Option<String>, Option<String>, Option<String>, Option<i64>, Option<String>, Option<String>, Option<String>)>;
+    let dates = |conn: &rusqlite::Connection, id: i64| -> Dates {
+        use rusqlite::OptionalExtension;
+        conn.query_row(
+            "SELECT formation_rp_travailleurs_date, formation_rp_patients_date, visite_medicale_date, visite_medicale_duree_mois, visite_medicale_date_peremption, dosimetrie_passive_date, dosimetrie_operationnelle_date FROM habilitation WHERE travailleur_id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+        )
+        .optional()
+        .unwrap()
+    };
+    // Sans appareil affecté, compétences comptées valides dès qu'une habilitation existe.
+    let statuts = ["partielle", "partielle", "partielle", "partielle", "non_validee"];
+    assert_eq!(a.a_importer.len(), statuts.len());
+    for ((_, t), attendu) in a.a_importer.iter().zip(statuts) {
+        let importe: i64 =
+            conn.query_row("SELECT id FROM travailleur WHERE prenom = ?1 AND nom = ?2", [&t.prenom, &t.nom], |r| r.get(0)).unwrap();
+        let saisi = saisie_a_l_ecran(&conn, &format!("{}-ecran", t.nom), t, 3);
+        assert_eq!(dates(&conn, importe), dates(&conn, saisi), "{}", t.prenom);
+        let statut_importe = crate::commands::habilitation::statut_travailleur(&conn, importe).unwrap();
+        let statut_saisi = crate::commands::habilitation::statut_travailleur(&conn, saisi).unwrap();
+        assert_eq!(serde_json::to_value(&statut_importe).unwrap(), serde_json::to_value(&statut_saisi).unwrap(), "{}", t.prenom);
+        assert_eq!(statut_importe.statut, attendu, "{}", t.prenom);
+    }
+    // Visite « tous les 2 ans » valide, « tous les ans » (ou échéance vide) dépassée.
+    let details = |prenom: &str| {
+        let id: i64 =
+            conn.query_row("SELECT id FROM travailleur WHERE prenom = ?1 AND nom NOT LIKE '%-ecran'", [prenom], |r| r.get(0)).unwrap();
+        let d = crate::commands::habilitation::statut_travailleur(&conn, id).unwrap().details;
+        (d.visite_med_ok, d.formation_rp_ok, d.formation_rp_patients_ok)
+    };
+    assert_eq!(details("Ajour"), (true, true, true));
+    assert_eq!(details("Retard"), (false, false, false));
+    assert_eq!(details("Vide"), (false, false, false));
+    assert_eq!(details("Deux"), (true, false, false));
+}

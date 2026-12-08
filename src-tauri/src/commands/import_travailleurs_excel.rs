@@ -44,6 +44,11 @@ pub(crate) const DECOMPRESSE_MAX: u64 = 64 * 1024 * 1024;
 pub(crate) const PARTIES_MAX: usize = 2000;
 /// Lignes de données (non vides) au plus.
 pub(crate) const LIGNES_MAX: usize = 5000;
+/// Lignes où seule l'échéance du suivi médical est remplie (recopiée sous la liste), gardées
+/// au plus en attendant le reste de leur ligne ; au-delà, classeur anormal.
+pub(crate) const ECHEANCES_SEULES_MAX: usize = 100_000;
+/// Longueur au-delà de laquelle une échéance en texte n'est pas gardée (jamais une durée lisible).
+const ECHEANCE_TEXTE_MAX: usize = 32;
 /// Cellules lues au plus dans la feuille (cellules vides et colonnes ignorées comprises).
 pub(crate) const CELLULES_MAX: usize = 1_000_000;
 /// Longueur maximale (caractères) d'une cellule lue ; au-delà, erreur de la ligne.
@@ -123,11 +128,13 @@ const C_CARTE: usize = 22;
 const C_CATEGORIE: usize = 23;
 const C_LANDAUER: usize = 25;
 
-/// Colonnes importées : une ligne dont toutes ces colonnes sont vides est ignorée (lignes
-/// vides, ou seulement des formules des colonnes ignorées recopiées vers le bas).
 /// Colonnes de dates : un nombre y est lu comme une date Excel, selon le calendrier du classeur.
 const COLONNES_DATES: [usize; 7] = [C_NAISSANCE, C_PAT_DATE, C_PAT_MAJ, C_TRAV_DATE, C_TRAV_MAJ, C_VISITE_DATE, C_VISITE_MAJ];
 
+/// Colonnes importées : une ligne dont toutes ces colonnes sont vides est ignorée (lignes
+/// vides, ou seulement des formules des colonnes ignorées recopiées vers le bas). L'échéance
+/// du suivi médical seule ne fait pas une ligne non plus (revue données, cycle 1) : un modèle où
+/// elle est recopiée sous la liste ne donne ni lignes en erreur ni refus pour trop de lignes.
 const COLONNES_IMPORTEES: [usize; 15] = [
     C_NOM, C_PRENOM, C_FONCTION, C_NAISSANCE, C_NSS, C_PAT_DATE, C_PAT_MAJ, C_TRAV_DATE, C_TRAV_MAJ, C_VISITE_DATE,
     C_VISITE_ECHEANCE, C_VISITE_MAJ, C_CARTE, C_CATEGORIE, C_LANDAUER,
@@ -191,7 +198,8 @@ pub(crate) fn plier(s: &str) -> String {
 pub(crate) fn normaliser_en_tete(s: &str) -> String {
     let mut out = String::new();
     let mut espace = false;
-    for c in plier(s).chars() {
+    // « Nº » (indicateur ordinal, voisin au clavier du Mac) lu comme « N° ».
+    for c in plier(s).chars().map(|c| if c == '\u{ba}' { '\u{b0}' } else { c }) {
         if c.is_whitespace() || c.is_control() {
             espace = true;
         } else {
@@ -430,12 +438,21 @@ struct Collecte {
     groupes: LigneEnTete,
     en_tetes: LigneEnTete,
     lignes: std::collections::BTreeMap<u32, Vec<Valeur>>,
+    /// Échéance du suivi médical des lignes qui n'ont encore aucune autre colonne importée.
+    echeances: std::collections::BTreeMap<u32, Valeur>,
     lues: usize,
 }
 
 impl Collecte {
     fn new(base_1904: bool) -> Self {
-        Collecte { base_1904, groupes: Vec::new(), en_tetes: Vec::new(), lignes: std::collections::BTreeMap::new(), lues: 0 }
+        Collecte {
+            base_1904,
+            groupes: Vec::new(),
+            en_tetes: Vec::new(),
+            lignes: std::collections::BTreeMap::new(),
+            echeances: std::collections::BTreeMap::new(),
+            lues: 0,
+        }
     }
 
     /// Une cellule (ligne et colonne à partir de 0).
@@ -458,13 +475,33 @@ impl Collecte {
                 };
                 (if ligne == 0 { &mut self.groupes } else { &mut self.en_tetes }).push((col, texte));
             }
+            // Échéance du suivi médical : gardée à part tant que sa ligne n'a rien d'autre.
+            _ if col as usize == C_VISITE_ECHEANCE => {
+                let valeur =
+                    if matches!(&valeur, Valeur::Texte(t) if t.chars().count() > ECHEANCE_TEXTE_MAX) { Valeur::TropLong } else { valeur };
+                if let Some(cellules) = self.lignes.get_mut(&ligne) {
+                    cellules[C_VISITE_ECHEANCE] = valeur;
+                } else {
+                    if !self.echeances.contains_key(&ligne) && self.echeances.len() >= ECHEANCES_SEULES_MAX {
+                        return Err(MSG_DECOMPRESSE.to_string());
+                    }
+                    self.echeances.insert(ligne, valeur);
+                }
+            }
             // Seules les colonnes importées sont gardées : une ligne n'existe que si l'une
             // d'elles est remplie.
             _ if COLONNES_IMPORTEES.contains(&(col as usize)) => {
                 if !self.lignes.contains_key(&ligne) && self.lignes.len() >= LIGNES_MAX {
                     return Err(MSG_LIGNES.to_string());
                 }
-                let cellules = self.lignes.entry(ligne).or_insert_with(|| vec![Valeur::Vide; NB_COLONNES]);
+                let echeances = &mut self.echeances;
+                let cellules = self.lignes.entry(ligne).or_insert_with(|| {
+                    let mut cellules = vec![Valeur::Vide; NB_COLONNES];
+                    if let Some(e) = echeances.remove(&ligne) {
+                        cellules[C_VISITE_ECHEANCE] = e;
+                    }
+                    cellules
+                });
                 cellules[col as usize] =
                     if COLONNES_DATES.contains(&(col as usize)) { date_numerique(valeur, self.base_1904) } else { valeur };
             }
@@ -929,6 +966,10 @@ fn lire_texte(v: &Valeur) -> Result<Option<String>, String> {
         Valeur::Vide => Ok(None),
         Valeur::Texte(t) => Ok(Some(t.clone())),
         Valeur::Entier(n) => Ok(Some(n.to_string())),
+        // Entier trop grand pour être gardé exactement par Excel (plus de 15 chiffres).
+        Valeur::Decimal(f) if f.fract() == 0.0 => {
+            Err("numéro trop long pour être saisi comme un nombre dans Excel (chiffres perdus) : saisissez-le comme texte.".to_string())
+        }
         Valeur::Decimal(_) => Err("nombre à virgule : un texte ou un numéro entier est attendu.".to_string()),
         Valeur::TropLong => Err(format!("texte trop long ({CELLULE_MAX} caractères au maximum).")),
         Valeur::Date(_) | Valeur::DateInvalide => Err("date inattendue : un texte ou un numéro est attendu.".to_string()),
@@ -1017,11 +1058,15 @@ fn valider_naissance(v: &Valeur, aujourd_hui: NaiveDate) -> Result<Option<String
     Ok(Some(iso(d)))
 }
 
-/// Date d'un item d'habilitation : jamais dans le futur (comme l'écran de l'habilitation).
-fn date_passee(v: &Valeur, aujourd_hui: NaiveDate) -> Result<Option<NaiveDate>, String> {
+/// Date d'un item d'habilitation : jamais dans le futur (comme l'écran de l'habilitation), ni
+/// avant la date de naissance lue sur la même ligne (colonnes décalées, année mal saisie).
+fn date_passee(v: &Valeur, aujourd_hui: NaiveDate, naissance: Option<NaiveDate>) -> Result<Option<NaiveDate>, String> {
     let Some(d) = lire_date(v)? else { return Ok(None) };
     if d > aujourd_hui {
         return Err("la date ne peut pas être dans le futur.".to_string());
+    }
+    if naissance.is_some_and(|n| d < n) {
+        return Err("la date est antérieure à la date de naissance. Vérifiez l'année et la colonne.".to_string());
     }
     Ok(Some(d))
 }
@@ -1033,7 +1078,7 @@ pub(crate) fn fonction_reconnue(t: &str) -> Option<&'static str> {
     match n.as_str() {
         "cardiologue" => Some("Cardiologue"),
         "cardiologue liberal" => Some("Cardiologue_liberal"),
-        "merm" => Some("MERM"),
+        "merm" | "manipulateur en electroradiologie medicale" | "manipulatrice en electroradiologie medicale" => Some("MERM"),
         "infirmier" | "infirmiere" => Some("Infirmier"),
         _ => None,
     }
@@ -1054,9 +1099,15 @@ pub(crate) fn categorie_reconnue(t: &str) -> Option<&'static str> {
 /// Date d'un item d'habilitation : la plus récente de « MISE A JOUR FAITE LE » et de la date
 /// antérieure (une mise à jour plus ancienne, restée d'un cycle précédent, ne fait jamais reculer
 /// l'échéance). Les deux cellules sont contrôlées.
-fn date_item(c: &[Valeur], col_date: usize, col_maj: usize, aujourd_hui: NaiveDate, erreurs: &mut Vec<MotifLigne>) -> Option<String> {
-    let anterieure = date_passee(&c[col_date], aujourd_hui).map_err(|e| erreurs.push(motif(col_date, e))).ok().flatten();
-    let maj = date_passee(&c[col_maj], aujourd_hui).map_err(|e| erreurs.push(motif(col_maj, e))).ok().flatten();
+fn date_item(
+    c: &[Valeur],
+    (col_date, col_maj): (usize, usize),
+    aujourd_hui: NaiveDate,
+    naissance: Option<NaiveDate>,
+    erreurs: &mut Vec<MotifLigne>,
+) -> Option<String> {
+    let anterieure = date_passee(&c[col_date], aujourd_hui, naissance).map_err(|e| erreurs.push(motif(col_date, e))).ok().flatten();
+    let maj = date_passee(&c[col_maj], aujourd_hui, naissance).map_err(|e| erreurs.push(motif(col_maj, e))).ok().flatten();
     maj.max(anterieure).map(iso)
 }
 
@@ -1151,9 +1202,10 @@ pub(crate) fn analyser_ligne(
         }),
         &mut erreurs,
     );
-    let formation_patients = date_item(c, C_PAT_DATE, C_PAT_MAJ, aujourd_hui, &mut erreurs);
-    let formation_travailleurs = date_item(c, C_TRAV_DATE, C_TRAV_MAJ, aujourd_hui, &mut erreurs);
-    let visite_medicale = date_item(c, C_VISITE_DATE, C_VISITE_MAJ, aujourd_hui, &mut erreurs);
+    let naissance = date_naissance.as_deref().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+    let formation_patients = date_item(c, (C_PAT_DATE, C_PAT_MAJ), aujourd_hui, naissance, &mut erreurs);
+    let formation_travailleurs = date_item(c, (C_TRAV_DATE, C_TRAV_MAJ), aujourd_hui, naissance, &mut erreurs);
+    let visite_medicale = date_item(c, (C_VISITE_DATE, C_VISITE_MAJ), aujourd_hui, naissance, &mut erreurs);
     let visite_duree_mois = visite_medicale.as_ref().map(|_| {
         duree_visite_mois(&c[C_VISITE_ECHEANCE]).unwrap_or_else(|| {
             avertissements.push(motif(
