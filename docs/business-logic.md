@@ -274,6 +274,17 @@ Grille fixe de 14 items en 3 sections (`src/lib/evaluationGrille.ts`, même gril
 - **Sauvegarde** : les évaluations sont exportées et importées. Clé (travailleur, date) : absente → ajoutée ; identique → ignorée ; différente → ligne de l'étape « conflits », la version de ce poste gardée par défaut.  Une évaluation terminée du fichier qui ne cote pas tous les items de la grille n'est pas importée (comptée « non importée ») ; une évaluation d'une autre grille ou avec un item hors grille (même en brouillon) n'est pas importée non plus ; pour un même (travailleur, date), seule la première ligne valide du fichier est prise, à l'analyse des conflits comme à l'import. Une évaluation ajoutée par l'import est journalisée (`CREATION`), comme le logo repris (`MODIFICATION`, `etablissement_logo`). Une compétence d'un très ancien export (sans `propre_appareil`) dont la validation générale est la plus récente était générale : elle n'est pas importée.
 - **Délais d'alerte (H11)** : les délais globaux sont exportés ; un délai global différent passe dans l'étape « conflits ». Les délais par travailleur ne sont repris du fichier que si ce poste n'en a pas, sans question. Les délais de dosimétrie sont ignorés.
 
+## Plusieurs établissements (lot T)
+
+- Une seule base chiffrée et un seul code pour tous les établissements (décision utilisateur du 08/12/2026). Un travailleur ou un appareil appartient à un seul établissement, jamais déplacé ni partagé.
+- **Établissement actif** : choisi dans le sélecteur de la barre latérale (visible dès qu'il y en a deux) ; seul son identifiant est retenu entre deux lancements (stockage local de la fenêtre, donnée non sensible). Absent ou supprimé : le premier créé. Changer d'établissement ramène à la racine de la rubrique (une fiche de l'autre établissement n'a plus de sens) ; une saisie en cours demande d'abord confirmation.
+- Toutes les pages, compteurs, rappels (cloche), actions et l'historique (et son PDF) ne montrent que l'établissement actif. Une fiche d'un autre établissement ouverte par son adresse n'affiche rien et propose de passer sur son établissement.
+- **Délais d'alerte par défaut** propres à chaque établissement ; « Tous les travailleurs » ne réinitialise que ceux de l'établissement actif. Un nouvel établissement part des valeurs du modèle.
+- **Création** : « Nouvel établissement… » (dénomination obligatoire, unique sans tenir compte de la casse ; 1000 au plus). Deux homonymes déjà présents (import) restent modifiables.
+- **Suppression** (fiche de l'établissement) : dénomination tapée exactement (« SUPPRIMER » s'il n'a pas de nom), vérifiée aussi côté Rust ; efface toutes ses données et ses documents. Le dernier établissement ne se supprime jamais (décision utilisateur du 08/12/2026) : la réinitialisation de l'application sert à tout effacer.
+- **Numéro de série** : unique sur tout le poste ; un doublon dans un autre établissement est signalé sans citer l'appareil.
+- **Sauvegardes** : tous les établissements ensemble (format de données 5 : chaque délai porte son établissement). Les sauvegardes plus anciennes (formats 2 à 4) s'importent sans perte : leurs délais s'appliquent à chaque établissement du fichier. Conflits de délais affichés par établissement. L'import est refusé s'il porterait le poste au-delà de 1000 établissements.
+
 ## Liens
 
 - [database.md](./database.md) — schéma complet, triggers et vues

@@ -19,7 +19,7 @@ import { centrerDansLaVue } from '../../lib/defilement';
 
 type Demande =
   | { kind: 'section'; id: string; titre: string }
-  | { kind: 'navigation'; href: string; libelle?: string; replace?: boolean; focus?: string };
+  | { kind: 'navigation'; href: string; libelle?: string; replace?: boolean; focus?: string; avant?: () => void; memePage?: boolean };
 
 interface EditionSectionsCtx {
   /** Section en édition (une seule à la fois), ou null. */
@@ -56,6 +56,12 @@ export interface OptionsNavigation {
   replace?: boolean;
   /** id de l'élément à focaliser après la navigation (ex. l'onglet ouvert). */
   focus?: string;
+  /**
+   * Action faite juste avant la navigation, une fois la saisie abandonnée (ex. changement
+   * d'établissement actif, lot T). Avec elle, la confirmation s'affiche même si `href` est la
+   * page ouverte : l'action la remplace (et perdrait la saisie).
+   */
+  avant?: () => void;
 }
 
 /**
@@ -134,7 +140,8 @@ export function EditionSectionsProvider({ children }: { children: React.ReactNod
       setActive(null);
       // Après le rendu : la page quitte l'édition, puis la navigation a lieu.
       setTimeout(() => {
-        navigate(d.href, d.replace ? { replace: true } : undefined);
+        d.avant?.();
+        if (!d.memePage) navigate(d.href, d.replace ? { replace: true } : undefined);
         const focus = d.focus;
         if (focus) setTimeout(() => document.getElementById(focus)?.focus(), 0);
       }, 0);
@@ -156,8 +163,8 @@ export function EditionSectionsProvider({ children }: { children: React.ReactNod
       setDemande({ kind: 'navigation', href });
     };
     const garde = (href: string, options?: OptionsNavigation) => {
-      if (href === chemin) return true;
-      setDemande({ kind: 'navigation', href, ...options });
+      if (href === chemin && !options?.avant) return true;
+      setDemande({ kind: 'navigation', href, ...options, memePage: href === chemin });
       return false;
     };
     document.addEventListener('click', surClic, true);

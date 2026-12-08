@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router';
 import { invoke } from '@tauri-apps/api/core';
 import { render, screen, waitFor, within } from '@testing-library/react';
+import { toast } from 'sonner';
 import {
   CLE_ETABLISSEMENT_ACTIF, EtablissementActifProvider, resoudreEtablissementActif, useEtablissementActif,
 } from '../../../context/EtablissementActifContext';
@@ -147,6 +148,22 @@ describe('EtablissementSelecteur', () => {
     await user.click(screen.getByRole('button', { name: "Créer l'établissement" }));
     await waitFor(() => expect(screen.getByTestId('sonde')).toHaveTextContent('3 /etablissement'));
     expect(within(screen.getByTestId('etablissement-actif')).getByRole('option', { name: 'Clinique C' })).toBeInTheDocument();
+  });
+
+  it('creation_listeNonRelue_resteSurLEtablissementActifEtLeDit', async () => {
+    const user = userEvent.setup();
+    rendre(<ActifAvecSelecteur />);
+    await user.click(await screen.findByRole('button', { name: /Nouvel établissement/ }));
+    const normal = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'etablissement_list') throw 'Base occupée';
+      return normal(cmd, args as never);
+    });
+    await user.type(screen.getByLabelText(/Dénomination/), 'Clinique C');
+    await user.click(screen.getByRole('button', { name: "Créer l'établissement" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("n'a pas pu être relue")));
+    expect(screen.getByTestId('sonde')).toHaveTextContent('1 /travailleurs/12');
+    expect(window.localStorage.getItem(CLE_ETABLISSEMENT_ACTIF)).toBe('1');
   });
 
   it('listeIndisponible_messageEtReessayer', async () => {

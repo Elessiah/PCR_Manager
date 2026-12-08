@@ -197,7 +197,18 @@ pub fn enregistrer_etablissement(
         eprintln!("[ERR] etablissement_update transaction: {}", e);
         "Impossible d'enregistrer l'établissement".to_string()
     })?;
-    verifier_denomination_libre(&tx, &identite.denomination, Some(id))?;
+    // Seulement si la dénomination change : deux établissements homonymes (créés par un import,
+    // ou avant le lot T) restent modifiables ; c'est le renommage vers un nom pris qui est refusé.
+    let inchangee: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM etablissement WHERE id = ?1 AND lower(trim(denomination)) = lower(trim(?2)))",
+            rusqlite::params![id, identite.denomination],
+            |r| r.get(0),
+        )
+        .map_err(crate::validators::db_err("Impossible d'enregistrer l'établissement", "", ""))?;
+    if !inchangee {
+        verifier_denomination_libre(&tx, &identite.denomination, Some(id))?;
+    }
     tx.execute(
         "UPDATE etablissement SET denomination = ?1, statut_juridique = ?2, siret = ?3, adresse = ?4, code_postal = ?5, ville = ?6, telephone = ?7, email = ?8, site_internet = ?9, kbis_chemin = ?10 WHERE id = ?11",
         rusqlite::params![

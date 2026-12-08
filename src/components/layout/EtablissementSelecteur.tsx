@@ -33,13 +33,18 @@ export default function EtablissementSelecteur({ etablissement }: { etablissemen
   const location = useLocation();
   const [creation, setCreation] = useState(false);
 
-  const changer = (id: number) => {
-    if (id === etablissementId) return;
-    const cible = racineRubrique(location.pathname);
-    // Saisie en cours dans une section : la confirmation s'affiche, rien ne change.
-    if (!demanderNavigation(cible)) return;
+  /** Passe sur l'établissement `id` et ouvre `cible`. Saisie en cours dans une section : la
+   *  confirmation s'affiche, et le changement n'a lieu qu'après « Abandonner ». */
+  const passerSur = (id: number, cible: string) => {
+    const ok = demanderNavigation(cible, { avant: () => choisir(id), libelle: "Abandonner et changer d'établissement" });
+    if (!ok) return;
     choisir(id);
     if (cible !== location.pathname) navigate(cible);
+  };
+
+  const changer = (id: number) => {
+    if (id === etablissementId) return;
+    passerSur(id, racineRubrique(location.pathname));
   };
 
   return (
@@ -88,9 +93,7 @@ export default function EtablissementSelecteur({ etablissement }: { etablissemen
           onClose={() => setCreation(false)}
           onCree={(id) => {
             setCreation(false);
-            if (!demanderNavigation('/etablissement')) return;
-            choisir(id);
-            navigate('/etablissement');
+            passerSur(id, '/etablissement');
           }}
         />
       )}
@@ -108,6 +111,14 @@ function NouvelEtablissementModal({ onClose, onCree }: { onClose: () => void; on
     mutationFn: (nom: string) => api.etablissement.create({ denomination: nom }),
     onSuccess: async (id, nom) => {
       await queryClient.invalidateQueries({ queryKey: ['etablissements'] });
+      // Liste non relue : le nouvel établissement n'y est pas, il ne peut pas devenir actif
+      // (l'établissement actif reviendrait au premier sans le dire).
+      const liste = queryClient.getQueryData<Etablissement[]>(['etablissements']);
+      if (!Array.isArray(liste) || !liste.some((e) => e.id === id)) {
+        onClose();
+        toast.error(`Établissement « ${nom} » créé, mais la liste des établissements n'a pas pu être relue. Choisissez-le dans le sélecteur dans un instant.`);
+        return;
+      }
       toast.success(`Établissement « ${nom} » créé. Complétez sa fiche.`);
       onCree(id);
     },

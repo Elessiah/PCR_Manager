@@ -208,14 +208,17 @@ pub(crate) fn affectations_appareil(conn: &rusqlite::Connection, appareil_id: i6
         .collect()
 }
 
-/// Couples assignés sans date de formation, pour les travailleurs d'un établissement (lot T ;
-/// `None` : tous travailleurs confondus).
+/// Couples assignés sans date de formation, travailleur ET appareil dans l'établissement (lot T ;
+/// `None` : tous établissements confondus). Une affectation entre deux établissements, antérieure
+/// au lot T (impossible désormais), est gardée en base mais n'apparaît dans aucun d'eux : sa
+/// formation ne pourrait pas être saisie.
 pub(crate) fn a_former(conn: &rusqlite::Connection, etablissement_id: Option<i64>) -> rusqlite::Result<Vec<AFormer>> {
     let mut stmt = conn.prepare(
         "SELECT ta.travailleur_id, ta.appareil_id FROM travailleur_appareil ta
          WHERE NOT EXISTS(SELECT 1 FROM formation_appareil f
                           WHERE f.travailleur_id = ta.travailleur_id AND f.appareil_id = ta.appareil_id)
-           AND (?1 IS NULL OR ta.travailleur_id IN (SELECT id FROM travailleur WHERE etablissement_id = ?1))
+           AND (?1 IS NULL OR (ta.travailleur_id IN (SELECT id FROM travailleur WHERE etablissement_id = ?1)
+                               AND ta.appareil_id IN (SELECT id FROM appareil WHERE etablissement_id = ?1)))
          ORDER BY ta.travailleur_id, ta.appareil_id",
     )?;
     stmt

@@ -2178,7 +2178,7 @@ fn importer_payload_complet(
         };
         // Lot T : jamais de formation entre deux établissements (fichier modifié).
         if !crate::commands::travailleur_appareil::meme_etablissement(tx, f.travailleur_id, f.appareil_id).map_err(fail())? {
-            lignes_non_importees += 1;
+            formations_non_importees += 1;
             continue;
         }
         if !couples_traites.insert((f.travailleur_id, f.appareil_id)) {
@@ -2200,6 +2200,12 @@ fn importer_payload_complet(
         crate::commands::import_delais::appliquer(tx, payload, etablissements_base, &conflits_delais, choix_delais)?;
     // Lot T : un établissement créé par l'import reçoit le modèle pour les délais absents du fichier.
     crate::db::completer_delais_etablissements(tx).map_err(fail())?;
+    // Lot T : même borne que la création d'un établissement, base comprise (rien n'est écrit :
+    // la transaction est annulée).
+    let total: i64 = tx.query_row("SELECT COUNT(*) FROM etablissement", [], |r| r.get(0)).map_err(fail())?;
+    if total as usize > MAX_ETABLISSEMENTS {
+        return Err(TROP_D_ETABLISSEMENTS_APRES_IMPORT.to_string());
+    }
 
     // Évaluations des compétences (lot F) : clé (travailleur, date) ; absente : ajoutée ;
     // identique : ignorée ; différente : version du fichier seulement si choisie à l'étape des
@@ -2739,6 +2745,7 @@ const MAX_CQ_PAR_APPAREIL: usize = 2000;
 const MAX_LIGNES_MEME_ID: usize = 50;
 /// Nombre maximal d'établissements dans un fichier importé.
 pub(crate) const MAX_ETABLISSEMENTS: usize = 1000;
+pub(crate) const TROP_D_ETABLISSEMENTS_APRES_IMPORT: &str = "Import refusé : ce poste aurait plus de 1000 établissements après l'import. Supprimez les établissements inutiles avant d'importer ce fichier.";
 pub(crate) const TROP_D_ETABLISSEMENTS: &str = "Import refusé : le fichier contient plus de 1000 établissements. Vérifiez que le fichier provient bien d'un export PCR Manager non modifié.";
 /// Nombre maximal de délais d'alerte dans un fichier importé.
 pub(crate) const MAX_DELAIS: usize = 10_000;
@@ -2790,8 +2797,8 @@ pub(crate) fn verifier_bornes(payload: &ExportPayload) -> Result<Bornes, String>
     if listes.iter().any(|l| l.iter().any(id_hors_bornes)) {
         return Err(HORS_BORNES.to_string());
     }
-    // L'application gère un établissement par poste : au-delà, fichier modifié (l'appariement
-    // des établissements compare chaque ligne à toutes les autres).
+    // Au-delà de 1000 établissements, fichier modifié (l'appariement des établissements compare
+    // chaque ligne à toutes les autres).
     if payload.etablissements.len() > MAX_ETABLISSEMENTS {
         return Err(TROP_D_ETABLISSEMENTS.to_string());
     }
@@ -11100,7 +11107,8 @@ au joint"));
         assert_eq!(app_de("Scanner"), clinique);
         assert_eq!(compter(&dst, "travailleur_appareil"), 2, "lien entre deux établissements ignoré");
         assert_eq!(compter(&dst, "formation_appareil"), 1, "formation entre deux établissements ignorée");
-        assert!(r.lignes_non_importees >= 2);
+        assert!(r.lignes_non_importees >= 1, "affectation entre deux établissements");
+        assert!(r.formations_non_importees >= 1, "formation entre deux établissements");
         assert_eq!(delai_de(&dst, cabinet, "visite_medicale"), Some(4));
         assert_eq!(delai_de(&dst, clinique, "visite_medicale"), Some(8));
         assert_eq!(delai_de(&dst, clinique, "controle_qualite"), Some(2), "absent du fichier : modèle du poste");
@@ -11148,6 +11156,60 @@ au joint"));
         tx.commit().unwrap();
         assert_eq!(delai_de(&dst, 1, "visite_medicale"), Some(3));
         assert_eq!(delai_de(&dst, 2, "visite_medicale"), Some(8));
+    }
+
+    #[test]
+    fn import_delais_deux_etablissements_du_fichier_sur_le_meme_la_valeur_montree_est_ecrite() {
+        // Revue lot T : deux établissements du fichier rattachés au même établissement de la
+        // base ; la valeur montrée à l'étape des conflits est celle écrite.
+        let mut dst = db_vide();
+        dst.execute_batch("INSERT INTO etablissement (id, denomination) VALUES (1, 'Cabinet'), (2, 'Autre');").unwrap();
+        crate::db::completer_delais_etablissements(&dst).unwrap();
+        let payload = ExportPayload {
+            version: FORMAT_EXPORT,
+            etablissements: vec![json!({"id": 5, "denomination": "Cabinet"}), json!({"id": 3, "denomination": "cabinet"})],
+            delais_alerte: vec![
+                json!({"etablissement_id": 3, "item_type": "visite_medicale", "delai_alerte_mois": 4}),
+                json!({"etablissement_id": 5, "item_type": "visite_medicale", "delai_alerte_mois": 8}),
+            ],
+            ..payload_vide()
+        };
+        let conflits = crate::commands::import_delais::analyser(&dst, &payload).unwrap();
+        assert_eq!(conflits.len(), 1);
+        let montree = conflits[0].valeur_importee;
+        assert_eq!(montree, Some(8), "premier établissement du fichier");
+        let choix = crate::commands::import_delais::ChoixDelais {
+            delais_importes: vec![conflits[0].cle.clone()],
+            delais_vus: vec![crate::commands::import_delais::DelaiVu {
+                cle: conflits[0].cle.clone(),
+                valeur_actuelle: conflits[0].valeur_actuelle,
+                valeur_importee: montree,
+            }],
+        };
+        let tx = dst.transaction().unwrap();
+        super::importer_payload(&tx, &fichier_complet(&tx, &payload), &[], None, &choix, &Default::default(), &Default::default(), AUJ_T).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(delai_de(&dst, 1, "visite_medicale"), montree);
+        assert_eq!(delai_de(&dst, 2, "visite_medicale"), Some(3));
+    }
+
+    #[test]
+    fn import_plus_de_1000_etablissements_base_comprise_refuse_sans_rien_ecrire() {
+        let mut dst = db_vide();
+        for i in 1..=MAX_ETABLISSEMENTS as i64 - 1 {
+            dst.execute("INSERT INTO etablissement (id, denomination) VALUES (?1, ?2)", rusqlite::params![i, format!("E{i}")]).unwrap();
+        }
+        let payload = ExportPayload {
+            version: FORMAT_EXPORT,
+            etablissements: vec![json!({"id": 5000, "denomination": "Nouveau A"}), json!({"id": 5001, "denomination": "Nouveau B"})],
+            ..payload_vide()
+        };
+        let tx = dst.transaction().unwrap();
+        let err = super::importer_payload(&tx, &fichier_complet(&tx, &payload), &[], None, &Default::default(), &Default::default(), &Default::default(), AUJ_T).unwrap_err();
+        drop(tx);
+        assert_eq!(err, TROP_D_ETABLISSEMENTS_APRES_IMPORT);
+        let n: i64 = dst.query_row("SELECT COUNT(*) FROM etablissement", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, MAX_ETABLISSEMENTS as i64 - 1);
     }
 
     const AUJ_T: &str = "2026-12-08";

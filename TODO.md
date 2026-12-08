@@ -249,12 +249,15 @@ Demande (07/12/2026) : l'historique garde tous les PDF sans limite de date. Impa
 
 Demande (07/12/2026) : « Faire en sorte de pouvoir avoir plusieurs entreprises en permettant de switch facilement entre différentes. » Le schéma rattache déjà travailleurs et appareils à un `etablissement_id` et `etablissement_list` existe, mais l'interface ne gère qu'un établissement.
 
-- [ ] **T1 · Plusieurs établissements et changement rapide** : création d'un établissement supplémentaire, sélecteur toujours visible (barre latérale ou en-tête) pour passer de l'un à l'autre, toutes les pages (tableau de bord, travailleurs, appareils, évaluations, actions, historique) filtrées sur l'établissement actif, rappels et compteurs par établissement. Vérifier sauvegardes (export / import de plusieurs établissements, bornes `MAX_ETABLISSEMENTS`), délais d'alerte par établissement, réinitialisation, documents. Migrations et imports sans perte.
+- [x] **T1 · Plusieurs établissements et changement rapide** : création d'un établissement supplémentaire, sélecteur toujours visible (barre latérale ou en-tête) pour passer de l'un à l'autre, toutes les pages (tableau de bord, travailleurs, appareils, évaluations, actions, historique) filtrées sur l'établissement actif, rappels et compteurs par établissement. Vérifier sauvegardes (export / import de plusieurs établissements, bornes `MAX_ETABLISSEMENTS`), délais d'alerte par établissement, réinitialisation, documents. Migrations et imports sans perte.
   - Décisions confirmées (décision utilisateur du 08/12/2026) :
     1. Une seule base chiffrée et un seul code de connexion pour toutes les entreprises.
     2. Pas de partage : un travailleur ou un appareil appartient à une seule entreprise.
     3. Sauvegarde : toutes les entreprises ensemble.
     4. Suppression d'une entreprise autorisée : elle supprime toutes ses données (travailleurs, appareils, contrôles, vérifications, maintenances, évaluations, formations, habilitations, visites, dosimétrie, documents et leurs fichiers, délais d'alerte, historique…).
+    5. Le dernier établissement ne peut pas être supprimé : la réinitialisation de l'application sert à tout effacer (refus côté Rust).
+  - Fait : migration 11 (délais d'alerte par établissement, `etablissement_delai_alerte`, sans perte), toutes les commandes de liste filtrées côté Rust sur l'établissement actif, sélecteur dans la barre latérale (choix retenu entre deux lancements), création « Nouvel établissement… », suppression depuis la fiche (dénomination tapée, transaction unique, fichiers retirés après validation, journal sans donnée personnelle), sauvegarde format de données 5 (anciens formats 2 à 4 relus sans perte, limite de 1000 établissements base comprise).
+  - Décisions à confirmer : un nouvel établissement part des délais du modèle ; dénomination unique (casse ignorée) mais homonymes existants gardés ; numéro de série unique sur tout le poste ; aucun déplacement d'un travailleur ou d'un appareil entre établissements ; une ancienne affectation entre deux établissements est gardée mais n'apparaît nulle part ; suggestions de types de panne limitées à l'établissement actif. La saisie depuis le téléphone (lot P) n'existe pas encore dans le code : à rendre consciente de l'établissement actif quand elle sera faite.
 
 ## Lot U — Filtres de la page Actions (feat)
 

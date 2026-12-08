@@ -161,6 +161,15 @@ fn etablissements_existants(conn: &rusqlite::Connection, payload: &ExportPayload
             paires.push((fichier, *base));
         }
     }
+    // Ordre du fichier, comme `appliquer` : deux établissements du fichier appariés au même
+    // établissement, c'est le premier du fichier qui est montré puis écrit.
+    let rang: std::collections::HashMap<i64, usize> = payload
+        .etablissements
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| e["id"].as_i64().map(|id| (id, i)))
+        .collect();
+    paires.sort_by_key(|(fichier, _)| rang.get(fichier).copied().unwrap_or(usize::MAX));
     Ok(paires)
 }
 
@@ -242,11 +251,16 @@ pub(crate) fn appliquer(
             if !traites.insert(cle.clone()) {
                 continue;
             }
-            let choisi = choix.delais_importes.contains(&cle) && conflits.iter().any(|c| c.cle == cle);
-            let n = if choisi {
+            // Valeur choisie : exactement celle montrée à l'étape des conflits.
+            let choisi = if choix.delais_importes.contains(&cle) {
+                conflits.iter().find(|c| c.cle == cle).and_then(|c| c.valeur_importee)
+            } else {
+                None
+            };
+            let n = if let Some(valeur) = choisi {
                 tx.execute(
                     "UPDATE etablissement_delai_alerte SET delai_alerte_mois = ?3 WHERE etablissement_id = ?1 AND item_type = ?2",
-                    rusqlite::params![base, item, importee],
+                    rusqlite::params![base, item, valeur],
                 )
             } else {
                 tx.execute(

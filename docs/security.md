@@ -210,6 +210,13 @@ une ancienne clé refusée garde toujours la connexion bloquée (décision du lo
 - Après réussite, l'interface est rechargée : le démarrage repart comme une installation neuve
   (nouvelle clé dans `secrets_v2`, base vide, choix de la protection).
 
+## Plusieurs établissements (lot T, 08/12/2026)
+
+- Une seule base SQLCipher et un seul code pour tous les établissements (décision utilisateur) : aucun nouveau secret, aucun nouveau fichier en clair. Seul l'identifiant numérique de l'établissement actif est gardé dans le stockage local de la fenêtre (aucune donnée personnelle).
+- **Isolement** : chaque commande de liste prend l'établissement actif et filtre côté Rust (jamais seulement dans l'interface) ; une mise à jour d'un travailleur ou d'un appareil d'un autre établissement n'écrit rien ; une affectation ou une formation entre deux établissements est refusée, y compris à l'import. Un message d'erreur ne cite jamais une donnée d'un autre établissement (ex. numéro de série en double).
+- **Suppression d'un établissement** (`etablissement_delete`) : `ensure_authenticated`, dénomination revérifiée côté Rust, le dernier établissement refusé (la réinitialisation sert à tout effacer). Une seule transaction (cascade de toutes les tables) ; les fichiers des documents ne sont retirés qu'après la validation. Le journal d'accès reçoit une ligne `SUPPRESSION etablissement <id>`, sans dénomination ni autre donnée.
+- `reinitialiser_application` efface toujours tout, tous établissements compris.
+
 ## Stockage des fichiers
 
 - **Base de données** : fichier `pcr.db` dans le répertoire de données de l'application (`app_local_data_dir()` déterminé via la crate `directories`), typiquement `%APPDATA%/PCR Manager/` sous Windows ou `~/Library/Application Support/PCR Manager/` sous macOS.

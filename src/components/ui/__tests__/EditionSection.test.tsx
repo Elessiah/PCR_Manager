@@ -206,6 +206,53 @@ describe('SectionEditable — édition en place', () => {
     await waitFor(() => expect(screen.getByTestId('emplacement')).toHaveTextContent('/cloche'));
   });
 
+  // Lot T : changement d'établissement actif pendant une saisie (action faite après l'abandon).
+  it('demanderNavigation_avecAvant_memePage_confirmationPuisActionSansNavigation', async () => {
+    const avant = vi.fn();
+    function BoutonEtab() {
+      return <button type="button" onClick={() => { if (demanderNavigation('/page', { avant, libelle: "Abandonner et changer d'établissement" })) avant(); }}>Changer</button>;
+    }
+    const user = userEvent.setup();
+    renderWithProviders(<><BoutonEtab /><Page /></>, { route: '/page' });
+    await user.click(modifier('Section un'));
+    await user.type(screen.getByLabelText('Champ Section un'), 'Z');
+    await user.click(screen.getByRole('button', { name: 'Changer' }));
+    expect(avant).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: "Abandonner et changer d'établissement" }));
+    await waitFor(() => expect(avant).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('emplacement')).toHaveTextContent('/page');
+  });
+
+  it('demanderNavigation_avecAvant_continuer_aucuneAction', async () => {
+    const avant = vi.fn();
+    function BoutonEtab() {
+      return <button type="button" onClick={() => { demanderNavigation('/autre', { avant }); }}>Changer</button>;
+    }
+    const user = userEvent.setup();
+    renderWithProviders(<><BoutonEtab /><Page /></>, { route: '/page' });
+    await user.click(modifier('Section un'));
+    await user.type(screen.getByLabelText('Champ Section un'), 'Z');
+    await user.click(screen.getByRole('button', { name: 'Changer' }));
+    await user.click(screen.getByRole('button', { name: 'Continuer la saisie' }));
+    expect(avant).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Champ Section un')).toHaveValue('AZ');
+  });
+
+  it('demanderNavigation_avecAvant_autrePage_actionPuisNavigation', async () => {
+    const avant = vi.fn();
+    function BoutonEtab() {
+      return <button type="button" onClick={() => { demanderNavigation('/autre', { avant }); }}>Changer</button>;
+    }
+    const user = userEvent.setup();
+    renderWithProviders(<><BoutonEtab /><Page /></>, { route: '/page' });
+    await user.click(modifier('Section un'));
+    await user.type(screen.getByLabelText('Champ Section un'), 'Z');
+    await user.click(screen.getByRole('button', { name: 'Changer' }));
+    await user.click(screen.getByRole('button', { name: 'Abandonner et quitter la page' }));
+    await waitFor(() => expect(screen.getByTestId('emplacement')).toHaveTextContent('/autre'));
+    expect(avant).toHaveBeenCalledTimes(1);
+  });
+
   it('demanderNavigation_whenNotDirtyOrNoPage_allows', async () => {
     expect(demanderNavigation('/ailleurs')).toBe(true);
     const user = userEvent.setup();

@@ -212,7 +212,6 @@ pub async fn travailleur_update(
     )?;
     let numero_porteur_dosimetrie_passive = crate::validators::numero_dosimetrie_nettoye(numero_porteur_dosimetrie_passive);
     let numero_dosimetrie_operationnelle = crate::validators::numero_dosimetrie_nettoye(numero_dosimetrie_operationnelle);
-    log_acces(&conn, "MODIFICATION", "travailleur", Some(id), numero_securite_sociale.is_some());
     // Remplacement complet de la fiche (toutes les colonnes) : l'écran envoie toujours chaque
     // champ, numéros de dosimétrie compris (absent = effacé, comme les autres champs).
     // Lot T : un travailleur appartient à un seul établissement, jamais déplacé (`etablissement_id`
@@ -248,6 +247,8 @@ pub async fn travailleur_update(
     if n == 0 {
         return Err("Impossible d'enregistrer le travailleur : il n'existe plus ou appartient à un autre établissement. Rechargez la page.".to_string());
     }
+    // Journal seulement pour une modification réellement écrite (revue lot T).
+    log_acces(&conn, "MODIFICATION", "travailleur", Some(id), numero_securite_sociale.is_some());
 
     Ok(())
 }

@@ -238,3 +238,42 @@ fn suppression_impossible_si_cles_etrangeres_inactives() {
     assert!(erreur.contains("intégrité"));
     assert_eq!(compte(&conn, "SELECT COUNT(*) FROM travailleur WHERE etablissement_id = 2"), 2);
 }
+
+fn identite(nom: &str) -> crate::commands::etablissement::IdentiteEtablissement {
+    crate::commands::etablissement::IdentiteEtablissement {
+        denomination: nom.to_string(),
+        statut_juridique: None,
+        siret: None,
+        adresse: None,
+        code_postal: None,
+        ville: Some("Lyon".to_string()),
+        telephone: None,
+        email: None,
+        site_internet: None,
+        kbis_chemin: None,
+    }
+}
+
+#[test]
+fn renommer_vers_un_nom_pris_refuse_mais_homonymes_existants_restent_modifiables() {
+    let mut conn = base();
+    let err = crate::commands::etablissement::enregistrer_etablissement(&mut conn, 2, &identite(" etab 1 "), None).unwrap_err();
+    assert!(err.contains("s'appelle déjà"), "{err}");
+    // Deux homonymes (import, ou base d'avant le lot T) : chacun reste modifiable sous son nom.
+    conn.execute("UPDATE etablissement SET denomination = 'Etab 1' WHERE id = 2", []).unwrap();
+    crate::commands::etablissement::enregistrer_etablissement(&mut conn, 2, &identite("Etab 1"), None).unwrap();
+    let ville: String = conn.query_row("SELECT ville FROM etablissement WHERE id = 2", [], |r| r.get(0)).unwrap();
+    assert_eq!(ville, "Lyon");
+}
+
+#[test]
+fn affectation_ancienne_entre_deux_etablissements_gardee_mais_jamais_a_former() {
+    let conn = base();
+    // Lien créé avant le lot T (aujourd'hui refusé) : travailleur de 2, appareil de 1.
+    conn.execute("INSERT INTO travailleur_appareil (travailleur_id, appareil_id) VALUES (201, 101)", []).unwrap();
+    for e in [1_i64, 2] {
+        let a_former = crate::commands::formation::a_former(&conn, Some(e)).unwrap();
+        assert!(!a_former.iter().any(|x| x.travailleur_id == 201 && x.appareil_id == 101), "établissement {e}");
+    }
+    assert_eq!(compte(&conn, "SELECT COUNT(*) FROM travailleur_appareil WHERE travailleur_id = 201 AND appareil_id = 101"), 1);
+}

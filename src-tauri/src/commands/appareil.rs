@@ -74,7 +74,7 @@ pub async fn appareil_create(
     let (date_mise_en_service, annee_mise_en_service) =
         check_mise_en_service(date_mise_en_service, &crate::commands::controle_qualite::aujourd_hui())?;
     let mut conn = state.get()?;
-    check_numero_serie_unique(&conn, numero_serie.as_deref(), None)?;
+    check_numero_serie_unique(&conn, etablissement_id, numero_serie.as_deref(), None)?;
     let err = || crate::validators::db_err(
         "Impossible de créer l'appareil",
         "un appareil avec ce numéro de série existe déjà.",
@@ -135,7 +135,7 @@ pub async fn appareil_update(
     let (date_mise_en_service, annee_mise_en_service) =
         check_mise_en_service(date_mise_en_service, &crate::commands::controle_qualite::aujourd_hui())?;
     let mut conn = state.get()?;
-    check_numero_serie_unique(&conn, numero_serie.as_deref(), Some(id))?;
+    check_numero_serie_unique(&conn, etablissement_id, numero_serie.as_deref(), Some(id))?;
     let err = || crate::validators::db_err(
         "Impossible d'enregistrer l'appareil",
         "un appareil avec ce numéro de série existe déjà.",
@@ -246,18 +246,23 @@ fn check_appareil_fields(
         .filter(|s| !s.is_empty()))
 }
 
-/// Refuse un numéro de série déjà attribué à un autre appareil (comparaison insensible à la casse).
+/// Refuse un numéro de série déjà attribué à un autre appareil (comparaison insensible à la casse),
+/// tous établissements du poste confondus (un appareil physique n'a qu'un numéro). Lot T : la
+/// désignation d'un appareil d'un autre établissement n'est pas citée (aucune donnée d'un
+/// établissement affichée depuis un autre).
 fn check_numero_serie_unique(
     conn: &rusqlite::Connection,
+    etablissement_id: i64,
     numero_serie: Option<&str>,
     exclude_id: Option<i64>,
 ) -> Result<(), String> {
     let Some(ns) = numero_serie else { return Ok(()) };
-    let existing: Option<String> = conn
+    let existing: Option<(String, i64)> = conn
         .query_row(
-            "SELECT designation FROM appareil WHERE lower(trim(numero_serie)) = lower(?1) AND id != ?2 LIMIT 1",
-            rusqlite::params![ns, exclude_id.unwrap_or(-1)],
-            |row| row.get(0),
+            "SELECT designation, etablissement_id FROM appareil WHERE lower(trim(numero_serie)) = lower(?1) AND id != ?2
+             ORDER BY etablissement_id <> ?3 LIMIT 1",
+            rusqlite::params![ns, exclude_id.unwrap_or(-1), etablissement_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map(Some)
         .or_else(|e| match e {
@@ -270,8 +275,11 @@ fn check_numero_serie_unique(
             "",
         ))?;
     match existing {
-        Some(designation) => Err(format!(
+        Some((designation, e)) if e == etablissement_id => Err(format!(
             "Un appareil avec ce numéro de série existe déjà (« {ns} » : {designation}). Vérifiez le numéro sur la plaque signalétique."
+        )),
+        Some(_) => Err(format!(
+            "Le numéro de série « {ns} » est déjà attribué à un appareil d'un autre établissement de ce poste. Vérifiez le numéro sur la plaque signalétique."
         )),
         None => Ok(()),
     }
@@ -386,12 +394,12 @@ mod tests {
     fn test_numero_serie_unique_insensible_casse_et_espaces() {
         let conn = init_test_db();
         insert_appareil(&conn, "Arceau Philips", Some("  SN-AbC-001 "));
-        let err = check_numero_serie_unique(&conn, Some("sn-abc-001"), None).unwrap_err();
+        let err = check_numero_serie_unique(&conn, 1, Some("sn-abc-001"), None).unwrap_err();
         assert_eq!(
             err,
             "Un appareil avec ce numéro de série existe déjà (« sn-abc-001 » : Arceau Philips). Vérifiez le numéro sur la plaque signalétique."
         );
-        assert!(check_numero_serie_unique(&conn, Some("SN-ABC-001"), None).is_err());
+        assert!(check_numero_serie_unique(&conn, 1, Some("SN-ABC-001"), None).is_err());
     }
 
     #[test]
@@ -399,10 +407,10 @@ mod tests {
         let conn = init_test_db();
         insert_appareil(&conn, "Sans numéro", None);
         insert_appareil(&conn, "Avec numéro", Some("SN-1"));
-        assert!(check_numero_serie_unique(&conn, Some("SN-2"), None).is_ok());
-        assert!(check_numero_serie_unique(&conn, None, None).is_ok());
+        assert!(check_numero_serie_unique(&conn, 1, Some("SN-2"), None).is_ok());
+        assert!(check_numero_serie_unique(&conn, 1, None, None).is_ok());
         // Un préfixe ne doit pas être confondu avec le numéro complet
-        assert!(check_numero_serie_unique(&conn, Some("SN-"), None).is_ok());
+        assert!(check_numero_serie_unique(&conn, 1, Some("SN-"), None).is_ok());
     }
 
     #[test]
@@ -410,10 +418,20 @@ mod tests {
         let conn = init_test_db();
         let id = insert_appareil(&conn, "Arceau", Some("SN-42"));
         // Modification de l'appareil lui-même : pas de conflit, même en changeant la casse
-        assert!(check_numero_serie_unique(&conn, Some("sn-42"), Some(id)).is_ok());
+        assert!(check_numero_serie_unique(&conn, 1, Some("sn-42"), Some(id)).is_ok());
         // Un autre appareil ne peut pas reprendre ce numéro
         let autre = insert_appareil(&conn, "Mobile", Some("SN-43"));
-        assert!(check_numero_serie_unique(&conn, Some("SN-42"), Some(autre)).is_err());
+        assert!(check_numero_serie_unique(&conn, 1, Some("SN-42"), Some(autre)).is_err());
+    }
+
+    #[test]
+    fn test_numero_serie_d_un_autre_etablissement_refuse_sans_citer_l_appareil() {
+        let conn = init_test_db();
+        insert_appareil(&conn, "Scanner secret", Some("SN-77"));
+        conn.execute("INSERT INTO etablissement (id, denomination) VALUES (2, 'Autre')", []).unwrap();
+        let err = check_numero_serie_unique(&conn, 2, Some("sn-77"), None).unwrap_err();
+        assert!(err.contains("autre établissement"), "{err}");
+        assert!(!err.contains("Scanner secret"), "{err}");
     }
 
     // ── check_appareil_fields ──
