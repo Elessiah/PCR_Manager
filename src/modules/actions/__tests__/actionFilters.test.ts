@@ -43,6 +43,12 @@ describe('lireFiltres', () => {
     expect(lireFiltres(p('statut=EN_RETARD'))).toEqual({ statut: 'tout', categorie: 'toutes' });
   });
 
+  it('lireFiltres_clesDuPrototype_ignorees', () => {
+    for (const k of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(lireFiltres(p(`statut=${k}&categorie=${k}`))).toEqual({ statut: 'tout', categorie: 'toutes' });
+    }
+  });
+
   it('lireFiltres_anciennesValeurs_converties', () => {
     // L'ancien filtre « À venir » filtrait « à prévoir ».
     expect(lireFiltres(p('statut=a_venir')).statut).toBe('a_prevoir');

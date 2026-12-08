@@ -61,7 +61,11 @@ export default function Actions() {
   // Filtres gardés dans l'adresse (`?statut=&categorie=`, lot U) : retour arrière / avant.
   const [searchParams, setSearchParams] = useSearchParams();
   const filtres = lireFiltres(searchParams);
-  const changerFiltres = (f: Filtres) => setSearchParams(ecrireFiltres(searchParams, f));
+  const changerFiltres = (f: Filtres) => {
+    const next = ecrireFiltres(searchParams, f);
+    // Bouton déjà actif : pas de nouvelle entrée d'historique (le retour arrière resterait sans effet).
+    if (next.toString() !== searchParams.toString()) setSearchParams(next);
+  };
   const [arEnCours, setArEnCours] = useState<{ itemId: number; depuis: string; libelle: string } | null>(null);
   const jour = useTodayIso();
 

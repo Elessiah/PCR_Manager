@@ -151,6 +151,16 @@ describe('Actions — filtres statut et catégorie (lot U)', () => {
     expect(emplacement()).toBe('/actions?statut=en_retard');
   });
 
+  it('filtres_boutonDejaActif_pasDeNouvelleEntreeHistorique', async () => {
+    await rendre();
+    fireEvent.click(pill(/^En retard/));
+    fireEvent.click(pill(/^En retard/));
+    fireEvent.click(pill(/^En retard/));
+    expect(emplacement()).toBe('/actions?statut=en_retard');
+    fireEvent.click(screen.getByRole('button', { name: 'Précédent' }));
+    expect(emplacement()).toBe('/actions');
+  });
+
   it('filtres_reinitialiser_revientATout', async () => {
     await rendre('/actions?statut=a_prevoir&categorie=visite_med', 1);
     fireEvent.click(screen.getByRole('button', { name: 'Réinitialiser les filtres' }));

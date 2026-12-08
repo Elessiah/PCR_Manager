@@ -47,8 +47,6 @@ export const DOMAINE_DE: Record<ActionCategory, Domaine> = {
 export interface GroupeDomaine {
   domaine: Domaine;
   label: string;
-  /** Libellé du bouton « tout le domaine » (absent si le domaine n'a qu'une catégorie). */
-  toutLabel?: string;
   categories: { value: ActionCategory; label: string }[];
 }
 
@@ -56,7 +54,6 @@ export const GROUPES_DOMAINES: GroupeDomaine[] = [
   {
     domaine: 'travailleurs',
     label: 'Travailleurs',
-    toutLabel: 'Tous',
     categories: [
       { value: 'formation', label: 'Formation RP' },
       { value: 'visite_med', label: 'Visite médicale' },
@@ -68,7 +65,6 @@ export const GROUPES_DOMAINES: GroupeDomaine[] = [
   {
     domaine: 'appareils',
     label: 'Appareils',
-    toutLabel: 'Tous',
     categories: [
       { value: 'verification', label: 'Vérifications' },
       { value: 'controle', label: 'Contrôles qualité' },
@@ -106,15 +102,21 @@ const STATUTS = new Set<string>(FILTRES_STATUT.map((f) => f.value));
 const CATEGORIES = new Set<string>(['toutes', 'travailleurs', 'appareils', ...Object.keys(DOMAINE_DE)]);
 
 /** Anciennes valeurs (filtre unique d'avant le lot U, « À venir » qui filtrait « à prévoir »). */
-const ANCIENS_STATUTS: Record<string, StatutFiltre> = { a_venir: 'a_prevoir' };
-const ANCIENNES_CATEGORIES: Record<string, CategorieFiltre> = { controles: 'controle', verifications: 'verification', rapports: 'rapport', evaluations: 'evaluation' };
+// `Map` plutôt qu'un objet : « constructor », « __proto__ »… ne doivent rien renvoyer.
+const ANCIENS_STATUTS = new Map<string, StatutFiltre>([['a_venir', 'a_prevoir']]);
+const ANCIENNES_CATEGORIES = new Map<string, CategorieFiltre>([
+  ['controles', 'controle'],
+  ['verifications', 'verification'],
+  ['rapports', 'rapport'],
+  ['evaluations', 'evaluation'],
+]);
 
 /** Lit les filtres de l'adresse ; une valeur absente ou inconnue donne le filtre par défaut. */
 export function lireFiltres(params: URLSearchParams): Filtres {
   const s = params.get('statut') ?? '';
   const c = params.get('categorie') ?? '';
-  const statut = STATUTS.has(s) ? (s as StatutFiltre) : (ANCIENS_STATUTS[s] ?? FILTRES_PAR_DEFAUT.statut);
-  const categorie = CATEGORIES.has(c) ? (c as CategorieFiltre) : (ANCIENNES_CATEGORIES[c] ?? FILTRES_PAR_DEFAUT.categorie);
+  const statut = STATUTS.has(s) ? (s as StatutFiltre) : (ANCIENS_STATUTS.get(s) ?? FILTRES_PAR_DEFAUT.statut);
+  const categorie = CATEGORIES.has(c) ? (c as CategorieFiltre) : (ANCIENNES_CATEGORIES.get(c) ?? FILTRES_PAR_DEFAUT.categorie);
   return { statut, categorie };
 }
 

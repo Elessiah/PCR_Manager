@@ -246,7 +246,7 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
     const { entries: dash, kpi } = await dashboardEntries(page);
     const dashRetard = dash.filter(d => d.status === 'En retard').length;
     const dashAPrevoir = dash.filter(d => d.status === 'À prévoir').length;
-    const detail = `KPI ${JSON.stringify(kpi)} — lignes tableau de bord : ${dashRetard} en retard, ${dashAPrevoir} à prévoir — Actions : ${pills['En retard']} en retard, ${pills['À prévoir']} à venir`;
+    const detail = `KPI ${JSON.stringify(kpi)} — lignes tableau de bord : ${dashRetard} en retard, ${dashAPrevoir} à prévoir — Actions : ${pills['En retard']} en retard, ${pills['À prévoir']} à prévoir`;
     expect(Number(kpi['En retard']), detail).toBe(dashRetard);
     expect(Number(kpi['En retard']), detail).toBe(pills['En retard']);
     expect(Number(kpi['À prévoir']), detail).toBe(pills['À prévoir']);
