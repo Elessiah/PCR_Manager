@@ -59,7 +59,7 @@ describe('Liste des travailleurs : import depuis Excel', () => {
     expect(within(screen.getByTestId('import-excel-compte-erreurs')).getByText('1')).toBeInTheDocument()
     const erreur = within(dialog).getByTestId('import-excel-ligne-6')
     expect(within(erreur).getByText('Erreur')).toBeInTheDocument()
-    expect(within(erreur).getByText('PRENOM')).toBeInTheDocument()
+    expect(within(erreur).getByText(/Erreur · PRENOM/)).toBeInTheDocument()
     expect(within(dialog).getByText(/en double dans le fichier/)).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Importer 2 travailleurs' })).toBeEnabled()
     // Rien n'est écrit tant que l'utilisateur n'a pas confirmé.
@@ -172,6 +172,31 @@ describe('Aperçu d\'import : cas limites', () => {
     renderWithProviders(<ImportExcelModal apercu={{ ...APERCU, etablissement_id: 99 }} onClose={() => undefined} />)
     expect(screen.getByRole('button', { name: 'Importer 2 travailleurs' })).toBeDisabled()
     expect(screen.getByRole('alert')).toHaveTextContent('L\'établissement actif a changé')
+  })
+
+  it('fichier vide : message clair, bouton désactivé', () => {
+    const apercu = { ...APERCU, a_importer: 0, deja_presents: 0, erreurs: 0, lignes: [] }
+    renderWithProviders(<ImportExcelModal apercu={apercu} onClose={() => undefined} />)
+    expect(screen.getByTestId('import-excel-vide')).toHaveTextContent('Aucune ligne de travailleur')
+    expect(screen.getByRole('button', { name: 'Importer 0 travailleur' })).toBeDisabled()
+  })
+
+  it('erreur et avertissement se distinguent par un mot, pas seulement par la couleur', () => {
+    renderWithProviders(<ImportExcelModal apercu={APERCU} onClose={() => undefined} />)
+    expect(within(screen.getByTestId('import-excel-ligne-4')).getByText(/Avertissement · FONCTION/)).toBeInTheDocument()
+    expect(within(screen.getByTestId('import-excel-ligne-6')).getByText(/Erreur · PRENOM/)).toBeInTheDocument()
+  })
+
+  it('le focus entre dans la fenêtre à l\'ouverture', () => {
+    renderWithProviders(<ImportExcelModal apercu={APERCU} onClose={() => undefined} />)
+    expect(screen.getByRole('dialog')).toHaveFocus()
+  })
+
+  it('zone de lignes défilante accessible au clavier, intro rattachée au dialogue', () => {
+    renderWithProviders(<ImportExcelModal apercu={APERCU} onClose={() => undefined} />)
+    const region = screen.getByRole('region', { name: 'Lignes du fichier' })
+    expect(region).toHaveAttribute('tabindex', '0')
+    expect(screen.getByRole('dialog')).toHaveAccessibleDescription(/Rien n'est encore enregistré/)
   })
 
   it('libellés au singulier et au pluriel', () => {

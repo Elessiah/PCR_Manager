@@ -33,7 +33,7 @@ function Motifs({ ligne }: { ligne: LigneApercuImport }) {
       {ligne.doublon && <li className="text-textMuted">{ligne.doublon}</li>}
       {motifs.map((m, i) => (
         <li key={i} className={m.type === 'erreur' ? 'text-danger' : 'text-warn'}>
-          <span className="font-semibold">{m.colonne}</span> : {m.message}
+          <span className="font-semibold">{m.type === 'erreur' ? 'Erreur' : 'Avertissement'} · {m.colonne}</span> : {m.message}
         </li>
       ))}
     </ul>
@@ -62,6 +62,8 @@ export default function ImportExcelModal({ apercu, onClose }: { apercu: ApercuIm
   const [refuse, setRefuse] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   useFocusTrap(dialogRef);
+  // Le focus entre dans la fenêtre à l'ouverture (lecteur d'écran : le titre est annoncé).
+  useEffect(() => { dialogRef.current?.focus(); }, []);
 
   const termine = importes !== null;
   const etablissementChange = etablissementId !== apercu.etablissement_id;
@@ -106,8 +108,9 @@ export default function ImportExcelModal({ apercu, onClose }: { apercu: ApercuIm
     <div ref={fond.fondRef} style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 overflow-y-auto py-8" onMouseDown={fond.onMouseDown} onClick={fond.onClick}>
       <div
         ref={dialogRef}
-        role="dialog" aria-modal="true" aria-labelledby="import-excel-titre"
-        className="bg-surface border border-border rounded-lg shadow-lg w-full max-w-3xl p-6 m-auto"
+        role="dialog" aria-modal="true" aria-labelledby="import-excel-titre" aria-describedby={termine ? undefined : 'import-excel-intro'}
+        tabIndex={-1}
+        className="bg-surface border border-border rounded-lg shadow-lg w-full max-w-3xl p-6 m-auto outline-none"
         onClick={(e) => e.stopPropagation()}
         data-testid="import-excel-modal"
       >
@@ -116,7 +119,7 @@ export default function ImportExcelModal({ apercu, onClose }: { apercu: ApercuIm
         </h2>
 
         {termine ? (
-          <div className="space-y-3" data-testid="import-excel-rapport">
+          <div className="space-y-3" data-testid="import-excel-rapport" role="status">
             <p className="text-sm">
               {importes === 0 ? 'Aucun travailleur n\'a été ajouté.' : `${travailleursLabel(importes)} ajouté${importes > 1 ? 's' : ''} à l'établissement.`}
             </p>
@@ -136,7 +139,7 @@ export default function ImportExcelModal({ apercu, onClose }: { apercu: ApercuIm
           </div>
         ) : (
           <div className="space-y-4">
-            <p className="text-xs text-textSoft">
+            <p id="import-excel-intro" className="text-xs text-textSoft">
               Rien n'est encore enregistré. Seules les lignes « À importer » seront ajoutées ; une fiche existante
               n'est jamais modifiée. La durée de la visite médicale vient de son échéance en années (12 mois si
               elle est vide). Les échéances des formations, « à faire avant le », VALIDE, secteur d'activité,
@@ -151,7 +154,13 @@ export default function ImportExcelModal({ apercu, onClose }: { apercu: ApercuIm
               <Compteur valeur={apercu.erreurs} label={`erreur${apercu.erreurs > 1 ? 's' : ''}`} testId="import-excel-compte-erreurs" />
             </div>
 
-            <div className="border border-border rounded overflow-y-auto" style={{ maxHeight: '45vh' }}>
+            {apercu.lignes.length === 0 && (
+              <p className="text-sm text-textMuted" role="status" data-testid="import-excel-vide">
+                Aucune ligne de travailleur n'a été trouvée dans le fichier. Vérifiez qu'il suit le modèle
+                (« Télécharger le modèle ») et que les travailleurs sont dans la première feuille.
+              </p>
+            )}
+            <div className="border border-border rounded overflow-y-auto" style={{ maxHeight: '45vh' }} tabIndex={0} role="region" aria-label="Lignes du fichier">
               <Table>
                 <THead>
                   <TR>
