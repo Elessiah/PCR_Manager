@@ -60,6 +60,17 @@ pub(crate) const TEXTES_GARDES_MAX: usize = 16_000_000;
 /// Longueur (octets) au-delà de laquelle un texte des lignes 1 et 2 n'est pas gardé : aucun
 /// libellé du modèle n'en approche (revue sécurité, cycle 2).
 pub(crate) const EN_TETE_OCTETS_MAX: usize = 256;
+/// Éléments `xf`, `font`, `fill` et `border` au plus (chacun) dans les parties XML d'un .xlsx :
+/// l'analyseur bâtit un style complet pour chaque `xf` dès l'ouverture (revue sécurité, cycle 3).
+/// Excel n'en écrit pas plus de 65 490.
+pub(crate) const XLSX_STYLES_MAX: usize = 100_000;
+/// Textes partagés (`si`) au plus dans un .xlsx : l'analyseur les garde tous dès l'ouverture,
+/// même vides (revue sécurité, cycle 3).
+pub(crate) const XLSX_TEXTES_PARTAGES_MAX: usize = 2_000_000;
+/// Octets au plus que l'analyseur peut recopier à l'ouverture d'un .xlsx : pour chaque `xf`, le
+/// nom de police et le format de nombre cités ; pour chaque feuille, son chemin (revue sécurité,
+/// cycle 3). Un classeur réel en recopie quelques centaines de Ko.
+pub(crate) const XLSX_RECOPIES_MAX: usize = 32_000_000;
 /// Longueur maximale (caractères) d'une cellule lue ; au-delà, erreur de la ligne.
 pub(crate) const CELLULE_MAX: usize = 1000;
 /// Longueur maximale du nom et du prénom.
@@ -436,6 +447,93 @@ fn verifier_zip(octets: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Mesures des parties XML d'un .xlsx (voir `verifier_parties_xlsx`).
+#[derive(Default, Debug)]
+struct MesuresXlsx {
+    xf: usize,
+    polices: usize,
+    remplissages: usize,
+    bordures: usize,
+    feuilles: usize,
+    textes_partages: usize,
+    /// Plus longues balises (octets) : `name` (nom de police), `numFmt` (format de nombre),
+    /// `Relationship` (chemin d'une partie).
+    nom_max: usize,
+    format_max: usize,
+    lien_max: usize,
+}
+
+impl MesuresXlsx {
+    fn compter(&mut self, nom: &str, longueur: usize) {
+        match nom {
+            "xf" => self.xf += 1,
+            "font" => self.polices += 1,
+            "fill" => self.remplissages += 1,
+            "border" => self.bordures += 1,
+            "sheet" => self.feuilles += 1,
+            "si" => self.textes_partages += 1,
+            "name" => self.nom_max = self.nom_max.max(longueur),
+            "numFmt" => self.format_max = self.format_max.max(longueur),
+            "Relationship" => self.lien_max = self.lien_max.max(longueur),
+            _ => {}
+        }
+    }
+
+    /// Mémoire et calcul de l'analyseur à l'ouverture bornés ; sinon, classeur anormal.
+    fn verifier(&self) -> Result<(), String> {
+        let styles = self.xf.max(self.polices).max(self.remplissages).max(self.bordures);
+        // Pour chaque `xf` : nom de police et format recopiés, format parcouru. Pour chaque
+        // feuille : chemin du classeur (lien du paquet) suivi de celui de la feuille.
+        let recopies_styles = self.xf.saturating_mul(self.nom_max.saturating_add(self.format_max));
+        let recopies_feuilles = self.feuilles.saturating_mul(self.lien_max.saturating_mul(2));
+        if styles > XLSX_STYLES_MAX
+            || self.textes_partages > XLSX_TEXTES_PARTAGES_MAX
+            || self.feuilles > XLS_FEUILLES_MAX
+            || recopies_styles > XLSX_RECOPIES_MAX
+            || recopies_feuilles > XLSX_RECOPIES_MAX
+        {
+            return Err(MSG_DECOMPRESSE.to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Mesure les parties XML d'un .xlsx avant l'analyseur (revue sécurité, cycle 3), après le
+/// contrôle du conteneur (64 Mo décompressés au plus). À l'ouverture, l'analyseur recopie pour
+/// chaque style (`xf`) le nom de police et le format de nombre qu'il cite, et pour chaque feuille
+/// le chemin du classeur et celui de la feuille : un nom ou un chemin d'1 Mo cité par des
+/// milliers d'éléments de quelques octets ferait allouer des centaines de Go à partir d'un
+/// fichier de quelques Ko. Chaque partie (toutes, quel que soit son nom : l'analyseur choisit les
+/// siennes d'après les liens du fichier) est lue avec la même bibliothèque et les mêmes réglages
+/// que l'analyseur ; le compte est un majorant de ce qu'il alloue (toute balise comptée, quelle que
+/// soit sa place ; longueur de la balise entière, jamais moins que la valeur recopiée).
+fn verifier_parties_xlsx(octets: &[u8]) -> Result<(), String> {
+    use quick_xml::events::Event;
+    let mut archive = zip::ZipArchive::new(Cursor::new(octets)).map_err(|_| MSG_ILLISIBLE.to_string())?;
+    let mut mesures = MesuresXlsx::default();
+    let mut tampon = Vec::new();
+    for i in 0..archive.len() {
+        let partie = archive.by_index(i).map_err(|_| MSG_ILLISIBLE.to_string())?;
+        let mut xml = quick_xml::Reader::from_reader(std::io::BufReader::new(partie));
+        let reglages = xml.config_mut();
+        reglages.check_end_names = false;
+        reglages.trim_text(false);
+        reglages.check_comments = false;
+        reglages.expand_empty_elements = true;
+        loop {
+            tampon.clear();
+            match xml.read_event_into(&mut tampon) {
+                Ok(Event::Start(e) | Event::Empty(e)) => mesures.compter(e.local_name().as_ref(), e.len()),
+                // L'analyseur s'arrête lui aussi à la première erreur d'une partie.
+                Ok(Event::Eof) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+    }
+    tampon.zeroize();
+    mesures.verifier()
+}
+
 /// Signature d'un fichier composé OLE (CFB) : classeur .xls, ou .xlsx chiffré par mot de passe.
 const SIGNATURE_CFB: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
@@ -450,7 +548,7 @@ pub(crate) fn lire_classeur(octets: &[u8]) -> Result<Vec<LigneBrute>, String> {
         lire_xls_verifie
     } else if octets.starts_with(b"PK\x03\x04") {
         // Contrôle du conteneur sous le même filet que l'analyseur (revue sécurité, cycle 1).
-        |o| verifier_zip(o).and_then(|_| lire_xlsx_verifie(o))
+        |o| verifier_zip(o).and_then(|_| verifier_parties_xlsx(o)).and_then(|_| lire_xlsx_verifie(o))
     } else {
         return Err(MSG_ILLISIBLE.to_string());
     };
@@ -672,6 +770,9 @@ const BIFF_FEUILLE: u16 = 0x0085;
 const BIFF_TEXTES: u16 = 0x00FC;
 const BIFF_CELLULE_TEXTE: u16 = 0x00FD;
 const BIFF_DEBUT: u16 = 0x0809;
+const BIFF_ETIQUETTE: u16 = 0x0204;
+const BIFF_ETIQUETTE_RICHE: u16 = 0x00D6;
+const BIFF_CHAINE: u16 = 0x0207;
 /// Type sans signification donné aux enregistrements retirés : l'analyseur les saute, les
 /// positions dans le flux ne changent pas.
 const BIFF_NEUTRE: u16 = 0x0000;
@@ -776,11 +877,26 @@ impl<'a> LecteurSst<'a> {
     }
 }
 
+/// Longueur annoncée (`cch`, 2 octets à `pos`) d'un texte se terminant à `fin` ramenée aux octets
+/// qui le suivent : jamais plus de caractères annoncés que d'octets présents (un texte réel en a
+/// toujours au moins autant). Sans effet si l'enregistrement est trop court pour la porter.
+fn borner_longueur_texte(flux: &mut [u8], pos: usize, fin: usize) {
+    if pos + 2 > fin {
+        return;
+    }
+    let presents = fin - pos - 2;
+    if usize::from(u16::from_le_bytes([flux[pos], flux[pos + 1]])) > presents {
+        // `presents` < 65 535 : enregistrement de 65 535 octets au plus.
+        flux[pos..pos + 2].copy_from_slice(&(presents as u16).to_le_bytes());
+    }
+}
+
 /// Prépare le flux « Workbook » avant l'analyseur, sans changer la position d'aucun
 /// enregistrement :
 /// - classeur chiffré ou masqué (FilePass, quel que soit le procédé) : refusé ;
 /// - formules : longueur des jetons (`cce`, octets 20-21 de FORMULA) mise à 0, leur texte n'est
 ///   jamais produit (seule la valeur calculée, gardée par Excel, est lue) ; noms définis retirés ;
+/// - textes des cellules : longueur annoncée ramenée aux octets présents (`borner_longueur_texte`) ;
 /// - seule la première feuille est gardée (les autres déclarations sont retirées : l'analyseur
 ///   lirait chacune, même à une position déjà lue) ; elle doit commencer sur une limite
 ///   d'enregistrement, et ses cellules qui citent la table des textes partagés ne peuvent pas
@@ -803,6 +919,13 @@ pub(crate) fn assainir_flux_xls(flux: &mut [u8]) -> Result<(), String> {
                 false
             }
             BIFF_NOM => true,
+            // Texte d'une cellule (Label, RString) ou d'un résultat de formule (String) : l'analyseur
+            // réserve la longueur annoncée (jusqu'à 65 535) et la garde avec la cellule, quelle
+            // que soit la longueur présente ; ramenée aux octets présents (revue sécurité, cycle 3).
+            BIFF_ETIQUETTE | BIFF_ETIQUETTE_RICHE | BIFF_CHAINE => {
+                borner_longueur_texte(flux, if typ == BIFF_CHAINE { debut } else { debut + 6 }, fin);
+                false
+            }
             BIFF_FEUILLE => {
                 feuilles += 1;
                 if feuilles > XLS_FEUILLES_MAX {

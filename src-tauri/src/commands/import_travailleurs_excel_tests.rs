@@ -1826,3 +1826,211 @@ fn aucune_valeur_du_fichier_dans_les_messages() {
         }
     }
 }
+
+// ── Amplification dans l'analyseur à l'ouverture (revue sécurité, cycle 3) ──
+
+/// Mémoire (pic des allocations du fil, analyseur compris) et durée de la lecture d'un classeur.
+fn lecture_mesuree(octets: &[u8]) -> (Result<usize, String>, i64, Duration) {
+    let debut = Instant::now();
+    let (r, pic) = crate::commands::sauvegarde_flux::memoire::pic_pendant(|| lire_classeur(octets).map(|l| l.len()));
+    (r, pic, debut.elapsed())
+}
+
+const MO: i64 = 1_000_000;
+
+/// Lecture refusée comme classeur anormal, vite et sans allouer plus de 64 Mo.
+fn refuse_borne(octets: &[u8], cas: &str) {
+    assert!((octets.len() as u64) < TAILLE_MAX, "{cas} : fichier petit");
+    let (r, pic, duree) = lecture_mesuree(octets);
+    assert_eq!(r, Err(MSG_DECOMPRESSE.to_string()), "{cas}");
+    assert!(pic < 64 * MO, "{cas} : {} Mo alloués", pic / MO);
+    assert!(duree < Duration::from_secs(30), "{cas} : {duree:?}");
+}
+
+/// Lecture acceptée (une ligne de données), vite et sans allouer plus de `budget` Mo.
+fn lu_borne(octets: &[u8], budget: i64, cas: &str) {
+    let (r, pic, duree) = lecture_mesuree(octets);
+    assert_eq!(r, Ok(1), "{cas}");
+    assert!(pic < budget * MO, "{cas} : {} Mo alloués", pic / MO);
+    assert!(duree < Duration::from_secs(30), "{cas} : {duree:?}");
+}
+
+/// Classeur au modèle (une ligne de données) dont ces parties sont remplacées ou ajoutées.
+fn avec_parties(parties: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let mut lignes = en_tete_modele();
+    lignes.push(ligne_complete(3));
+    let octets = classeur(lignes);
+    let mut sortie = Vec::new();
+    {
+        let mut src = zip::ZipArchive::new(Cursor::new(&octets)).unwrap();
+        let mut z = zip::ZipWriter::new(Cursor::new(&mut sortie));
+        let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for i in 0..src.len() {
+            let mut f = src.by_index(i).unwrap();
+            let nom = f.name().unwrap().to_string();
+            let mut contenu = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut contenu).unwrap();
+            if let Some((_, c)) = parties.iter().find(|(n, _)| *n == nom) {
+                contenu = c.clone();
+            }
+            z.start_file(nom, o).unwrap();
+            z.write_all(&contenu).unwrap();
+        }
+        for (n, c) in parties {
+            if src.by_name(n).is_err() {
+                z.start_file(*n, o).unwrap();
+                z.write_all(c).unwrap();
+            }
+        }
+        z.finish().unwrap();
+    }
+    sortie
+}
+
+fn styles_xml(formats: &str, polices: &str, xfs: &str) -> Vec<u8> {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><numFmts>{formats}</numFmts><fonts>{polices}</fonts><fills><fill/></fills><borders><border/></borders><cellXfs>{xfs}</cellXfs></styleSheet>"
+    )
+    .into_bytes()
+}
+
+/// Revue sécurité, cycle 3 (MAJEUR) : à l'ouverture d'un .xlsx, l'analyseur recopie pour chaque
+/// style (`xf`) le nom de police et le format de nombre qu'il cite, et parcourt ce format. Un format
+/// d'1 Mo cité par 20 000 styles (fichier de quelques Ko) faisait allouer 20 Go (200 styles : 200 Mo
+/// et 6 s mesurés avant la correction) ; des centaines de milliers de styles vides, des Go.
+#[test]
+fn xlsx_styles_recopies_par_l_analyseur_bornes() {
+    let enorme = format!("Zyxw{}", "0".repeat(1_000_000));
+    let format_enorme = format!("<numFmt numFmtId=\"164\" formatCode=\"{enorme}\"/>");
+    let s = styles_xml(&format_enorme, "<font/>", &"<xf numFmtId=\"164\"/>".repeat(20_000));
+    refuse_borne(&avec_parties(&[("xl/styles.xml", s)]), "format de nombre cité par chaque style");
+    let police = format!("<font><name val=\"{enorme}\"/></font>");
+    let s = styles_xml("", &police, &"<xf fontId=\"0\"/>".repeat(20_000));
+    refuse_borne(&avec_parties(&[("xl/styles.xml", s)]), "nom de police cité par chaque style");
+    let s = styles_xml("", "<font/>", &"<xf/>".repeat(XLSX_STYLES_MAX + 1));
+    refuse_borne(&avec_parties(&[("xl/styles.xml", s)]), "styles vides");
+    let s = styles_xml("", &"<font/>".repeat(XLSX_STYLES_MAX + 1), "<xf/>");
+    refuse_borne(&avec_parties(&[("xl/styles.xml", s)]), "polices vides");
+    // Même cachés ailleurs (préfixe, autre partie) : comptés.
+    let s = styles_xml("", "<font/>", &"<x:xf/>".repeat(XLSX_STYLES_MAX + 1));
+    refuse_borne(&avec_parties(&[("xl/autre.xml", s)]), "styles dans une autre partie");
+
+    // Au plafond : lu, mémoire bornée.
+    let s = styles_xml("", "<font/>", &"<xf/>".repeat(XLSX_STYLES_MAX));
+    lu_borne(&avec_parties(&[("xl/styles.xml", s)]), 64, "styles au plafond");
+    let format = format!("<numFmt numFmtId=\"164\" formatCode=\"{}\"/>", "0".repeat(1000));
+    let n = XLSX_RECOPIES_MAX / 1100;
+    let s = styles_xml(&format, "<font/>", &"<xf numFmtId=\"164\"/>".repeat(n));
+    lu_borne(&avec_parties(&[("xl/styles.xml", s)]), 128, "recopies au plafond");
+    // Classeur réel chargé : 60 000 styles, formats de 255 caractères et noms de 31 (maximums
+    // d'Excel).
+    let format = format!("<numFmt numFmtId=\"164\" formatCode=\"{}\"/>", "0".repeat(255));
+    let police = format!("<font><name val=\"{}\"/></font>", "C".repeat(31));
+    let s = styles_xml(&format, &police, &"<xf numFmtId=\"164\" fontId=\"0\"/>".repeat(60_000));
+    lu_borne(&avec_parties(&[("xl/styles.xml", s)]), 128, "styles d'un classeur réel chargé");
+}
+
+fn classeur_xml(feuilles: &str) -> Vec<u8> {
+    format!(
+        "<?xml version=\"1.0\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"F\" sheetId=\"1\" r:id=\"rId1\"/>{feuilles}</sheets></workbook>"
+    )
+    .into_bytes()
+}
+
+fn liens_xml(cible: &str) -> Vec<u8> {
+    let t = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    format!(
+        "<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{t}/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId9\" Type=\"{t}/worksheet\" Target=\"{cible}\"/><Relationship Id=\"rId8\" Type=\"{t}/styles\" Target=\"styles.xml\"/></Relationships>"
+    )
+    .into_bytes()
+}
+
+/// Revue sécurité, cycle 3 (MAJEUR) : l'analyseur recopie, pour chaque feuille déclarée, le chemin
+/// du classeur suivi de celui de la feuille. Un chemin d'1 Mo cité par des milliers de feuilles
+/// (fichier de quelques Ko) faisait allouer des Go (200 feuilles : 200 Mo mesurés). Comme pour le
+/// .xls (mêmes bornes, décision 7) : 100 feuilles au plus.
+#[test]
+fn xlsx_feuilles_et_chemins_bornes() {
+    let enorme = format!("Zyxw{}", "a".repeat(1_000_000));
+    let feuilles = |n: usize| (0..n).map(|i| format!("<sheet name=\"G{i}\" sheetId=\"{}\" r:id=\"rId9\"/>", i + 2)).collect::<String>();
+    let f = avec_parties(&[("xl/workbook.xml", classeur_xml(&feuilles(20_000))), ("xl/_rels/workbook.xml.rels", liens_xml(&enorme))]);
+    refuse_borne(&f, "chemin énorme cité par chaque feuille");
+    let f = avec_parties(&[("xl/workbook.xml", classeur_xml(&feuilles(50))), ("xl/_rels/workbook.xml.rels", liens_xml(&enorme))]);
+    refuse_borne(&f, "chemin énorme, 50 feuilles");
+    let f = avec_parties(&[
+        ("xl/workbook.xml", classeur_xml(&feuilles(XLS_FEUILLES_MAX))),
+        ("xl/_rels/workbook.xml.rels", liens_xml("worksheets/sheet9.xml")),
+    ]);
+    refuse_borne(&f, "101 feuilles");
+    let f = avec_parties(&[
+        ("xl/workbook.xml", classeur_xml(&feuilles(XLS_FEUILLES_MAX - 1))),
+        ("xl/_rels/workbook.xml.rels", liens_xml("worksheets/sheet9.xml")),
+    ]);
+    lu_borne(&f, 64, "100 feuilles");
+}
+
+/// Revue sécurité, cycle 3 : l'analyseur garde tous les textes partagés dès l'ouverture, même
+/// vides (24 octets chacun pour 5 octets de XML) : 2 000 000 au plus.
+#[test]
+fn xlsx_textes_partages_vides_bornes() {
+    // Table du modèle (en-têtes et ligne de données) suivie de textes vides, jusqu'à `total`.
+    let mut lignes = en_tete_modele();
+    lignes.push(ligne_complete(3));
+    let mut archive = zip::ZipArchive::new(Cursor::new(classeur(lignes))).unwrap();
+    let mut modele = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name("xl/sharedStrings.xml").unwrap(), &mut modele).unwrap();
+    let deja = modele.matches("<si>").count();
+    let table = |total: usize| modele.replacen("</sst>", &format!("{}</sst>", "<si/>".repeat(total - deja)), 1).into_bytes();
+    refuse_borne(&avec_parties(&[("xl/sharedStrings.xml", table(XLSX_TEXTES_PARTAGES_MAX + 1))]), "textes partagés vides");
+    lu_borne(&avec_parties(&[("xl/sharedStrings.xml", table(XLSX_TEXTES_PARTAGES_MAX))]), 128, "textes partagés au plafond");
+}
+
+/// Enregistrement Label (0x0204, ligne, colonne, xf, puis texte) annonçant `cch` caractères d'un
+/// octet, suivi de `presents` octets.
+fn label_annonce(ligne: u32, col: u32, cch: u16, presents: usize) -> Vec<u8> {
+    let mut d = (ligne as u16).to_le_bytes().to_vec();
+    d.extend((col as u16).to_le_bytes());
+    d.extend(0u16.to_le_bytes());
+    d.extend(cch.to_le_bytes());
+    d.push(0);
+    d.extend(vec![b'x'; presents]);
+    enr(0x0204, &d)
+}
+
+/// Revue sécurité, cycle 3 (MAJEUR) : pour le texte d'une cellule .xls (Label, RString, String),
+/// l'analyseur réserve la longueur annoncée (jusqu'à 65 535) et la garde avec la cellule, puis la
+/// copie de la feuille est effacée en entier : 2000 cellules annonçant 65 535 caractères pour un
+/// seul présent allouaient 134 Mo (fichier de 45 Ko) ; un fichier de 10 Mo, des dizaines de Go.
+#[test]
+fn xls_texte_annonce_plus_long_que_present_borne() {
+    let cellules = feuille_xls(vec![ligne_xls(3)]);
+    let mut flux = flux_xls(&[("Travailleurs", cellules)], false, &[]);
+    let fin = flux.len() - 4;
+    let labels: Vec<u8> = (0..50_000u32).flat_map(|i| label_annonce(10 + i / 200, 30 + i % 200, 0xFFFF, 1)).collect();
+    flux.splice(fin..fin, labels);
+    let f = composite(&[("/Workbook", &flux)]);
+    lu_borne(&f, 64, "textes annoncés plus longs que présents");
+
+    // La longueur annoncée est ramenée aux octets présents ; un texte réel n'est pas touché.
+    let mut flux = bof_xls(0x0005);
+    let reel = label_annonce(0, 0, 3, 3);
+    flux.extend(&reel);
+    flux.extend(label_annonce(1, 0, 0xFFFF, 1));
+    let mut riche = label_annonce(2, 0, 500, 4);
+    riche[..2].copy_from_slice(&0x00D6u16.to_le_bytes());
+    flux.extend(&riche);
+    let mut chaine = 0xFFFFu16.to_le_bytes().to_vec();
+    chaine.extend([1, b'a', 0]);
+    flux.extend(enr(0x0207, &chaine));
+    flux.extend(enr(0x0204, &[0, 0, 0, 0, 0, 0, 9])); // trop court pour la longueur : inchangé
+    let avant = flux.clone();
+    let _ = assainir_flux_xls(&mut flux);
+    let pos = enregistrements(&avant);
+    let cch = |f: &[u8], p: usize, off: usize| u16::from_le_bytes([f[p + 4 + off], f[p + 5 + off]]);
+    assert_eq!(cch(&flux, pos[1].0, 6), 3, "texte réel inchangé");
+    assert_eq!(cch(&flux, pos[2].0, 6), 2, "Label : octets présents (indicateur + 1)");
+    assert_eq!(cch(&flux, pos[3].0, 6), 5, "RString");
+    assert_eq!(cch(&flux, pos[4].0, 0), 3, "String");
+    assert_eq!(flux[pos[5].0..], avant[pos[5].0..], "enregistrement trop court inchangé");
+    assert_eq!(flux.len(), avant.len(), "positions inchangées");
+}
