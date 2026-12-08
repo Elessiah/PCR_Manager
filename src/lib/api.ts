@@ -30,6 +30,7 @@ import type {
   GrilleVtSaisie,
   ChoixMaintenances,
   HistoriqueControles,
+  ApercuImportTravailleurs,
 } from '../types/domain';
 
 /** Tolère une réponse invalide (liste attendue). */
@@ -139,6 +140,19 @@ export const api = {
       numeroDosimetrieOperationnelle: string | null;
     }) => invoke<void>('travailleur_update', input),
     delete: (id: number) => invoke<void>('travailleur_delete', { id }),
+    /**
+     * Lot V : choix d'un classeur Excel (.xlsx) au modèle fixe puis analyse pour l'établissement
+     * actif (rien n'est écrit). `null` : choix du fichier annulé.
+     */
+    importExcelAnalyser: (etablissementId: number) =>
+      invoke<ApercuImportTravailleurs | null>('travailleur_import_excel_analyser', { etablissementId }),
+    /** Écrit les travailleurs de l'analyse (refait sur la base) ; renvoie le nombre importé. */
+    importExcelAppliquer: (input: { jeton: string; etablissementId: number; attendus: number }) =>
+      invoke<number>('travailleur_import_excel_appliquer', input),
+    /** Abandon de l'aperçu : l'analyse gardée par l'application est effacée. */
+    importExcelAbandonner: () => invoke<void>('travailleur_import_excel_abandonner'),
+    /** Enregistre le modèle vide (.xlsx) ; `false` si l'enregistrement est annulé. */
+    importExcelModele: () => invoke<boolean>('travailleur_import_excel_modele'),
   },
 
   habilitation: {

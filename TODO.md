@@ -279,6 +279,8 @@ Demande (08/12/2026) : « Faire un bouton import dans la page de la liste des tr
     2. Modèle fixe : seulement ce format de colonnes, fichier refusé sinon ; l'application fournit un modèle vide à remplir.
     3. Travailleur déjà présent dans l'établissement actif (même n° de sécu, ou même nom + prénom + date de naissance) : ignoré et signalé, la fiche existante n'est jamais modifiée.
     4. Colonnes sans champ dans l'application (« Secteur d'activité », « APVL », « Habilitation ») : ignorées.
+  - Fait : boutons « Télécharger le modèle » et « Importer depuis Excel » (liste des travailleurs) ; lecture en Rust (`commands/import_travailleurs_excel.rs`, crates `calamine` 0.40 et `zip` 9, modèle écrit par `commands/xlsx_ecriture.rs`) : `.xlsx` seulement, 10 Mo, 5000 lignes, taille décompressée bornée, aucune panique ; analyse sans écriture → aperçu (`ImportExcelModal`) → application refaite en une transaction dans l'établissement actif (jeton à usage unique, 30 min) ; erreurs par ligne et colonne sans valeur ; doublons base et fichier ; visite médicale à 12 mois par défaut ; mock, tests Rust, Vitest et E2E ; doc `docs/business-logic.md`.
+  - Décision à confirmer : fonction ou catégorie non reconnue → champ laissé vide avec un avertissement (ligne importée) ; `.xls` refusé ; délais d'alerte laissés à la valeur de l'établissement (non recopiés) ; « MISE A JOUR FAITE LE » prise même si plus ancienne que la date antérieure ; deux homonymes sans date de naissance comptés comme doublons.
 
 ## Hors lot
 
