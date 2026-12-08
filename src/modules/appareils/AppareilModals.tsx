@@ -449,9 +449,13 @@ export function VerificationFormModal({ appareilId, type: typeImpose, verificati
       const id = await api.verification.create(saisie);
       if (joindre) await joindreApresCreation('verification', id, 'rapport');
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['verifications'] });
-      qc.invalidateQueries({ queryKey: ['documents'] });
+    // Fenêtre fermée une fois la liste relue : rouverte aussitôt, elle ne repart jamais d'une
+    // ligne en cache périmée (qui, renvoyée telle quelle, effacerait l'enregistrement précédent).
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['verifications'] }),
+        qc.invalidateQueries({ queryKey: ['documents'] }),
+      ]);
       toast.success(verification ? 'Vérification modifiée' : 'Vérification enregistrée');
       onClose();
     },
@@ -670,8 +674,9 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
       realisePar: estExterne ? controle.realise_par ?? null : realise ? realisePar.trim() || null : null,
       observations: estExterne ? controle.observations ?? null : realise ? observations.trim() || null : null,
     }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['controles'] });
+    // Fenêtre fermée une fois les contrôles relus (jamais de ligne en cache périmée renvoyée).
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ['controles'] });
       onClose();
     },
     onError: (err: unknown) => setSubmitError(getErrorMessage(err, "Impossible d'enregistrer la réalisation du contrôle")),

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useState } from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { DateInput } from '../DateInput';
 import { FormField } from '../FormField';
@@ -581,5 +581,210 @@ describe('DateInput — calendrier : corrections de la revue (lot J)', () => {
     await ouvrir();
     fireEvent.scroll(window);
     expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+});
+
+// Safari (macOS) ne donne jamais le focus à un bouton cliqué : au `mousedown`, il le donne au
+// premier ancêtre focalisable (ici un panneau d'onglet `tabIndex=0`, comme la fiche appareil),
+// sinon il le retire (`relatedTarget` nul). Les tests rejouent cet ordre d'événements à la main.
+function CalDansPanneau({ initial = '', onValue }: { initial?: string; onValue?: (v: string) => void }) {
+  const [v, setV] = useState(initial);
+  return (
+    <div role="tabpanel" aria-label="panneau" tabIndex={0}>
+      <DateInput aria-label="date" value={v} onChange={x => { setV(x); onValue?.(x); }} />
+    </div>
+  );
+}
+
+/** Déplacement du focus façon Safari : `blur` / `focusout` avec le `relatedTarget` explicite. */
+function deplacerFocusSafari(vers: HTMLElement | null) {
+  const actif = document.activeElement as HTMLElement | null;
+  if (actif && actif !== document.body) {
+    fireEvent.blur(actif, { relatedTarget: vers });
+    fireEvent.focusOut(actif, { relatedTarget: vers });
+  }
+  if (vers) vers.focus();
+  else actif?.blur();
+}
+
+/** Pression puis relâchement façon Safari : `mousedown`, perte de focus éventuelle, `mouseup`, `click`. */
+function clicSafari(cible: HTMLElement, focusVers: HTMLElement | null) {
+  const nonAnnule = fireEvent.mouseDown(cible);
+  // Safari déplace le focus au mousedown (jamais vers le bouton), sauf si la page l'a annulé.
+  if (nonAnnule) deplacerFocusSafari(focusVers);
+  fireEvent.mouseUp(cible);
+  fireEvent.click(cible);
+}
+
+describe('DateInput — calendrier : clic sous Safari macOS (hors lot, 07/12/2026)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-05T10:00:00'));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('clicSafari_focusRetire_leJourEstChoisiEtLeCalendrierFerme', async () => {
+    const onValue = vi.fn();
+    render(<CalHarness initial="2024-05-20" onValue={onValue} />);
+    await ouvrir();
+    clicSafari(jour('mardi 14 mai 2024'), null);
+    expect(onValue).toHaveBeenLastCalledWith('2024-05-14');
+    expect(screen.getByLabelText('date')).toHaveValue('14/05/2024');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('clicSafari_champFocaliseQuiPerdLeFocusSansRelatedTarget_leJourEstChoisi', async () => {
+    const onValue = vi.fn();
+    render(<CalHarness initial="2024-05-20" onValue={onValue} />);
+    await ouvrir();
+    const input = screen.getByLabelText('date');
+    input.focus();
+    const cible = jour('mardi 14 mai 2024');
+    fireEvent.mouseDown(cible);
+    // Le champ perd le focus vers « rien » (relatedTarget nul), comme dans Safari.
+    fireEvent.blur(input, { relatedTarget: null });
+    fireEvent.focusOut(input, { relatedTarget: null });
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    fireEvent.mouseUp(cible);
+    fireEvent.click(cible);
+    expect(onValue).toHaveBeenLastCalledWith('2024-05-14');
+    expect(input).toHaveValue('14/05/2024');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('champFocalise_clicSurUnJour_garderLaDateChoisieEtOnBlurApresOnChange', async () => {
+    const appels: string[] = [];
+    function Champ() {
+      const [v, setV] = useState('2024-05-20');
+      return <DateInput aria-label="date" value={v} onChange={x => { setV(x); appels.push(`change:${x}`); }} onBlur={() => appels.push('blur')} />;
+    }
+    render(<Champ />);
+    await ouvrir();
+    const input = screen.getByLabelText('date');
+    input.focus();
+    appels.length = 0;
+    // La pression sur le jour est annulée : le champ garde le focus jusqu'au choix.
+    clicSafari(jour('mardi 14 mai 2024'), null);
+    expect(input).toHaveValue('14/05/2024');
+    expect(appels).toEqual(['change:2024-05-14', 'blur']);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Choisir dans le calendrier' })).toHaveFocus();
+  });
+
+  it('clicSafari_dansUnPanneauFocalisable_leJourEstChoisi', async () => {
+    const onValue = vi.fn();
+    render(<CalDansPanneau initial="2024-05-20" onValue={onValue} />);
+    await ouvrir();
+    const panneau = screen.getByRole('tabpanel', { name: 'panneau' });
+    clicSafari(jour('mardi 14 mai 2024'), panneau);
+    expect(onValue).toHaveBeenLastCalledWith('2024-05-14');
+    expect(screen.getByLabelText('date')).toHaveValue('14/05/2024');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('pressionSurUnBoutonDuCalendrier_neDeplacePasLeFocus', async () => {
+    render(<CalHarness initial="2024-05-20" />);
+    await ouvrir();
+    expect(fireEvent.mouseDown(jour('mardi 14 mai 2024'))).toBe(false);
+    expect(fireEvent.mouseDown(screen.getByRole('button', { name: 'Mois suivant' }))).toBe(false);
+    expect(fireEvent.mouseDown(screen.getByRole('button', { name: "Aujourd'hui" }))).toBe(false);
+    // La liste garde son ouverture native.
+    expect(fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Mois' }))).toBe(true);
+  });
+
+  it('listeDesMoisSousSafari_focusVersLePanneau_resteOuvertEtChangeDeMois', async () => {
+    const onValue = vi.fn();
+    render(<CalDansPanneau initial="2024-05-20" onValue={onValue} />);
+    await ouvrir();
+    const panneau = screen.getByRole('tabpanel', { name: 'panneau' });
+    const liste = screen.getByRole('combobox', { name: 'Mois' });
+    // La liste n'annule pas la pression : Safari donne le focus au panneau focalisable.
+    expect(fireEvent.mouseDown(liste)).toBe(true);
+    deplacerFocusSafari(panneau);
+    fireEvent.change(liste, { target: { value: '2' } });
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(liste).toHaveValue('2');
+    clicSafari(jour('jeudi 14 mars 2024'), panneau);
+    expect(onValue).toHaveBeenLastCalledWith('2024-03-14');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('boutonsMoisSousSafari_dansUnPanneauFocalisable_resteOuvert', async () => {
+    render(<CalDansPanneau initial="2024-05-20" />);
+    await ouvrir();
+    const panneau = screen.getByRole('tabpanel', { name: 'panneau' });
+    clicSafari(screen.getByRole('button', { name: 'Mois suivant' }), panneau);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Mois' })).toHaveValue('5');
+  });
+
+  it('toucher_unJour_leChoisit', async () => {
+    const onValue = vi.fn();
+    render(<CalDansPanneau initial="2024-05-20" onValue={onValue} />);
+    await ouvrir();
+    const cible = jour('mardi 14 mai 2024');
+    fireEvent.touchStart(cible);
+    fireEvent.touchEnd(cible);
+    clicSafari(cible, screen.getByRole('tabpanel', { name: 'panneau' }));
+    expect(onValue).toHaveBeenLastCalledWith('2024-05-14');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('clavier_entreeDansUnPanneauFocalisable_choisitLeJourActif', async () => {
+    const onValue = vi.fn();
+    render(<CalDansPanneau initial="2024-05-20" onValue={onValue} />);
+    await ouvrir();
+    await userEvent.keyboard('{ArrowLeft}{Enter}');
+    expect(onValue).toHaveBeenLastCalledWith('2024-05-19');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('focusVraimentSorti_horsPression_fermeToujours', async () => {
+    render(<CalDansPanneau initial="2024-05-20" />);
+    await ouvrir();
+    deplacerFocusSafari(screen.getByRole('tabpanel', { name: 'panneau' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('boutonCalendrierSousSafari_calendrierOuvert_leFermeSansLeRouvrir', async () => {
+    render(<CalDansPanneau initial="2024-05-20" />);
+    await ouvrir();
+    const bouton = screen.getByRole('button', { name: 'Choisir dans le calendrier' });
+    clicSafari(bouton, screen.getByRole('tabpanel', { name: 'panneau' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(bouton).toHaveFocus();
+  });
+
+  it('listeDesMoisSousSafari_apresLeChoix_leFocusRevientAuJourActif', async () => {
+    render(<CalDansPanneau initial="2024-05-20" />);
+    await ouvrir();
+    const liste = screen.getByRole('combobox', { name: 'Mois' });
+    fireEvent.mouseDown(liste);
+    deplacerFocusSafari(screen.getByRole('tabpanel', { name: 'panneau' }));
+    fireEvent.change(liste, { target: { value: '2' } });
+    expect((document.activeElement as HTMLElement).getAttribute('data-date')).toBe('2024-03-20');
+  });
+
+  it('focusArriveAilleursApresUneListe_fermeLeCalendrier', async () => {
+    render(<><CalDansPanneau initial="2024-05-20" /><button type="button">autre</button></>);
+    await ouvrir();
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Mois' }));
+    deplacerFocusSafari(screen.getByRole('tabpanel', { name: 'panneau' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await new Promise(r => setTimeout(r, 0));
+    // Tab depuis le panneau : le focus entre ailleurs sans quitter le calendrier.
+    act(() => screen.getByRole('button', { name: 'autre' }).focus());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('pressionSurUnJour_puisFocusVraimentSorti_fermeLeCalendrier', async () => {
+    render(<><CalDansPanneau initial="2024-05-20" /><button type="button">autre</button></>);
+    await ouvrir();
+    fireEvent.mouseDown(jour('mardi 14 mai 2024'));
+    // Seules les listes tolèrent une perte de focus pendant la pression.
+    deplacerFocusSafari(screen.getByRole('button', { name: 'autre' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 });

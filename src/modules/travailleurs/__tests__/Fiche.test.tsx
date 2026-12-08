@@ -117,6 +117,14 @@ describe('TravailleurFiche', () => {
     expect(screen.getAllByText('Radiologiste').length).toBeGreaterThanOrEqual(1)
   })
 
+  it('le nom très long, sans espace, passe à la ligne au lieu de déborder de la page', async () => {
+    renderWithProviders(<TravailleurFiche />, { route: '/travailleurs/1' })
+
+    const titre = await screen.findByRole('heading', { name: /Jean\s+Dupont/ })
+    expect(titre).toHaveClass('break-words')
+    expect(titre.parentElement).toHaveClass('min-w-0')
+  })
+
   it('should have two tabs: Données personnelles and Habilitation', async () => {
     renderWithProviders(<TravailleurFiche />, { route: '/travailleurs/1' })
 

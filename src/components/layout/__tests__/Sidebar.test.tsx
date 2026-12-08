@@ -122,6 +122,14 @@ describe('Sidebar', () => {
     });
   });
 
+  it('la dénomination et la ville longues passent à la ligne dans la carte établissement', async () => {
+    renderWithProviders(<Sidebar />, { route: '/' });
+
+    const ville = await screen.findByText('Paris');
+    expect(ville).toHaveClass('break-words');
+    expect(ville.previousElementSibling).toHaveClass('break-words');
+  });
+
   it('should display footer with etablissement initials, name, and role', async () => {
     renderWithProviders(<Sidebar />, { route: '/' });
 

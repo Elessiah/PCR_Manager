@@ -186,10 +186,11 @@ function AddTravailleurModal({ onClose }: { onClose: () => void }) {
   return (
     <div ref={fond.fondRef} style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 overflow-y-auto py-8" onMouseDown={fond.onMouseDown} onClick={fond.onClick}>
       <div
+        role="dialog" aria-modal="true" aria-labelledby="ajout-travailleur-titre"
         className="bg-surface border border-border rounded-lg shadow-lg w-full max-w-md p-6 m-auto"
         onClick={(e) => e.stopPropagation()}
       >
-        <h2 className="text-lg font-semibold mb-1">Ajouter un travailleur</h2>
+        <h2 id="ajout-travailleur-titre" className="text-lg font-semibold mb-1">Ajouter un travailleur</h2>
         <p className="text-xs text-textSoft mb-4">
           Les champs marqués <span className="text-danger">*</span> sont obligatoires. Les autres informations
           (n° de sécurité sociale, RPPS, dosimétrie…) pourront être complétées depuis la fiche.

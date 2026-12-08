@@ -220,10 +220,10 @@ export default function Sidebar() {
             Établissement
           </div>
           <div className="bg-surface2 border border-border rounded px-3 py-2.5 mx-1.5 my-1">
-            <div className="text-[12.5px] font-semibold leading-tight">
+            <div className="text-[12.5px] font-semibold leading-tight break-words">
               {etablissement?.denomination ?? '—'}
             </div>
-            <div className="text-[11px] text-textSoft mt-1">
+            <div className="text-[11px] text-textSoft mt-1 break-words">
               {etablissement?.ville ?? '—'}
             </div>
             <div className="text-[10.5px] font-mono text-textSoft mt-1">
