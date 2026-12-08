@@ -341,9 +341,15 @@ inversement).
 - **Bornes anti-abus** (le format n'en a pas besoin, l'import si) : 50 Mo par document (la
   limite d'un document ajouté dans l'application : un plus gros ne vient pas d'un export),
   100 000 documents (bien au-delà d'une installation réelle, borne le nombre de fichiers créés),
-  description d'un document 64 Kio, et 128 Mio pour toutes les descriptions ensemble (elles
-  restent en mémoire jusqu'à la fin de l'import ; une description réelle fait moins de 1 Kio,
-  borne vérifiée aussi à l'export). Les bornes sont vérifiées avant toute allocation. Un document de plus de 50 Mo n'est pas exporté et il est
+  description d'un document 64 Kio, et 256 Mio pour le poids en mémoire de toutes les
+  descriptions ensemble (elles restent en mémoire jusqu'à la fin de l'import ; poids = octets
+  plus 64 octets par valeur JSON, clés comprises, car 64 Kio de `[0,0,…]` occupent environ
+  1 Mio une fois lus ; une description réelle pèse environ 1 Kio, 2 Kio au plus avec le plus long
+  nom de fichier macOS). Ces bornes sont vérifiées aussi à l'export : une sauvegarde que l'import
+  refuserait n'est jamais produite, l'export est refusé avec un message clair. Les données (JSON)
+  sont bornées à 32 Mi valeurs JSON, comptées avant leur lecture (environ 1 Gio en mémoire au
+  plus ; sans cette borne, 260 Mo de `[0,0,…]` en occuperaient plus de 4), dans tous les formats
+  (`PCREXP01` à `03`) et à l'export. Les bornes sont vérifiées avant toute allocation. Un document de plus de 50 Mo n'est pas exporté et il est
   signalé (nom, élément, taille) ; jamais d'exclusion silencieuse ni de limite totale. Un
   document agrandi au-delà de 50 Mo pendant l'export est abandonné dans le flux et signalé de
   même (par son nom), sans être compté comme manquant. Les documents abandonnés comptent dans
@@ -371,7 +377,7 @@ inversement).
 - **Fichiers en cours** : la sauvegarde préparée à l'export et le fichier transmis par la fenêtre
   à l'import sont dans `sauvegardes-en-cours/` du dossier de l'application (droits `0700` /
   `0600`, nom aléatoire de 128 bits, aucun lien suivi : vérifié avant l'ouverture, puis
-  `O_NOFOLLOW`), **toujours chiffrés** ; supprimés quand la fenêtre se ferme ou que la page est
+  `O_NOFOLLOW`, présent sur macOS 10.15), **toujours chiffrés** ; supprimés quand la fenêtre se ferme ou que la page est
   quittée (même pendant un export ou une transmission), en cas d'échec (y compris un fil
   interrompu), à l'export ou à l'import suivant, après un import validé, au démarrage de
   l'application pour ceux d'une exécution précédente, et par la réinitialisation — jamais à une

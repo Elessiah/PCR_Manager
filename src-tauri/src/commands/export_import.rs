@@ -727,10 +727,11 @@ pub async fn data_export_encrypted(
         let grilles_vt_interne = crate::commands::import_maintenance::exporter_grilles(&conn).map_err(|e| e.to_string())?;
         // Documents : liste seule sous le verrou ; chaque fichier est lu pendant l'écriture.
         let documents = crate::commands::import_maintenance::exporter_documents(&conn, &dossier)?;
-        if documents.documents.len() > crate::commands::import_maintenance::MAX_DOCUMENTS
-            || !sauvegarde_flux::descriptions_dans_les_bornes(&documents.documents)
-        {
+        if documents.documents.len() > crate::commands::import_maintenance::MAX_DOCUMENTS {
             return Err(EXPORT_HORS_BORNES.to_string());
+        }
+        if !sauvegarde_flux::descriptions_dans_les_bornes(&documents.documents) {
+            return Err(EXPORT_DESCRIPTIONS_HORS_BORNES.to_string());
         }
         // Lecture de tous les documents : tracée sans donnée.
         crate::db::log_acces(&conn, "LECTURE", "document", None, false);
@@ -766,7 +767,7 @@ pub async fn data_export_encrypted(
     // les documents sont lus ensuite au fil de l'eau, directement dans la sauvegarde chiffrée.
     let json_str = Zeroizing::new(serde_json::to_string(&payload).map_err(|e| e.to_string())?);
     drop(payload);
-    if json_str.len() as u64 > MAX_JSON_DEC {
+    if json_str.len() as u64 > MAX_JSON_DEC || verifier_valeurs_json(&json_str).is_err() {
         return Err(EXPORT_TROP_VOLUMINEUX.to_string());
     }
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
@@ -820,8 +821,50 @@ pub(crate) const TAILLE_ANCIEN_FORMAT_MAX: u64 = 225 * 1024 * 1024;
 /// Taille maximale des données d'un fichier importé une fois décompressées, documents non
 /// compris (anti-zip-bomb).
 pub(crate) const MAX_JSON_DEC: u64 = 260 * 1024 * 1024;
+/// Nombre maximal de valeurs JSON (clés comprises) des données d'un fichier importé : borne la
+/// mémoire de leur lecture (`serde_json::Value`) ; 260 Mo de `[0,0,…]` occuperaient sinon
+/// plus de 4 Gio (revue sécurité 2, lot S), 32 Mi valeurs environ 1 Gio. Des données réelles
+/// en comptent environ une pour 10 octets ou plus : 260 Mo de données réelles restent sous la
+/// borne (et l'export vérifie la même borne, avec un message clair).
+pub(crate) const MAX_VALEURS_JSON: u64 = 32 * 1024 * 1024;
+/// Données dont la lecture compterait trop de valeurs JSON.
+pub(crate) const ERREUR_TROP_DE_VALEURS: &str = "Le contenu du fichier d'export est trop volumineux (trop d'éléments de données une fois décompressé, documents non compris). Import refusé par sécurité.";
+
+/// Compte, sans les lire, les valeurs JSON (clés comprises) d'un texte JSON : au plus une par
+/// `[`, `{`, `,` ou `:` hors chaîne, plus une. Refus au-delà de `MAX_VALEURS_JSON`, avant
+/// toute lecture (`serde_json::from_str`).
+pub(crate) fn verifier_valeurs_json(json: &str) -> Result<(), String> {
+    verifier_valeurs_json_bornees(json, MAX_VALEURS_JSON)
+}
+
+fn verifier_valeurs_json_bornees(json: &str, max: u64) -> Result<(), String> {
+    let (mut n, mut chaine, mut echappe) = (1u64, false, false);
+    for &b in json.as_bytes() {
+        if chaine {
+            if echappe {
+                echappe = false;
+            } else if b == b'\\' {
+                echappe = true;
+            } else if b == b'"' {
+                chaine = false;
+            }
+        } else if b == b'"' {
+            chaine = true;
+        } else if matches!(b, b'[' | b'{' | b',' | b':') {
+            n += 1;
+            if n > max {
+                return Err(ERREUR_TROP_DE_VALEURS.to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Export dont l'import serait refusé (mêmes bornes) : jamais présenté comme réussi.
 pub(crate) const EXPORT_TROP_VOLUMINEUX: &str = "Export impossible : les données (documents joints non compris) dépasseraient la taille maximale acceptée à l'import (260 Mo). Retirez des données anciennes puis recommencez.";
+/// Export dont les descriptions des documents joints (nom de fichier anormalement long, ou
+/// trop de documents) dépasseraient la borne de l'import : jamais présenté comme réussi.
+pub(crate) const EXPORT_DESCRIPTIONS_HORS_BORNES: &str = "Export impossible : les informations des documents joints (noms de fichiers) dépasseraient la taille acceptée à l'import. Un nom de fichier est peut-être anormalement long. Retirez des documents joints puis recommencez.";
 
 /// Export dont l'import serait refusé par ses bornes (nombre de lignes, de documents…).
 pub(crate) const EXPORT_HORS_BORNES: &str = "Export impossible : la sauvegarde dépasserait le nombre de lignes ou de documents accepté à l'import. Retirez des documents joints ou des données anciennes puis recommencez.";
@@ -892,6 +935,7 @@ fn lire_octets_ancien(file_bytes: &[u8], code: &str) -> Result<ExportPayload, St
     if json_str.len() as u64 > MAX_JSON_DEC {
         return Err("Le contenu du fichier d'export est trop volumineux (plus de 260 Mo une fois décompressé). Import refusé par sécurité.".to_string());
     }
+    verifier_valeurs_json(&json_str)?;
 
     // Parser JSON
     let payload: ExportPayload = serde_json::from_str(&json_str)
@@ -10902,6 +10946,31 @@ au joint"));
         assert_eq!(r.lignes_non_importees, 1);
         let n: i64 = tx.query_row("SELECT COUNT(*) FROM verification_technique", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 1);
+    }
+
+    /// Revue sécurité 2 : valeurs JSON comptées sans lecture (chaînes et échappements ignorés),
+    /// refus au-delà de la borne ; des données réelles en sont loin.
+    #[test]
+    fn valeurs_json_comptees_et_bornees() {
+        // 1 + `{` + `:` + `[` + 2 `,` = 6 (pour 5 valeurs et une clé).
+        let json = r#"{"a":[0,1,2]}"#;
+        assert!(verifier_valeurs_json_bornees(json, 6).is_ok());
+        assert_eq!(verifier_valeurs_json_bornees(json, 5).err().as_deref(), Some(ERREUR_TROP_DE_VALEURS));
+        // Ponctuation dans une chaîne, guillemet et barre oblique échappés : non comptés.
+        let json = r#"{"a":"x,y:[{\"],\\"}"#;
+        assert!(verifier_valeurs_json_bornees(json, 3).is_ok());
+        assert!(verifier_valeurs_json_bornees(json, 2).is_err());
+        // Données réelles : bien moins d'une valeur pour 8 octets.
+        let p = ExportPayload {
+            travailleurs: (0..1000)
+                .map(|i| json!({"id": i, "etablissement_id": 1, "nom": "Fictif", "prenom": "Zoé", "date_naissance": "1980-01-01",
+                    "categorie": "A", "suivi_medical": "SIR", "dosimetrie": true, "notes": null}))
+                .collect(),
+            ..payload_vide()
+        };
+        let texte = serde_json::to_string(&p).unwrap();
+        assert!(verifier_valeurs_json_bornees(&texte, texte.len() as u64 / 8).is_ok());
+        assert!(verifier_valeurs_json(&texte).is_ok());
     }
 
     #[test]

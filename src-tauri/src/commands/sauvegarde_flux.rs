@@ -95,11 +95,15 @@ const CADRE_FIN: u8 = b'Z';
 /// Description d'un document (JSON de quelques centaines d'octets) : borne de lecture.
 const MAX_CADRE_DOCUMENT: u64 = 64 * 1024;
 /// Toutes les descriptions de documents d'une sauvegarde (gardées en mémoire jusqu'à la fin de
-/// l'import) : borne cumulée, sans quoi 100 000 descriptions de 64 Kio occuperaient plusieurs
-/// Gio (revue sécurité 1, lot S). Une description réelle fait moins de 1 Kio (nom de fichier de
-/// 120 caractères au plus) : 100 000 documents réels tiennent largement dans cette borne,
+/// l'import) : borne cumulée de leur poids en mémoire (`poids_description`), sans quoi
+/// 100 000 descriptions de 64 Kio occuperaient plusieurs Gio (revue sécurité 1, lot S). Le
+/// poids compte aussi chaque valeur JSON (revue sécurité 2) : 64 Kio de `[0,0,…]` occupent
+/// environ 1 Mio une fois lus. Une description réelle pèse environ 1 Kio (2 Kio au plus, nom de
+/// fichier macOS de 255 caractères) : 100 000 documents réels tiennent dans cette borne,
 /// vérifiée aussi à l'export (`descriptions_dans_les_bornes`).
-pub(crate) const MAX_DESCRIPTIONS: u64 = 128 * 1024 * 1024;
+pub(crate) const MAX_DESCRIPTIONS: u64 = 256 * 1024 * 1024;
+/// Poids en mémoire d'une valeur JSON lue (clé comprise), en plus de ses octets.
+const POIDS_VALEUR: u64 = 64;
 /// Morceau de contenu d'un document : borne de lecture (l'export écrit des morceaux de 64 Kio).
 const MAX_CADRE_CONTENU: u64 = 1024 * 1024;
 /// Session revérifiée au moins tous les 16 Mio de documents (et à chaque document).
@@ -439,8 +443,23 @@ pub(crate) struct BilanEcriture {
     pub trop_volumineux: Vec<String>,
 }
 
-/// Vrai si les descriptions de `documents`, telles qu'écrites dans la sauvegarde, tiennent dans
-/// la borne cumulée de l'import (`MAX_DESCRIPTIONS`) : jamais un export que l'import refuserait.
+/// Poids en mémoire d'une description lue (`octets` : sa longueur dans la sauvegarde) : ses
+/// octets plus `POIDS_VALEUR` par valeur JSON, clés comprises (profondeur bornée par le
+/// lecteur JSON).
+fn poids_description(meta: &serde_json::Value, octets: u64) -> u64 {
+    fn valeurs(v: &serde_json::Value) -> u64 {
+        match v {
+            serde_json::Value::Array(a) => 1 + a.iter().map(valeurs).sum::<u64>(),
+            serde_json::Value::Object(m) => 1 + m.values().map(|v| 1 + valeurs(v)).sum::<u64>(),
+            _ => 1,
+        }
+    }
+    octets.saturating_add(valeurs(meta).saturating_mul(POIDS_VALEUR))
+}
+
+/// Vrai si chaque description de `documents`, telle qu'écrite dans la sauvegarde, tient dans la
+/// borne d'une description et toutes ensemble dans la borne cumulée de l'import
+/// (`MAX_DESCRIPTIONS`) : jamais un export que l'import refuserait.
 pub(crate) fn descriptions_dans_les_bornes(documents: &[DocumentAExporter]) -> bool {
     descriptions_dans(documents, MAX_DESCRIPTIONS)
 }
@@ -448,7 +467,12 @@ pub(crate) fn descriptions_dans_les_bornes(documents: &[DocumentAExporter]) -> b
 fn descriptions_dans(documents: &[DocumentAExporter], max: u64) -> bool {
     let mut total = 0u64;
     for d in documents {
-        total += serde_json::to_vec(&d.meta).map(|v| v.len() as u64).unwrap_or(u64::MAX / 2);
+        let Ok(octets) = serde_json::to_vec(&d.meta) else { return false };
+        let octets = octets.len() as u64;
+        if octets > MAX_CADRE_DOCUMENT {
+            return false;
+        }
+        total = total.saturating_add(poids_description(&d.meta, octets));
         if total > max {
             return false;
         }
@@ -655,6 +679,7 @@ fn lire_cadres<R: Read>(
     if io::copy(&mut cadre, &mut io::sink()).is_err() || cadre.limit() != 0 {
         return Err(ERREUR_ABIME.to_string());
     }
+    crate::commands::export_import::verifier_valeurs_json(&json)?;
     let mut payload: ExportPayload = serde_json::from_str(&json).map_err(|e| {
         eprintln!("[import] JSON: {:?} ligne {} colonne {}", e.classify(), e.line(), e.column());
         ERREUR_JSON_ILLISIBLE.to_string()
@@ -671,7 +696,7 @@ fn lire_cadres<R: Read>(
     let mut depuis_controle = 0u64;
     // Tous les documents décrits, abandonnés compris : chacun peut créer un fichier.
     let mut decrits = 0usize;
-    // Octets de descriptions lus (bornés au total : elles restent en mémoire).
+    // Poids des descriptions lues (borné au total : elles restent en mémoire).
     let mut descriptions = 0u64;
     loop {
         let (type_, longueur) = lire_entete_cadre(l)?;
@@ -682,8 +707,8 @@ fn lire_cadres<R: Read>(
                     return Err(TROP_DE_DOCUMENTS.to_string());
                 }
                 decrits += 1;
-                descriptions += longueur;
-                if descriptions > max_descriptions {
+                // Avant l'allocation : les octets seuls (le poids n'est jamais moindre).
+                if descriptions + longueur > max_descriptions {
                     return Err(TROP_DE_DOCUMENTS.to_string());
                 }
                 let mut meta = Zeroizing::new(vec![0u8; longueur as usize]);
@@ -691,6 +716,11 @@ fn lire_cadres<R: Read>(
                 let meta: serde_json::Value = serde_json::from_slice(&meta).map_err(|_| ERREUR_JSON_ILLISIBLE.to_string())?;
                 if !meta.is_object() {
                     return Err(ERREUR_JSON_ILLISIBLE.to_string());
+                }
+                // Puis le poids lu (valeurs JSON comprises), avant de la garder.
+                descriptions = descriptions.saturating_add(poids_description(&meta, longueur));
+                if descriptions > max_descriptions {
+                    return Err(TROP_DE_DOCUMENTS.to_string());
                 }
                 controle()?;
                 recepteur.commencer(&meta)?;
@@ -1020,8 +1050,9 @@ pub(crate) fn creer_en_cours(base: &Path, sens: Sens, jeton: &str) -> io::Result
 }
 
 /// Ouvre le fichier en cours `jeton` existant, en lecture ou en ajout à la fin, sans jamais
-/// suivre un lien (vérifié par `chemin_en_cours`, puis `O_NOFOLLOW` à l'ouverture sur macOS :
-/// aucun lien posé entre la vérification et l'ouverture n'est suivi).
+/// suivre un lien (vérifié par `chemin_en_cours`, puis `O_NOFOLLOW` à l'ouverture sur tout
+/// système Unix, macOS 10.15 compris : aucun lien posé entre la vérification et l'ouverture
+/// n'est suivi).
 pub(crate) fn ouvrir_en_cours(base: &Path, sens: Sens, jeton: &str, ajout: bool) -> io::Result<fs::File> {
     let chemin = chemin_en_cours(base, sens, jeton).map_err(io::Error::other)?;
     let mut options = fs::OpenOptions::new();
@@ -1030,7 +1061,7 @@ pub(crate) fn ouvrir_en_cours(base: &Path, sens: Sens, jeton: &str, ajout: bool)
     } else {
         options.read(true);
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
     options.open(chemin)
 }
@@ -1564,7 +1595,7 @@ mod tests {
         let liste: Vec<DocumentAExporter> = (0..10).map(|i| doc(i, &gros_nom)).collect();
         let ouvrir = |_: &DocumentAExporter| -> io::Result<(Box<dyn Read>, u64)> { Ok((Box::new(io::empty()), 0)) };
         let (f, _) = ecrire_sauvegarde(Vec::new(), &cle, &en_tete, &json_gz(&payload()), &liste, &ouvrir, &ok).unwrap();
-        let une = serde_json::to_vec(&liste[0].meta).unwrap().len() as u64;
+        let une = poids_description(&liste[0].meta, serde_json::to_vec(&liste[0].meta).unwrap().len() as u64);
         // Neuf descriptions et demie : la dixième dépasse.
         let mut m = Memoire::default();
         let borne = une * 9 + une / 2;
@@ -1578,15 +1609,52 @@ mod tests {
         assert!(descriptions_dans(&liste, une * 10));
         assert!(!descriptions_dans(&liste, une * 10 - 1));
         assert!(descriptions_dans_les_bornes(&liste));
-        // Borne réelle : 100 000 descriptions réelles (nom de 120 caractères sur 4 octets) y tiennent.
+        // Borne réelle : 100 000 descriptions réelles y tiennent, même avec le plus long nom de
+        // fichier macOS (255 caractères, ici sur 4 octets chacun) : l'export n'est pas refusé.
         let reel = DocumentAExporter {
             meta: json!({"id": i64::MAX, "entity_type": "verification_technique", "entity_id": i64::MAX,
-                "type_document": "rapport_verification_initiale", "nom_fichier": "𝔸".repeat(120),
+                "type_document": "rapport_verification_initiale", "nom_fichier": "𝔸".repeat(255),
                 "uploaded_at": "2026-12-07 10:00:00"}),
             chemin_relatif: String::new(),
         };
-        let taille_reelle = serde_json::to_vec(&reel.meta).unwrap().len() as u64;
-        assert!(taille_reelle * crate::commands::import_maintenance::MAX_DOCUMENTS as u64 <= MAX_DESCRIPTIONS);
+        let poids_reel = poids_description(&reel.meta, serde_json::to_vec(&reel.meta).unwrap().len() as u64);
+        assert!(poids_reel * crate::commands::import_maintenance::MAX_DOCUMENTS as u64 <= MAX_DESCRIPTIONS);
+    }
+
+    /// Revue sécurité 2 : une description dense (64 Kio de `[0,0,…]`, environ 1 Mio une fois
+    /// lue) pèse ses valeurs JSON, pas seulement ses octets ; au-delà de la borne, refus.
+    #[test]
+    fn descriptions_denses_bornees_par_leur_poids_en_memoire() {
+        let zeros = vec![0u8; 30_000];
+        let dense = DocumentAExporter { meta: json!({"nom_fichier": "a.pdf", "x": zeros}), chemin_relatif: String::new() };
+        let octets = serde_json::to_vec(&dense.meta).unwrap().len() as u64;
+        assert!(octets <= MAX_CADRE_DOCUMENT);
+        let poids = poids_description(&dense.meta, octets);
+        assert!(poids > octets * 20, "{poids} pour {octets} octets");
+        let en_tete = EnTeteV3::nouveau();
+        let cle = deriver_cle_v3(CODE, en_tete.sel()).unwrap();
+        let liste = vec![dense.clone(), dense.clone(), dense];
+        let ouvrir = |_: &DocumentAExporter| -> io::Result<(Box<dyn Read>, u64)> { Ok((Box::new(io::empty()), 0)) };
+        let (f, _) = ecrire_sauvegarde(Vec::new(), &cle, &en_tete, &json_gz(&payload()), &liste, &ouvrir, &ok).unwrap();
+        // Les octets des trois tiennent dans la borne, pas leur poids : refus.
+        let borne = poids * 2 + octets;
+        assert!(octets * 3 <= borne);
+        let erreur = lire_sauvegarde_v3_bornee(io::Cursor::new(&f), CODE, &mut Memoire::default(), &ok, borne).err().unwrap();
+        assert_eq!(erreur, TROP_DE_DOCUMENTS);
+        assert!(!descriptions_dans(&liste, borne));
+        let p = lire_sauvegarde_v3_bornee(io::Cursor::new(&f), CODE, &mut Memoire::default(), &ok, poids * 3).unwrap();
+        assert_eq!(p.documents.len(), 3);
+        assert!(descriptions_dans(&liste, poids * 3));
+    }
+
+    /// Revue sécurité 2 : une description plus longue que ce que l'import lit (64 Kio) n'est
+    /// jamais exportée (refus clair) : sinon la sauvegarde serait refusée comme abîmée.
+    #[test]
+    fn description_trop_longue_refusee_a_l_export() {
+        let long = DocumentAExporter { meta: json!({"nom_fichier": "n".repeat(70_000)}), chemin_relatif: String::new() };
+        assert!(!descriptions_dans_les_bornes(&[long]));
+        let juste = DocumentAExporter { meta: json!({"nom_fichier": "n".repeat(60_000)}), chemin_relatif: String::new() };
+        assert!(descriptions_dans_les_bornes(&[juste]));
     }
 
     /// Fichier en cours ouvert sans suivre de lien ; jamais créé par l'ouverture.
