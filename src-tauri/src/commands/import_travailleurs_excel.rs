@@ -53,6 +53,13 @@ pub(crate) const ECHEANCES_SEULES_MAX: usize = 100_000;
 const ECHEANCE_TEXTE_MAX: usize = 32;
 /// Cellules lues au plus dans la feuille (cellules vides et colonnes ignorées comprises).
 pub(crate) const CELLULES_MAX: usize = 1_000_000;
+/// Octets de texte gardés au plus (en-têtes et colonnes importées) : un même texte partagé cité
+/// par beaucoup de cellules est recopié pour chacune (revue sécurité, cycle 2). Un fichier réel
+/// de 5000 travailleurs en garde moins de 2 Mo.
+pub(crate) const TEXTES_GARDES_MAX: usize = 16_000_000;
+/// Longueur (octets) au-delà de laquelle un texte des lignes 1 et 2 n'est pas gardé : aucun
+/// libellé du modèle n'en approche (revue sécurité, cycle 2).
+pub(crate) const EN_TETE_OCTETS_MAX: usize = 256;
 /// Longueur maximale (caractères) d'une cellule lue ; au-delà, erreur de la ligne.
 pub(crate) const CELLULE_MAX: usize = 1000;
 /// Longueur maximale du nom et du prénom.
@@ -271,6 +278,12 @@ impl Drop for Valeur {
 }
 
 fn valeur_texte(s: &str) -> Valeur {
+    // Mesure en temps constant d'abord (revue sécurité, cycle 2) : un même texte partagé de
+    // plusieurs Mo, cité par un million de cellules, ne doit pas être parcouru à chaque fois.
+    // Au-delà de 4 octets par caractère permis, le texte est forcément trop long.
+    if s.len() > 4 * CELLULE_MAX {
+        return Valeur::TropLong;
+    }
     let t = s.trim();
     if t.is_empty() {
         Valeur::Vide
@@ -441,7 +454,7 @@ pub(crate) fn lire_classeur(octets: &[u8]) -> Result<Vec<LigneBrute>, String> {
     } else {
         return Err(MSG_ILLISIBLE.to_string());
     };
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lecture(octets))) {
+    match sans_trace_de_panique(|| lecture(octets)) {
         Ok(r) => r,
         Err(_) => {
             eprintln!("[import excel] lecture interrompue (fichier malformé)");
@@ -450,8 +463,49 @@ pub(crate) fn lire_classeur(octets: &[u8]) -> Result<Vec<LigneBrute>, String> {
     }
 }
 
-/// Ligne d'en-tête lue (ligne 1 ou 2) : texte de chaque colonne non vide.
-type LigneEnTete = Vec<(u32, String)>;
+thread_local! {
+    /// Vrai pendant la lecture d'un classeur sur ce fil (voir `sans_trace_de_panique`).
+    static LECTURE_EN_COURS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Le crochet de panique est-il muet sur ce fil (lecture d'un classeur en cours) ?
+pub(crate) fn panique_muette() -> bool {
+    LECTURE_EN_COURS.with(std::cell::Cell::get)
+}
+
+/// Exécute `f` sous un filet anti-panique, sans que le message d'une panique soit écrit (revue
+/// sécurité, cycle 2) : le crochet par défaut écrit le message sur la sortie d'erreur, et celui
+/// d'une panique de l'analyseur pourrait reprendre un texte du fichier. Le crochet installé une
+/// fois ne se tait que sur le fil qui lit un classeur ; ailleurs, il appelle le précédent.
+pub(crate) fn sans_trace_de_panique<T>(f: impl FnOnce() -> T) -> std::thread::Result<T> {
+    /// Remet le fil dans son état d'avant, même en cas de panique.
+    struct Garde(bool);
+    impl Drop for Garde {
+        fn drop(&mut self) {
+            let avant = self.0;
+            LECTURE_EN_COURS.with(|l| l.set(avant));
+        }
+    }
+    static CROCHET: std::sync::Once = std::sync::Once::new();
+    CROCHET.call_once(|| {
+        let precedent = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !panique_muette() {
+                precedent(info);
+            }
+        }));
+    });
+    let _garde = Garde(LECTURE_EN_COURS.with(|l| l.replace(true)));
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+}
+
+/// Ligne d'en-tête lue (ligne 1 ou 2) : texte de chaque colonne non vide (une cellule répétée à
+/// la même position remplace la précédente : jamais plus d'un texte par colonne).
+type LigneEnTete = std::collections::BTreeMap<u32, String>;
+
+/// Texte gardé pour une cellule des lignes 1 et 2 à la place d'un texte trop long (jamais un
+/// libellé du modèle, jamais cité).
+const EN_TETE_TROP_LONG: &str = "(texte trop long)";
 
 /// Cellules de la première feuille, quel que soit le format : en-têtes (lignes 1 et 2) et
 /// colonnes importées des lignes de données (les autres ne sont jamais conservées).
@@ -463,18 +517,39 @@ struct Collecte {
     /// Échéance du suivi médical des lignes qui n'ont encore aucune autre colonne importée.
     echeances: std::collections::BTreeMap<u32, Valeur>,
     lues: usize,
+    /// Octets de texte gardés (voir `TEXTES_GARDES_MAX`).
+    octets_gardes: usize,
+}
+
+impl Drop for Collecte {
+    /// Les lignes 1 et 2 peuvent être un travailleur (fichier sans en-têtes) : effacées aussi.
+    fn drop(&mut self) {
+        for t in self.groupes.values_mut().chain(self.en_tetes.values_mut()) {
+            t.zeroize();
+        }
+    }
 }
 
 impl Collecte {
     fn new(base_1904: bool) -> Self {
         Collecte {
             base_1904,
-            groupes: Vec::new(),
-            en_tetes: Vec::new(),
+            groupes: LigneEnTete::new(),
+            en_tetes: LigneEnTete::new(),
             lignes: std::collections::BTreeMap::new(),
             echeances: std::collections::BTreeMap::new(),
             lues: 0,
+            octets_gardes: 0,
         }
+    }
+
+    /// Compte les octets d'un texte gardé ; au-delà de `TEXTES_GARDES_MAX`, classeur anormal.
+    fn garder(&mut self, octets: usize) -> Result<(), String> {
+        self.octets_gardes += octets;
+        if self.octets_gardes > TEXTES_GARDES_MAX {
+            return Err(MSG_DECOMPRESSE.to_string());
+        }
+        Ok(())
     }
 
     /// Une cellule (ligne et colonne à partir de 0).
@@ -487,20 +562,31 @@ impl Collecte {
         if valeur.est_vide() {
             return Ok(());
         }
+        // Seuls les textes gardés sont comptés (lignes 1 et 2, colonnes importées).
+        let octets = if let Valeur::Texte(t) = &valeur { t.len() } else { 0 };
         match ligne {
             0 | 1 => {
                 let texte = match donnee {
-                    DataRef::String(s) => s.to_string(),
-                    DataRef::SharedString(s) => s.to_string(),
+                    DataRef::String(s) => s.as_str(),
+                    DataRef::SharedString(s) => s,
                     // Un en-tête qui n'est pas un texte (nombre, date) n'est jamais cité.
-                    _ => "(valeur non textuelle)".to_string(),
+                    _ => "(valeur non textuelle)",
                 };
-                (if ligne == 0 { &mut self.groupes } else { &mut self.en_tetes }).push((col, texte));
+                // Borné avant toute copie (revue sécurité, cycle 2) : un texte partagé de
+                // plusieurs Mo cité par toutes les cellules des lignes 1 et 2 n'est pas recopié.
+                let texte = if texte.len() > EN_TETE_OCTETS_MAX { EN_TETE_TROP_LONG } else { texte }.to_string();
+                self.garder(texte.len())?;
+                if let Some(mut ancien) = (if ligne == 0 { &mut self.groupes } else { &mut self.en_tetes }).insert(col, texte) {
+                    ancien.zeroize();
+                }
             }
             // Échéance du suivi médical : gardée à part tant que sa ligne n'a rien d'autre.
             _ if col as usize == C_VISITE_ECHEANCE => {
                 let valeur =
                     if matches!(&valeur, Valeur::Texte(t) if t.chars().count() > ECHEANCE_TEXTE_MAX) { Valeur::TropLong } else { valeur };
+                if matches!(valeur, Valeur::Texte(_)) {
+                    self.garder(octets)?;
+                }
                 if let Some(cellules) = self.lignes.get_mut(&ligne) {
                     cellules[C_VISITE_ECHEANCE] = valeur;
                 } else {
@@ -516,6 +602,7 @@ impl Collecte {
                 if !self.lignes.contains_key(&ligne) && self.lignes.len() >= LIGNES_MAX {
                     return Err(MSG_LIGNES.to_string());
                 }
+                self.garder(octets)?;
                 let echeances = &mut self.echeances;
                 let cellules = self.lignes.entry(ligne).or_insert_with(|| {
                     let mut cellules = vec![Valeur::Vide; NB_COLONNES];
@@ -532,9 +619,16 @@ impl Collecte {
         Ok(())
     }
 
-    fn finir(self) -> Result<Vec<LigneBrute>, String> {
-        verifier_modele(&self.groupes, &self.en_tetes)?;
-        let lignes: Vec<LigneBrute> = self.lignes.into_iter().map(|(l, cellules)| LigneBrute { numero: l + 1, cellules }).collect();
+    fn finir(mut self) -> Result<Vec<LigneBrute>, String> {
+        let groupes: Vec<(u32, String)> = self.groupes.iter().map(|(c, t)| (*c, t.clone())).collect();
+        let en_tetes: Vec<(u32, String)> = self.en_tetes.iter().map(|(c, t)| (*c, t.clone())).collect();
+        let verifie = verifier_modele(&groupes, &en_tetes);
+        for (_, mut t) in groupes.into_iter().chain(en_tetes) {
+            t.zeroize();
+        }
+        verifie?;
+        let lignes: Vec<LigneBrute> =
+            std::mem::take(&mut self.lignes).into_iter().map(|(l, cellules)| LigneBrute { numero: l + 1, cellules }).collect();
         if lignes.is_empty() {
             return Err(MSG_VIDE.to_string());
         }

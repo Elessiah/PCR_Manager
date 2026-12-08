@@ -1618,3 +1618,211 @@ fn import_identique_a_une_saisie_a_l_ecran() {
     assert_eq!(details("Vide"), (false, false, false));
     assert_eq!(details("Deux"), (true, false, false));
 }
+
+// ── Revue sécurité, cycle 2 ─────────────────────────────────────────────────
+
+/// Revue sécurité, cycle 2 (MAJEUR) : un texte partagé de plusieurs Mo cité par des centaines de
+/// milliers de cellules des lignes 1 et 2 était recopié pour chacune (des centaines de Go :
+/// l'application s'arrêtait faute de mémoire), et parcouru en entier pour chaque cellule de
+/// données (des heures de calcul). Fichier de quelques dizaines de Ko une fois compressé.
+#[test]
+fn texte_partage_enorme_cite_partout_borne_en_memoire_et_en_temps() {
+    let enorme = format!("Zyxwsecret{}", "a".repeat(2_000_000));
+    let cite = || X::Brute("s", "0".into());
+    // Lignes 1 et 2 : la même cellule répétée, citant le texte énorme (indice 0).
+    let mut l1 = vec![(0, p(&enorme))];
+    l1.extend((0..100_000).map(|_| (0, cite())));
+    let mut l2 = vec![(1, cite())];
+    l2.extend((0..100_000).map(|_| (1, cite())));
+    let donnees = (3, (0..200_000).map(|i| (i % 2, cite())).collect::<Vec<_>>());
+    let octets = classeur_brut(vec![(1, l1), (2, l2), donnees]);
+    assert!((octets.len() as u64) < TAILLE_MAX, "fichier petit");
+    let debut = Instant::now();
+    let e = lire_classeur(&octets).unwrap_err();
+    assert!(debut.elapsed() < Duration::from_secs(30), "lecture trop longue : {:?}", debut.elapsed());
+    assert!(e.starts_with(MODELE) && !e.contains("Zyxw"), "{e}");
+
+    // Au modèle : les cellules de données qui citent le texte énorme sont « trop longues ».
+    let mut lignes = vec![(3, vec![(0, p(&enorme))])];
+    lignes.extend(en_tete_modele());
+    lignes.push((3, (0..200_000).map(|_| (1, cite())).collect()));
+    let octets = classeur_brut(lignes);
+    let debut = Instant::now();
+    let lues = lire(&octets);
+    assert!(debut.elapsed() < Duration::from_secs(30), "lecture trop longue : {:?}", debut.elapsed());
+    assert_eq!(lues.len(), 1);
+    assert_eq!(lues[0].cellules[C_NOM], Valeur::TropLong);
+    assert_eq!(lues[0].cellules[C_PRENOM], Valeur::TropLong);
+}
+
+/// Revue sécurité, cycle 2 : les textes gardés (en-têtes, colonnes importées) sont bornés au total,
+/// même quand un seul texte partagé est cité par toutes les cellules.
+#[test]
+fn textes_gardes_bornes_au_total() {
+    let long = "x".repeat(CELLULE_MAX - 1);
+    // L'échéance (32 caractères au plus) n'est pas gardée en texte long.
+    let rangs = TEXTES_GARDES_MAX / ((COLONNES_IMPORTEES.len() - 1) * long.len()) + 2;
+    assert!(rangs < LIGNES_MAX);
+    let lignes: Vec<_> =
+        (0..rangs as u32).map(|i| (3 + i, COLONNES_IMPORTEES.iter().map(|c| (*c as u32, p(&long))).collect())).collect();
+    assert_eq!(lire_classeur(&classeur(lignes)).unwrap_err(), MSG_DECOMPRESSE);
+    // Une liste ordinaire de 5000 travailleurs en est loin.
+    let lignes: Vec<_> = (0..LIGNES_MAX as u32)
+        .map(|i| {
+            let (n, mut c) = ligne_complete(3 + i);
+            c[1] = (1, p(&format!("Marie{n}")));
+            (n, c)
+        })
+        .collect();
+    assert_eq!(lire(&classeur(lignes)).len(), LIGNES_MAX);
+}
+
+/// Revue sécurité, cycle 2 : une cellule des lignes 1 et 2 répétée à la même position remplace la
+/// précédente (un seul texte gardé par colonne), et un texte trop long n'est jamais cité.
+#[test]
+fn en_tete_repete_ou_trop_long() {
+    let mut lignes = en_tete_modele();
+    lignes[1].1.push((0, p("NOM")));
+    lignes.push(ligne_complete(3));
+    assert_eq!(lire(&classeur_brut(lignes)).len(), 1);
+    let mut lignes = en_tete_modele();
+    lignes[1].1[0] = (0, p(&format!("Zyxw{}", "b".repeat(EN_TETE_OCTETS_MAX))));
+    let e = lire_classeur(&classeur_brut(lignes)).unwrap_err();
+    assert!(e.contains("colonne A") && !e.contains("Zyxw") && !e.contains("bbbb"), "{e}");
+}
+
+fn classeur_brut(lignes: Vec<(u32, Vec<(u32, X)>)>) -> Vec<u8> {
+    ecrire_classeur(&[feuille("F", lignes)]).unwrap()
+}
+
+/// Revue sécurité, cycle 2 : une panique pendant la lecture n'écrit pas son message (il pourrait
+/// reprendre un texte du fichier) ; le fil retrouve ensuite le crochet normal.
+#[test]
+fn panique_pendant_la_lecture_sans_trace() {
+    assert!(!panique_muette());
+    let r = sans_trace_de_panique(|| {
+        assert!(panique_muette());
+        panic!("Zyxw texte du fichier")
+    });
+    assert!(r.is_err());
+    assert!(!panique_muette());
+    let r = sans_trace_de_panique(|| {
+        let _ = sans_trace_de_panique(|| ());
+        panique_muette()
+    });
+    assert_eq!(r.ok(), Some(true));
+    assert!(!panique_muette());
+}
+
+/// Valeurs piégées pour la colonne `col`, en .xlsx et en .xls : chacune porte un marqueur
+/// (« QX<col>Z », chiffres 777…, années 2099 et 1777, 31/02).
+fn pieges(col: u32) -> Vec<(X, Xc)> {
+    let marque = format!("QX{col:02}Z");
+    let texte = |s: String| (p(&s), tx(&s));
+    let virgule = 777_000.0 + f64::from(col) + 0.25;
+    let enorme = 7_770_000_000_000_000_000.0 + f64::from(col);
+    vec![
+        texte(marque.clone()),
+        texte(format!("{marque}\tq")),
+        texte(format!("{marque}{}", "y".repeat(120))),
+        texte(format!("{marque}{}", "y".repeat(CELLULE_MAX))),
+        (nombre(virgule), Xc::Nombre(virgule, 0)),
+        (nombre(enorme), Xc::Nombre(enorme, 0)),
+        (date(2099, 7, 7), date_xls(2099, 7, 7)),
+        (date(1777, 7, 7), date_xls(1777, 7, 7)),
+        texte(format!("{marque}/07/1977")),
+        texte("31/02/1977".to_string()),
+    ]
+}
+
+/// Aucun marqueur dans ce texte.
+fn sans_marqueur(texte: &str) {
+    for m in ["QX", "777", "2099", "31/02", "yyyy", "2850375", "Zyxw"] {
+        assert!(!texte.contains(m), "marqueur {m} dans : {texte}");
+    }
+}
+
+/// Aucun marqueur dans l'aperçu, hors nom et prénom de chaque ligne (montrés par décision), qui
+/// ne montrent que leur propre colonne.
+fn verifier_apercu_sans_marqueur(apercu: &ApercuImportTravailleurs) {
+    for l in &apercu.lignes {
+        for (champ, propre) in [(&l.nom, "QX00Z"), (&l.prenom, "QX01Z")] {
+            assert!(!champ.replace(propre, "").contains("QX"), "autre colonne dans le nom ou le prénom : {champ}");
+        }
+        let mut copie = l.clone();
+        copie.nom.clear();
+        copie.prenom.clear();
+        sans_marqueur(&serde_json::to_string(&copie).unwrap());
+    }
+    let mut copie = apercu.clone();
+    copie.lignes.clear();
+    sans_marqueur(&serde_json::to_string(&copie).unwrap());
+}
+
+/// Revue sécurité, cycle 2 : garde structurelle. Chaque cellule des 26 colonnes reçoit tour à tour
+/// des valeurs piégées (texte, tabulation, trop long, nombre à virgule, entier énorme, date future
+/// ou ancienne, date illisible ou inexistante), en .xlsx et en .xls ; ni l'aperçu (hors nom et
+/// prénom de sa ligne), ni un refus de l'application, ni un refus de lecture ne reprend un
+/// marqueur. Même chose pour des marqueurs écrits à chaque colonne des lignes 1 et 2.
+#[test]
+fn aucune_valeur_du_fichier_dans_les_messages() {
+    let nb = pieges(0).len();
+    // Ligne 3 + v : variante v dans toutes les colonnes ; puis une ligne valide et son double.
+    let mut xlsx = Vec::new();
+    let mut xls = Vec::new();
+    for v in 0..nb {
+        let numero = 3 + v as u32;
+        let (cx, cl): (Vec<_>, Vec<_>) = (0..NB_COLONNES as u32)
+            .map(|c| {
+                let (a, b) = pieges(c).swap_remove(v);
+                ((c, a), (c, b))
+            })
+            .unzip();
+        xlsx.push((numero, cx));
+        xls.push((numero, cl));
+    }
+    let suite = 3 + nb as u32;
+    xlsx.push(ligne_complete(suite));
+    xlsx.push(ligne_complete(suite + 1));
+    xls.push(ligne_xls(suite));
+    xls.push(ligne_xls(suite + 1));
+    // Un travailleur de la base porte le même n° de sécurité sociale que les deux lignes valides.
+    let conn = base();
+    conn.execute(
+        "INSERT INTO travailleur (etablissement_id, nom, prenom, numero_securite_sociale) VALUES (1, 'Base', 'Base', ?1)",
+        [nss("2850375123456")],
+    )
+    .unwrap();
+    for octets in [classeur(xlsx), classeur_xls(xls, false)] {
+        let lignes = lire(&octets);
+        let (apercu, attente) = analyser_classeur(&conn, 1, lignes, auj()).unwrap();
+        assert_eq!(apercu.erreurs, nb, "{:?}", apercu.lignes);
+        assert_eq!(apercu.deja_presents, 2);
+        verifier_apercu_sans_marqueur(&apercu);
+        // Application refusée (autre établissement, base différente) : messages sans valeur.
+        let mut autre = base();
+        sans_marqueur(&appliquer(&mut autre, &attente, 2, 0).unwrap_err());
+        sans_marqueur(&appliquer(&mut autre, &attente, 1, 99).unwrap_err());
+    }
+    // Marqueurs dans les lignes 1 et 2, à chaque colonne : refus sans aucun marqueur.
+    for col in 0..=NB_COLONNES as u32 {
+        for v in 0..nb {
+            for ligne in [0usize, 1] {
+                let (a, b) = pieges(col).swap_remove(v);
+                let mut lignes = en_tete_modele();
+                lignes[ligne].1.retain(|(c, _)| *c != col);
+                lignes[ligne].1.push((col, a));
+                let e = lire_classeur(&classeur_brut(lignes)).unwrap_err();
+                assert!(e.starts_with(MODELE), "{e}");
+                sans_marqueur(&e);
+                let mut cellules: FeuilleXls =
+                    en_tete_xls().into_iter().filter(|(l, c, _)| !(*l as usize == ligne && *c == col)).collect();
+                cellules.push((ligne as u32, col, b));
+                let flux = flux_xls(&[("F", cellules)], false, &[]);
+                let e = lire_classeur(&composite(&[("/Workbook", &flux)])).unwrap_err();
+                assert!(e.starts_with(MODELE), "{e}");
+                sans_marqueur(&e);
+            }
+        }
+    }
+}
