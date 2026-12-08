@@ -78,7 +78,7 @@ fn ligne_complete(numero: u32) -> (u32, Vec<(u32, X)>) {
             (14, date(2026, 6, 5)),
             (16, p("OUI")),
             (17, date(2025, 9, 1)),
-            (18, nombre(1.0)),
+            (18, nombre(2.0)),
             (19, date(2026, 9, 1)),
             (21, p("NON")),
             (22, nombre(123456.0)),
@@ -230,6 +230,8 @@ fn ligne_complete_correspondance_de_chaque_colonne() {
             // Sans mise à jour : la date antérieure (texte JJ/MM/AAAA).
             formation_travailleurs: Some("2023-06-05".into()),
             visite_medicale: Some("2025-09-01".into()),
+            // « ECHEANCE (en année) » du suivi médical : 2 ans.
+            visite_duree_mois: Some(24),
         }
     );
     let l = statut(&a, 3);
@@ -333,8 +335,9 @@ fn fonction_et_categorie_reconnues_ou_laissees_vides_avec_avertissement() {
 
 #[test]
 fn colonnes_ignorees_jamais_lues() {
-    // Secteur, Habilitation, échéances, « à faire avant le », VALIDE et APVL : n'importe quelle
-    // valeur (même une erreur Excel) ne change rien.
+    // Secteur, Habilitation, échéances des formations, « à faire avant le », VALIDE et APVL :
+    // n'importe quelle valeur (même une erreur Excel) ne change rien. L'échéance du suivi
+    // médical (colonne S) n'est lue qu'avec une date de visite.
     let conn = base();
     let ignorees = [5u32, 6, 8, 9, 11, 13, 14, 16, 18, 19, 21, 24];
     let mut cellules: Vec<(u32, X)> = vec![(0, p("N")), (1, p("P"))];
@@ -632,7 +635,7 @@ fn appliquer_ecrit_fiches_et_habilitations_en_une_fois() {
         .unwrap();
     assert_eq!(
         hab,
-        (Some("2024-05-02".into()), Some("2023-06-05".into()), Some("2025-09-01".into()), Some(12), None, None, None)
+        (Some("2024-05-02".into()), Some("2023-06-05".into()), Some("2025-09-01".into()), Some(24), None, None, None)
     );
     // Sans date : aucune habilitation ; formation seule : pas de durée de visite.
     assert_eq!(compte(&conn, "SELECT COUNT(*) FROM habilitation h JOIN travailleur t ON t.id = h.travailleur_id WHERE t.nom = 'Sans'"), 0);
@@ -732,7 +735,7 @@ fn bombe_zip_refusee_avant_lecture() {
 fn fichiers_malformes_refuses_sans_panique() {
     assert_eq!(lire_classeur(b"").unwrap_err(), MSG_ILLISIBLE);
     assert_eq!(lire_classeur(b"NOM;PRENOM\nDupont;Marie\n").unwrap_err(), MSG_ILLISIBLE);
-    assert_eq!(lire_classeur(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0, 0]).unwrap_err(), MSG_PROTEGE);
+    assert_eq!(lire_classeur(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0, 0]).unwrap_err(), MSG_ILLISIBLE);
     assert_eq!(lire_classeur(b"PK\x03\x04 tronque").unwrap_err(), MSG_ILLISIBLE);
     // Classeur valide tronqué à chaque taille : toujours une erreur propre.
     let bon = classeur(vec![ligne_complete(3)]);
@@ -774,7 +777,7 @@ fn fichiers_malformes_refuses_sans_panique() {
 }
 
 #[test]
-fn extension_autre_que_xlsx_refusee() {
+fn extension_autre_que_xlsx_ou_xls_refusee() {
     let dossier = tempfile::tempdir().unwrap();
     let csv = dossier.path().join("liste.csv");
     std::fs::write(&csv, b"x").unwrap();
@@ -782,6 +785,12 @@ fn extension_autre_que_xlsx_refusee() {
     let xlsx = dossier.path().join("liste.XLSX");
     std::fs::write(&xlsx, classeur(vec![ligne_complete(3)])).unwrap();
     assert_eq!(lire_fichier(&xlsx).unwrap().len(), 1);
+    let xls = dossier.path().join("liste.xls");
+    std::fs::write(&xls, classeur_xls(vec![ligne_xls(3)], false)).unwrap();
+    assert_eq!(lire_fichier(&xls).unwrap().len(), 1);
+    // Le contenu compte, pas le nom : un .xlsx renommé en .xls est lu.
+    std::fs::write(&xls, classeur(vec![ligne_complete(3)])).unwrap();
+    assert_eq!(lire_fichier(&xls).unwrap().len(), 1);
 }
 
 // ── Normalisation ───────────────────────────────────────────────────────────
@@ -806,4 +815,468 @@ fn nom_de_colonne_avec_son_groupe() {
     assert_eq!(nom_colonne(17), "DATE SUIVI MEDICAL (antérieure)");
     assert_eq!(nom_colonne(20), "MISE A JOUR FAITE LE (suivi médical)");
     assert_eq!(nom_colonne(25), "Numéro LANDAUER");
+}
+
+// ── Durée de la visite médicale (décision utilisateur du 08/12/2026) ───────
+
+#[test]
+fn duree_de_visite_lue_de_l_echeance_en_annees() {
+    assert_eq!(duree_visite_mois(&Valeur::Vide), Some(12));
+    assert_eq!(duree_visite_mois(&Valeur::Entier(1)), Some(12));
+    assert_eq!(duree_visite_mois(&Valeur::Entier(2)), Some(24));
+    assert_eq!(duree_visite_mois(&Valeur::Entier(10)), Some(120));
+    assert_eq!(duree_visite_mois(&Valeur::Texte(" 3 ans ".into())), Some(36));
+    assert_eq!(duree_visite_mois(&Valeur::Texte("1 AN".into())), Some(12));
+    assert_eq!(duree_visite_mois(&Valeur::Texte("5".into())), Some(60));
+    for v in [
+        Valeur::Entier(0),
+        Valeur::Entier(11),
+        Valeur::Entier(-1),
+        Valeur::Entier(i64::MAX),
+        Valeur::Entier(i64::MIN),
+        Valeur::Decimal(1.5),
+        Valeur::Decimal(f64::NAN),
+        Valeur::Texte("".into()),
+        Valeur::Texte("deux ans".into()),
+        Valeur::Texte("2,5".into()),
+        Valeur::Texte("-2".into()),
+        Valeur::Texte("18 mois".into()),
+        Valeur::Texte("99999999999999999999".into()),
+        Valeur::Date(auj()),
+        Valeur::DateInvalide,
+        Valeur::Booleen,
+        Valeur::ErreurExcel,
+        Valeur::TropLong,
+    ] {
+        assert_eq!(duree_visite_mois(&v), None, "{v:?}");
+    }
+}
+
+#[test]
+fn duree_de_visite_avec_avertissement_et_12_mois_par_defaut() {
+    let mut conn = base();
+    let visite = |n: &str, echeance: Option<X>| {
+        let mut c = vec![(0, p(n)), (1, p("P")), (17, date(2025, 1, 1))];
+        c.extend(echeance.map(|e| (18, e)));
+        c
+    };
+    let octets = classeur(vec![
+        (3, visite("Trois", Some(nombre(3.0)))),
+        (4, visite("Decimale", Some(nombre(1.5)))),
+        (5, visite("Trop", Some(p("15 ans")))),
+        (6, visite("Vide", None)),
+        // Sans date de visite : l'échéance n'est pas lue.
+        (7, vec![(0, p("Sans")), (1, p("P")), (18, p("n'importe quoi"))]),
+    ]);
+    let (apercu, attente) = analyser_classeur(&conn, 1, lire(&octets), auj()).unwrap();
+    let a = analyse(&conn, &octets);
+    let duree = |l: u32| a.a_importer.iter().find(|(n, _)| *n == l).unwrap().1.visite_duree_mois;
+    assert_eq!((duree(3), duree(4), duree(5), duree(6), duree(7)), (Some(36), Some(12), Some(12), Some(12), None));
+    for l in [3, 6, 7] {
+        assert!(statut(&a, l).avertissements.is_empty(), "ligne {l}");
+    }
+    for l in [4, 5] {
+        let av = &statut(&a, l).avertissements;
+        assert_eq!(av.len(), 1, "ligne {l}");
+        assert_eq!(av[0].colonne, "ECHEANCE (en année) (suivi médical)");
+        assert!(av[0].message.contains("12 mois") && !av[0].message.contains("15"), "{:?}", av[0]);
+        assert_eq!(statut(&a, l).statut, STATUT_A_IMPORTER);
+    }
+    assert_eq!(appliquer(&mut conn, &attente, 1, apercu.a_importer).unwrap(), 5);
+    let duree_base = |nom: &str| -> Option<i64> {
+        conn.query_row(
+            "SELECT h.visite_medicale_duree_mois FROM habilitation h JOIN travailleur t ON t.id = h.travailleur_id WHERE t.nom = ?1",
+            [nom],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(duree_base("Trois"), Some(36));
+    assert_eq!(duree_base("Decimale"), Some(12));
+    assert_eq!(duree_base("Vide"), Some(12));
+    assert_eq!(compte(&conn, "SELECT COUNT(*) FROM habilitation h JOIN travailleur t ON t.id = h.travailleur_id WHERE t.nom = 'Sans'"), 0);
+}
+
+// ── Ancien format .xls (BIFF8 dans un fichier composé, construit ici) ───────
+
+#[derive(Clone, Debug)]
+enum Xc {
+    Texte(String),
+    /// Nombre et son format : 0 général, 1 date (format intégré 14).
+    Nombre(f64, u16),
+    /// Formule : valeur calculée gardée par Excel, format, jetons (précédés de leur longueur).
+    Formule(f64, u16, Vec<u8>),
+}
+
+/// Cellules d'une feuille .xls (ligne et colonne à partir de 0).
+type FeuilleXls = Vec<(u32, u32, Xc)>;
+
+fn tx(s: &str) -> Xc {
+    Xc::Texte(s.to_string())
+}
+
+fn date_xls(a: i32, m: u32, j: u32) -> Xc {
+    Xc::Nombre(serie(a, m, j), 1)
+}
+
+/// Jetons de la formule `=1`.
+fn formule_un() -> Vec<u8> {
+    vec![3, 0, 0x1E, 1, 0]
+}
+
+fn enr(typ: u16, data: &[u8]) -> Vec<u8> {
+    let mut v = typ.to_le_bytes().to_vec();
+    v.extend((data.len() as u16).to_le_bytes());
+    v.extend(data);
+    v
+}
+
+fn bof_xls(dt: u16) -> Vec<u8> {
+    let mut d = 0x0600u16.to_le_bytes().to_vec();
+    d.extend(dt.to_le_bytes());
+    d.extend([0u8; 12]);
+    enr(0x0809, &d)
+}
+
+fn chaine_xls(s: &str) -> Vec<u8> {
+    let u: Vec<u16> = s.encode_utf16().collect();
+    let mut d = (u.len() as u16).to_le_bytes().to_vec();
+    d.push(1);
+    for c in u {
+        d.extend(c.to_le_bytes());
+    }
+    d
+}
+
+fn cellule_xls(ligne: u32, col: u32, c: &Xc) -> Vec<u8> {
+    let mut d = (ligne as u16).to_le_bytes().to_vec();
+    d.extend((col as u16).to_le_bytes());
+    match c {
+        Xc::Texte(s) => {
+            d.extend(0u16.to_le_bytes());
+            d.extend(chaine_xls(s));
+            enr(0x0204, &d)
+        }
+        Xc::Nombre(n, xf) => {
+            d.extend(xf.to_le_bytes());
+            d.extend(n.to_le_bytes());
+            enr(0x0203, &d)
+        }
+        Xc::Formule(n, xf, jetons) => {
+            d.extend(xf.to_le_bytes());
+            d.extend(n.to_le_bytes());
+            d.extend(0u16.to_le_bytes());
+            d.extend(0u32.to_le_bytes());
+            d.extend(jetons);
+            enr(0x0006, &d)
+        }
+    }
+}
+
+/// Flux « Workbook » : enregistrements ajoutés après le BOF du classeur, calendrier, feuilles.
+fn flux_xls(feuilles: &[(&str, FeuilleXls)], base_1904: bool, en_plus: &[Vec<u8>]) -> Vec<u8> {
+    let mut globaux = bof_xls(0x0005);
+    for e in en_plus {
+        globaux.extend(e);
+    }
+    globaux.extend(enr(0x0022, &u16::from(base_1904).to_le_bytes()));
+    for ifmt in [0u16, 14] {
+        let mut xf = vec![0u8; 20];
+        xf[2..4].copy_from_slice(&ifmt.to_le_bytes());
+        globaux.extend(enr(0x00E0, &xf));
+    }
+    let corps: Vec<Vec<u8>> = feuilles
+        .iter()
+        .map(|(_, cellules)| {
+            let mut f = bof_xls(0x0010);
+            for (l, c, v) in cellules {
+                f.extend(cellule_xls(*l, *c, v));
+            }
+            f.extend(enr(0x000A, &[]));
+            f
+        })
+        .collect();
+    let taille_feuilles: usize = feuilles.iter().map(|(nom, _)| 4 + 8 + nom.encode_utf16().count() * 2).sum();
+    let mut pos = globaux.len() + taille_feuilles + 4;
+    for ((nom, _), f) in feuilles.iter().zip(&corps) {
+        let mut d = (pos as u32).to_le_bytes().to_vec();
+        d.extend([0, 0]);
+        let u: Vec<u16> = nom.encode_utf16().collect();
+        d.push(u.len() as u8);
+        d.push(1);
+        for c in u {
+            d.extend(c.to_le_bytes());
+        }
+        globaux.extend(enr(0x0085, &d));
+        pos += f.len();
+    }
+    globaux.extend(enr(0x000A, &[]));
+    for f in corps {
+        globaux.extend(f);
+    }
+    globaux
+}
+
+/// Fichier composé OLE contenant ces flux.
+fn composite(flux: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut c = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+    for (nom, contenu) in flux {
+        c.create_stream(nom).unwrap().write_all(contenu).unwrap();
+    }
+    c.flush().unwrap();
+    c.into_inner().into_inner()
+}
+
+/// Lignes 1 et 2 du modèle.
+fn en_tete_xls() -> FeuilleXls {
+    let mut c: FeuilleXls = GROUPES.iter().map(|(g, _, _, de, _)| (0, *de - 1, tx(g))).collect();
+    c.extend(EN_TETES.iter().enumerate().map(|(i, e)| (1, i as u32, tx(e))));
+    c
+}
+
+fn feuille_xls(donnees: Vec<(u32, Vec<(u32, Xc)>)>) -> FeuilleXls {
+    let mut cellules = en_tete_xls();
+    for (ligne, cs) in donnees {
+        cellules.extend(cs.into_iter().map(|(col, v)| (ligne - 1, col, v)));
+    }
+    cellules
+}
+
+/// Classeur .xls au modèle avec ces lignes de données (n° de ligne Excel, cellules).
+fn classeur_xls(donnees: Vec<(u32, Vec<(u32, Xc)>)>, base_1904: bool) -> Vec<u8> {
+    let flux = flux_xls(&[("Travailleurs ICV", feuille_xls(donnees))], base_1904, &[]);
+    composite(&[("/Workbook", &flux)])
+}
+
+/// Ligne valide au format .xls : textes, dates au format date, numéros en nombres, mise à jour
+/// du suivi médical par une formule (seule sa valeur calculée compte), échéance 2 ans.
+fn ligne_xls(numero: u32) -> (u32, Vec<(u32, Xc)>) {
+    (
+        numero,
+        vec![
+            (0, tx("Dupont")),
+            (1, tx("Marie")),
+            (2, tx("Infirmière")),
+            (3, date_xls(1985, 3, 15)),
+            (4, tx(&nss("2850375123456"))),
+            (5, tx("Bloc")),
+            (7, date_xls(2019, 1, 10)),
+            (10, date_xls(2024, 5, 2)),
+            (12, tx("05/06/2023")),
+            (17, date_xls(2025, 9, 1)),
+            (18, Xc::Nombre(2.0, 0)),
+            (20, Xc::Formule(serie(2025, 10, 1), 1, formule_un())),
+            (22, Xc::Nombre(123456.0, 0)),
+            (23, tx("A")),
+            (25, Xc::Nombre(987654321.0, 0)),
+        ],
+    )
+}
+
+/// Position et type de chaque enregistrement d'un flux BIFF bien formé.
+fn enregistrements(flux: &[u8]) -> Vec<(usize, u16)> {
+    let mut v = Vec::new();
+    let mut pos = 0;
+    while pos + 4 <= flux.len() {
+        v.push((pos, u16::from_le_bytes([flux[pos], flux[pos + 1]])));
+        pos += 4 + u16::from_le_bytes([flux[pos + 2], flux[pos + 3]]) as usize;
+    }
+    v
+}
+
+#[test]
+fn xls_au_modele_lu_comme_le_xlsx() {
+    let conn = base();
+    // Un flux en plus (macros, propriétés) n'est jamais transmis à l'analyseur.
+    let flux = flux_xls(&[("Travailleurs ICV", feuille_xls(vec![ligne_xls(3)]))], false, &[]);
+    let octets = composite(&[("/Workbook", &flux), ("/_VBA_PROJECT_CUR", b"macro")]);
+    let a = analyse(&conn, &octets);
+    assert_eq!(a.a_importer.len(), 1, "{:?}", a.lignes);
+    let (n, tr) = &a.a_importer[0];
+    assert_eq!(*n, 3);
+    assert_eq!(
+        *tr,
+        TravailleurImporte {
+            nom: "Dupont".into(),
+            prenom: "Marie".into(),
+            fonction: Some("Infirmier".into()),
+            date_naissance: Some("1985-03-15".into()),
+            nss: Some(nss("2850375123456")),
+            categorie: Some("A".into()),
+            carte_suivi: Some("123456".into()),
+            landauer: Some("987654321".into()),
+            formation_patients: Some("2024-05-02".into()),
+            formation_travailleurs: Some("2023-06-05".into()),
+            // Mise à jour par formule : valeur calculée gardée par Excel, plus récente.
+            visite_medicale: Some("2025-10-01".into()),
+            visite_duree_mois: Some(24),
+        }
+    );
+    assert!(statut(&a, 3).avertissements.is_empty(), "{:?}", statut(&a, 3));
+    // Fichier sans flux « Workbook » : illisible.
+    assert_eq!(lire_classeur(&composite(&[("/Autre", b"x")])).unwrap_err(), MSG_ILLISIBLE);
+}
+
+#[test]
+fn xls_calendrier_1904_respecte() {
+    let s1904 = |a, m, j| serie(a, m, j) - 1462.0;
+    let ligne = vec![
+        (0, tx("N")),
+        (1, tx("P")),
+        (3, Xc::Nombre(s1904(1985, 3, 15), 1)),
+        // Nombre sans format de date dans une colonne de dates.
+        (7, Xc::Nombre(s1904(2024, 6, 20), 0)),
+        (12, Xc::Formule(s1904(2023, 2, 1), 1, formule_un())),
+        (22, Xc::Nombre(44000.0, 0)),
+    ];
+    let conn = base();
+    let a = analyse(&conn, &classeur_xls(vec![(3, ligne.clone())], true));
+    let (_, tr) = &a.a_importer[0];
+    assert_eq!(tr.date_naissance.as_deref(), Some("1985-03-15"));
+    assert_eq!(tr.formation_patients.as_deref(), Some("2024-06-20"));
+    assert_eq!(tr.formation_travailleurs.as_deref(), Some("2023-02-01"));
+    assert_eq!(tr.carte_suivi.as_deref(), Some("44000"));
+    // Mêmes nombres au calendrier 1900 : quatre ans et un jour plus tôt.
+    let a = analyse(&conn, &classeur_xls(vec![(3, ligne)], false));
+    assert_eq!(a.a_importer[0].1.date_naissance.as_deref(), Some("1981-03-14"));
+}
+
+#[test]
+fn xls_hors_modele_ou_vide_refuse() {
+    let mut cellules = feuille_xls(vec![(3, vec![(0, tx("N")), (1, tx("P"))])]);
+    for (l, c, v) in cellules.iter_mut() {
+        if (*l, *c) == (1, 2) {
+            *v = tx("POSTE");
+        }
+    }
+    let flux = flux_xls(&[("F", cellules)], false, &[]);
+    let e = lire_classeur(&composite(&[("/Workbook", &flux)])).unwrap_err();
+    assert!(e.starts_with(MODELE) && e.contains("colonne C") && e.contains("POSTE"), "{e}");
+    assert_eq!(lire_classeur(&classeur_xls(vec![], false)).unwrap_err(), MSG_VIDE);
+    // Seule la première feuille compte.
+    let flux = flux_xls(&[("Notes", vec![(0, 0, tx("x"))]), ("Travailleurs", feuille_xls(vec![ligne_xls(3)]))], false, &[]);
+    assert!(lire_classeur(&composite(&[("/Workbook", &flux)])).unwrap_err().starts_with(MODELE));
+}
+
+#[test]
+fn xls_formules_neutralisees_avant_l_analyseur() {
+    // 200 références à un nom : de quoi multiplier le texte produit par l'analyseur.
+    let mut jetons = Vec::new();
+    for _ in 0..200 {
+        jetons.extend([0x23u8, 1, 0, 0, 0]);
+    }
+    let mut formule = (jetons.len() as u16).to_le_bytes().to_vec();
+    formule.extend(jetons);
+    let mut feuille = feuille_xls(vec![(3, vec![(0, tx("N")), (1, tx("P"))])]);
+    feuille.push((2, 12, Xc::Formule(serie(2024, 2, 1), 1, formule)));
+    let avant = flux_xls(&[("Travailleurs", feuille)], false, &[]);
+    let mut flux = avant.clone();
+    assainir_flux_xls(&mut flux).unwrap();
+    let changes: Vec<usize> = (0..flux.len()).filter(|i| flux[*i] != avant[*i]).collect();
+    let (pos, _) = enregistrements(&avant).into_iter().find(|(_, t)| *t == 0x0006).unwrap();
+    assert_eq!(changes, vec![pos + 4 + 20, pos + 4 + 21], "seule la longueur des jetons change");
+    assert_eq!(&flux[pos + 24..pos + 26], &[0, 0]);
+    // La valeur calculée reste lue.
+    let lignes = lire_classeur(&composite(&[("/Workbook", &avant)])).unwrap();
+    assert_eq!(lignes[0].cellules[12], Valeur::Date(NaiveDate::from_ymd_opt(2024, 2, 1).unwrap()));
+}
+
+#[test]
+fn xls_feuille_hors_d_une_limite_d_enregistrement_refusee() {
+    let flux = flux_xls(&[("Travailleurs", feuille_xls(vec![ligne_xls(3)]))], false, &[]);
+    let (i, _) = enregistrements(&flux).into_iter().find(|(_, t)| *t == 0x0085).unwrap();
+    let origine = u32::from_le_bytes([flux[i + 4], flux[i + 5], flux[i + 6], flux[i + 7]]);
+    for position in [origine + 1, origine + 2, flux.len() as u32, flux.len() as u32 + 10, u32::MAX] {
+        let mut f = flux.clone();
+        f[i + 4..i + 8].copy_from_slice(&position.to_le_bytes());
+        assert_eq!(assainir_flux_xls(&mut f.clone()).unwrap_err(), MSG_ILLISIBLE, "{position}");
+        assert_eq!(lire_classeur(&composite(&[("/Workbook", &f)])).unwrap_err(), MSG_ILLISIBLE, "{position}");
+    }
+    // Enregistrement tronqué en fin de flux.
+    let mut f = flux.clone();
+    f.extend([0x03, 0x02, 0x40, 0x00, 1, 2]);
+    assert_eq!(assainir_flux_xls(&mut f).unwrap_err(), MSG_ILLISIBLE);
+}
+
+#[test]
+fn xls_trop_de_feuilles_ou_de_cellules_refuse() {
+    let noms: Vec<String> = (0..=XLS_FEUILLES_MAX).map(|i| format!("F{i}")).collect();
+    let mut feuilles: Vec<(&str, FeuilleXls)> = noms.iter().map(|n| (n.as_str(), Vec::new())).collect();
+    feuilles[0].1 = feuille_xls(vec![ligne_xls(3)]);
+    let flux = flux_xls(&feuilles, false, &[]);
+    assert_eq!(lire_classeur(&composite(&[("/Workbook", &flux)])).unwrap_err(), MSG_DECOMPRESSE);
+    let flux = flux_xls(&feuilles[..XLS_FEUILLES_MAX], false, &[]);
+    assert_eq!(lire_classeur(&composite(&[("/Workbook", &flux)])).unwrap().len(), 1, "100 feuilles : acceptées");
+
+    // Deux cellules éloignées : un tableau plein de 12 millions de cellules, refusé avant
+    // l'allocation.
+    let mut feuille = feuille_xls(vec![ligne_xls(3)]);
+    feuille.push((60_000, 200, tx("loin")));
+    let flux = flux_xls(&[("Travailleurs", feuille)], false, &[]);
+    assert_eq!(lire_classeur(&composite(&[("/Workbook", &flux)])).unwrap_err(), MSG_DECOMPRESSE);
+
+    // Plus de 5000 lignes remplies : refusé.
+    let lignes: Vec<(u32, Vec<(u32, Xc)>)> = (3..3 + LIGNES_MAX as u32 + 1).map(|l| (l, vec![(0, tx("N"))])).collect();
+    assert_eq!(lire_classeur(&classeur_xls(lignes, false)).unwrap_err(), MSG_LIGNES);
+
+    // Texte trop long : erreur de la ligne, le texte n'est pas gardé.
+    let conn = base();
+    let long = "x".repeat(CELLULE_MAX + 1);
+    let a = analyse(&conn, &classeur_xls(vec![(3, vec![(0, tx(&long)), (1, tx("P"))])], false));
+    assert_eq!(statut(&a, 3).statut, STATUT_ERREUR);
+}
+
+#[test]
+fn xls_protege_ou_xlsx_chiffre_refuse() {
+    let filepass = enr(0x002F, &[1, 0, 1, 0, 1, 0]);
+    let flux = flux_xls(&[("Travailleurs", feuille_xls(vec![ligne_xls(3)]))], false, &[filepass]);
+    assert_eq!(lire_classeur(&composite(&[("/Workbook", &flux)])).unwrap_err(), MSG_PROTEGE);
+    let chiffre = composite(&[("/EncryptionInfo", &[4u8, 0, 4, 0][..]), ("/EncryptedPackage", &[0u8; 64][..])]);
+    assert_eq!(lire_classeur(&chiffre).unwrap_err(), MSG_PROTEGE);
+}
+
+/// Fichiers .xls tronqués ou altérés : l'analyseur est appelé sans le filet `catch_unwind` de
+/// `lire_classeur`, pour qu'une panique fasse échouer le test.
+#[test]
+fn xls_malformes_refuses_sans_panique() {
+    let flux = flux_xls(&[("Travailleurs ICV", feuille_xls(vec![ligne_xls(3), ligne_xls(4)]))], false, &[]);
+    let bon = composite(&[("/Workbook", &flux)]);
+    assert_eq!(lire_xls_verifie(&bon).unwrap().len(), 2);
+    // Fichier composé tronqué ou altéré.
+    for n in (0..bon.len()).step_by(37) {
+        let r = lire_xls_verifie(&bon[..n]);
+        // Sans en-tête complet : toujours refusé (au-delà, seuls des secteurs libres peuvent
+        // manquer).
+        assert!(n >= 512 || r.is_err(), "tronqué à {n}");
+    }
+    let mut graine: u32 = 4242;
+    let mut alea = |borne: usize| {
+        graine = graine.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        (graine >> 8) as usize % borne
+    };
+    for _ in 0..300 {
+        let mut altere = bon.clone();
+        for _ in 0..4 {
+            let i = alea(altere.len());
+            altere[i] ^= (alea(255) + 1) as u8;
+        }
+        let _ = lire_xls_verifie(&altere);
+    }
+    // Flux tronqué à chaque taille, dans un conteneur valide.
+    for n in 0..flux.len() {
+        let _ = lire_xls_verifie(&composite(&[("/Workbook", &flux[..n])]));
+    }
+    // Flux altéré (en-têtes d'enregistrements, longueurs, positions), conteneur valide.
+    for _ in 0..1500 {
+        let mut altere = flux.clone();
+        for _ in 0..1 + alea(6) {
+            let i = alea(altere.len());
+            altere[i] = match alea(4) {
+                0 => 0,
+                1 => 0xFF,
+                _ => altere[i] ^ (alea(255) + 1) as u8,
+            };
+        }
+        let _ = lire_xls_verifie(&composite(&[("/Workbook", &altere)]));
+    }
 }

@@ -138,7 +138,8 @@ export default function ImportExcelModal({ apercu, onClose }: { apercu: ApercuIm
           <div className="space-y-4">
             <p className="text-xs text-textSoft">
               Rien n'est encore enregistré. Seules les lignes « À importer » seront ajoutées ; une fiche existante
-              n'est jamais modifiée. Les colonnes échéance, « à faire avant le », VALIDE, secteur d'activité,
+              n'est jamais modifiée. La durée de la visite médicale vient de son échéance en années (12 mois si
+              elle est vide). Les échéances des formations, « à faire avant le », VALIDE, secteur d'activité,
               Habilitation et APVL ne sont pas reprises.
             </p>
 

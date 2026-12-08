@@ -141,7 +141,7 @@ export const api = {
     }) => invoke<void>('travailleur_update', input),
     delete: (id: number) => invoke<void>('travailleur_delete', { id }),
     /**
-     * Lot V : choix d'un classeur Excel (.xlsx) au modèle fixe puis analyse pour l'établissement
+     * Lot V : choix d'un classeur Excel (.xlsx ou .xls) au modèle fixe puis analyse pour l'établissement
      * actif (rien n'est écrit). `null` : choix du fichier annulé.
      */
     importExcelAnalyser: (etablissementId: number) =>

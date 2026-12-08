@@ -1272,13 +1272,15 @@ interface LigneExcelFictive {
   formationPatients: string | null;
   formationTravailleurs: string | null;
   visite: string | null;
+  /** « ECHEANCE (en année) » du suivi médical convertie en mois (12 si vide). */
+  visiteDureeMois?: number;
   erreurs?: LigneApercuImport['erreurs'];
   avertissements?: LigneApercuImport['avertissements'];
 }
 
 const CLASSEUR_FICTIF: LigneExcelFictive[] = [
   { ligne: 3, nom: 'Bernard', prenom: 'Camille', fonction: 'Infirmier', categorie: 'B', naissance: '1988-04-12', formationPatients: '2024-03-04', formationTravailleurs: '2023-11-20', visite: '2025-10-01' },
-  { ligne: 4, nom: 'Petit', prenom: 'Lucas', fonction: 'MERM', categorie: 'A', naissance: '1979-09-30', formationPatients: '2022-01-17', formationTravailleurs: '2025-02-03', visite: '2025-06-12' },
+  { ligne: 4, nom: 'Petit', prenom: 'Lucas', fonction: 'MERM', categorie: 'A', naissance: '1979-09-30', formationPatients: '2022-01-17', formationTravailleurs: '2025-02-03', visite: '2025-06-12', visiteDureeMois: 24 },
   {
     ligne: 5, nom: 'Roux', prenom: 'Inès', fonction: null, categorie: 'A', naissance: '1991-12-02', formationPatients: null, formationTravailleurs: '2024-09-09', visite: null,
     avertissements: [{ colonne: 'FONCTION', message: 'fonction non reconnue (Cardiologue, Cardiologue libéral, MERM ou Infirmier) : laissée vide, à compléter sur la fiche.' }],
@@ -1568,7 +1570,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
             formation_rp_travailleurs_date: l.formationTravailleurs,
             formation_rp_patients_date: l.formationPatients,
             visite_medicale_date: l.visite, visite_medicale_date_peremption: null,
-            visite_medicale_duree_mois: l.visite ? 12 : null, updated_at: maintenant,
+            visite_medicale_duree_mois: l.visite ? (l.visiteDureeMois ?? 12) : null, updated_at: maintenant,
             delai_alerte_dosimetrie_passive: null, delai_alerte_dosimetrie_op: null,
             delai_alerte_formation_rp_trav: null, delai_alerte_formation_rp_pat: null,
             delai_alerte_visite_med: null,

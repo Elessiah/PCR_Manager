@@ -1,4 +1,4 @@
-//! Lot V : import de travailleurs depuis un fichier Excel (.xlsx), au modèle fixe.
+//! Lot V : import de travailleurs depuis un fichier Excel (.xlsx ou .xls), au modèle fixe.
 //!
 //! Décisions de l'utilisateur (08/12/2026) :
 //! 1. sont importés : nom, prénom, fonction, date de naissance, n° de sécurité sociale,
@@ -10,7 +10,11 @@
 //! 3. un travailleur déjà présent dans l'établissement actif (même n° de sécurité sociale, ou
 //!    même nom + prénom + date de naissance) est ignoré et signalé, sa fiche n'est jamais
 //!    modifiée ;
-//! 4. « Secteur d'activité », « APVL » et « Habilitation » sont ignorées.
+//! 4. « Secteur d'activité », « APVL » et « Habilitation » sont ignorées ;
+//! 5. durée de la visite médicale : « ECHEANCE (en année) » du suivi médical convertie en mois
+//!    (2 → 24), de 1 à 120 mois ; autre valeur → avertissement et 12 mois ; vide → 12 mois ;
+//! 6. fonction ou catégorie non reconnue : champ vide et avertissement, la ligne est importée ;
+//! 7. l'ancien format .xls est accepté aussi (mêmes bornes, mêmes contrôles).
 //!
 //! Deux étapes : l'analyse lit le fichier (rien n'est écrit) et garde en mémoire les lignes
 //! lues ; la confirmation refait toute l'analyse sur la base (jamais l'aperçu montré) et écrit
@@ -53,6 +57,9 @@ const ANALYSE_DUREE: Duration = Duration::from_secs(30 * 60);
 /// Durée de validité d'une visite médicale saisie avec la seule date (comme l'écran :
 /// `DEFAULT_VISITE_DUREE_MOIS`, `HabilitationTab.tsx`).
 pub(crate) const VISITE_DUREE_MOIS_PAR_DEFAUT: i64 = 12;
+/// Bornes de la durée d'une visite médicale, en mois (comme l'écran de l'habilitation).
+pub(crate) const VISITE_DUREE_MOIS_MIN: i64 = 1;
+pub(crate) const VISITE_DUREE_MOIS_MAX: i64 = 120;
 
 // ── Modèle ──────────────────────────────────────────────────────────────────
 
@@ -110,6 +117,7 @@ const C_PAT_MAJ: usize = 10;
 const C_TRAV_DATE: usize = 12;
 const C_TRAV_MAJ: usize = 15;
 const C_VISITE_DATE: usize = 17;
+const C_VISITE_ECHEANCE: usize = 18;
 const C_VISITE_MAJ: usize = 20;
 const C_CARTE: usize = 22;
 const C_CATEGORIE: usize = 23;
@@ -120,9 +128,9 @@ const C_LANDAUER: usize = 25;
 /// Colonnes de dates : un nombre y est lu comme une date Excel, selon le calendrier du classeur.
 const COLONNES_DATES: [usize; 7] = [C_NAISSANCE, C_PAT_DATE, C_PAT_MAJ, C_TRAV_DATE, C_TRAV_MAJ, C_VISITE_DATE, C_VISITE_MAJ];
 
-const COLONNES_IMPORTEES: [usize; 14] = [
-    C_NOM, C_PRENOM, C_FONCTION, C_NAISSANCE, C_NSS, C_PAT_DATE, C_PAT_MAJ, C_TRAV_DATE, C_TRAV_MAJ, C_VISITE_DATE, C_VISITE_MAJ,
-    C_CARTE, C_CATEGORIE, C_LANDAUER,
+const COLONNES_IMPORTEES: [usize; 15] = [
+    C_NOM, C_PRENOM, C_FONCTION, C_NAISSANCE, C_NSS, C_PAT_DATE, C_PAT_MAJ, C_TRAV_DATE, C_TRAV_MAJ, C_VISITE_DATE,
+    C_VISITE_ECHEANCE, C_VISITE_MAJ, C_CARTE, C_CATEGORIE, C_LANDAUER,
 ];
 
 /// Nom d'une colonne dans les messages : en-tête du modèle, avec son groupe quand il se répète.
@@ -321,19 +329,22 @@ pub(crate) struct LigneBrute {
 
 // ── Lecture du fichier ──────────────────────────────────────────────────────
 
-pub(crate) const MSG_ILLISIBLE: &str = "Le fichier n'a pas pu être lu : ce n'est pas un classeur Excel .xlsx valide, ou il est endommagé. Ouvrez-le dans Excel et enregistrez-le au format « Classeur Excel (.xlsx) ».";
-pub(crate) const MSG_PROTEGE: &str = "Le fichier n'a pas pu être lu : il est protégé par un mot de passe ou enregistré dans l'ancien format Excel (.xls). Enregistrez-le sans mot de passe au format « Classeur Excel (.xlsx) ».";
+pub(crate) const MSG_ILLISIBLE: &str = "Le fichier n'a pas pu être lu : ce n'est pas un classeur Excel (.xlsx ou .xls) valide, ou il est endommagé. Ouvrez-le dans Excel et enregistrez-le au format « Classeur Excel (.xlsx) ».";
+pub(crate) const MSG_PROTEGE: &str = "Le fichier n'a pas pu être lu : il est protégé par un mot de passe. Dans Excel, retirez le mot de passe puis enregistrez-le au format « Classeur Excel (.xlsx) ».";
 pub(crate) const MSG_TROP_GROS: &str = "Le fichier est trop volumineux (10 Mo au maximum). Gardez seulement la liste des travailleurs dans le modèle.";
 pub(crate) const MSG_DECOMPRESSE: &str = "Le fichier est trop volumineux une fois ouvert (classeur trop grand ou anormal). Gardez seulement la liste des travailleurs dans le modèle.";
-pub(crate) const MSG_EXTENSION: &str = "Format non pris en charge : choisissez un classeur Excel .xlsx (dans Excel : Fichier > Enregistrer sous > « Classeur Excel (.xlsx) »).";
+pub(crate) const MSG_EXTENSION: &str = "Format non pris en charge : choisissez un classeur Excel .xlsx ou .xls (dans Excel : Fichier > Enregistrer sous > « Classeur Excel (.xlsx) »).";
 pub(crate) const MSG_LIGNES: &str = "Le fichier contient trop de lignes (5000 travailleurs au maximum par import). Découpez-le en plusieurs fichiers.";
 pub(crate) const MSG_VIDE: &str = "Aucun travailleur à importer : le fichier ne contient aucune ligne remplie sous les en-têtes (données attendues à partir de la ligne 3).";
 const MODELE: &str = "Le fichier ne suit pas le modèle d'import : ";
 const MODELE_FIN: &str = " Téléchargez le modèle vide depuis la liste des travailleurs et recopiez-y vos données.";
 
-/// Lit le fichier choisi : taille, extension .xlsx, puis contenu (voir `lire_classeur`).
+/// Lit le fichier choisi : taille, extension .xlsx ou .xls, puis contenu (voir `lire_classeur`).
 pub(crate) fn lire_fichier(chemin: &std::path::Path) -> Result<Vec<LigneBrute>, String> {
-    let extension_ok = chemin.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("xlsx"));
+    let extension_ok = chemin
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("xlsx") || e.eq_ignore_ascii_case("xls"));
     if !extension_ok {
         return Err(MSG_EXTENSION.to_string());
     }
@@ -382,20 +393,25 @@ fn verifier_zip(octets: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Lit le contenu d'un classeur .xlsx : première feuille, modèle vérifié (lignes 1 et 2),
-/// lignes de données non vides (bornées). Jamais de panique : un fichier malformé est refusé.
+/// Signature d'un fichier composé OLE (CFB) : classeur .xls, ou .xlsx chiffré par mot de passe.
+const SIGNATURE_CFB: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+
+/// Lit le contenu d'un classeur .xlsx ou .xls (reconnu à son contenu, pas à son nom) : première
+/// feuille, modèle vérifié (lignes 1 et 2), lignes de données non vides (bornées). Jamais de
+/// panique : un fichier malformé est refusé.
 pub(crate) fn lire_classeur(octets: &[u8]) -> Result<Vec<LigneBrute>, String> {
     if octets.len() as u64 > TAILLE_MAX {
         return Err(MSG_TROP_GROS.to_string());
     }
-    if octets.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
-        return Err(MSG_PROTEGE.to_string());
-    }
-    if !octets.starts_with(b"PK\x03\x04") {
+    let lecture: fn(&[u8]) -> Result<Vec<LigneBrute>, String> = if octets.starts_with(&SIGNATURE_CFB) {
+        lire_xls_verifie
+    } else if octets.starts_with(b"PK\x03\x04") {
+        verifier_zip(octets)?;
+        lire_xlsx_verifie
+    } else {
         return Err(MSG_ILLISIBLE.to_string());
-    }
-    verifier_zip(octets)?;
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lire_classeur_verifie(octets))) {
+    };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lecture(octets))) {
         Ok(r) => r,
         Err(_) => {
             eprintln!("[import excel] lecture interrompue (fichier malformé)");
@@ -407,58 +423,210 @@ pub(crate) fn lire_classeur(octets: &[u8]) -> Result<Vec<LigneBrute>, String> {
 /// Ligne d'en-tête lue (ligne 1 ou 2) : texte de chaque colonne non vide.
 type LigneEnTete = Vec<(u32, String)>;
 
-fn lire_classeur_verifie(octets: &[u8]) -> Result<Vec<LigneBrute>, String> {
-    let mut classeur: calamine::Xlsx<_> = calamine::Xlsx::new(Cursor::new(octets)).map_err(|e| match e {
-        calamine::XlsxError::Password => MSG_PROTEGE.to_string(),
-        _ => MSG_ILLISIBLE.to_string(),
-    })?;
-    // Calendrier 1904 (anciens classeurs Mac) : un n° de série y compte depuis le 01/01/1904.
-    let base_1904 = classeur.has_1904_epoch();
-    let premiere = classeur.sheet_names().first().cloned().ok_or_else(|| MSG_ILLISIBLE.to_string())?;
-    let mut lecteur = classeur.worksheet_cells_reader(&premiere).map_err(|_| MSG_ILLISIBLE.to_string())?;
+/// Cellules de la première feuille, quel que soit le format : en-têtes (lignes 1 et 2) et
+/// colonnes importées des lignes de données (les autres ne sont jamais conservées).
+struct Collecte {
+    base_1904: bool,
+    groupes: LigneEnTete,
+    en_tetes: LigneEnTete,
+    lignes: std::collections::BTreeMap<u32, Vec<Valeur>>,
+    lues: usize,
+}
 
-    let mut groupes: LigneEnTete = Vec::new();
-    let mut en_tetes: LigneEnTete = Vec::new();
-    let mut lignes: std::collections::BTreeMap<u32, Vec<Valeur>> = std::collections::BTreeMap::new();
-    let mut lues = 0usize;
-    while let Some(cellule) = lecteur.next_cell().map_err(|_| MSG_ILLISIBLE.to_string())? {
-        lues += 1;
-        if lues > CELLULES_MAX {
+impl Collecte {
+    fn new(base_1904: bool) -> Self {
+        Collecte { base_1904, groupes: Vec::new(), en_tetes: Vec::new(), lignes: std::collections::BTreeMap::new(), lues: 0 }
+    }
+
+    /// Une cellule (ligne et colonne à partir de 0).
+    fn ajouter(&mut self, ligne: u32, col: u32, donnee: &DataRef<'_>) -> Result<(), String> {
+        self.lues += 1;
+        if self.lues > CELLULES_MAX {
             return Err(MSG_DECOMPRESSE.to_string());
         }
-        let (ligne, col) = cellule.get_position();
-        let valeur = valeur_de(cellule.get_value());
+        let valeur = valeur_de(donnee);
         if valeur.est_vide() {
-            continue;
+            return Ok(());
         }
         match ligne {
             0 | 1 => {
-                let texte = match cellule.get_value() {
+                let texte = match donnee {
                     DataRef::String(s) => s.to_string(),
                     DataRef::SharedString(s) => s.to_string(),
                     // Un en-tête qui n'est pas un texte (nombre, date) n'est jamais cité.
                     _ => "(valeur non textuelle)".to_string(),
                 };
-                (if ligne == 0 { &mut groupes } else { &mut en_tetes }).push((col, texte));
+                (if ligne == 0 { &mut self.groupes } else { &mut self.en_tetes }).push((col, texte));
             }
-            // Seules les colonnes importées sont gardées (les autres ne sont jamais conservées) :
-            // une ligne n'existe que si l'une d'elles est remplie.
+            // Seules les colonnes importées sont gardées : une ligne n'existe que si l'une
+            // d'elles est remplie.
             _ if COLONNES_IMPORTEES.contains(&(col as usize)) => {
-                if !lignes.contains_key(&ligne) && lignes.len() >= LIGNES_MAX {
+                if !self.lignes.contains_key(&ligne) && self.lignes.len() >= LIGNES_MAX {
                     return Err(MSG_LIGNES.to_string());
                 }
-                let cellules = lignes.entry(ligne).or_insert_with(|| vec![Valeur::Vide; NB_COLONNES]);
-                cellules[col as usize] = if COLONNES_DATES.contains(&(col as usize)) { date_numerique(valeur, base_1904) } else { valeur };
+                let cellules = self.lignes.entry(ligne).or_insert_with(|| vec![Valeur::Vide; NB_COLONNES]);
+                cellules[col as usize] =
+                    if COLONNES_DATES.contains(&(col as usize)) { date_numerique(valeur, self.base_1904) } else { valeur };
             }
             _ => {}
         }
+        Ok(())
     }
-    verifier_modele(&groupes, &en_tetes)?;
-    let lignes: Vec<LigneBrute> = lignes.into_iter().map(|(l, cellules)| LigneBrute { numero: l + 1, cellules }).collect();
-    if lignes.is_empty() {
-        return Err(MSG_VIDE.to_string());
+
+    fn finir(self) -> Result<Vec<LigneBrute>, String> {
+        verifier_modele(&self.groupes, &self.en_tetes)?;
+        let lignes: Vec<LigneBrute> = self.lignes.into_iter().map(|(l, cellules)| LigneBrute { numero: l + 1, cellules }).collect();
+        if lignes.is_empty() {
+            return Err(MSG_VIDE.to_string());
+        }
+        Ok(lignes)
     }
-    Ok(lignes)
+}
+
+fn lire_xlsx_verifie(octets: &[u8]) -> Result<Vec<LigneBrute>, String> {
+    let mut classeur: calamine::Xlsx<_> = calamine::Xlsx::new(Cursor::new(octets)).map_err(|e| match e {
+        calamine::XlsxError::Password => MSG_PROTEGE.to_string(),
+        _ => MSG_ILLISIBLE.to_string(),
+    })?;
+    // Calendrier 1904 (anciens classeurs Mac) : un n° de série y compte depuis le 01/01/1904.
+    let mut collecte = Collecte::new(classeur.has_1904_epoch());
+    let premiere = classeur.sheet_names().first().cloned().ok_or_else(|| MSG_ILLISIBLE.to_string())?;
+    let mut lecteur = classeur.worksheet_cells_reader(&premiere).map_err(|_| MSG_ILLISIBLE.to_string())?;
+    while let Some(cellule) = lecteur.next_cell().map_err(|_| MSG_ILLISIBLE.to_string())? {
+        let (ligne, col) = cellule.get_position();
+        collecte.ajouter(ligne, col, cellule.get_value())?;
+    }
+    collecte.finir()
+}
+
+// ── Ancien format .xls (BIFF dans un fichier composé OLE) ───────────────────
+
+/// Feuilles au plus dans un classeur .xls : l'analyseur relit le flux depuis chacune.
+pub(crate) const XLS_FEUILLES_MAX: usize = 100;
+/// Cellules au plus (cellules vides comprises, toutes feuilles) que l'analyseur .xls peut
+/// allouer : il lit toutes les feuilles à l'ouverture, en tableaux pleins.
+pub(crate) const XLS_CELLULES_MAX: usize = 2_000_000;
+
+const BIFF_FORMULE: u16 = 0x0006;
+const BIFF_FEUILLE: u16 = 0x0085;
+
+/// Neutralise les formules du flux « Workbook » avant l'analyseur : leur texte n'est jamais
+/// utilisé (seule la valeur calculée, gardée par Excel dans l'enregistrement, est lue), et une
+/// formule fabriquée (noms longs répétés, formule partagée sur des milliers de cellules) pourrait
+/// produire des centaines de Mo de texte. La longueur des jetons (`cce`, octets 20-21 de
+/// l'enregistrement FORMULA, là où l'analyseur la lit) est mise à 0 ; les positions dans le flux
+/// ne changent pas. Chaque feuille doit commencer sur une limite d'enregistrement : l'analyseur
+/// parcourt alors exactement les enregistrements vus ici. Nombre de feuilles borné.
+pub(crate) fn assainir_flux_xls(flux: &mut [u8]) -> Result<(), String> {
+    let mut limites: HashSet<usize> = HashSet::new();
+    let mut feuilles: Vec<usize> = Vec::new();
+    let mut pos = 0usize;
+    while pos < flux.len() {
+        limites.insert(pos);
+        let entete = flux.get(pos..pos + 4).ok_or_else(|| MSG_ILLISIBLE.to_string())?;
+        let typ = u16::from_le_bytes([entete[0], entete[1]]);
+        let lon = u16::from_le_bytes([entete[2], entete[3]]) as usize;
+        let debut = pos + 4;
+        let fin = debut.checked_add(lon).filter(|f| *f <= flux.len()).ok_or_else(|| MSG_ILLISIBLE.to_string())?;
+        match typ {
+            BIFF_FORMULE if lon >= 22 => {
+                flux[debut + 20] = 0;
+                flux[debut + 21] = 0;
+            }
+            BIFF_FEUILLE if lon >= 4 => {
+                if feuilles.len() >= XLS_FEUILLES_MAX {
+                    return Err(MSG_DECOMPRESSE.to_string());
+                }
+                let d = &flux[debut..debut + 4];
+                feuilles.push(u32::from_le_bytes([d[0], d[1], d[2], d[3]]) as usize);
+            }
+            _ => {}
+        }
+        pos = fin;
+    }
+    if feuilles.iter().any(|f| !limites.contains(f)) {
+        return Err(MSG_ILLISIBLE.to_string());
+    }
+    Ok(())
+}
+
+/// Flux « Workbook » (ou « Book », BIFF5) du fichier composé, lu borné.
+fn flux_classeur_xls(octets: &[u8]) -> Result<Vec<u8>, String> {
+    let mut composite = cfb::CompoundFile::open(Cursor::new(octets)).map_err(|_| MSG_ILLISIBLE.to_string())?;
+    // Un .xlsx chiffré par mot de passe est un fichier composé sans classeur lisible.
+    if composite.is_stream("/EncryptedPackage") || composite.is_stream("/EncryptionInfo") {
+        return Err(MSG_PROTEGE.to_string());
+    }
+    let mut flux = match composite.open_stream("/Workbook").or_else(|_| composite.open_stream("/Book")) {
+        Ok(f) => f,
+        Err(_) => return Err(MSG_ILLISIBLE.to_string()),
+    };
+    let mut octets_flux = Vec::new();
+    (&mut flux).take(DECOMPRESSE_MAX + 1).read_to_end(&mut octets_flux).map_err(|_| MSG_ILLISIBLE.to_string())?;
+    if octets_flux.len() as u64 > DECOMPRESSE_MAX {
+        octets_flux.zeroize();
+        return Err(MSG_DECOMPRESSE.to_string());
+    }
+    Ok(octets_flux)
+}
+
+/// Fichier composé neuf ne contenant que le flux « Workbook » assaini : l'analyseur ne voit ni
+/// les autres flux (macros…) ni les formules.
+fn composite_assaini(flux: &[u8]) -> Result<Vec<u8>, String> {
+    let ecrire = || -> std::io::Result<Vec<u8>> {
+        let mut composite = cfb::CompoundFile::create(Cursor::new(Vec::new()))?;
+        {
+            let mut s = composite.create_stream("/Workbook")?;
+            std::io::Write::write_all(&mut s, flux)?;
+        }
+        composite.flush()?;
+        Ok(composite.into_inner().into_inner())
+    };
+    ecrire().map_err(|_| MSG_ILLISIBLE.to_string())
+}
+
+fn donnee_ref(d: &calamine::Data) -> DataRef<'_> {
+    use calamine::Data;
+    match d {
+        Data::Int(i) => DataRef::Int(*i),
+        Data::Float(f) => DataRef::Float(*f),
+        Data::String(s) => DataRef::SharedString(s),
+        Data::Bool(b) => DataRef::Bool(*b),
+        Data::DateTime(dt) => DataRef::DateTime(*dt),
+        Data::DateTimeIso(s) => DataRef::DateTimeIso(s.clone()),
+        Data::DurationIso(s) => DataRef::DurationIso(s.clone()),
+        Data::Error(e) => DataRef::Error(e.clone()),
+        Data::Empty => DataRef::Empty,
+    }
+}
+
+fn lire_xls_verifie(octets: &[u8]) -> Result<Vec<LigneBrute>, String> {
+    let mut flux = flux_classeur_xls(octets)?;
+    let assaini = assainir_flux_xls(&mut flux).and_then(|_| composite_assaini(&flux));
+    flux.zeroize();
+    let mut composite = assaini?;
+    let mut options = calamine::XlsOptions::default();
+    options.max_cells = XLS_CELLULES_MAX;
+    let lecture = calamine::Xls::new_with_options(Cursor::new(&composite[..]), options);
+    let resultat = match lecture {
+        Ok(mut classeur) => lire_xls_feuille(&mut classeur),
+        Err(calamine::XlsError::Password) => Err(MSG_PROTEGE.to_string()),
+        Err(calamine::XlsError::CellLimitExceeded { .. }) => Err(MSG_DECOMPRESSE.to_string()),
+        Err(_) => Err(MSG_ILLISIBLE.to_string()),
+    };
+    composite.zeroize();
+    resultat
+}
+
+fn lire_xls_feuille<R: std::io::Read + std::io::Seek>(classeur: &mut calamine::Xls<R>) -> Result<Vec<LigneBrute>, String> {
+    let mut collecte = Collecte::new(classeur.has_1904_epoch());
+    let premiere = classeur.sheet_names().first().cloned().ok_or_else(|| MSG_ILLISIBLE.to_string())?;
+    let feuille = classeur.worksheet_range(&premiere).map_err(|_| MSG_ILLISIBLE.to_string())?;
+    let (l0, c0) = feuille.start().unwrap_or((0, 0));
+    for (l, c, d) in feuille.used_cells() {
+        collecte.ajouter(l0 + l as u32, c0 + c as u32, &donnee_ref(d))?;
+    }
+    collecte.finir()
 }
 
 /// Vérifie les lignes 1 (groupes) et 2 (en-têtes) du modèle ; le message nomme la première
@@ -543,6 +711,8 @@ pub(crate) struct TravailleurImporte {
     pub formation_patients: Option<String>,
     pub formation_travailleurs: Option<String>,
     pub visite_medicale: Option<String>,
+    /// Durée de validité de la visite, en mois (renseignée seulement avec `visite_medicale`).
+    pub visite_duree_mois: Option<i64>,
 }
 
 impl Drop for TravailleurImporte {
@@ -696,6 +866,28 @@ fn date_item(c: &[Valeur], col_date: usize, col_maj: usize, aujourd_hui: NaiveDa
     maj.max(anterieure).map(iso)
 }
 
+/// Durée de la visite médicale (décision utilisateur du 08/12/2026) : « ECHEANCE (en année) » du
+/// suivi médical convertie en mois (2 → 24), de 1 à 120 mois. Vide : 12 mois. Autre valeur
+/// (décimale, texte, hors bornes) : `None`, la ligne garde 12 mois avec un avertissement.
+pub(crate) fn duree_visite_mois(v: &Valeur) -> Option<i64> {
+    let annees = match v {
+        Valeur::Vide => return Some(VISITE_DUREE_MOIS_PAR_DEFAUT),
+        Valeur::Entier(n) => *n,
+        Valeur::Texte(t) => {
+            let n = plier(t);
+            let n = n.trim();
+            let n = n.strip_suffix("ans").or_else(|| n.strip_suffix("an")).unwrap_or(n).trim_end();
+            if n.is_empty() || n.len() > 4 || !n.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            n.parse::<i64>().ok()?
+        }
+        _ => return None,
+    };
+    let mois = annees.checked_mul(12)?;
+    (VISITE_DUREE_MOIS_MIN..=VISITE_DUREE_MOIS_MAX).contains(&mois).then_some(mois)
+}
+
 /// Valeur d'un champ, ou erreur de la ligne pour cette colonne.
 fn champ(col: usize, r: Result<Option<String>, String>, erreurs: &mut Vec<MotifLigne>) -> Option<String> {
     r.map_err(|e| erreurs.push(motif(col, e))).ok().flatten()
@@ -768,6 +960,15 @@ pub(crate) fn analyser_ligne(
     let formation_patients = date_item(c, C_PAT_DATE, C_PAT_MAJ, aujourd_hui, &mut erreurs);
     let formation_travailleurs = date_item(c, C_TRAV_DATE, C_TRAV_MAJ, aujourd_hui, &mut erreurs);
     let visite_medicale = date_item(c, C_VISITE_DATE, C_VISITE_MAJ, aujourd_hui, &mut erreurs);
+    let visite_duree_mois = visite_medicale.as_ref().map(|_| {
+        duree_visite_mois(&c[C_VISITE_ECHEANCE]).unwrap_or_else(|| {
+            avertissements.push(motif(
+                C_VISITE_ECHEANCE,
+                "échéance non reconnue (nombre entier d'années, de 1 à 10) : durée de 12 mois retenue, à vérifier sur l'habilitation.",
+            ));
+            VISITE_DUREE_MOIS_PAR_DEFAUT
+        })
+    });
 
     if !erreurs.is_empty() {
         return (None, erreurs, avertissements);
@@ -787,6 +988,7 @@ pub(crate) fn analyser_ligne(
         formation_patients,
         formation_travailleurs,
         visite_medicale,
+        visite_duree_mois,
     };
     (Some(t), erreurs, avertissements)
 }
@@ -1028,7 +1230,7 @@ pub(crate) fn appliquer(
             // Comme une saisie de la seule date à l'écran : visite valable 12 mois (durée par
             // défaut proposée), pas de péremption saisie ; délais d'alerte de l'établissement
             // (aucun délai personnalisé).
-            let duree = t.visite_medicale.as_ref().map(|_| VISITE_DUREE_MOIS_PAR_DEFAUT);
+            let duree = t.visite_medicale.as_ref().and(t.visite_duree_mois);
             tx.execute(
                 "INSERT INTO habilitation (travailleur_id, formation_rp_patients_date, formation_rp_travailleurs_date, visite_medicale_date, visite_medicale_duree_mois) \
                  VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1079,7 +1281,7 @@ pub(crate) fn analyser_classeur(
 
 // ── Commandes ───────────────────────────────────────────────────────────────
 
-/// Choix du fichier (.xlsx) puis analyse (rien n'est écrit). `None` : choix annulé.
+/// Choix du fichier (.xlsx ou .xls) puis analyse (rien n'est écrit). `None` : choix annulé.
 #[tauri::command]
 pub async fn travailleur_import_excel_analyser(
     etablissement_id: i64,
@@ -1094,7 +1296,7 @@ pub async fn travailleur_import_excel_analyser(
     }
     // Une analyse précédente non confirmée est abandonnée.
     *attente.0.lock() = None;
-    let fichier = rfd::AsyncFileDialog::new().add_filter("Classeur Excel", &["xlsx"]).pick_file().await;
+    let fichier = rfd::AsyncFileDialog::new().add_filter("Classeur Excel", &["xlsx", "xls"]).pick_file().await;
     let Some(fichier) = fichier else { return Ok(None) };
     // La fenêtre de choix a pu rester ouverte longtemps : session vérifiée à nouveau.
     auth_totp::ensure_authenticated(&session)?;
