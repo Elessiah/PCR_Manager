@@ -501,51 +501,230 @@ fn lire_xlsx_verifie(octets: &[u8]) -> Result<Vec<LigneBrute>, String> {
 
 // ── Ancien format .xls (BIFF dans un fichier composé OLE) ───────────────────
 
-/// Feuilles au plus dans un classeur .xls : l'analyseur relit le flux depuis chacune.
+/// Feuilles au plus déclarées dans un classeur .xls.
 pub(crate) const XLS_FEUILLES_MAX: usize = 100;
-/// Cellules au plus (cellules vides comprises, toutes feuilles) que l'analyseur .xls peut
-/// allouer : il lit toutes les feuilles à l'ouverture, en tableaux pleins.
+/// Cellules au plus (cellules vides comprises) que l'analyseur .xls peut allouer : il lit la
+/// feuille à l'ouverture, en tableau plein.
 pub(crate) const XLS_CELLULES_MAX: usize = 2_000_000;
+/// Caractères au plus recopiés depuis la table des textes partagés pour les cellules de la
+/// première feuille : l'analyseur copie le texte entier pour chaque cellule qui le cite.
+pub(crate) const XLS_TEXTES_MAX: u64 = 16_000_000;
 
 const BIFF_FORMULE: u16 = 0x0006;
+const BIFF_FIN: u16 = 0x000A;
+const BIFF_NOM: u16 = 0x0018;
+const BIFF_CHIFFREMENT: u16 = 0x002F;
+const BIFF_SUITE: u16 = 0x003C;
 const BIFF_FEUILLE: u16 = 0x0085;
+const BIFF_TEXTES: u16 = 0x00FC;
+const BIFF_CELLULE_TEXTE: u16 = 0x00FD;
+const BIFF_DEBUT: u16 = 0x0809;
+/// Type sans signification donné aux enregistrements retirés : l'analyseur les saute, les
+/// positions dans le flux ne changent pas.
+const BIFF_NEUTRE: u16 = 0x0000;
 
-/// Neutralise les formules du flux « Workbook » avant l'analyseur : leur texte n'est jamais
-/// utilisé (seule la valeur calculée, gardée par Excel dans l'enregistrement, est lue), et une
-/// formule fabriquée (noms longs répétés, formule partagée sur des milliers de cellules) pourrait
-/// produire des centaines de Mo de texte. La longueur des jetons (`cce`, octets 20-21 de
-/// l'enregistrement FORMULA, là où l'analyseur la lit) est mise à 0 ; les positions dans le flux
-/// ne changent pas. Chaque feuille doit commencer sur une limite d'enregistrement : l'analyseur
-/// parcourt alors exactement les enregistrements vus ici. Nombre de feuilles borné.
+/// Enregistrement BIFF à cette position : type, début et fin des données ; tronqué : illisible.
+fn enregistrement_biff(flux: &[u8], pos: usize) -> Result<(u16, usize, usize), String> {
+    let entete = flux.get(pos..pos + 4).ok_or_else(|| MSG_ILLISIBLE.to_string())?;
+    let debut = pos + 4;
+    let fin = debut + u16::from_le_bytes([entete[2], entete[3]]) as usize;
+    if fin > flux.len() {
+        return Err(MSG_ILLISIBLE.to_string());
+    }
+    Ok((u16::from_le_bytes([entete[0], entete[1]]), debut, fin))
+}
+
+/// Lecture de la table des textes partagés (SST et ses CONTINUE) comme l'analyseur
+/// (`XLUnicodeRichExtendedString`) : nombre de caractères de chaque texte. `None` si la table
+/// est malformée (l'analyseur la refuserait aussi).
+struct LecteurSst<'a> {
+    morceaux: Vec<&'a [u8]>,
+    suivant: usize,
+    donnees: &'a [u8],
+}
+
+impl<'a> LecteurSst<'a> {
+    fn morceau_suivant(&mut self) -> bool {
+        match self.morceaux.get(self.suivant) {
+            Some(m) => {
+                self.donnees = m;
+                self.suivant += 1;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn avancer(&mut self, n: usize) -> Option<()> {
+        self.donnees = self.donnees.get(n..)?;
+        Some(())
+    }
+
+    fn sauter(&mut self, mut n: usize) -> Option<()> {
+        while n > 0 {
+            if self.donnees.is_empty() && !self.morceau_suivant() {
+                return None;
+            }
+            let l = n.min(self.donnees.len());
+            self.donnees = &self.donnees[l..];
+            n -= l;
+        }
+        Some(())
+    }
+
+    fn texte(&mut self) -> Option<u32> {
+        if self.donnees.is_empty() {
+            return Some(0);
+        }
+        let d = self.donnees.get(..3)?;
+        let cch = u16::from_le_bytes([d[0], d[1]]) as usize;
+        let options = d[2];
+        self.avancer(3)?;
+        let mut deux_octets = options & 0x1 != 0;
+        let mut c_run = 0usize;
+        let mut cb_ext = 0usize;
+        if options & 0x8 != 0 {
+            let d = self.donnees.get(..2)?;
+            c_run = u16::from_le_bytes([d[0], d[1]]) as usize;
+            self.avancer(2)?;
+        }
+        if options & 0x4 != 0 {
+            let d = self.donnees.get(..4)?;
+            cb_ext = i32::from_le_bytes([d[0], d[1], d[2], d[3]]) as usize;
+            self.avancer(4)?;
+        }
+        let mut reste = cch;
+        while reste > 0 {
+            let disponibles = if deux_octets { self.donnees.len() / 2 } else { self.donnees.len() };
+            let l = disponibles.min(reste);
+            self.avancer(if deux_octets { 2 * l } else { l })?;
+            reste -= l;
+            if reste > 0 {
+                if !self.morceau_suivant() {
+                    return None;
+                }
+                deux_octets = self.donnees.first()? & 0x1 != 0;
+                self.avancer(1)?;
+            }
+        }
+        self.sauter(c_run.checked_mul(4)?)?;
+        self.sauter(cb_ext)?;
+        Some(cch as u32)
+    }
+
+    fn longueurs(morceaux: Vec<&'a [u8]>) -> Option<Vec<u32>> {
+        let premier = morceaux.first()?.get(8..)?;
+        let mut lecteur = LecteurSst { morceaux, suivant: 1, donnees: premier };
+        let mut longueurs = Vec::new();
+        while !lecteur.donnees.is_empty() || lecteur.morceau_suivant() {
+            longueurs.push(lecteur.texte()?);
+        }
+        Some(longueurs)
+    }
+}
+
+/// Prépare le flux « Workbook » avant l'analyseur, sans changer la position d'aucun
+/// enregistrement :
+/// - classeur chiffré ou masqué (FilePass, quel que soit le procédé) : refusé ;
+/// - formules : longueur des jetons (`cce`, octets 20-21 de FORMULA) mise à 0, leur texte n'est
+///   jamais produit (seule la valeur calculée, gardée par Excel, est lue) ; noms définis retirés ;
+/// - seule la première feuille est gardée (les autres déclarations sont retirées : l'analyseur
+///   lirait chacune, même à une position déjà lue) ; elle doit commencer sur une limite
+///   d'enregistrement, et ses cellules qui citent la table des textes partagés ne peuvent pas
+///   recopier plus de `XLS_TEXTES_MAX` caractères au total ;
+/// - 100 feuilles déclarées au plus.
 pub(crate) fn assainir_flux_xls(flux: &mut [u8]) -> Result<(), String> {
-    let mut limites: HashSet<usize> = HashSet::new();
-    let mut feuilles: Vec<usize> = Vec::new();
+    let mut premiere: Option<usize> = None;
+    let mut feuilles = 0usize;
+    // Plus grande longueur connue de chaque texte partagé (toutes tables confondues).
+    let mut longueurs: Vec<u32> = Vec::new();
     let mut pos = 0usize;
     while pos < flux.len() {
-        limites.insert(pos);
-        let entete = flux.get(pos..pos + 4).ok_or_else(|| MSG_ILLISIBLE.to_string())?;
-        let typ = u16::from_le_bytes([entete[0], entete[1]]);
-        let lon = u16::from_le_bytes([entete[2], entete[3]]) as usize;
-        let debut = pos + 4;
-        let fin = debut.checked_add(lon).filter(|f| *f <= flux.len()).ok_or_else(|| MSG_ILLISIBLE.to_string())?;
-        match typ {
+        let (typ, debut, fin) = enregistrement_biff(flux, pos)?;
+        let lon = fin - debut;
+        let neutraliser = match typ {
+            BIFF_CHIFFREMENT => return Err(MSG_PROTEGE.to_string()),
             BIFF_FORMULE if lon >= 22 => {
                 flux[debut + 20] = 0;
                 flux[debut + 21] = 0;
+                false
             }
-            BIFF_FEUILLE if lon >= 4 => {
-                if feuilles.len() >= XLS_FEUILLES_MAX {
+            BIFF_NOM => true,
+            BIFF_FEUILLE => {
+                feuilles += 1;
+                if feuilles > XLS_FEUILLES_MAX {
                     return Err(MSG_DECOMPRESSE.to_string());
                 }
-                let d = &flux[debut..debut + 4];
-                feuilles.push(u32::from_le_bytes([d[0], d[1], d[2], d[3]]) as usize);
+                if premiere.is_none() && lon >= 4 {
+                    let d = &flux[debut..debut + 4];
+                    premiere = Some(u32::from_le_bytes([d[0], d[1], d[2], d[3]]) as usize);
+                    false
+                } else {
+                    true
+                }
             }
-            _ => {}
+            BIFF_TEXTES => {
+                let mut morceaux: Vec<&[u8]> = vec![&flux[debut..fin]];
+                let mut p = fin;
+                while let Ok((BIFF_SUITE, d, f)) = enregistrement_biff(flux, p) {
+                    morceaux.push(&flux[d..f]);
+                    p = f;
+                }
+                let table = LecteurSst::longueurs(morceaux).ok_or_else(|| MSG_ILLISIBLE.to_string())?;
+                if longueurs.len() < table.len() {
+                    longueurs.resize(table.len(), 0);
+                }
+                for (l, t) in longueurs.iter_mut().zip(table) {
+                    *l = (*l).max(t);
+                }
+                false
+            }
+            _ => false,
+        };
+        if neutraliser {
+            flux[pos..pos + 2].copy_from_slice(&BIFF_NEUTRE.to_le_bytes());
         }
         pos = fin;
     }
-    if feuilles.iter().any(|f| !limites.contains(f)) {
+    // La première feuille doit commencer sur une limite d'enregistrement.
+    let premiere = premiere.ok_or_else(|| MSG_ILLISIBLE.to_string())?;
+    let mut pos = 0usize;
+    while pos < premiere {
+        pos = enregistrement_biff(flux, pos)?.2;
+    }
+    if pos != premiere || pos >= flux.len() {
         return Err(MSG_ILLISIBLE.to_string());
+    }
+    // Parcours de la première feuille comme l'analyseur : sous-flux imbriqués (graphiques)
+    // sautés, arrêt à sa fin.
+    let mut textes: u64 = 0;
+    let mut debut_vu = false;
+    let mut profondeur = 0usize;
+    while pos < flux.len() {
+        let (typ, debut, fin) = enregistrement_biff(flux, pos)?;
+        pos = fin;
+        if profondeur > 0 {
+            match typ {
+                BIFF_DEBUT => profondeur += 1,
+                BIFF_FIN => profondeur -= 1,
+                _ => {}
+            }
+            continue;
+        }
+        match typ {
+            BIFF_DEBUT if debut_vu => profondeur += 1,
+            BIFF_DEBUT => debut_vu = true,
+            BIFF_FIN => break,
+            BIFF_CELLULE_TEXTE if fin - debut >= 10 => {
+                let d = &flux[debut + 6..debut + 10];
+                let indice = u32::from_le_bytes([d[0], d[1], d[2], d[3]]) as usize;
+                textes += u64::from(longueurs.get(indice).copied().unwrap_or(0));
+                if textes > XLS_TEXTES_MAX {
+                    return Err(MSG_DECOMPRESSE.to_string());
+                }
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -574,7 +753,9 @@ fn flux_classeur_xls(octets: &[u8]) -> Result<Vec<u8>, String> {
 /// les autres flux (macros…) ni les formules.
 fn composite_assaini(flux: &[u8]) -> Result<Vec<u8>, String> {
     let ecrire = || -> std::io::Result<Vec<u8>> {
-        let mut composite = cfb::CompoundFile::create(Cursor::new(Vec::new()))?;
+        // Tampon prévu assez grand (secteurs et tables du fichier composé compris) : pas de
+        // réallocation qui laisserait une copie du flux non effacée.
+        let mut composite = cfb::CompoundFile::create(Cursor::new(Vec::with_capacity(flux.len() + flux.len() / 8 + 64 * 1024)))?;
         {
             let mut s = composite.create_stream("/Workbook")?;
             std::io::Write::write_all(&mut s, flux)?;
@@ -621,11 +802,24 @@ fn lire_xls_verifie(octets: &[u8]) -> Result<Vec<LigneBrute>, String> {
 fn lire_xls_feuille<R: std::io::Read + std::io::Seek>(classeur: &mut calamine::Xls<R>) -> Result<Vec<LigneBrute>, String> {
     let mut collecte = Collecte::new(classeur.has_1904_epoch());
     let premiere = classeur.sheet_names().first().cloned().ok_or_else(|| MSG_ILLISIBLE.to_string())?;
-    let feuille = classeur.worksheet_range(&premiere).map_err(|_| MSG_ILLISIBLE.to_string())?;
+    let mut feuille = classeur.worksheet_range(&premiere).map_err(|_| MSG_ILLISIBLE.to_string())?;
     let (l0, c0) = feuille.start().unwrap_or((0, 0));
+    let mut resultat = Ok(());
     for (l, c, d) in feuille.used_cells() {
-        collecte.ajouter(l0 + l as u32, c0 + c as u32, &donnee_ref(d))?;
+        resultat = collecte.ajouter(l0 + l as u32, c0 + c as u32, &donnee_ref(d));
+        if resultat.is_err() {
+            break;
+        }
     }
+    // Textes de cette copie effacés (les copies internes de l'analyseur ne sont pas atteignables).
+    for l in 0..feuille.height() {
+        for d in feuille[l].iter_mut() {
+            if let calamine::Data::String(t) | calamine::Data::DateTimeIso(t) | calamine::Data::DurationIso(t) = d {
+                t.zeroize();
+            }
+        }
+    }
+    resultat?;
     collecte.finir()
 }
 

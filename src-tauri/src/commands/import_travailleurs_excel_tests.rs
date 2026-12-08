@@ -906,6 +906,8 @@ enum Xc {
     Nombre(f64, u16),
     /// Formule : valeur calculée gardée par Excel, format, jetons (précédés de leur longueur).
     Formule(f64, u16, Vec<u8>),
+    /// Texte de la table des textes partagés (LabelSst), par son indice.
+    Partage(u32),
 }
 
 /// Cellules d'une feuille .xls (ligne et colonne à partir de 0).
@@ -961,6 +963,11 @@ fn cellule_xls(ligne: u32, col: u32, c: &Xc) -> Vec<u8> {
             d.extend(xf.to_le_bytes());
             d.extend(n.to_le_bytes());
             enr(0x0203, &d)
+        }
+        Xc::Partage(indice) => {
+            d.extend(0u16.to_le_bytes());
+            d.extend(indice.to_le_bytes());
+            enr(0x00FD, &d)
         }
         Xc::Formule(n, xf, jetons) => {
             d.extend(xf.to_le_bytes());
@@ -1239,7 +1246,9 @@ fn xls_protege_ou_xlsx_chiffre_refuse() {
 /// `lire_classeur`, pour qu'une panique fasse échouer le test.
 #[test]
 fn xls_malformes_refuses_sans_panique() {
-    let flux = flux_xls(&[("Travailleurs ICV", feuille_xls(vec![ligne_xls(3), ligne_xls(4)]))], false, &[]);
+    let mut cellules = feuille_xls(vec![ligne_xls(3), ligne_xls(4)]);
+    cellules.push((4, 5, Xc::Partage(1)));
+    let flux = flux_xls(&[("Travailleurs ICV", cellules)], false, &[sst(&["Dupont", "Bloc"])]);
     let bon = composite(&[("/Workbook", &flux)]);
     assert_eq!(lire_xls_verifie(&bon).unwrap().len(), 2);
     // Fichier composé tronqué ou altéré.
@@ -1279,4 +1288,102 @@ fn xls_malformes_refuses_sans_panique() {
         }
         let _ = lire_xls_verifie(&composite(&[("/Workbook", &altere)]));
     }
+}
+
+/// Table des textes partagés (SST) en un seul enregistrement.
+fn sst(textes: &[&str]) -> Vec<u8> {
+    let mut d = (textes.len() as u32).to_le_bytes().to_vec();
+    d.extend((textes.len() as u32).to_le_bytes());
+    for t in textes {
+        d.extend(chaine_xls(t));
+    }
+    enr(0x00FC, &d)
+}
+
+/// Revue de code : la table des textes partagés est lue comme l'analyseur (morceaux CONTINUE,
+/// textes enrichis), et ses textes cités par les cellules sont lus.
+#[test]
+fn xls_textes_partages_lus_et_mesures() {
+    // « abcde » coupé entre SST (1 octet par caractère) et CONTINUE (2 octets), puis un texte
+    // enrichi (2 mises en forme, 3 octets d'extension) coupé dans ses mises en forme.
+    let mut sst1 = vec![0u8; 8];
+    sst1.extend([5, 0, 0, b'a', b'b']);
+    let mut suite = vec![1u8, b'c', 0, b'd', 0, b'e', 0];
+    suite.extend([2, 0, 0x0C, 2, 0, 3, 0, 0, 0, b'x', b'y', 1, 1, 1, 1]);
+    let suite2 = vec![2u8, 2, 2, 2, 9, 9, 9];
+    assert_eq!(LecteurSst::longueurs(vec![&sst1, &suite, &suite2]), Some(vec![5, 2]));
+    // Malformées : texte qui dépasse, longueur tronquée, table sans en-tête.
+    assert_eq!(LecteurSst::longueurs(vec![&[0u8, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, b'a'][..]]), None);
+    assert_eq!(LecteurSst::longueurs(vec![&[0u8, 0, 0, 0, 0, 0, 0, 0, 9][..]]), None);
+    assert_eq!(LecteurSst::longueurs(vec![&[0u8, 0][..]]), None);
+    assert_eq!(LecteurSst::longueurs(vec![&[0u8; 8][..]]), Some(vec![]));
+
+    // Classeur dont les en-têtes et les données viennent de la table.
+    let mut textes: Vec<&str> = GROUPES.iter().map(|g| g.0).collect();
+    textes.extend(EN_TETES.iter().copied());
+    textes.extend(["Dupont", "Marie"]);
+    let mut cellules: FeuilleXls = GROUPES.iter().enumerate().map(|(i, g)| (0, g.3 - 1, Xc::Partage(i as u32))).collect();
+    let n = GROUPES.len() as u32;
+    cellules.extend((0..EN_TETES.len() as u32).map(|c| (1, c, Xc::Partage(n + c))));
+    let base = n + EN_TETES.len() as u32;
+    cellules.extend([(2, 0, Xc::Partage(base)), (2, 1, Xc::Partage(base + 1)), (3, 0, Xc::Partage(999)), (3, 1, tx("P"))]);
+    let flux = flux_xls(&[("Travailleurs", cellules)], false, &[sst(&textes)]);
+    let lignes = lire_classeur(&composite(&[("/Workbook", &flux)])).unwrap();
+    assert_eq!(lignes[0].cellules[0], Valeur::Texte("Dupont".into()));
+    assert_eq!(lignes[0].cellules[1], Valeur::Texte("Marie".into()));
+    assert_eq!(lignes[1].cellules[0], Valeur::Vide, "indice hors de la table : cellule ignorée");
+}
+
+/// Revue de code : un texte partagé très long cité par des milliers de cellules ferait recopier
+/// des Go par l'analyseur ; refusé avant.
+#[test]
+fn xls_texte_partage_recopie_trop_de_fois_refuse() {
+    // Un texte de 60 000 caractères d'un octet (un seul enregistrement).
+    let mut table = vec![1u8, 0, 0, 0, 1, 0, 0, 0];
+    table.extend((60_000u16).to_le_bytes());
+    table.push(0);
+    table.extend(vec![b'x'; 60_000]);
+    let table = enr(0x00FC, &table);
+    let fichier = |copies: u32| {
+        let mut cellules = feuille_xls(vec![(3, vec![(0, tx("N")), (1, tx("P"))])]);
+        cellules.extend((0..copies).map(|i| (10 + i, 5, Xc::Partage(0))));
+        let flux = flux_xls(&[("Travailleurs", cellules)], false, std::slice::from_ref(&table));
+        composite(&[("/Workbook", &flux)])
+    };
+    let refuse = (XLS_TEXTES_MAX / 60_000 + 1) as u32;
+    assert_eq!(lire_classeur(&fichier(refuse)).unwrap_err(), MSG_DECOMPRESSE);
+    // En dessous de la limite : lu (la colonne F n'est pas importée).
+    assert_eq!(lire_classeur(&fichier(50)).unwrap().len(), 1);
+}
+
+/// Revue de code : noms définis et feuilles autres que la première retirés avant l'analyseur
+/// (une même position citée par 100 feuilles serait lue 100 fois) ; classeur masqué (FilePass
+/// XOR) refusé comme un classeur chiffré.
+#[test]
+fn xls_noms_et_autres_feuilles_retires_masquage_refuse() {
+    let mut nom = vec![0u8, 0, 0, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, b'N'];
+    nom.extend([0x1E, 1, 0]);
+    let flux = flux_xls(
+        &[("Travailleurs", feuille_xls(vec![ligne_xls(3)])), ("Autre", vec![(0, 0, tx("x"))])],
+        false,
+        &[enr(0x0018, &nom)],
+    );
+    let types = |f: &[u8]| enregistrements(f).into_iter().map(|(_, t)| t).collect::<Vec<_>>();
+    // La seconde feuille cite la même position que la première.
+    let feuilles: Vec<usize> = enregistrements(&flux).into_iter().filter(|(_, t)| *t == 0x0085).map(|(p, _)| p).collect();
+    let mut f = flux.clone();
+    let premiere = f[feuilles[0] + 4..feuilles[0] + 8].to_vec();
+    f[feuilles[1] + 4..feuilles[1] + 8].copy_from_slice(&premiere);
+    let mut assaini = f.clone();
+    assainir_flux_xls(&mut assaini).unwrap();
+    let (avant, apres) = (types(&f), types(&assaini));
+    assert_eq!(avant.iter().filter(|t| **t == 0x0018).count(), 1);
+    assert_eq!(apres.iter().filter(|t| **t == 0x0018).count(), 0, "nom retiré");
+    assert_eq!(apres.iter().filter(|t| **t == 0x0085).count(), 1, "seule la première feuille reste");
+    assert_eq!(avant.len(), apres.len(), "positions inchangées");
+    assert_eq!(lire_classeur(&composite(&[("/Workbook", &f)])).unwrap().len(), 1);
+
+    let xor = enr(0x002F, &[0, 0, 0x34, 0x12, 0x78, 0x56]);
+    let flux = flux_xls(&[("Travailleurs", feuille_xls(vec![ligne_xls(3)]))], false, &[xor]);
+    assert_eq!(lire_classeur(&composite(&[("/Workbook", &flux)])).unwrap_err(), MSG_PROTEGE);
 }
