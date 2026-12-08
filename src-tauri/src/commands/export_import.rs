@@ -1231,6 +1231,9 @@ fn importer_payload_complet(
     // base, reprise des champs vides et des seuls conflits choisis ; sinon création. Les
     // travailleurs et appareils du fichier sont rattachés à l'établissement correspondant de
     // la base, jamais à un autre établissement qui porterait le même id.
+    // Lu avant l'import des établissements (`etablissement_absent_du_fichier`).
+    let etablissement_absent = etablissement_absent_du_fichier(tx, payload)
+        .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     let bilan_etablissements =
         crate::commands::import_etablissement::importer_etablissements(
             tx,
@@ -1249,8 +1252,8 @@ fn importer_payload_complet(
         }
     }
     // Établissement de la base d'une ligne du fichier. Un établissement absent de la liste du
-    // fichier (ancien export) garde son id ; un établissement refusé (donnée invalide) n'en a
-    // aucun (la ligne est refusée, comme avant).
+    // fichier n'est jamais deviné (`etablissement_absent_du_fichier`) ; un établissement refusé
+    // (donnée invalide) n'en a aucun : la ligne est refusée.
     let ids_etablissements_fichier: std::collections::HashSet<i64> =
         payload.etablissements.iter().filter_map(|e| e["id"].as_i64()).collect();
     let etablissement_base = |ligne: &serde_json::Value| {
@@ -1258,7 +1261,7 @@ fn importer_payload_complet(
         if ids_etablissements_fichier.contains(&id) {
             etablissements_base.get(&id).copied()
         } else {
-            Some(id)
+            etablissement_absent.filter(|&a| a == id)
         }
     };
 
@@ -1332,8 +1335,9 @@ fn importer_payload_complet(
             // Lot T : établissement du fichier rapporté à la base ; une fiche d'un autre
             // établissement n'est jamais complétée (aucune écriture entre établissements).
             let mut fichier = t.clone();
-            fichier["etablissement"] = json!(etablissement_base(t));
-            if en_base.is_none_or(|base| !meme_travailleur(&fichier, &base)) {
+            let etablissement = etablissement_base(t);
+            fichier["etablissement"] = json!(etablissement);
+            if etablissement_non_resolu(t, etablissement) || en_base.is_none_or(|base| !meme_travailleur(&fichier, &base)) {
                 eprintln!("[import] travailleur {} : une autre personne porte cet id (ou travailleur invalide), ses lignes liées ne sont pas importées", id);
                 let nom = [t["prenom"].as_str(), t["nom"].as_str()]
                     .iter()
@@ -1478,8 +1482,10 @@ fn importer_payload_complet(
             // Établissement du fichier : celui de la base qui lui correspond (SIRET, sinon
             // dénomination), comparé par id.
             let mut fichier = a.clone();
-            fichier["etablissement"] = json!(etablissement_base(a));
-            if en_base.is_some_and(|base| meme_appareil(&fichier, &base))
+            let etablissement = etablissement_base(a);
+            fichier["etablissement"] = json!(etablissement);
+            if !etablissement_non_resolu(a, etablissement)
+                && en_base.is_some_and(|base| meme_appareil(&fichier, &base))
                 && let Some(date) = mise_en_service_fichier(a, jour)
             {
                 // Même appareil : date de mise en service reprise seulement si elle manque ici,
@@ -1505,7 +1511,7 @@ fn importer_payload_complet(
             }
             let en_base = appareil_en_base(tx, id)
                 .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
-            let meme = en_base.as_ref().is_some_and(|base| meme_appareil(&fichier, base));
+            let meme = !etablissement_non_resolu(a, etablissement) && en_base.as_ref().is_some_and(|base| meme_appareil(&fichier, base));
             if meme && date_refusee {
                 mises_en_service_non_reprises.insert(id, libelle_appareil_en_base(id)?);
             }
@@ -2219,7 +2225,7 @@ fn importer_payload_complet(
     // Délais d'alerte (H11) : délais par défaut absents de ce poste ou choisis à l'étape des
     // conflits, délais personnalisés absents de ce poste (après les habilitations).
     let delais_modifies =
-        crate::commands::import_delais::appliquer(tx, payload, etablissements_base, &conflits_delais, choix_delais)?;
+        crate::commands::import_delais::appliquer(tx, payload, etablissements_base, etablissement_absent, &conflits_delais, choix_delais)?;
     // Lot T : un établissement créé par l'import reçoit le modèle pour les délais absents du fichier.
     crate::db::completer_delais_etablissements(tx).map_err(fail())?;
     // Lot T : même borne que la création d'un établissement, base comprise (rien n'est écrit :
@@ -2510,8 +2516,9 @@ pub(crate) fn appareils_reconnus_en_base(
         let Some(id) = a["id"].as_i64() else { continue };
         let Some(base) = appareil_en_base(conn, id).map_err(&fail)? else { continue };
         let mut fichier = a.clone();
-        fichier["etablissement"] = json!(etablissements.en_base(a));
-        if meme_appareil(&fichier, &base) {
+        let etablissement = etablissements.en_base(a);
+        fichier["etablissement"] = json!(etablissement);
+        if !etablissement_non_resolu(a, etablissement) && meme_appareil(&fichier, &base) {
             reconnus.insert(id);
         }
     }
@@ -2564,17 +2571,19 @@ pub(crate) fn travailleur_reconnu_en_base(
     let Some(id) = t["id"].as_i64() else { return Ok(false) };
     let en_base = travailleur_en_base(conn, id).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     let mut fichier = t.clone();
-    fichier["etablissement"] = json!(etablissements.en_base(t));
-    Ok(en_base.is_some_and(|base| meme_travailleur(&fichier, &base)))
+    let etablissement = etablissements.en_base(t);
+    fichier["etablissement"] = json!(etablissement);
+    Ok(!etablissement_non_resolu(t, etablissement) && en_base.is_some_and(|base| meme_travailleur(&fichier, &base)))
 }
 
 /// Établissement de la base de chaque ligne du fichier (lot T), comme à l'import : établissement
-/// du fichier apparié (`import_etablissement::apparier_etablissements`), un établissement absent
-/// de la liste du fichier (ancien export) gardant son id, un établissement refusé n'en ayant
-/// aucun.
+/// du fichier apparié (`import_etablissement::apparier_etablissements`) ; un établissement refusé
+/// ou absent de la liste du fichier n'en a aucun (`etablissement_absent_du_fichier`).
 pub(crate) struct EtablissementsImport {
     fichier: std::collections::HashSet<i64>,
     base: std::collections::HashMap<i64, Option<i64>>,
+    /// `etablissement_absent_du_fichier`.
+    absent: Option<i64>,
 }
 
 impl EtablissementsImport {
@@ -2596,30 +2605,62 @@ impl EtablissementsImport {
                 base.entry(id).or_insert(b);
             }
         }
-        Ok(Self::depuis(payload, base))
+        let absent = etablissement_absent_du_fichier(conn, payload)
+            .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
+        Ok(Self::depuis(payload, base, absent))
     }
 
-    /// Correspondances déjà établies par l'import (établissements écrits).
-    pub(crate) fn depuis_correspondances(payload: &ExportPayload, correspondances: &std::collections::HashMap<i64, i64>) -> Self {
-        Self::depuis(payload, correspondances.iter().map(|(f, b)| (*f, Some(*b))).collect())
+    /// Correspondances déjà établies par l'import (établissements écrits) ; `absent` :
+    /// `etablissement_absent_du_fichier`, lu avant l'import des établissements.
+    pub(crate) fn depuis_correspondances(
+        payload: &ExportPayload,
+        correspondances: &std::collections::HashMap<i64, i64>,
+        absent: Option<i64>,
+    ) -> Self {
+        Self::depuis(payload, correspondances.iter().map(|(f, b)| (*f, Some(*b))).collect(), absent)
     }
 
-    fn depuis(payload: &ExportPayload, base: std::collections::HashMap<i64, Option<i64>>) -> Self {
+    fn depuis(payload: &ExportPayload, base: std::collections::HashMap<i64, Option<i64>>, absent: Option<i64>) -> Self {
         let fichier = payload.etablissements.iter().filter_map(|e| e["id"].as_i64()).collect();
-        Self { fichier, base }
+        Self { fichier, base, absent }
     }
 
     /// Établissement de la base d'une ligne du fichier (`etablissement_id`).
     pub(crate) fn en_base(&self, ligne: &serde_json::Value) -> Option<i64> {
         let id = ligne["etablissement_id"].as_i64()?;
-        if self.fichier.contains(&id) { self.base.get(&id).copied().flatten() } else { Some(id) }
+        if self.fichier.contains(&id) {
+            self.base.get(&id).copied().flatten()
+        } else {
+            self.absent.filter(|&a| a == id)
+        }
     }
+}
+
+/// Établissement de la base d'une ligne dont l'`etablissement_id` n'est pas dans la liste des
+/// établissements du fichier (revue sécurité du lot T : jamais un établissement que
+/// l'utilisateur n'a pas choisi). Seul cas gardé : fichier sans aucun établissement (ancien
+/// format, tests) sur un poste qui n'en a qu'un ; la ligne doit alors être rattachée à celui-ci.
+/// Sinon aucun : la ligne est refusée, comme pour un établissement refusé. À lire AVANT
+/// l'import des établissements.
+pub(crate) fn etablissement_absent_du_fichier(conn: &rusqlite::Connection, payload: &ExportPayload) -> rusqlite::Result<Option<i64>> {
+    if !payload.etablissements.is_empty() {
+        return Ok(None);
+    }
+    conn.query_row("SELECT CASE WHEN COUNT(*) = 1 THEN MAX(id) END FROM etablissement", [], |r| r.get(0))
 }
 
 /// Lot T : fiche du fichier rattachée (`etablissement`, id de la base) à un autre établissement
 /// que la fiche de la base : jamais la même (aucune écriture d'un établissement dans un autre).
 fn autre_etablissement(fichier: &serde_json::Value, base: &serde_json::Value) -> bool {
     matches!((fichier["etablissement"].as_i64(), base["etablissement"].as_i64()), (Some(a), Some(b)) if a != b)
+}
+
+/// Revue sécurité du lot T : ligne du fichier rattachée à un établissement (`etablissement_id`)
+/// qui n'a aucun établissement dans la base (`resolu` vide : établissement refusé, ou absent de
+/// la liste du fichier). Sa fiche n'est jamais reconnue dans une fiche existante, quel que soit
+/// l'établissement de celle-ci (`autre_etablissement` ne compare que deux établissements connus).
+fn etablissement_non_resolu(ligne: &serde_json::Value, resolu: Option<i64>) -> bool {
+    ligne["etablissement_id"].as_i64().is_some() && resolu.is_none()
 }
 
 /// Même travailleur du fichier et de la base (id identique) : même fiche (même horodatage de
@@ -7084,6 +7125,105 @@ mod tests {
         assert_eq!(resultat.lignes_travailleurs_non_importees, 2);
         assert_eq!(habilitations, 0);
         assert_eq!(compter(&dst, "formation_appareil"), 0, "formation de l'autre personne non importée");
+    }
+
+    // ── Revue sécurité du lot T : établissement absent de la liste du fichier ──
+
+    fn compte(conn: &rusqlite::Connection, sql: &str) -> i64 {
+        conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    /// Base à deux établissements : « Etab » (n°1, travailleur Dupont n°5) et « Cabinet » (n°2,
+    /// travailleur Durand n°7).
+    fn base_deux_etablissements() -> rusqlite::Connection {
+        let dst = base_travailleur_5();
+        dst.execute_batch(
+            "INSERT INTO etablissement (id, denomination) VALUES (2, 'Cabinet');
+             INSERT INTO travailleur (id, etablissement_id, nom, prenom) VALUES (7, 2, 'Durand', 'Léa');",
+        )
+        .unwrap();
+        dst
+    }
+
+    #[test]
+    fn importer_payload_ligne_d_un_etablissement_absent_du_fichier_jamais_ecrite_dans_un_autre() {
+        let mut dst = base_deux_etablissements();
+        let mut payload = payload_vide();
+        payload.etablissements = vec![json!({"id": 1, "denomination": "Etab"})];
+        // Fichier modifié : lignes rattachées à l'établissement n°2, absent de sa liste.
+        payload.travailleurs = vec![
+            json!({"id": 30, "etablissement_id": 2, "nom": "Intrus", "prenom": "Paul"}),
+            json!({"id": 7, "etablissement_id": 2, "nom": "Durand", "prenom": "Léa"}),
+        ];
+        payload.appareils = vec![json!({"id": 31, "etablissement_id": 2, "designation": "Intrus", "utilisation_partagee": 0})];
+        payload.habilitations = vec![json!({"id": 1, "travailleur_id": 7, "visite_medicale_date": "2026-01-10"})];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert_eq!(compte(&dst, "SELECT COUNT(*) FROM travailleur WHERE id = 30"), 0);
+        assert_eq!(compte(&dst, "SELECT COUNT(*) FROM appareil WHERE id = 31"), 0);
+        assert_eq!(compte(&dst, "SELECT COUNT(*) FROM habilitation WHERE travailleur_id = 7"), 0, "fiche du Cabinet jamais complétée");
+        assert_eq!(resultat.habilitations_added, 0);
+    }
+
+    #[test]
+    fn importer_payload_etablissement_refuse_fiche_jamais_reconnue_dans_un_autre_etablissement() {
+        let mut dst = base_deux_etablissements();
+        let mut payload = payload_vide();
+        // Dénomination absente : établissement refusé, ses lignes n'ont aucun établissement.
+        payload.etablissements = vec![json!({"id": 4})];
+        payload.travailleurs = vec![json!({"id": 7, "etablissement_id": 4, "nom": "Durand", "prenom": "Léa"})];
+        payload.habilitations = vec![json!({"id": 1, "travailleur_id": 7, "visite_medicale_date": "2026-01-10"})];
+
+        importer_tout(&mut dst, &payload);
+
+        assert_eq!(compte(&dst, "SELECT COUNT(*) FROM habilitation WHERE travailleur_id = 7"), 0);
+    }
+
+    #[test]
+    fn etablissements_import_absent_du_fichier_garde_seulement_le_seul_etablissement_sans_liste() {
+        let ligne = |e: i64| json!({"etablissement_id": e});
+        // Fichier sans établissement, poste à un établissement : rattaché à celui-ci seulement.
+        let un = base_travailleur_5();
+        let vide = payload_vide();
+        let e = EtablissementsImport::apparier(&un, &vide).unwrap();
+        assert_eq!((e.en_base(&ligne(1)), e.en_base(&ligne(2))), (Some(1), None));
+        // Poste à deux établissements : aucun établissement deviné.
+        let deux = base_deux_etablissements();
+        let e = EtablissementsImport::apparier(&deux, &vide).unwrap();
+        assert_eq!((e.en_base(&ligne(1)), e.en_base(&ligne(2))), (None, None));
+        // Fichier avec sa liste : une ligne d'un établissement absent de la liste n'a rien.
+        let mut avec_liste = payload_vide();
+        avec_liste.etablissements = vec![json!({"id": 1, "denomination": "Etab"})];
+        let e = EtablissementsImport::apparier(&un, &avec_liste).unwrap();
+        assert_eq!((e.en_base(&ligne(1)), e.en_base(&ligne(2))), (Some(1), None));
+    }
+
+    #[test]
+    fn etablissement_non_resolu_seulement_avec_un_etablissement_sans_correspondant() {
+        assert!(etablissement_non_resolu(&json!({"etablissement_id": 4}), None));
+        assert!(!etablissement_non_resolu(&json!({"etablissement_id": 4}), Some(1)));
+        // Ligne sans établissement (ancien fichier, tests) : inchangé.
+        assert!(!etablissement_non_resolu(&json!({}), None));
+    }
+
+    #[test]
+    fn importer_payload_appareil_d_un_etablissement_refuse_jamais_reconnu_dans_un_autre() {
+        let mut dst = base_deux_etablissements();
+        let mut payload = payload_vide();
+        dst.execute("UPDATE appareil SET lieu_utilisation = 'Bloc A', annee_mise_en_service = 2020 WHERE id = 1", []).unwrap();
+        // Dénomination absente : établissement refusé. Appareil identique au n°1 de la base.
+        payload.etablissements = vec![json!({"id": 4})];
+        payload.appareils = vec![json!({
+            "id": 1, "etablissement_id": 4, "designation": "App", "utilisation_partagee": 0,
+            "lieu_utilisation": "Bloc A", "annee_mise_en_service": 2020, "date_mise_en_service": "2020-03-01"
+        })];
+
+        assert!(appareils_reconnus_en_base(&dst, &payload).unwrap().is_empty());
+        importer_tout(&mut dst, &payload);
+
+        let date: Option<String> = dst.query_row("SELECT date_mise_en_service FROM appareil WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(date, None, "appareil de la base jamais complété");
     }
 
     #[test]

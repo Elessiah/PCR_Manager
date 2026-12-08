@@ -581,6 +581,11 @@ pub fn apparier_detail<'a>(
                                 let Some(norme) = norme_texte(Some(nom)) else {
                                     return Err(RATTACHEMENT_INVALIDE.to_string());
                                 };
+                                // Revue sécurité du lot T : comme une dénomination saisie sur la
+                                // fiche (longueur bornée, aucun caractère interdit).
+                                let nom = crate::validators::valider_denomination(nom)
+                                    .map_err(|e| format!("Import interrompu, aucune donnée n'a été modifiée. {e}"))?;
+                                let nom = nom.as_str();
                                 if !noms_pris.insert(norme) {
                                     return Err(format!(
                                         "Import interrompu, aucune donnée n'a été modifiée : un autre établissement s'appelle déjà « {} ». Choisissez une dénomination différente (ex. ajoutez la ville).",
@@ -2099,6 +2104,25 @@ mod tests {
         let etabs = [json!({"id": 5, "denomination": "A"}), json!({"id": 6, "denomination": "B"})];
         let r = [creation(0, "A"), fusion(1, 5)];
         assert_eq!(apparier_etablissements(&conn, &etabs, Some(&r)).unwrap_err(), RATTACHEMENT_INVALIDE);
+    }
+
+    #[test]
+    fn rattachement_creation_nom_avec_caractere_interdit_ou_trop_long_refuse_sans_ecrire() {
+        let mut conn = db_avec_etab();
+        let etabs = [json!({"id": 1, "denomination": "Autre"})];
+        for nom in ["Clinique\u{202E}kraP".to_string(), "Cli\nnique".to_string(), "x".repeat(crate::validators::TEXTE_IMPORT_MAX + 1)] {
+            let r = [creation(0, &nom)];
+            let e = apparier_etablissements(&conn, &etabs, Some(&r)).unwrap_err();
+            assert!(e.starts_with("Import interrompu, aucune donnée n'a été modifiée"), "{e}");
+            assert!(!e.contains(&nom), "nom refusé jamais recopié : {e}");
+            assert!(importer_etablissements(&conn, &etabs, &[], None, Some(&r)).is_err());
+            assert_eq!(nombre_etabs(&conn), 1);
+        }
+        // Espaces autour retirés à la création.
+        let r = [creation(0, "  Cabinet Nord  ")];
+        importer_r(&mut conn, &etabs, &[], Some(&r)).unwrap();
+        let nom: String = conn.query_row("SELECT denomination FROM etablissement WHERE id <> 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(nom, "Cabinet Nord");
     }
 
     #[test]

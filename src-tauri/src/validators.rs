@@ -519,9 +519,33 @@ pub fn texte_importe(v: &str) -> Option<String> {
 }
 
 /// Texte libre importé acceptable : au plus `TEXTE_IMPORT_MAX` caractères, sans caractère de
-/// contrôle (fichier modifié).
+/// contrôle ni de mise en forme bidirectionnelle (fichier modifié).
 pub fn texte_importe_valide(v: &str) -> bool {
-    v.chars().count() <= TEXTE_IMPORT_MAX && !v.chars().any(char::is_control)
+    v.chars().count() <= TEXTE_IMPORT_MAX && !v.chars().any(caractere_interdit)
+}
+
+/// Caractère de contrôle, ou de mise en forme bidirectionnelle (U+200E, U+200F, U+202A à
+/// U+202E, U+2066 à U+2069) : il ferait afficher un nom autrement qu'il n'est écrit (sélecteur,
+/// confirmation de suppression, PDF). Revue sécurité du lot T.
+pub fn caractere_interdit(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Dénomination d'un établissement saisie (création, fiche, « Créer une nouvelle entreprise » à
+/// l'import) : sans espaces autour, obligatoire, au plus `TEXTE_IMPORT_MAX` caractères (comme une
+/// dénomination importée), sans caractère interdit (`caractere_interdit`). Revue sécurité du lot T.
+pub fn valider_denomination(v: &str) -> Result<String, String> {
+    let d = v.trim();
+    if d.is_empty() {
+        return Err("La dénomination de l'établissement est obligatoire. Ex. Clinique du Parc.".to_string());
+    }
+    if d.chars().count() > TEXTE_IMPORT_MAX {
+        return Err(format!("La dénomination de l'établissement : {TEXTE_IMPORT_MAX} caractères au maximum."));
+    }
+    if d.chars().any(caractere_interdit) {
+        return Err("La dénomination de l'établissement contient un caractère non autorisé.".to_string());
+    }
+    Ok(d.to_string())
 }
 
 pub const STATUT_MSG: &str = "Statut juridique non pris en charge : choisissez une valeur de la liste.";
@@ -1244,6 +1268,20 @@ mod tests {
         assert!(!texte_importe_valide(&"é".repeat(TEXTE_IMPORT_MAX + 1)));
         assert!(!texte_importe_valide("Radio\u{0}protection"));
         assert!(!texte_importe_valide("Radio\tprotection"));
+        assert!(!texte_importe_valide("Clinique\u{202E}kraP"));
+        assert!(!texte_importe_valide("Clinique\u{2066}A"));
+        assert!(texte_importe_valide("Clinique Saint-Éloi ✓"));
+    }
+
+    #[test]
+    fn valider_denomination_bornes_et_caracteres() {
+        assert_eq!(valider_denomination("  Clinique du Parc ").unwrap(), "Clinique du Parc");
+        assert!(valider_denomination("   ").unwrap_err().contains("obligatoire"));
+        assert!(valider_denomination(&"é".repeat(TEXTE_IMPORT_MAX)).is_ok());
+        assert!(valider_denomination(&"é".repeat(TEXTE_IMPORT_MAX + 1)).unwrap_err().contains("500"));
+        for faux in ["Clinique\nParc", "Clinique\tParc", "Clinique\u{0}", "Cli\u{85}nique", "Clinique \u{202E}kraP", "A\u{200F}B", "A\u{2069}"] {
+            assert!(valider_denomination(faux).unwrap_err().contains("non autorisé"), "{faux:?}");
+        }
     }
 
     // ── Numéro de dosimétrie (lot E) ──

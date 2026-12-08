@@ -236,6 +236,8 @@ pub(crate) fn appliquer(
     tx: &rusqlite::Connection,
     payload: &ExportPayload,
     etablissements: &std::collections::HashMap<i64, i64>,
+    // `export_import::etablissement_absent_du_fichier`, lu avant l'import des établissements.
+    etablissement_absent: Option<i64>,
     conflits: &[ConflitDelai],
     choix: &ChoixDelais,
 ) -> Result<usize, String> {
@@ -275,7 +277,7 @@ pub(crate) fn appliquer(
     let mut vus = std::collections::HashSet::new();
     // Index par id construit une fois (jamais de recherche linéaire par habilitation).
     let travailleurs_fichier = crate::commands::export_import::par_id(&payload.travailleurs);
-    let etablissements_import = crate::commands::export_import::EtablissementsImport::depuis_correspondances(payload, etablissements);
+    let etablissements_import = crate::commands::export_import::EtablissementsImport::depuis_correspondances(payload, etablissements, etablissement_absent);
     for h in &payload.habilitations {
         let Some(tid) = h["travailleur_id"].as_i64() else { continue };
         if !vus.insert(tid) {

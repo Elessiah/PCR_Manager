@@ -70,9 +70,7 @@ pub async fn etablissement_create(
     state: tauri::State<'_, DbState>,
 ) -> Result<i64, String> {
     auth_totp::ensure_authenticated(&session)?;
-    if denomination.trim().is_empty() {
-        return Err("La dénomination de l'établissement est obligatoire. Ex. Clinique du Parc.".to_string());
-    }
+    let denomination = crate::validators::valider_denomination(&denomination)?;
     let siret = crate::validators::opt_siret(siret)?;
     let email = crate::validators::opt_email(email)?;
     crate::validators::valider_coordonnees_etablissement(
@@ -82,7 +80,7 @@ pub async fn etablissement_create(
         site_internet.as_deref(),
     )?;
     let identite = IdentiteEtablissement {
-        denomination: denomination.trim().to_string(),
+        denomination,
         statut_juridique,
         siret,
         adresse,
@@ -257,9 +255,9 @@ pub async fn etablissement_update(
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
-    if denomination.trim().is_empty() {
-        return Err("La dénomination de l'établissement est obligatoire. Ex. Clinique du Parc.".to_string());
-    }
+    // Revue sécurité du lot T : enregistrée sans espaces autour, longueur bornée, sans
+    // caractère de contrôle ni de mise en forme bidirectionnelle.
+    let denomination = crate::validators::valider_denomination(&denomination)?;
     let siret = crate::validators::opt_siret(siret)?;
     let email = crate::validators::opt_email(email)?;
     crate::validators::valider_coordonnees_etablissement(
