@@ -164,14 +164,57 @@ describe('Actions — filtres statut et catégorie (lot U)', () => {
     expect(emplacement()).toBe('/actions?statut=en_retard');
   });
 
-  it('filtres_boutonDejaActif_pasDeNouvelleEntreeHistorique', async () => {
+  it('filtres_secondClic_statutActifRevientATout', async () => {
+    await rendre();
+    for (const nom of [/^En retard/, /^À prévoir/, /^Non renseigné/]) {
+      fireEvent.click(pill(nom));
+      expect(pill(nom)).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(pill(nom));
+      expect(emplacement()).toBe('/actions');
+      expect(pill(nom)).toHaveAttribute('aria-pressed', 'false');
+      expect(pill(/^Tout \d/)).toHaveAttribute('aria-pressed', 'true');
+    }
+  });
+
+  it('filtres_secondClic_categorieDomaineEtEtablissementRevientAToutes', async () => {
+    await rendre();
+    for (const nom of [/^Travailleurs/, /^Appareils/, /^Établissement/, /^Visite médicale/]) {
+      fireEvent.click(pill(nom));
+      expect(pill(nom)).toHaveAttribute('aria-pressed', 'true');
+      expect(pill(/^Toutes/)).toHaveAttribute('aria-pressed', 'false');
+      fireEvent.click(pill(nom));
+      expect(emplacement()).toBe('/actions');
+      expect(pill(nom)).toHaveAttribute('aria-pressed', 'false');
+      expect(pill(/^Toutes/)).toHaveAttribute('aria-pressed', 'true');
+    }
+  });
+
+  it('filtres_secondClic_neTouchePasLAutreFiltre', async () => {
     await rendre();
     fireEvent.click(pill(/^En retard/));
-    fireEvent.click(pill(/^En retard/));
-    fireEvent.click(pill(/^En retard/));
+    fireEvent.click(pill(/^Travailleurs/));
+    expect(emplacement()).toBe('/actions?statut=en_retard&categorie=travailleurs');
+    fireEvent.click(pill(/^Travailleurs/));
     expect(emplacement()).toBe('/actions?statut=en_retard');
-    fireEvent.click(screen.getByRole('button', { name: 'Précédent' }));
+    fireEvent.click(pill(/^Appareils/));
+    fireEvent.click(pill(/^En retard/));
+    expect(emplacement()).toBe('/actions?categorie=appareils');
+  });
+
+  it('filtres_boutonsParDefaut_dejaActifs_sansEffetNiHistorique', async () => {
+    await rendre();
+    fireEvent.click(pill(/^En retard/));
+    fireEvent.click(pill(/^Tout \d/));
     expect(emplacement()).toBe('/actions');
+    // « Tout » / « Toutes » déjà actifs : rien ne change, aucune entrée d'historique.
+    fireEvent.click(pill(/^Tout \d/));
+    fireEvent.click(pill(/^Toutes/));
+    fireEvent.click(pill(/^Toutes/));
+    expect(emplacement()).toBe('/actions');
+    expect(pill(/^Tout \d/)).toHaveAttribute('aria-pressed', 'true');
+    expect(pill(/^Toutes/)).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Précédent' }));
+    expect(emplacement()).toBe('/actions?statut=en_retard');
   });
 
   it('filtres_reinitialiser_revientATout', async () => {

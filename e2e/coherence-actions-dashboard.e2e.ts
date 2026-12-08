@@ -345,6 +345,18 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
     await recherche('?statut=en_retard&categorie=appareils');
     await lignes(2);
 
+    // Second clic sur un filtre actif : il se désactive ; « Tout » / « Toutes » actifs : sans effet.
+    await clickButton(page, 'Appareils');
+    await recherche('?statut=en_retard');
+    expect(await pressed('Appareils')).toBe('false');
+    expect(await pressed('Toutes')).toBe('true');
+    await clickButton(page, 'En retard');
+    await recherche('');
+    expect(await pressed('En retard')).toBe('false');
+    await clickButton(page, 'Toutes');
+    await recherche('');
+    expect(await pressed('Toutes')).toBe('true');
+
     // Ancienne valeur « a_venir » (filtre « À venir » renommé « À prévoir ») et rechargement.
     await goto(page, '/actions?statut=a_venir&categorie=travailleurs');
     await page.waitForFunction((t: string) => document.body.innerText.includes(t), {}, TRAVAILLEUR);

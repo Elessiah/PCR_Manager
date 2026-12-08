@@ -327,8 +327,9 @@ export default function Actions() {
         compteCategorie={compteCategorie}
         nombreResultats={filtered.length}
         actifs={actifs}
-        onStatut={(statut) => changerFiltres({ ...filtres, statut })}
-        onCategorie={(categorie) => changerFiltres({ ...filtres, categorie })}
+        // Second clic sur un filtre actif : il se désactive (retour à « Tout » / « Toutes »).
+        onStatut={(statut) => changerFiltres({ ...filtres, statut: statut === filtres.statut ? 'tout' : statut })}
+        onCategorie={(categorie) => changerFiltres({ ...filtres, categorie: categorie === filtres.categorie ? 'toutes' : categorie })}
         onReinitialiser={reinitialiser}
       />
 
