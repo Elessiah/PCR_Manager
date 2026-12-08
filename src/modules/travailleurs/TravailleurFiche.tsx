@@ -155,8 +155,8 @@ function FicheTravailleur() {
 
       <div className="flex items-center gap-4 mb-6">
         <Avatar name={`${travailleur.prenom} ${travailleur.nom}`} size={64} />
-        <div className="flex-1">
-          <h1 className="text-2xl font-bold tracking-tight">
+        <div className="flex-1 min-w-0">
+          <h1 className="text-2xl font-bold tracking-tight break-words">
             {travailleur.prenom} {travailleur.nom}
           </h1>
           <div className="flex items-center gap-2.5 flex-wrap text-[14px] text-textMuted mt-1">
