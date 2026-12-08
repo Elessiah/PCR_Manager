@@ -18,3 +18,6 @@ pub mod import_maintenance;
 pub mod sauvegarde_flux;
 
 pub mod historique;
+
+#[cfg(test)]
+mod isolation_etablissements;

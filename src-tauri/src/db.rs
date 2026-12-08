@@ -659,6 +659,24 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
         tx.commit().context("Migration 10 : commit")?;
     }
 
+    if user_version < 11 {
+        // Migration 11 (lot T) : plusieurs établissements, chacun avec ses propres délais
+        // d'alerte par défaut (table `etablissement_delai_alerte`, créée par schema.sql). Les
+        // délais déjà réglés (`habilitation_config`, un seul établissement jusqu'ici) sont
+        // recopiés pour chaque établissement existant : rien n'est perdu ni modifié.
+        let tx = conn.transaction().context("Migration 11 : begin")?;
+        completer_delais_etablissements(&tx).context("Migration 11 : délais d'alerte par établissement")?;
+        // Comme les migrations 5 à 10 : version 11 seulement si les migrations précédentes sont passées.
+        let version_courante: i64 = tx
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .context("Migration 11 : lecture de user_version")?;
+        if version_courante >= 10 {
+            tx.pragma_update(None, "user_version", 11i64)
+                .context("Migration 11 : user_version")?;
+        }
+        tx.commit().context("Migration 11 : commit")?;
+    }
+
     // Production : garantit qu'une ligne établissement id=1 existe (requise par FirstSetupModal).
     // Non exécuté en debug car le seed_demo insère lui-même la ligne avec INSERT OR IGNORE.
     #[cfg(not(debug_assertions))]
@@ -676,7 +694,20 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
             conn.execute_batch(SEED_DEMO).context("Échec du seed de démonstration")?;
         }
     }
+    // Lot T : un établissement sans ses délais d'alerte (premier lancement, établissement créé
+    // par un import) reçoit ceux du modèle ; ses délais déjà réglés ne sont jamais modifiés.
+    completer_delais_etablissements(conn).context("Délais d'alerte des établissements")?;
     Ok(())
+}
+
+/// Ajoute à chaque établissement les délais d'alerte qui lui manquent, avec la valeur du modèle
+/// (`habilitation_config`). Ne modifie jamais un délai déjà présent.
+pub(crate) fn completer_delais_etablissements(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.execute(
+        "INSERT OR IGNORE INTO etablissement_delai_alerte (etablissement_id, item_type, delai_alerte_mois) \
+         SELECT e.id, c.item_type, c.delai_alerte_mois FROM etablissement e CROSS JOIN habilitation_config c",
+        [],
+    )
 }
 
 pub fn log_acces(conn: &Connection, operation: &str, entite: &str, entite_id: Option<i64>, champ_nir: bool) {
@@ -815,6 +846,7 @@ mod tests {
             "cq_generation_suspendue",
             "document",
             "etablissement",
+            "etablissement_delai_alerte",
             "evaluation",
             "evaluation_item",
             "formation_appareil",
@@ -912,7 +944,7 @@ mod tests {
     }
 
     /// Version finale après `run_migrations` : migration 4 (lot A), 5 (lot D), 6 (lot B) puis 7 (lot E).
-    const VERSION_ATTENDUE: i64 = 10;
+    const VERSION_ATTENDUE: i64 = 11;
 
     /// Base antérieure au lot D : table `etablissement` sans les colonnes de la migration 5.
     fn base_v3_sans_colonnes_lot_d(conn: &mut Connection) {
@@ -1838,7 +1870,7 @@ mod tests {
         let compter = |table: &str| -> i64 { conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap() };
         assert_eq!(compter("travailleur_appareil"), 4);
         assert_eq!(compter("formation_appareil"), 3);
-        let a_former = crate::commands::formation::a_former(&conn).unwrap();
+        let a_former = crate::commands::formation::a_former(&conn, None).unwrap();
         assert_eq!(
             a_former,
             vec![crate::commands::formation::AFormer { travailleur_id: 4, appareil_id: 1 }],
@@ -1897,5 +1929,42 @@ mod tests {
         let naissance: String =
             conn.query_row("SELECT date_naissance FROM travailleur WHERE id = 900", [], |r| r.get(0)).unwrap();
         assert_eq!(naissance, "2016-11-02");
+    }
+
+    #[test]
+    fn test_migration_11_recopie_les_delais_pour_chaque_etablissement_sans_perte() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("première exécution");
+        // Base v10 : un seul jeu de délais (réglés par l'utilisateur), pas de table par établissement.
+        conn.execute_batch(
+            "DROP TABLE etablissement_delai_alerte;
+             INSERT OR IGNORE INTO etablissement (id, denomination) VALUES (1, 'Clinique');
+             INSERT INTO etablissement (id, denomination) VALUES (2, 'Cabinet');
+             UPDATE habilitation_config SET delai_alerte_mois = 6 WHERE item_type = 'visite_medicale';
+             UPDATE habilitation_config SET delai_alerte_mois = 3 WHERE item_type = 'controle_qualite';
+             PRAGMA user_version = 10;",
+        )
+        .unwrap();
+        run_migrations(&mut conn).expect("migration 11");
+        assert_eq!(compte_sql(&conn, "PRAGMA user_version"), VERSION_ATTENDUE);
+        for etab in [1, 2] {
+            let delai = |item: &str| -> i64 {
+                conn.query_row(
+                    "SELECT delai_alerte_mois FROM etablissement_delai_alerte WHERE etablissement_id = ?1 AND item_type = ?2",
+                    rusqlite::params![etab, item],
+                    |r| r.get(0),
+                )
+                .unwrap()
+            };
+            assert_eq!((delai("visite_medicale"), delai("controle_qualite"), delai("vt_externe")), (6, 3, 3), "établissement {etab}");
+        }
+        // Un délai réglé ensuite n'est jamais remplacé par le modèle au lancement suivant.
+        conn.execute("UPDATE etablissement_delai_alerte SET delai_alerte_mois = 9 WHERE etablissement_id = 2 AND item_type = 'visite_medicale'", []).unwrap();
+        run_migrations(&mut conn).expect("relance");
+        assert_eq!(
+            compte_sql(&conn, "SELECT delai_alerte_mois FROM etablissement_delai_alerte WHERE etablissement_id = 2 AND item_type = 'visite_medicale'"),
+            9
+        );
+        assert_eq!(compte_sql(&conn, "SELECT COUNT(*) FROM etablissement_delai_alerte"), 16);
     }
 }

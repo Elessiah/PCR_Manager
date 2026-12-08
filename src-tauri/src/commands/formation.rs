@@ -106,11 +106,10 @@ pub(crate) fn enregistrer_formations(
         if !vus.insert(tid) {
             continue;
         }
-        let existe: bool = tx
-            .query_row("SELECT EXISTS(SELECT 1 FROM travailleur WHERE id = ?1)", [tid], |r| r.get(0))
-            .map_err(err())?;
+        // Lot T : le travailleur doit exister et appartenir à l'établissement de l'appareil.
+        let existe = crate::commands::travailleur_appareil::meme_etablissement(&tx, tid, appareil_id).map_err(err())?;
         if !existe {
-            return Err(format!("{ENREGISTRER} : un travailleur sélectionné n'existe plus. Rechargez la page."));
+            return Err(format!("{ENREGISTRER} : un travailleur sélectionné n'existe plus ou appartient à un autre établissement. Rechargez la page."));
         }
         let assigne = tx
             .execute(
@@ -209,16 +208,18 @@ pub(crate) fn affectations_appareil(conn: &rusqlite::Connection, appareil_id: i6
         .collect()
 }
 
-/// Couples assignés sans date de formation, tous travailleurs confondus.
-pub(crate) fn a_former(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<AFormer>> {
+/// Couples assignés sans date de formation, pour les travailleurs d'un établissement (lot T ;
+/// `None` : tous travailleurs confondus).
+pub(crate) fn a_former(conn: &rusqlite::Connection, etablissement_id: Option<i64>) -> rusqlite::Result<Vec<AFormer>> {
     let mut stmt = conn.prepare(
         "SELECT ta.travailleur_id, ta.appareil_id FROM travailleur_appareil ta
          WHERE NOT EXISTS(SELECT 1 FROM formation_appareil f
                           WHERE f.travailleur_id = ta.travailleur_id AND f.appareil_id = ta.appareil_id)
+           AND (?1 IS NULL OR ta.travailleur_id IN (SELECT id FROM travailleur WHERE etablissement_id = ?1))
          ORDER BY ta.travailleur_id, ta.appareil_id",
     )?;
     stmt
-        .query_map([], |r| Ok(AFormer { travailleur_id: r.get(0)?, appareil_id: r.get(1)? }))?
+        .query_map([etablissement_id], |r| Ok(AFormer { travailleur_id: r.get(0)?, appareil_id: r.get(1)? }))?
         .collect()
 }
 
@@ -302,12 +303,13 @@ pub async fn formation_list_for_appareil(
 
 #[tauri::command]
 pub async fn formation_a_former(
+    etablissement_id: i64,
     session: tauri::State<'_, auth_totp::SessionState>,
     state: tauri::State<'_, DbState>,
 ) -> Result<Vec<AFormer>, String> {
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
-    a_former(&conn).map_err(err_lecture())
+    a_former(&conn, Some(etablissement_id)).map_err(err_lecture())
 }
 
 #[tauri::command]
@@ -614,7 +616,7 @@ mod tests {
         conn.execute("INSERT INTO travailleur_appareil (travailleur_id, appareil_id) VALUES (1, 50), (2, 50), (2, 51)", []).unwrap();
         enregistrer_formations(&mut conn, &[1], 50, "2026-03-01", AUJ).unwrap();
         assert_eq!(
-            a_former(&conn).unwrap(),
+            a_former(&conn, None).unwrap(),
             vec![AFormer { travailleur_id: 2, appareil_id: 50 }, AFormer { travailleur_id: 2, appareil_id: 51 }]
         );
         assert_eq!(

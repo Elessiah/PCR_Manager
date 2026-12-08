@@ -1,6 +1,37 @@
 use crate::db::DbState;
 use crate::auth_totp;
 
+/// Vrai si le travailleur et l'appareil existent et appartiennent au même établissement (lot T :
+/// jamais d'affectation ni de formation entre deux établissements).
+pub(crate) fn meme_etablissement(conn: &rusqlite::Connection, travailleur_id: i64, appareil_id: i64) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM travailleur t JOIN appareil a ON a.etablissement_id = t.etablissement_id \
+         WHERE t.id = ?1 AND a.id = ?2)",
+        rusqlite::params![travailleur_id, appareil_id],
+        |r| r.get(0),
+    )
+}
+
+/// Affecte un appareil à un travailleur du même établissement.
+pub(crate) fn affecter(conn: &rusqlite::Connection, travailleur_id: i64, appareil_id: i64) -> Result<(), String> {
+    let err = || {
+        crate::validators::db_err(
+            "Impossible d'affecter l'appareil au travailleur",
+            "il est déjà affecté.",
+            "le travailleur ou l'appareil n'existe plus. Rechargez la page.",
+        )
+    };
+    if !meme_etablissement(conn, travailleur_id, appareil_id).map_err(err())? {
+        return Err("Impossible d'affecter l'appareil au travailleur : le travailleur ou l'appareil n'existe plus, ou ils appartiennent à deux établissements différents. Rechargez la page.".to_string());
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO travailleur_appareil (travailleur_id, appareil_id) VALUES (?1, ?2)",
+        rusqlite::params![travailleur_id, appareil_id],
+    )
+    .map_err(err())?;
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn travailleur_appareil_list(
     travailleur_id: i64,
@@ -31,16 +62,7 @@ pub async fn travailleur_appareil_add(
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
-    conn.execute(
-        "INSERT OR IGNORE INTO travailleur_appareil (travailleur_id, appareil_id) VALUES (?1, ?2)",
-        rusqlite::params![travailleur_id, appareil_id],
-    )
-    .map_err(crate::validators::db_err(
-        "Impossible d'affecter l'appareil au travailleur",
-        "il est déjà affecté.",
-        "le travailleur ou l'appareil n'existe plus. Rechargez la page.",
-    ))?;
-    Ok(())
+    affecter(&conn, travailleur_id, appareil_id)
 }
 
 #[tauri::command]

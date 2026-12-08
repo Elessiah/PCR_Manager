@@ -27,6 +27,15 @@ macro_rules! libelle_appareil {
     };
 }
 
+/// Vrai si le travailleur et l'appareil d'une ligne du fichier (`travailleur_id`, `appareil_id`)
+/// sont en base dans le même établissement (lot T).
+fn lien_meme_etablissement(tx: &rusqlite::Connection, ligne: &serde_json::Value) -> rusqlite::Result<bool> {
+    match (ligne["travailleur_id"].as_i64(), ligne["appareil_id"].as_i64()) {
+        (Some(t), Some(a)) => crate::commands::travailleur_appareil::meme_etablissement(tx, t, a),
+        _ => Ok(false),
+    }
+}
+
 /// Libellé SQL d'un appareil (alias `a`), pour les autres modules.
 pub(crate) const LIBELLE_APPAREIL_SQL: &str = libelle_appareil!();
 
@@ -482,7 +491,12 @@ fn decrypt_payload(file_b64: &str, code: &str) -> Result<ExportPayload, String> 
 /// d'ignorer en silence les formations qu'elle ne connaît pas.
 /// v4 (lot H) : pannes, maintenances préventives, grilles de vérification technique interne,
 /// date de mise en service des appareils et documents joints.
-pub(crate) const FORMAT_EXPORT: u32 = 4;
+/// v5 (lot T) : plusieurs établissements, délais d'alerte par défaut propres à chacun (chaque
+/// ligne de `delais_alerte` porte son `etablissement_id`). Une version antérieure, qui ne
+/// connaît qu'un jeu de délais, refuse le fichier au lieu d'appliquer à tous les établissements
+/// les délais du premier. Les fichiers v2 à v4 restent lus (délais sans établissement : valables
+/// pour chaque établissement du fichier).
+pub(crate) const FORMAT_EXPORT: u32 = 5;
 /// Plus ancien format lu : la v2 (sans formations, anciennes compétences ignorées) reste importée.
 const FORMAT_MIN: u32 = 2;
 
@@ -2111,6 +2125,11 @@ fn importer_payload_complet(
             }
             continue;
         }
+        // Lot T : jamais d'affectation entre deux établissements (fichier modifié).
+        if !lien_meme_etablissement(tx, ta).map_err(fail())? {
+            lignes_non_importees += 1;
+            continue;
+        }
         let rows = tx.execute(
             "INSERT OR IGNORE INTO travailleur_appareil \
              (id, travailleur_id, appareil_id) \
@@ -2157,6 +2176,11 @@ fn importer_payload_complet(
             formations_non_importees += 1;
             continue;
         };
+        // Lot T : jamais de formation entre deux établissements (fichier modifié).
+        if !crate::commands::travailleur_appareil::meme_etablissement(tx, f.travailleur_id, f.appareil_id).map_err(fail())? {
+            lignes_non_importees += 1;
+            continue;
+        }
         if !couples_traites.insert((f.travailleur_id, f.appareil_id)) {
             formations_non_importees += 1;
             continue;
@@ -2172,7 +2196,10 @@ fn importer_payload_complet(
 
     // Délais d'alerte (H11) : délais par défaut absents de ce poste ou choisis à l'étape des
     // conflits, délais personnalisés absents de ce poste (après les habilitations).
-    let delais_modifies = crate::commands::import_delais::appliquer(tx, payload, &conflits_delais, choix_delais)?;
+    let delais_modifies =
+        crate::commands::import_delais::appliquer(tx, payload, etablissements_base, &conflits_delais, choix_delais)?;
+    // Lot T : un établissement créé par l'import reçoit le modèle pour les délais absents du fichier.
+    crate::db::completer_delais_etablissements(tx).map_err(fail())?;
 
     // Évaluations des compétences (lot F) : clé (travailleur, date) ; absente : ajoutée ;
     // identique : ignorée ; différente : version du fichier seulement si choisie à l'étape des
@@ -9310,6 +9337,7 @@ mod tests {
              INSERT OR REPLACE INTO habilitation_config (item_type, delai_alerte_mois) VALUES ('formation_rp_travailleur', 4);",
         )
         .unwrap();
+        crate::db::completer_delais_etablissements(&conn).unwrap();
         conn
     }
 
@@ -9347,7 +9375,11 @@ mod tests {
 
     fn delai_config(conn: &rusqlite::Connection, item: &str) -> Option<i64> {
         use rusqlite::OptionalExtension;
-        conn.query_row("SELECT delai_alerte_mois FROM habilitation_config WHERE item_type = ?1", [item], |r| r.get(0))
+        conn.query_row(
+            "SELECT delai_alerte_mois FROM etablissement_delai_alerte WHERE etablissement_id = 1 AND item_type = ?1",
+            [item],
+            |r| r.get(0),
+        )
             .optional()
             .unwrap()
     }
@@ -9379,8 +9411,9 @@ mod tests {
         assert!(ev[0].brouillon);
         assert_eq!(ev[0].items.len(), 1);
         assert_eq!(delai_visite(&dst), Some(6));
-        assert_eq!(delai_config(&dst, "formation_rp_travailleur"), Some(1), "délai par défaut différent : conflit, valeur de ce poste gardée");
-        assert_eq!(crate::commands::import_delais::analyser(&dst, &payload).unwrap().len(), 1);
+        assert_eq!(delai_config(&dst, "formation_rp_travailleur"), Some(4), "établissement créé : délais du fichier, sans question");
+        assert_eq!(delai_config(&dst, "visite_medicale"), Some(3), "modèle de ce poste pour le reste");
+        assert!(crate::commands::import_delais::analyser(&dst, &payload).unwrap().is_empty());
         assert_eq!(crate::commands::etablissement_logo::lire_logo(&dst, 1).unwrap().unwrap().mime, "image/png");
         // Réimport : rien de plus (identique).
         let gardes = delais_gardes(&crate::commands::import_delais::analyser(&dst, &payload).unwrap());
@@ -9427,12 +9460,12 @@ mod tests {
             json!({"item_type": "dosimetrie_passive", "delai_alerte_mois": 2}),
         ];
         let mut dst = db_lot_f();
-        dst.execute("DELETE FROM habilitation_config WHERE item_type = 'visite_medicale'", []).unwrap();
+        dst.execute("DELETE FROM etablissement_delai_alerte WHERE item_type = 'visite_medicale'", []).unwrap();
         payload.delais_alerte.push(json!({"item_type": "visite_medicale", "delai_alerte_mois": 3}));
 
         let conflits = crate::commands::import_delais::analyser(&dst, &payload).unwrap();
         assert_eq!(conflits.len(), 1);
-        assert_eq!(conflits[0].cle, "config:formation_rp_travailleur");
+        assert_eq!(conflits[0].cle, "config:1:formation_rp_travailleur");
 
         let gardes = delais_gardes(&crate::commands::import_delais::analyser(&dst, &payload).unwrap());
         importer_avec_choix(&mut dst, &payload, &gardes, &Default::default()).unwrap();
@@ -9441,9 +9474,9 @@ mod tests {
         assert_ne!(delai_config(&dst, "dosimetrie_passive"), Some(2), "délai de dosimétrie obsolète ignoré");
 
         let choix = crate::commands::import_delais::ChoixDelais {
-            delais_importes: vec!["config:formation_rp_travailleur".into()],
+            delais_importes: vec!["config:1:formation_rp_travailleur".into()],
             delais_vus: vec![crate::commands::import_delais::DelaiVu {
-                cle: "config:formation_rp_travailleur".into(),
+                cle: "config:1:formation_rp_travailleur".into(),
                 valeur_actuelle: Some(4),
                 valeur_importee: Some(7),
             }],
@@ -9777,7 +9810,7 @@ mod tests {
     #[test]
     fn delais_de_rappel_des_appareils_exportes_et_importes_comme_les_autres() {
         let src = db_lot_f();
-        src.execute("UPDATE habilitation_config SET delai_alerte_mois = 3 WHERE item_type = 'controle_qualite'", []).unwrap();
+        src.execute("UPDATE etablissement_delai_alerte SET delai_alerte_mois = 3 WHERE item_type = 'controle_qualite'", []).unwrap();
         let config = crate::commands::import_delais::exporter_config(&src).unwrap();
         for item in ["controle_qualite", "vt_interne", "vt_externe"] {
             assert!(config.iter().any(|c| c["item_type"] == item), "{item} exporté");
@@ -9785,10 +9818,10 @@ mod tests {
         let mut payload = payload_lot_f();
         payload.delais_alerte = config;
         let mut dst = db_lot_f();
-        dst.execute("DELETE FROM habilitation_config WHERE item_type = 'vt_externe'", []).unwrap();
+        dst.execute("DELETE FROM etablissement_delai_alerte WHERE item_type = 'vt_externe'", []).unwrap();
 
         let conflits = crate::commands::import_delais::analyser(&dst, &payload).unwrap();
-        assert_eq!(conflits.iter().map(|c| c.cle.as_str()).collect::<Vec<_>>(), ["config:controle_qualite"]);
+        assert_eq!(conflits.iter().map(|c| c.cle.as_str()).collect::<Vec<_>>(), ["config:1:controle_qualite"]);
         assert!(conflits[0].libelle.contains("contrôle qualité"));
         let gardes = delais_gardes(&conflits);
         importer_avec_choix(&mut dst, &payload, &gardes, &Default::default()).unwrap();
@@ -10247,7 +10280,7 @@ mod tests {
         payload.delais_alerte = vec![json!({"item_type": "formation_rp_travailleur", "delai_alerte_mois": 7})];
         let conflits = crate::commands::import_delais::analyser(&dst, &payload).unwrap();
         let gardes = delais_gardes(&conflits);
-        dst.execute("UPDATE habilitation_config SET delai_alerte_mois = 5 WHERE item_type = 'formation_rp_travailleur'", []).unwrap();
+        dst.execute("UPDATE etablissement_delai_alerte SET delai_alerte_mois = 5 WHERE item_type = 'formation_rp_travailleur'", []).unwrap();
 
         let erreur = importer_avec_choix(&mut dst, &payload, &gardes, &Default::default()).unwrap_err();
 
@@ -10317,20 +10350,22 @@ mod tests {
     }
 
     #[test]
-    fn verifier_format_v2_a_v4_acceptes() {
+    fn verifier_format_v2_a_v5_acceptes() {
         assert!(verifier_format(2).is_ok());
+        assert!(verifier_format(4).is_ok());
+        assert_eq!(FORMAT_EXPORT, 5);
         assert!(verifier_format(FORMAT_EXPORT).is_ok());
     }
 
     #[test]
     fn verifier_format_v1_refuse() {
-        assert!(verifier_format(1).unwrap_err().contains("format v1, attendu v2 à v4"));
+        assert!(verifier_format(1).unwrap_err().contains("format v1, attendu v2 à v5"));
     }
 
     #[test]
-    fn verifier_format_v5_refuse() {
+    fn verifier_format_v6_refuse() {
         assert!(verifier_format(3).is_ok());
-        assert!(verifier_format(5).unwrap_err().contains("format v5, attendu v2 à v4"));
+        assert!(verifier_format(6).unwrap_err().contains("format v6, attendu v2 à v5"));
     }
 
     /// Sauvegarde d'une ancienne version (format v2) avec les anciennes compétences par appareil.
@@ -10364,7 +10399,7 @@ mod tests {
 
     #[test]
     fn lire_fichier_import_format_inconnu_refuse() {
-        let (file_b64, code) = encrypt_json(&ancien_fichier_json(5), "TESTCODE12").unwrap();
+        let (file_b64, code) = encrypt_json(&ancien_fichier_json(6), "TESTCODE12").unwrap();
 
         assert!(lire_fichier_import(&file_b64, &code).unwrap_err().contains("non compatible"));
     }
@@ -10997,4 +11032,123 @@ au joint"));
 
         assert_eq!(verifier_exportable(&payload).unwrap_err(), EXPORT_HORS_BORNES);
     }
+
+    // ── Lot T : plusieurs établissements dans la même sauvegarde ─────────────
+
+    fn payload_deux_etablissements(delais: Vec<serde_json::Value>) -> ExportPayload {
+        ExportPayload {
+            version: FORMAT_EXPORT,
+            etablissements: vec![json!({"id": 1, "denomination": "Cabinet"}), json!({"id": 2, "denomination": "Clinique"})],
+            travailleurs: vec![
+                json!({"id": 1, "etablissement_id": 1, "nom": "Dupont", "prenom": "Jean"}),
+                json!({"id": 2, "etablissement_id": 2, "nom": "Martin", "prenom": "Anne"}),
+            ],
+            appareils: vec![
+                json!({"id": 10, "etablissement_id": 1, "designation": "Arceau", "utilisation_partagee": 0}),
+                json!({"id": 20, "etablissement_id": 2, "designation": "Scanner", "utilisation_partagee": 0}),
+            ],
+            travailleurs_appareils: vec![
+                json!({"id": 1, "travailleur_id": 1, "appareil_id": 10}),
+                json!({"id": 2, "travailleur_id": 2, "appareil_id": 20}),
+                // Fichier modifié : lien entre deux établissements, jamais importé.
+                json!({"id": 3, "travailleur_id": 1, "appareil_id": 20}),
+            ],
+            formations_appareils: vec![
+                json!({"travailleur_id": 2, "appareil_id": 20, "date_formation": "2026-01-05"}),
+                json!({"travailleur_id": 1, "appareil_id": 20, "date_formation": "2026-01-05"}),
+            ],
+            delais_alerte: delais,
+            ..payload_vide()
+        }
+    }
+
+    fn id_etablissement(conn: &rusqlite::Connection, nom: &str) -> i64 {
+        conn.query_row("SELECT id FROM etablissement WHERE denomination = ?1", [nom], |r| r.get(0)).unwrap()
+    }
+
+    fn delai_de(conn: &rusqlite::Connection, etab: i64, item: &str) -> Option<i64> {
+        use rusqlite::OptionalExtension;
+        conn.query_row(
+            "SELECT delai_alerte_mois FROM etablissement_delai_alerte WHERE etablissement_id = ?1 AND item_type = ?2",
+            rusqlite::params![etab, item],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap()
+    }
+
+    #[test]
+    fn import_deux_etablissements_chacun_ses_donnees_et_ses_delais() {
+        let mut dst = db_vide();
+        let payload = payload_deux_etablissements(vec![
+            json!({"etablissement_id": 1, "item_type": "visite_medicale", "delai_alerte_mois": 4}),
+            json!({"etablissement_id": 2, "item_type": "visite_medicale", "delai_alerte_mois": 8}),
+        ]);
+
+        let r = importer_tout(&mut dst, &payload);
+
+        let (cabinet, clinique) = (id_etablissement(&dst, "Cabinet"), id_etablissement(&dst, "Clinique"));
+        let etab_de = |nom: &str| -> i64 {
+            dst.query_row("SELECT etablissement_id FROM travailleur WHERE nom = ?1", [nom], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(etab_de("Dupont"), cabinet);
+        assert_eq!(etab_de("Martin"), clinique);
+        let app_de = |nom: &str| -> i64 {
+            dst.query_row("SELECT etablissement_id FROM appareil WHERE designation = ?1", [nom], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(app_de("Arceau"), cabinet);
+        assert_eq!(app_de("Scanner"), clinique);
+        assert_eq!(compter(&dst, "travailleur_appareil"), 2, "lien entre deux établissements ignoré");
+        assert_eq!(compter(&dst, "formation_appareil"), 1, "formation entre deux établissements ignorée");
+        assert!(r.lignes_non_importees >= 2);
+        assert_eq!(delai_de(&dst, cabinet, "visite_medicale"), Some(4));
+        assert_eq!(delai_de(&dst, clinique, "visite_medicale"), Some(8));
+        assert_eq!(delai_de(&dst, clinique, "controle_qualite"), Some(2), "absent du fichier : modèle du poste");
+        let orphelins: i64 = dst.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(orphelins, 0);
+    }
+
+    #[test]
+    fn import_ancienne_sauvegarde_v4_delais_globaux_pour_chaque_etablissement() {
+        let mut dst = db_vide();
+        let mut payload = payload_deux_etablissements(vec![json!({"item_type": "visite_medicale", "delai_alerte_mois": 5})]);
+        payload.version = 4;
+
+        importer_tout(&mut dst, &payload);
+
+        assert_eq!(delai_de(&dst, id_etablissement(&dst, "Cabinet"), "visite_medicale"), Some(5));
+        assert_eq!(delai_de(&dst, id_etablissement(&dst, "Clinique"), "visite_medicale"), Some(5));
+        assert_eq!(compter(&dst, "travailleur"), 2);
+    }
+
+    #[test]
+    fn import_delais_par_etablissement_conflit_seulement_pour_l_etablissement_qui_differe() {
+        let mut dst = db_vide();
+        dst.execute_batch("INSERT INTO etablissement (id, denomination) VALUES (1, 'Cabinet'), (2, 'Clinique');").unwrap();
+        crate::db::completer_delais_etablissements(&dst).unwrap();
+        let payload = payload_deux_etablissements(vec![
+            json!({"etablissement_id": 1, "item_type": "visite_medicale", "delai_alerte_mois": 3}),
+            json!({"etablissement_id": 2, "item_type": "visite_medicale", "delai_alerte_mois": 8}),
+        ]);
+
+        let conflits = crate::commands::import_delais::analyser(&dst, &payload).unwrap();
+
+        assert_eq!(conflits.iter().map(|c| c.cle.as_str()).collect::<Vec<_>>(), ["config:2:visite_medicale"]);
+        assert!(conflits[0].libelle.contains("Clinique"));
+        let choix = crate::commands::import_delais::ChoixDelais {
+            delais_importes: vec!["config:2:visite_medicale".into()],
+            delais_vus: vec![crate::commands::import_delais::DelaiVu {
+                cle: "config:2:visite_medicale".into(),
+                valeur_actuelle: Some(3),
+                valeur_importee: Some(8),
+            }],
+        };
+        let tx = dst.transaction().unwrap();
+        super::importer_payload(&tx, &fichier_complet(&tx, &payload), &[], None, &choix, &Default::default(), &Default::default(), AUJ_T).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(delai_de(&dst, 1, "visite_medicale"), Some(3));
+        assert_eq!(delai_de(&dst, 2, "visite_medicale"), Some(8));
+    }
+
+    const AUJ_T: &str = "2026-12-08";
 }

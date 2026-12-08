@@ -24,21 +24,18 @@ pub(crate) fn ligne_appareil(row: &rusqlite::Row) -> rusqlite::Result<Appareil> 
     })
 }
 
+/// Appareils d'un établissement (lot T : jamais ceux d'un autre établissement).
+pub(crate) fn lister_appareils(conn: &rusqlite::Connection, etablissement_id: i64) -> rusqlite::Result<Vec<Appareil>> {
+    let mut stmt = conn.prepare(&format!("SELECT {COLONNES} FROM appareil WHERE etablissement_id = ?1 ORDER BY id"))?;
+    let lignes = stmt.query_map([etablissement_id], ligne_appareil)?;
+    lignes.collect()
+}
+
 #[tauri::command]
-pub async fn appareil_list(session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<Vec<Appareil>, String> {
+pub async fn appareil_list(etablissement_id: i64, session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<Vec<Appareil>, String> {
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
-    let mut stmt = conn
-        .prepare(&format!("SELECT {COLONNES} FROM appareil ORDER BY id"))
-        .map_err(|e| e.to_string())?;
-
-    let appareils = stmt
-        .query_map([], ligne_appareil)
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-
-    Ok(appareils)
+    lister_appareils(&conn, etablissement_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -114,7 +111,7 @@ pub async fn appareil_create(
 /// qu'aucune date n'est saisie.
 const SQL_UPDATE_APPAREIL: &str = "UPDATE appareil SET etablissement_id = ?1, designation = ?2, marque = ?3, modele = ?4, numero_serie = ?5, type = ?6, \
     annee_mise_en_service = CASE WHEN ?12 IS NULL AND date_mise_en_service IS NULL THEN annee_mise_en_service ELSE ?7 END, \
-    lieu_utilisation = ?8, utilisation_partagee = ?9, tension_nominale_kv = ?10, intensite_maximale_ma = ?11, date_mise_en_service = ?12 WHERE id = ?13";
+    lieu_utilisation = ?8, utilisation_partagee = ?9, tension_nominale_kv = ?10, intensite_maximale_ma = ?11, date_mise_en_service = ?12 WHERE id = ?13 AND etablissement_id = ?1";
 
 #[tauri::command]
 pub async fn appareil_update(
@@ -165,7 +162,8 @@ pub async fn appareil_update(
     )
     .map_err(err())?;
     if n != 1 {
-        return Err("Impossible d'enregistrer l'appareil : il n'existe plus. Rechargez la page.".to_string());
+        // Lot T : un appareil n'est jamais déplacé vers un autre établissement.
+        return Err("Impossible d'enregistrer l'appareil : il n'existe plus ou appartient à un autre établissement. Rechargez la page.".to_string());
     }
     crate::db::journaliser(&tx, "MODIFICATION", "appareil", Some(id), false).map_err(err())?;
     tx.commit().map_err(err())?;

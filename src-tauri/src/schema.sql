@@ -111,6 +111,19 @@ INSERT OR IGNORE INTO habilitation_config (item_type, delai_alerte_mois) VALUES
     ('vt_externe',                3);
 
 -- ------------------------------------------------------------
+-- DÉLAIS D'ALERTE PAR ÉTABLISSEMENT (lot T, migration 11)
+-- Chaque établissement a ses propres délais par défaut. `habilitation_config` ne sert plus que
+-- de modèle : valeurs reprises par un nouvel établissement, et valeur lue pour un item qui
+-- manquerait ici. Supprimés avec l'établissement.
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS etablissement_delai_alerte (
+    etablissement_id  INTEGER NOT NULL REFERENCES etablissement(id) ON DELETE CASCADE,
+    item_type         TEXT    NOT NULL,
+    delai_alerte_mois INTEGER NOT NULL,
+    PRIMARY KEY (etablissement_id, item_type)
+);
+
+-- ------------------------------------------------------------
 -- APPAREILS
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS appareil (

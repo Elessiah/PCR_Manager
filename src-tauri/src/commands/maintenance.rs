@@ -44,18 +44,28 @@ pub(crate) fn ligne_panne(r: &rusqlite::Row) -> rusqlite::Result<Panne> {
     Ok(Panne { id: r.get(0)?, appareil_id: r.get(1)?, type_panne: r.get(2)?, date_panne: r.get(3)?, constat: r.get(4)?, created_at: r.get(5)? })
 }
 
-/// Toutes les pannes (suggestions de type de tous les appareils), la plus récente d'abord.
+/// Toutes les pannes (import), la plus récente d'abord.
 pub(crate) fn lister_pannes(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<Panne>> {
-    conn.prepare("SELECT id, appareil_id, type_panne, date_panne, constat, created_at FROM panne ORDER BY date_panne DESC, id DESC")?
-        .query_map([], ligne_panne)?
-        .collect()
+    lister_pannes_portee(conn, None)
+}
+
+/// Pannes des appareils d'un établissement (lot T ; `None` : toutes), la plus récente d'abord.
+/// Les suggestions de type de panne ne viennent donc que de l'établissement affiché.
+pub(crate) fn lister_pannes_portee(conn: &rusqlite::Connection, etablissement_id: Option<i64>) -> rusqlite::Result<Vec<Panne>> {
+    conn.prepare(
+        "SELECT id, appareil_id, type_panne, date_panne, constat, created_at FROM panne \
+         WHERE ?1 IS NULL OR appareil_id IN (SELECT id FROM appareil WHERE etablissement_id = ?1) \
+         ORDER BY date_panne DESC, id DESC",
+    )?
+    .query_map([etablissement_id], ligne_panne)?
+    .collect()
 }
 
 #[tauri::command]
-pub async fn panne_list(session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<Vec<Panne>, String> {
+pub async fn panne_list(etablissement_id: i64, session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<Vec<Panne>, String> {
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
-    lister_pannes(&conn).map_err(crate::validators::db_err("Impossible de charger les pannes", "", ""))
+    lister_pannes_portee(&conn, Some(etablissement_id)).map_err(crate::validators::db_err("Impossible de charger les pannes", "", ""))
 }
 
 /// Insère une panne validée et trace sa création (dans la transaction de l'appelant : saisie
@@ -175,22 +185,32 @@ pub(crate) fn ligne_preventive(r: &rusqlite::Row) -> rusqlite::Result<Maintenanc
 }
 
 pub(crate) fn lister_preventives(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<MaintenancePreventive>> {
+    lister_preventives_portee(conn, None)
+}
+
+/// Maintenances préventives des appareils d'un établissement (lot T ; `None` : toutes).
+pub(crate) fn lister_preventives_portee(
+    conn: &rusqlite::Connection,
+    etablissement_id: Option<i64>,
+) -> rusqlite::Result<Vec<MaintenancePreventive>> {
     conn.prepare(
         "SELECT id, appareil_id, date_maintenance, constat, intervenant, created_at FROM maintenance_preventive \
+         WHERE ?1 IS NULL OR appareil_id IN (SELECT id FROM appareil WHERE etablissement_id = ?1) \
          ORDER BY date_maintenance DESC, id DESC",
     )?
-    .query_map([], ligne_preventive)?
+    .query_map([etablissement_id], ligne_preventive)?
     .collect()
 }
 
 #[tauri::command]
 pub async fn preventive_list(
+    etablissement_id: i64,
     session: tauri::State<'_, auth_totp::SessionState>,
     state: tauri::State<'_, DbState>,
 ) -> Result<Vec<MaintenancePreventive>, String> {
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
-    lister_preventives(&conn).map_err(crate::validators::db_err("Impossible de charger les maintenances préventives", "", ""))
+    lister_preventives_portee(&conn, Some(etablissement_id)).map_err(crate::validators::db_err("Impossible de charger les maintenances préventives", "", ""))
 }
 
 /// Insère une maintenance préventive validée et trace sa création (transaction de l'appelant).
