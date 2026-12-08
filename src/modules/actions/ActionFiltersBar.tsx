@@ -1,5 +1,5 @@
 import React from 'react';
-import { RotateCcw } from 'lucide-react';
+import { Check, RotateCcw } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import { Button } from '../../components/ui/Button';
 import {
@@ -61,11 +61,14 @@ function Pill({ actif, onClick, count, variante, couleur, fort, children }: Pill
       aria-pressed={actif}
       onClick={onClick}
       className={cn(
-        'inline-flex items-center gap-1.5 border rounded-full px-[10px] py-[4px] text-[12.5px] whitespace-nowrap text-text transition-colors duration-100',
+        'inline-flex items-center gap-1.5 border rounded-full px-[10px] py-[4px] text-[12.5px] whitespace-nowrap transition-colors duration-100',
+        // Sans résultat : texte atténué (contraste AA conservé), jamais masqué.
+        count === 0 && !actif ? 'text-textMuted' : 'text-text',
         fort || actif ? 'font-semibold' : 'font-medium',
         actif ? cn(ACTIF[variante], 'shadow-sm') : 'bg-surface border-border hover:bg-surfaceHover',
       )}
     >
+      {actif && <Check size={12} strokeWidth={3} aria-hidden="true" className="flex-shrink-0" />}
       {couleur && <Pastille couleur={couleur} />}
       {children} <span className="font-mono text-[11.5px] text-textMuted tabular-nums">{count}</span>
     </button>

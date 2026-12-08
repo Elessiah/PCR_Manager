@@ -175,4 +175,21 @@ describe('Actions — filtres statut et catégorie (lot U)', () => {
     expect(badge).toHaveTextContent('Formation appareil');
     expect(badge.querySelector('[aria-hidden="true"]')).toHaveStyle({ backgroundColor: 'var(--dom-travailleurs)' });
   });
+  it('filtres_etatActif_marqueVisibleSansCouleur', async () => {
+    await rendre();
+    // Bouton actif : coche (décorative) en plus de la couleur ; inactif : pas de coche.
+    expect(pill(/^Tout \d/).querySelector('svg')).not.toBeNull();
+    expect(pill(/^À prévoir/).querySelector('svg')).toBeNull();
+    fireEvent.click(pill(/^À prévoir/));
+    expect(pill(/^À prévoir/).querySelector('svg')).not.toBeNull();
+    expect(pill(/^Tout \d/).querySelector('svg')).toBeNull();
+  });
+
+  it('filtres_boutonSansResultat_texteAtténuéMaisPresent', async () => {
+    await rendre();
+    const vide = pill(/^Rapports/);
+    expect(vide.textContent).toContain('0');
+    expect(vide.className).toContain('text-textMuted');
+    expect(pill(/^Travailleurs/).className).not.toContain('text-textMuted');
+  });
 });
