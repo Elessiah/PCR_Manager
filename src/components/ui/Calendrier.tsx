@@ -178,7 +178,25 @@ export function Calendrier({ valeur, min, max, ancreRef, zoneRef, onSelect, onCl
     deplacer(cible);
   };
 
+  // Clic (ou toucher) dans le calendrier. Safari (macOS) ne donne jamais le focus à un bouton
+  // cliqué : au `mousedown`, il le donne au premier ancêtre focalisable (ex. le panneau d'onglet
+  // `tabIndex=0` de la fiche appareil, qui contient les fenêtres de saisie), hors du champ. Le
+  // calendrier perdait alors le focus vers « l'extérieur » et se fermait avant le `click` : le
+  // jour cliqué n'était jamais choisi. Les boutons ne prennent donc plus le focus à la pression
+  // (`preventDefault`, comme Safari, dans tous les navigateurs), et une perte de focus pendant
+  // une pression dans le calendrier (liste mois / année, qui garde son ouverture native) ne le
+  // ferme pas.
+  const pressionInterne = useRef(false);
+  const surPression = (e: React.MouseEvent | React.TouchEvent) => {
+    pressionInterne.current = true;
+    // La perte de focus suit la pression dans la même tâche : le drapeau tombe juste après.
+    window.setTimeout(() => { pressionInterne.current = false; }, 0);
+    const cible = e.target;
+    if (e.type === 'mousedown' && cible instanceof Element && !cible.closest('select')) e.preventDefault();
+  };
+
   const surFocusSortant = (e: React.FocusEvent) => {
+    if (pressionInterne.current) return;
     const suivant = e.relatedTarget;
     const zone = zoneRef.current;
     if (suivant instanceof Node && zone && !zone.contains(suivant)) onClose(false);
@@ -195,6 +213,8 @@ export function Calendrier({ valeur, min, max, ancreRef, zoneRef, onSelect, onCl
       aria-modal="false"
       aria-label="Calendrier"
       onBlur={surFocusSortant}
+      onMouseDown={surPression}
+      onTouchStart={surPression}
       style={{ position: 'fixed', top: 0, left: 0 }}
       className="z-[60] w-72 rounded-lg border border-border bg-surface p-3 text-text shadow-lg"
     >

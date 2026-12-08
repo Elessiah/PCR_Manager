@@ -35,6 +35,14 @@ export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
       const n = normalizeDateValue(value);
       return n ? isoToFr(n) : value ?? '';
     });
+    // Texte courant, lisible avant le rendu suivant : choisir un jour rend le focus au bouton
+    // dans le même gestionnaire, et la sortie du champ qui en découle doit lire la date choisie,
+    // pas l'ancien texte (sinon la date choisie serait remplacée par la précédente).
+    const texteRef = useRef(text);
+    const changerTexte = (t: string) => {
+      texteRef.current = t;
+      setText(t);
+    };
     const [ouvert, setOuvert] = useState(false);
     const zoneRef = useRef<HTMLDivElement>(null);
     const boutonRef = useRef<HTMLButtonElement>(null);
@@ -51,16 +59,16 @@ export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
     // Synchronise quand la valeur change de l'extérieur (reset du formulaire, préremplissage…).
     useEffect(() => {
       if (isValidIsoDate(value)) {
-        if (parseFrDate(text) !== value) setText(isoToFr(value));
+        if (parseFrDate(texteRef.current) !== value) changerTexte(isoToFr(value));
       } else if (!value) {
-        if (text !== '') setText('');
+        if (texteRef.current !== '') changerTexte('');
       } else if (value !== emitted.current) {
         // Valeur enregistrée dans un ancien format (« 2016/11/02 », « 1976-04-12 00:00:00 ») :
         // affichée en JJ/MM/AAAA et remontée en ISO, pour que l'enregistrement l'accepte.
         // Une saisie en cours (texte émis par ce champ) n'est jamais concernée.
         const n = normalizeDateValue(value);
         if (n) {
-          setText(isoToFr(n));
+          changerTexte(isoToFr(n));
           onChange(n);
         }
       }
@@ -84,15 +92,15 @@ export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
     };
 
     const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-      const masked = maskFrDate(e.target.value, text);
-      setText(masked);
+      const masked = maskFrDate(e.target.value, texteRef.current);
+      changerTexte(masked);
       emit(masked);
     };
 
     const handleBlur = (e: React.FocusEvent<HTMLInputElement>) => {
-      const iso = parseFrDate(text);
+      const iso = parseFrDate(texteRef.current);
       if (iso) {
-        setText(isoToFr(iso));
+        changerTexte(isoToFr(iso));
         onChange(iso);
       }
       onBlur?.(e);
@@ -109,11 +117,17 @@ export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
     }, []);
 
     const choisir = (iso: string) => {
-      setText(isoToFr(iso));
+      changerTexte(isoToFr(iso));
+      const input = inputRef.current;
+      // Champ encore focalisé (les boutons du calendrier ne prennent pas le focus) : le focus
+      // rendu au bouton le fait sortir pour de bon, et sa sortie émet la date et appelle onBlur.
+      if (input && document.activeElement === input && boutonRef.current) {
+        fermer(true);
+        return;
+      }
       onChange(iso);
       // Choisir une date termine la saisie du champ : les validations « à la sortie du champ »
       // (onBlur des formulaires) s'appliquent comme après une saisie au clavier.
-      const input = inputRef.current;
       if (input && onBlur) onBlur({ target: input, currentTarget: input, relatedTarget: null, type: 'blur' } as unknown as React.FocusEvent<HTMLInputElement>);
       fermer(true);
     };

@@ -145,9 +145,11 @@ function fromEtablissement(e: EtablissementType): FormValues {
   };
 }
 
+// Valeur longue sans espace (e-mail, site internet) : retour à la ligne dans la case
+// (`overflow-wrap: break-word` + `min-width: 0`, Safari 13 ; `anywhere` n'existe qu'à partir de Safari 15.4).
 function ReadValue({ children, mono }: { children: React.ReactNode; mono?: boolean }) {
   return (
-    <div className={`px-3 py-2 bg-surface2 border border-border rounded text-sm text-text${mono ? ' font-mono' : ''}`}>
+    <div className={`min-w-0 break-words px-3 py-2 bg-surface2 border border-border rounded text-sm text-text${mono ? ' font-mono' : ''}`}>
       {children || '—'}
     </div>
   );

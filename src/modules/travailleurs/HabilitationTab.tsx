@@ -97,15 +97,24 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
   ) => {
     try {
       setIsLoadingUpdate(true);
+      // `habilitation_update` réécrit TOUS les champs : les autres items sont relus en base juste
+      // avant l'envoi, jamais pris dans le cache. Sinon, un item enregistré juste avant (cache
+      // pas encore rafraîchi) était renvoyé avec son ancienne valeur et sa date était effacée
+      // sans message (ex. formation RP travailleurs puis formation RP patients enchaînées).
+      const actuelle = await queryClient.fetchQuery({
+        queryKey: ['habilitationRaw', travailleurId],
+        queryFn: () => api.habilitation.getForTravailleur(travailleurId),
+        staleTime: 0,
+      });
       await api.habilitation.update({
-        formationRpTravailleursDate: habilitation.formation_rp_travailleurs_date,
-        formationRpPatientsDate: habilitation.formation_rp_patients_date,
-        visiteMedicaleDate: habilitation.visite_medicale_date,
-        visiteMedicaleDureeMois: habilitation.visite_medicale_duree_mois,
-        visiteMedicaleDatePeremption: habilitation.visite_medicale_date_peremption,
-        delaiAlerteFormationRpTrav: habilitation.delai_alerte_formation_rp_trav,
-        delaiAlerteFormationRpPat: habilitation.delai_alerte_formation_rp_pat,
-        delaiAlerteVisiteMed: habilitation.delai_alerte_visite_med,
+        formationRpTravailleursDate: actuelle.formation_rp_travailleurs_date,
+        formationRpPatientsDate: actuelle.formation_rp_patients_date,
+        visiteMedicaleDate: actuelle.visite_medicale_date,
+        visiteMedicaleDureeMois: actuelle.visite_medicale_duree_mois,
+        visiteMedicaleDatePeremption: actuelle.visite_medicale_date_peremption,
+        delaiAlerteFormationRpTrav: actuelle.delai_alerte_formation_rp_trav,
+        delaiAlerteFormationRpPat: actuelle.delai_alerte_formation_rp_pat,
+        delaiAlerteVisiteMed: actuelle.delai_alerte_visite_med,
         ...input, // override with the specific field(s) being saved; includes travailleurId
       });
       queryClient.invalidateQueries({ queryKey: ['habilitation', travailleurId] });
