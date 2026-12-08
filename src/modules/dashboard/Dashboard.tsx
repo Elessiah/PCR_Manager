@@ -1088,7 +1088,7 @@ export default function Dashboard() {
                   </button>
                 </div>
                 <p className="text-xs text-textSoft mb-4">
-                  Générez un code d'export chiffré avec les données de votre établissement. Vous pourrez utiliser ce code et le fichier généré pour restaurer vos données ailleurs.
+                  Générez un code d'export chiffré avec les données de TOUS les établissements de ce poste (pas seulement l'établissement affiché) : une sauvegarde les contient tous. Vous pourrez utiliser ce code et le fichier généré pour restaurer vos données ailleurs.
                 </p>
                 <p className="text-xs text-textSoft mb-4" data-testid="export-documents-inclus">
                   Les documents joints (K-bis, rapports de contrôle, bons d'intervention…) sont inclus dans la sauvegarde chiffrée, sans limite de taille totale. Seul un document de plus de 50 Mo (la limite d'un document joint) n'est pas inclus et vous est signalé.
@@ -1217,7 +1217,7 @@ export default function Dashboard() {
               <form noValidate onSubmit={handleImport} className="space-y-4">
                 {/* Sémantique réelle (export_import.rs) : INSERT OR IGNORE par identifiant, dans une transaction. */}
                 <p className="text-xs text-textSoft" data-testid="import-help">
-                  Les données du fichier s'ajoutent à celles déjà présentes sur ce poste. Un élément qui existe déjà
+                  Les données du fichier (tous les établissements de la sauvegarde) s'ajoutent à celles déjà présentes sur ce poste. Un élément qui existe déjà
                   (même identifiant) est conservé tel quel : il n'est ni remplacé ni mis à jour par l'import.
                   Seule exception, l'établissement : ses champs vides sont complétés et, si des valeurs diffèrent,
                   vous choisissez champ par champ celle à garder avant que rien ne soit enregistré.

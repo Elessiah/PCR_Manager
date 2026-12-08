@@ -10,7 +10,7 @@ import type { StatusColor } from '../../lib/status';
 import { etablissementEcheances } from '../../lib/etablissementEcheances';
 import { useTodayIso } from '../../hooks/useMidnightRefresh';
 import { useEtablissementId } from '../../context/EtablissementActifContext';
-import EtablissementSelecteur from './EtablissementSelecteur';
+import EtablissementSelecteur, { nomEtablissement } from './EtablissementSelecteur';
 import type { Etablissement, Travailleur, Appareil, Habilitation, HabilitationStatus } from '../../types/domain';
 
 interface NavItem {
@@ -228,9 +228,9 @@ export default function Sidebar() {
         >
           {etablissement ? getInitials(etablissement.denomination) : '—'}
         </div>
-        <div>
-          <div className="text-[13px] font-semibold leading-tight">
-            {etablissement?.denomination ?? '—'}
+        <div className="min-w-0">
+          <div className="text-[13px] font-semibold leading-tight truncate" title={nomEtablissement(etablissement)}>
+            {etablissement ? nomEtablissement(etablissement) : '—'}
           </div>
           <div className="text-[11px] text-textSoft">
             PCR · Administrateur

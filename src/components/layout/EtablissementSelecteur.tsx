@@ -60,6 +60,7 @@ export default function EtablissementSelecteur({ etablissement }: { etablissemen
               id="etablissement-actif"
               data-testid="etablissement-actif"
               value={etablissementId}
+              title={nomEtablissement(etablissement)}
               onChange={(e) => changer(Number(e.target.value))}
               className="w-full text-[12.5px] font-semibold leading-tight bg-surface border border-border rounded px-1.5 py-1 focus:outline-none focus:ring-2 focus:ring-accentSoft"
             >
@@ -70,7 +71,7 @@ export default function EtablissementSelecteur({ etablissement }: { etablissemen
           </>
         ) : (
           <div className="text-[12.5px] font-semibold leading-tight break-words" data-testid="etablissement-actif-nom">
-            {etablissement?.denomination || '—'}
+            {etablissement ? nomEtablissement(etablissement) : '—'}
           </div>
         )}
         <div className="text-[11px] text-textSoft mt-1 break-words">

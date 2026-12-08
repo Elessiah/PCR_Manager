@@ -10,6 +10,7 @@ import { habilitationDeadlines } from '../../lib/deadlines';
 import { useAppareilsEcheances } from '../../lib/appareilEcheances';
 import { etablissementEcheances } from '../../lib/etablissementEcheances';
 import { useTodayIso } from '../../hooks/useMidnightRefresh';
+import { nomEtablissement } from './EtablissementSelecteur';
 import { useEtablissementId } from '../../context/EtablissementActifContext';
 import type { Etablissement, Travailleur, Appareil, Habilitation } from '../../types/domain';
 
@@ -161,10 +162,12 @@ export default function Topbar() {
   return (
     <header className="sticky top-0 z-10 h-14 shrink-0 bg-surface border-b border-border flex items-center gap-4 px-6">
       {/* Breadcrumb */}
-      <div className="flex items-center gap-2 text-[13px] text-textSoft">
-        <span>{etablissement?.denomination ?? 'PCR Manager'}</span>
-        <span className="opacity-50">›</span>
-        <span className="text-text font-semibold">{getPageLabel()}</span>
+      <div className="flex items-center gap-2 text-[13px] text-textSoft min-w-0">
+        <span className="truncate min-w-0" title={etablissement ? nomEtablissement(etablissement) : undefined} data-testid="topbar-etablissement">
+          {etablissement ? nomEtablissement(etablissement) : 'PCR Manager'}
+        </span>
+        <span className="opacity-50 shrink-0" aria-hidden="true">›</span>
+        <span className="text-text font-semibold shrink-0">{getPageLabel()}</span>
       </div>
 
       {/* Spacer */}

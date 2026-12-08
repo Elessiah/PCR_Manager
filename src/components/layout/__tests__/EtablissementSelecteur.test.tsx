@@ -227,4 +227,39 @@ describe('SuppressionEtablissementSection', () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('etablissement_delete', { id: 1, confirmation: 'Clinique A' }));
     await waitFor(() => expect(screen.getByTestId('sonde')).toHaveTextContent(/^2 /));
   });
+
+  it('avertitQueLaSauvegardeContientTousLesEtablissements', async () => {
+    const user = userEvent.setup();
+    rendre(<Section />, '/etablissement');
+    await user.click(await screen.findByRole('button', { name: /Supprimer cet établissement/ }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/une sauvegarde contient tous les établissements/);
+  });
+
+  it('seulEtablissement_citeLeLienDeReinitialisation', async () => {
+    liste = [etab(1, 'Clinique A')];
+    rendre(<Section />, '/etablissement');
+    expect(await screen.findByText(/Code perdu \? Réinitialiser l'application/)).toBeInTheDocument();
+  });
+
+  it('annuler_redonneLeFocusAuBoutonDOuverture', async () => {
+    const user = userEvent.setup();
+    rendre(<Section />, '/etablissement');
+    await user.click(await screen.findByRole('button', { name: /Supprimer cet établissement/ }));
+    await user.click(screen.getByRole('button', { name: 'Annuler' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Supprimer cet établissement/ })).toHaveFocus());
+  });
+});
+
+describe('EtablissementSelecteur, noms', () => {
+  it('unSeulEtablissementSansNom_afficheLeNomParDefaut', async () => {
+    liste = [etab(1, '  ')];
+    rendre(<ActifAvecSelecteur />, '/etablissement');
+    expect(await screen.findByTestId('etablissement-actif-nom')).toHaveTextContent('Établissement sans nom');
+  });
+
+  it('selecteur_porteLeNomCompletEnInfobulle', async () => {
+    liste = [etab(1, 'Un nom très très long de clinique'), etab(2, 'B')];
+    rendre(<ActifAvecSelecteur />, '/etablissement');
+    expect(await screen.findByTestId('etablissement-actif')).toHaveAttribute('title', 'Un nom très très long de clinique');
+  });
 });

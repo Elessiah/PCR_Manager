@@ -116,6 +116,19 @@ describe('Dashboard — modale d\'import', () => {
     expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'data_import_encrypted')).toBe(false);
   });
 
+  it('texte_import_dit_que_la_sauvegarde_contient_tous_les_etablissements', async () => {
+    await openImport();
+    expect(screen.getByTestId('import-help')).toHaveTextContent(/tous les établissements de la sauvegarde/);
+  });
+
+  it('texte_export_dit_que_la_sauvegarde_contient_tous_les_etablissements', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<Dashboard />, { route: '/' });
+    await user.click(await screen.findByRole('button', { name: /Données/i }));
+    await user.click(screen.getByText('Exporter (chiffré)'));
+    expect(await screen.findByText(/TOUS les établissements de ce poste/)).toBeInTheDocument();
+  });
+
   it('met le code en forme pendant la frappe et refuse un fichier non .pcrexp', async () => {
     const user = await openImport();
     const code = screen.getByLabelText(/Code d'export/);
