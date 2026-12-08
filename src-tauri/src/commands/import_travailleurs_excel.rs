@@ -60,10 +60,15 @@ pub(crate) const TEXTES_GARDES_MAX: usize = 16_000_000;
 /// Longueur (octets) au-delà de laquelle un texte des lignes 1 et 2 n'est pas gardé : aucun
 /// libellé du modèle n'en approche (revue sécurité, cycle 2).
 pub(crate) const EN_TETE_OCTETS_MAX: usize = 256;
-/// Éléments `xf`, `font`, `fill` et `border` au plus (chacun) dans les parties XML d'un .xlsx :
-/// l'analyseur bâtit un style complet pour chaque `xf` dès l'ouverture (revue sécurité, cycle 3).
-/// Excel n'en écrit pas plus de 65 490.
+/// Éléments `xf`, `font`, `fill`, `border` et `numFmt` au plus (chacun) dans les parties XML d'un
+/// .xlsx : l'analyseur bâtit un style complet pour chaque `xf` dès l'ouverture (revue sécurité,
+/// cycle 3) et garde chaque format de nombre (cycle 4). Excel n'en écrit pas plus de 65 490.
 pub(crate) const XLSX_STYLES_MAX: usize = 100_000;
+/// Noms définis (`definedName`) et liens (`Relationship`) au plus (chacun) dans un .xlsx :
+/// l'analyseur les garde tous dès l'ouverture, 50 à 200 octets chacun pour 25 à 45 octets de XML
+/// (revue sécurité, cycle 4 : 1 200 000 liens vides allouaient 236 Mo). Un classeur réel en a
+/// quelques centaines.
+pub(crate) const XLSX_NOMS_LIENS_MAX: usize = 100_000;
 /// Textes partagés (`si`) au plus dans un .xlsx : l'analyseur les garde tous dès l'ouverture,
 /// même vides (revue sécurité, cycle 3).
 pub(crate) const XLSX_TEXTES_PARTAGES_MAX: usize = 2_000_000;
@@ -428,6 +433,18 @@ fn verifier_zip(octets: &[u8]) -> Result<(), String> {
     if archive.len() > PARTIES_MAX {
         return Err(MSG_DECOMPRESSE.to_string());
     }
+    // Données compressées de toutes les parties : jamais plus que le fichier (revue sécurité,
+    // cycle 4). Des milliers d'entrées du répertoire central peuvent citer les mêmes 10 Mo de
+    // données (des blocs vides qui ne décompressent rien) : chaque lecture du classeur les
+    // décompressait toutes (2000 × 10 Mo, des minutes de calcul). Entrées lues sans décompresser.
+    let mut compresse: u64 = 0;
+    for i in 0..archive.len() {
+        let partie = archive.by_index_raw(i).map_err(|_| MSG_ILLISIBLE.to_string())?;
+        compresse = compresse.saturating_add(partie.compressed_size());
+        if compresse > octets.len() as u64 {
+            return Err(MSG_ILLISIBLE.to_string());
+        }
+    }
     let mut total: u64 = 0;
     let mut tampon = vec![0u8; 64 * 1024];
     for i in 0..archive.len() {
@@ -456,6 +473,9 @@ struct MesuresXlsx {
     bordures: usize,
     feuilles: usize,
     textes_partages: usize,
+    formats: usize,
+    noms: usize,
+    liens: usize,
     /// Plus longues balises (octets) : `name` (nom de police), `numFmt` (format de nombre),
     /// `Relationship` (chemin d'une partie).
     nom_max: usize,
@@ -473,21 +493,30 @@ impl MesuresXlsx {
             "sheet" => self.feuilles += 1,
             "si" => self.textes_partages += 1,
             "name" => self.nom_max = self.nom_max.max(longueur),
-            "numFmt" => self.format_max = self.format_max.max(longueur),
-            "Relationship" => self.lien_max = self.lien_max.max(longueur),
+            "numFmt" => {
+                self.formats += 1;
+                self.format_max = self.format_max.max(longueur);
+            }
+            "definedName" => self.noms += 1,
+            "Relationship" => {
+                self.liens += 1;
+                self.lien_max = self.lien_max.max(longueur);
+            }
             _ => {}
         }
     }
 
     /// Mémoire et calcul de l'analyseur à l'ouverture bornés ; sinon, classeur anormal.
     fn verifier(&self) -> Result<(), String> {
-        let styles = self.xf.max(self.polices).max(self.remplissages).max(self.bordures);
+        let styles = self.xf.max(self.polices).max(self.remplissages).max(self.bordures).max(self.formats);
         // Pour chaque `xf` : nom de police et format recopiés, format parcouru. Pour chaque
         // feuille : chemin du classeur (lien du paquet) suivi de celui de la feuille.
         let recopies_styles = self.xf.saturating_mul(self.nom_max.saturating_add(self.format_max));
         let recopies_feuilles = self.feuilles.saturating_mul(self.lien_max.saturating_mul(2));
         if styles > XLSX_STYLES_MAX
             || self.textes_partages > XLSX_TEXTES_PARTAGES_MAX
+            || self.noms > XLSX_NOMS_LIENS_MAX
+            || self.liens > XLSX_NOMS_LIENS_MAX
             || self.feuilles > XLS_FEUILLES_MAX
             || recopies_styles > XLSX_RECOPIES_MAX
             || recopies_feuilles > XLSX_RECOPIES_MAX
@@ -763,7 +792,6 @@ pub(crate) const XLS_TEXTES_MAX: u64 = 16_000_000;
 
 const BIFF_FORMULE: u16 = 0x0006;
 const BIFF_FIN: u16 = 0x000A;
-const BIFF_NOM: u16 = 0x0018;
 const BIFF_CHIFFREMENT: u16 = 0x002F;
 const BIFF_SUITE: u16 = 0x003C;
 const BIFF_FEUILLE: u16 = 0x0085;
@@ -773,6 +801,39 @@ const BIFF_DEBUT: u16 = 0x0809;
 const BIFF_ETIQUETTE: u16 = 0x0204;
 const BIFF_ETIQUETTE_RICHE: u16 = 0x00D6;
 const BIFF_CHAINE: u16 = 0x0207;
+const BIFF_FORMAT: u16 = 0x041E;
+const BIFF_NOMBRES_RK: u16 = 0x00BD;
+/// Enregistrements CONTINUE au plus après les tables de textes partagés (toutes ensemble) :
+/// l'analyseur retire chaque morceau du début de sa liste, en temps quadratique (revue sécurité,
+/// cycle 4 : 100 000 CONTINUE vides, 2 s ; 2 500 000 dans un fichier de 10 Mo, une vingtaine de
+/// minutes). Une table réelle de 10 Mo en a 1 300.
+pub(crate) const XLS_SUITES_TEXTES_MAX: usize = 8192;
+/// Seuls enregistrements laissés à l'analyseur (revue sécurité, cycle 4) : ceux dont la lecture
+/// de la première feuille a besoin. Tous les autres sont retirés (type neutre, positions
+/// inchangées) : l'analyseur ne voit ni noms définis, ni références externes, ni cellules
+/// fusionnées, ni formules partagées, ni dessins, quelle que soit sa version.
+const BIFF_GARDES: [u16; 20] = [
+    BIFF_DEBUT,
+    BIFF_FIN,
+    BIFF_SUITE,
+    BIFF_CHIFFREMENT,
+    0x0042, // CodePage
+    0x0022, // DateMode
+    BIFF_FORMAT,
+    0x00E0, // XF
+    BIFF_FEUILLE,
+    BIFF_TEXTES,
+    0x0200, // Dimensions
+    0x0203, // Number
+    BIFF_ETIQUETTE,
+    BIFF_ETIQUETTE_RICHE,
+    0x0205, // BoolErr
+    BIFF_CHAINE,
+    0x027E, // RK
+    BIFF_CELLULE_TEXTE,
+    BIFF_NOMBRES_RK,
+    BIFF_FORMULE,
+];
 /// Type sans signification donné aux enregistrements retirés : l'analyseur les saute, les
 /// positions dans le flux ne changent pas.
 const BIFF_NEUTRE: u16 = 0x0000;
@@ -897,6 +958,8 @@ fn borner_longueur_texte(flux: &mut [u8], pos: usize, fin: usize) {
 /// - formules : longueur des jetons (`cce`, octets 20-21 de FORMULA) mise à 0, leur texte n'est
 ///   jamais produit (seule la valeur calculée, gardée par Excel, est lue) ; noms définis retirés ;
 /// - textes des cellules : longueur annoncée ramenée aux octets présents (`borner_longueur_texte`) ;
+/// - seuls les enregistrements de `BIFF_GARDES` restent (les autres sont retirés), lignes de
+///   nombres cohérentes, au plus `XLS_SUITES_TEXTES_MAX` CONTINUE après les tables de textes ;
 /// - seule la première feuille est gardée (les autres déclarations sont retirées : l'analyseur
 ///   lirait chacune, même à une position déjà lue) ; elle doit commencer sur une limite
 ///   d'enregistrement, et ses cellules qui citent la table des textes partagés ne peuvent pas
@@ -907,10 +970,23 @@ pub(crate) fn assainir_flux_xls(flux: &mut [u8]) -> Result<(), String> {
     let mut feuilles = 0usize;
     // Plus grande longueur connue de chaque texte partagé (toutes tables confondues).
     let mut longueurs: Vec<u32> = Vec::new();
+    // CONTINUE qui suivent une table de textes partagés (voir `XLS_SUITES_TEXTES_MAX`).
+    let mut apres_textes = false;
+    let mut suites_textes = 0usize;
     let mut pos = 0usize;
     while pos < flux.len() {
         let (typ, debut, fin) = enregistrement_biff(flux, pos)?;
         let lon = fin - debut;
+        if typ == BIFF_SUITE {
+            if apres_textes {
+                suites_textes += 1;
+                if suites_textes > XLS_SUITES_TEXTES_MAX {
+                    return Err(MSG_DECOMPRESSE.to_string());
+                }
+            }
+        } else {
+            apres_textes = typ == BIFF_TEXTES;
+        }
         let neutraliser = match typ {
             BIFF_CHIFFREMENT => return Err(MSG_PROTEGE.to_string()),
             BIFF_FORMULE if lon >= 22 => {
@@ -918,12 +994,31 @@ pub(crate) fn assainir_flux_xls(flux: &mut [u8]) -> Result<(), String> {
                 flux[debut + 21] = 0;
                 false
             }
-            BIFF_NOM => true,
             // Texte d'une cellule (Label, RString) ou d'un résultat de formule (String) : l'analyseur
             // réserve la longueur annoncée (jusqu'à 65 535) et la garde avec la cellule, quelle
             // que soit la longueur présente ; ramenée aux octets présents (revue sécurité, cycle 3).
-            BIFF_ETIQUETTE | BIFF_ETIQUETTE_RICHE | BIFF_CHAINE => {
-                borner_longueur_texte(flux, if typ == BIFF_CHAINE { debut } else { debut + 6 }, fin);
+            // De même pour le texte d'un format de nombre (réservé puis libéré ; cycle 4).
+            BIFF_ETIQUETTE | BIFF_ETIQUETTE_RICHE | BIFF_CHAINE | BIFF_FORMAT => {
+                let p = match typ {
+                    BIFF_CHAINE => debut,
+                    BIFF_FORMAT => debut + 2,
+                    _ => debut + 6,
+                };
+                borner_longueur_texte(flux, p, fin);
+                false
+            }
+            // Ligne de nombres (MulRk) : colonnes et longueur cohérentes, sinon l'analyseur
+            // calcule hors des bornes (revue sécurité, cycle 4).
+            BIFF_NOMBRES_RK => {
+                let d = &flux[debut..fin];
+                if d.len() < 6 {
+                    return Err(MSG_ILLISIBLE.to_string());
+                }
+                let premiere_col = u32::from(u16::from_le_bytes([d[2], d[3]]));
+                let derniere_col = u32::from(u16::from_le_bytes([d[d.len() - 2], d[d.len() - 1]]));
+                if derniere_col < premiere_col || d.len() as u32 != 6 + 6 * (derniere_col - premiere_col + 1) {
+                    return Err(MSG_ILLISIBLE.to_string());
+                }
                 false
             }
             BIFF_FEUILLE => {
@@ -955,7 +1050,8 @@ pub(crate) fn assainir_flux_xls(flux: &mut [u8]) -> Result<(), String> {
                 }
                 false
             }
-            _ => false,
+            // Noms définis (Lbl) compris : retirés.
+            _ => !BIFF_GARDES.contains(&typ),
         };
         if neutraliser {
             flux[pos..pos + 2].copy_from_slice(&BIFF_NEUTRE.to_le_bytes());

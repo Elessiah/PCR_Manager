@@ -2034,3 +2034,232 @@ fn xls_texte_annonce_plus_long_que_present_borne() {
     assert_eq!(flux[pos[5].0..], avant[pos[5].0..], "enregistrement trop court inchangé");
     assert_eq!(flux.len(), avant.len(), "positions inchangées");
 }
+
+// ── Bornes de bout en bout de ce que reçoit l'analyseur (revue sécurité, cycle 4) ──
+
+/// CRC-32 (zip) d'un contenu.
+fn crc32_zip(d: &[u8]) -> u32 {
+    let mut c = 0xFFFF_FFFFu32;
+    for &b in d {
+        c ^= u32::from(b);
+        for _ in 0..8 {
+            c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+        }
+    }
+    !c
+}
+
+/// Zip écrit à la main : une seule donnée compressée (`donnees`, qui décompresse en `sortie`),
+/// citée par `n` entrées du répertoire central, toutes à la même position.
+fn zip_donnees_partagees(n: usize, donnees: &[u8], sortie: &[u8]) -> Vec<u8> {
+    let crc = crc32_zip(sortie);
+    let mut z = Vec::new();
+    let nom = b"xl/a.xml";
+    z.extend(0x0403_4b50u32.to_le_bytes());
+    z.extend([20, 0, 0, 0, 8, 0, 0, 0, 0, 0]);
+    z.extend(crc.to_le_bytes());
+    z.extend((donnees.len() as u32).to_le_bytes());
+    z.extend((sortie.len() as u32).to_le_bytes());
+    z.extend((nom.len() as u16).to_le_bytes());
+    z.extend(0u16.to_le_bytes());
+    z.extend(nom);
+    z.extend(donnees);
+    let debut_central = z.len();
+    for i in 0..n {
+        let nom = format!("p{i}.xml");
+        z.extend(0x0201_4b50u32.to_le_bytes());
+        z.extend([20, 0, 20, 0, 0, 0, 8, 0, 0, 0, 0, 0]);
+        z.extend(crc.to_le_bytes());
+        z.extend((donnees.len() as u32).to_le_bytes());
+        z.extend((sortie.len() as u32).to_le_bytes());
+        z.extend((nom.len() as u16).to_le_bytes());
+        z.extend([0u8; 16]);
+        z.extend(nom.as_bytes());
+    }
+    let taille_central = z.len() - debut_central;
+    z.extend(0x0605_4b50u32.to_le_bytes());
+    z.extend([0u8; 4]);
+    z.extend((n as u16).to_le_bytes());
+    z.extend((n as u16).to_le_bytes());
+    z.extend((taille_central as u32).to_le_bytes());
+    z.extend((debut_central as u32).to_le_bytes());
+    z.extend(0u16.to_le_bytes());
+    z
+}
+
+/// Revue sécurité, cycle 4 (MAJEUR) : 2000 entrées du répertoire central citant les mêmes 10 Mo
+/// de blocs compressés vides (qui ne décompressent rien) faisaient tout décompresser 2000 fois à
+/// chaque lecture du classeur : 200 entrées, 90 s mesurées avant la correction (2000 : des
+/// minutes). Les données compressées ne peuvent plus dépasser le fichier.
+#[test]
+fn zip_donnees_citees_par_plusieurs_entrees_refusees_sans_les_lire() {
+    let mut blocs = Vec::with_capacity(10_000_006);
+    for _ in 0..2_000_000 {
+        blocs.extend([0u8, 0, 0, 0xFF, 0xFF]);
+    }
+    blocs.extend([1u8, 1, 0, 0xFE, 0xFF, b'a']);
+    let seule = zip_donnees_partagees(1, &blocs, b"a");
+    assert_eq!(verifier_zip(&seule), Ok(()), "une seule entrée : décompressée une fois");
+    let debut = Instant::now();
+    let partagee = zip_donnees_partagees(PARTIES_MAX, &blocs, b"a");
+    assert!((partagee.len() as u64) < TAILLE_MAX);
+    assert_eq!(verifier_zip(&partagee).unwrap_err(), MSG_ILLISIBLE);
+    assert_eq!(lire_classeur(&partagee).unwrap_err(), MSG_ILLISIBLE);
+    // Quelques octets cités deux fois : le total reste sous la taille du fichier, accepté.
+    assert_eq!(verifier_zip(&zip_donnees_partagees(2, &[3, 0], b"")), Ok(()));
+    assert!(debut.elapsed() < Duration::from_secs(5), "{:?}", debut.elapsed());
+    // Un classeur ordinaire passe.
+    assert_eq!(verifier_zip(&classeur(vec![ligne_complete(3)])), Ok(()));
+}
+
+/// Partie XML du classeur au modèle (une ligne de données).
+fn partie_du_modele(nom: &str) -> String {
+    let mut lignes = en_tete_modele();
+    lignes.push(ligne_complete(3));
+    let mut archive = zip::ZipArchive::new(Cursor::new(classeur(lignes))).unwrap();
+    let mut s = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name(nom).unwrap(), &mut s).unwrap();
+    s
+}
+
+/// Revue sécurité, cycle 4 : l'analyseur garde dès l'ouverture chaque nom défini, chaque lien du
+/// classeur et chaque format de nombre (50 à 200 octets pour 25 à 45 octets de XML) : 1 200 000
+/// liens vides allouaient 236 Mo, 2 000 000 noms 115 Mo, 1 200 000 formats 159 Mo. Bornés.
+#[test]
+fn xlsx_noms_liens_et_formats_bornes() {
+    let wb = partie_du_modele("xl/workbook.xml");
+    let rels = partie_du_modele("xl/_rels/workbook.xml.rels");
+    let st = partie_du_modele("xl/styles.xml");
+    let noms = |n: usize| {
+        let noms: String = (0..n).map(|i| format!("<definedName name=\"n{i}\"/>")).collect();
+        wb.replacen("</workbook>", &format!("<definedNames>{noms}</definedNames></workbook>"), 1).into_bytes()
+    };
+    let liens = |n: usize| {
+        let liens: String = (0..n).map(|i| format!("<Relationship Id=\"r{i}\" Type=\"\" Target=\"\"/>")).collect();
+        rels.replacen("</Relationships>", &format!("{liens}</Relationships>"), 1).into_bytes()
+    };
+    let formats = |n: usize| {
+        let f: String = (0..n).map(|i| format!("<numFmt numFmtId=\"{}\" formatCode=\"0\"/>", 200 + i)).collect();
+        st.replacen("<fonts", &format!("<numFmts>{f}</numFmts><fonts"), 1).into_bytes()
+    };
+    refuse_borne(&avec_parties(&[("xl/workbook.xml", noms(XLSX_NOMS_LIENS_MAX + 1))]), "noms définis");
+    refuse_borne(&avec_parties(&[("xl/_rels/workbook.xml.rels", liens(XLSX_NOMS_LIENS_MAX + 1))]), "liens");
+    refuse_borne(&avec_parties(&[("xl/styles.xml", formats(XLSX_STYLES_MAX + 1))]), "formats de nombre");
+    lu_borne(&avec_parties(&[("xl/workbook.xml", noms(XLSX_NOMS_LIENS_MAX))]), 64, "noms au plafond");
+    lu_borne(&avec_parties(&[("xl/_rels/workbook.xml.rels", liens(XLSX_NOMS_LIENS_MAX - 10))]), 64, "liens au plafond (les autres parties en ont)");
+    lu_borne(&avec_parties(&[("xl/styles.xml", formats(XLSX_STYLES_MAX))]), 64, "formats au plafond");
+}
+
+/// Table des textes partagés vide suivie de `n` CONTINUE vides.
+fn table_et_suites(n: usize) -> Vec<u8> {
+    let mut table = enr(0x00FC, &[0u8; 8]);
+    for _ in 0..n {
+        table.extend(enr(0x003C, &[]));
+    }
+    table
+}
+
+/// Revue sécurité, cycle 4 (MAJEUR) : l'analyseur retire chaque morceau CONTINUE du début de sa
+/// liste (temps quadratique). Une table suivie de 100 000 CONTINUE vides (fichier de 400 Ko)
+/// prenait 2 s mesurées avant la correction ; 2 500 000 dans un fichier de 10 Mo, une vingtaine
+/// de minutes. Au plus `XLS_SUITES_TEXTES_MAX`, toutes tables ensemble.
+#[test]
+fn xls_suites_des_textes_partages_bornees() {
+    let fichier = |tables: &[Vec<u8>]| {
+        let flux = flux_xls(&[("Travailleurs", feuille_xls(vec![ligne_xls(3)]))], false, tables);
+        composite(&[("/Workbook", &flux)])
+    };
+    refuse_borne(&fichier(&[table_et_suites(2_000_000)]), "2 000 000 CONTINUE");
+    refuse_borne(&fichier(&[table_et_suites(XLS_SUITES_TEXTES_MAX + 1)]), "une de trop");
+    let moitie = table_et_suites(XLS_SUITES_TEXTES_MAX / 2 + 1);
+    refuse_borne(&fichier(&[moitie.clone(), moitie]), "réparties sur deux tables");
+    let (r, _, duree) = lecture_mesuree(&fichier(&[table_et_suites(XLS_SUITES_TEXTES_MAX)]));
+    assert_eq!(r, Ok(1));
+    assert!(duree < Duration::from_secs(5), "{duree:?}");
+}
+
+/// Revue sécurité, cycle 4 : seuls les enregistrements utiles à la première feuille restent.
+/// Une fusion de cellules qui annonce plus de plages qu'elle n'en contient fait paniquer
+/// l'analyseur (lecture hors des bornes) : retirée avant, comme les formules partagées, les
+/// références externes et les enregistrements inconnus. Lu ici sans filet anti-panique.
+#[test]
+fn xls_seuls_les_enregistrements_utiles_restent() {
+    let globaux = [enr(0x0017, &[0xFF, 0xFF]), enr(0x013D, &[0u8; 64])];
+    let mut flux = flux_xls(&[("Travailleurs", feuille_xls(vec![ligne_xls(3)]))], false, &globaux);
+    let fin = flux.len() - 4;
+    let ajouts: Vec<u8> = [
+        enr(0x00E5, &[0xFF, 0xFF, 0, 0]),             // MergeCells : 65 535 plages annoncées, aucune
+        enr(0x04BC, &[0, 0, 9, 0, 0, 3, 0, 1, 0x1E]), // ShrFmla
+        enr(0x0221, &[0u8; 20]),                      // Array
+        enr(0x1234, &[7u8; 10]),                      // inconnu
+    ]
+    .concat();
+    flux.splice(fin..fin, ajouts);
+    let mut assaini = flux.clone();
+    assainir_flux_xls(&mut assaini).unwrap();
+    assert_eq!(assaini.len(), flux.len(), "positions inchangées");
+    for (pos, typ) in enregistrements(&flux) {
+        let apres = u16::from_le_bytes([assaini[pos], assaini[pos + 1]]);
+        if BIFF_GARDES.contains(&typ) {
+            assert_eq!(apres, typ, "gardé : {typ:#06x}");
+        } else {
+            assert_eq!(apres, 0, "retiré : {typ:#06x}");
+        }
+    }
+    let lignes = lire_xls_verifie(&composite(&[("/Workbook", &flux)])).unwrap();
+    assert_eq!(lignes.len(), 1);
+    assert_eq!(lignes[0].cellules[0], Valeur::Texte("Dupont".into()));
+}
+
+/// Ligne de nombres (MulRk) : ligne, première colonne, (xf, nombre RK) par colonne, dernière.
+fn nombres_rk(ligne: u16, premiere: u16, nombres: &[i32], derniere: u16) -> Vec<u8> {
+    let mut d = ligne.to_le_bytes().to_vec();
+    d.extend(premiere.to_le_bytes());
+    for n in nombres {
+        d.extend(0u16.to_le_bytes());
+        d.extend(((n << 2) | 2).to_le_bytes());
+    }
+    d.extend(derniere.to_le_bytes());
+    enr(0x00BD, &d)
+}
+
+/// Revue sécurité, cycle 4 : une ligne de nombres dont la dernière colonne précède la première
+/// (ou dont la longueur ne correspond pas) fait calculer l'analyseur hors des bornes (panique en
+/// mode test) : refusée avant. Une ligne correcte est lue. Sans filet anti-panique.
+#[test]
+fn xls_ligne_de_nombres_incoherente_refusee() {
+    let avec = |rk: Vec<u8>| {
+        let mut flux = flux_xls(&[("Travailleurs", feuille_xls(vec![ligne_xls(3)]))], false, &[]);
+        let fin = flux.len() - 4;
+        flux.splice(fin..fin, rk);
+        composite(&[("/Workbook", &flux)])
+    };
+    // Ligne 3 du classeur (2 en partant de 0) : remplace les numéros des colonnes 22 à 24.
+    let lignes = lire_xls_verifie(&avec(nombres_rk(2, 22, &[111, 222, 333], 24))).unwrap();
+    assert_eq!(lignes.len(), 1);
+    assert_eq!(lignes[0].cellules[22], Valeur::Entier(111));
+    assert_eq!(lignes[0].cellules[23], Valeur::Entier(222));
+    for (cas, rk) in [
+        ("dernière avant la première", nombres_rk(2, 5, &[], 4)),
+        ("toutes les colonnes", nombres_rk(2, 0, &[], 0xFFFF)),
+        ("longueur fausse", nombres_rk(2, 1, &[1, 2], 5)),
+        ("trop court", enr(0x00BD, &[0, 0, 1])),
+    ] {
+        assert_eq!(lire_xls_verifie(&avec(rk)).unwrap_err(), MSG_ILLISIBLE, "{cas}");
+    }
+}
+
+/// Revue sécurité, cycle 4 : le texte d'un format de nombre .xls (réservé à la longueur annoncée)
+/// est ramené aux octets présents comme celui des cellules.
+#[test]
+fn xls_format_de_nombre_longueur_bornee() {
+    let mut d = 164u16.to_le_bytes().to_vec();
+    d.extend(0xFFFFu16.to_le_bytes());
+    d.extend([0, b'0']);
+    let mut flux = bof_xls(0x0005);
+    flux.extend(enr(0x041E, &d));
+    flux.extend(enr(0x000A, &[]));
+    let _ = assainir_flux_xls(&mut flux);
+    assert_eq!(u16::from_le_bytes([flux[26], flux[27]]), 2, "indicateur + 1 octet présent");
+}
+
