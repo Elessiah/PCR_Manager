@@ -1050,9 +1050,9 @@ pub(crate) fn creer_en_cours(base: &Path, sens: Sens, jeton: &str) -> io::Result
 }
 
 /// Ouvre le fichier en cours `jeton` existant, en lecture ou en ajout à la fin, sans jamais
-/// suivre un lien (vérifié par `chemin_en_cours`, puis `O_NOFOLLOW` à l'ouverture sur tout
-/// système Unix, macOS 10.15 compris : aucun lien posé entre la vérification et l'ouverture
-/// n'est suivi).
+/// suivre un lien (vérifié par `chemin_en_cours`, puis `O_NOFOLLOW` à l'ouverture sur macOS,
+/// 10.15 compris : aucun lien posé entre la vérification et l'ouverture n'est suivi ; `libc`
+/// n'est une dépendance que sur macOS, ailleurs seule la vérification s'applique).
 pub(crate) fn ouvrir_en_cours(base: &Path, sens: Sens, jeton: &str, ajout: bool) -> io::Result<fs::File> {
     let chemin = chemin_en_cours(base, sens, jeton).map_err(io::Error::other)?;
     let mut options = fs::OpenOptions::new();
@@ -1061,7 +1061,7 @@ pub(crate) fn ouvrir_en_cours(base: &Path, sens: Sens, jeton: &str, ajout: bool)
     } else {
         options.read(true);
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
     options.open(chemin)
 }
