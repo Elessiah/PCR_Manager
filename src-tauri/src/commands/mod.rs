@@ -15,6 +15,7 @@ pub mod import_delais;
 pub mod maintenance;
 pub mod vt_interne;
 pub mod import_maintenance;
+pub mod garde_import;
 pub mod sauvegarde_flux;
 
 pub mod historique;

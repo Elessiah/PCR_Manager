@@ -111,6 +111,11 @@ pub struct ImportResultExtended {
     /// Désignations des appareils du fichier dont l'id est pris en base par un autre appareil
     /// (ou refusés) : leurs lignes liées ne sont pas importées.
     pub appareils_non_rattaches: Vec<String>,
+    /// Désignations des appareils nouveaux pour ce poste dont le numéro de série est déjà
+    /// attribué à un autre appareil du poste (décision 8 du lot T : numéro de série unique sur
+    /// tout le poste, tous établissements confondus) : ni eux ni leurs lignes liées ne sont
+    /// importés (comptées dans `lignes_non_importees`).
+    pub appareils_numero_serie_en_double: Vec<String>,
     /// Contrôles qualité, vérifications, formations et affectations de ces appareils, non importés.
     pub lignes_non_importees: usize,
     /// Contrôles externes planifiés laissés en base à côté d'un contrôle externe réalisé
@@ -1234,6 +1239,14 @@ fn importer_payload_complet(
     // Lu avant l'import des établissements (`etablissement_absent_du_fichier`).
     let etablissement_absent = etablissement_absent_du_fichier(tx, payload)
         .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
+    // Revue sécurité du lot T, cycle 3 (défense en profondeur) : jusqu'à la fin de l'import,
+    // la base refuse toute écriture dans un établissement que l'utilisateur n'a pas choisi
+    // (`garde_import`), quelles que soient les règles d'appariement des fiches ci-dessous.
+    let garde = crate::commands::garde_import::GardeImport::installer(
+        tx,
+        etablissements_choisis(tx, payload)?.into_iter().chain(etablissement_absent),
+    )
+    .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     let bilan_etablissements =
         crate::commands::import_etablissement::importer_etablissements(
             tx,
@@ -1437,7 +1450,42 @@ fn importer_payload_complet(
         tx.query_row(concat!("SELECT ", libelle_appareil!(), " FROM appareil a WHERE a.id = ?1"), [id], |r| r.get(0))
             .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))
     };
+    let mut appareils_numero_serie_en_double = Vec::new();
     for a in &payload.appareils {
+        // Décision 8 du lot T (numéro de série unique sur tout le poste) : un appareil nouveau
+        // pour ce poste (id libre ou absent) dont le numéro de série est déjà porté par un autre
+        // appareil, de n'importe quel établissement ou ajouté plus haut par ce fichier, n'est
+        // pas importé ; ses lignes liées non plus (jamais de doublon écrit). Même comparaison
+        // que la saisie (`appareil::check_numero_serie_unique`). La désignation d'un appareil
+        // de ce poste n'est jamais citée.
+        if let Some(ns) = a["numero_serie"].as_str().map(str::trim).filter(|s| !s.is_empty())
+            && etablissement_base(a).is_some()
+        {
+            let nouveau = match a["id"].as_i64() {
+                Some(id) => !tx
+                    .query_row("SELECT EXISTS(SELECT 1 FROM appareil WHERE id = ?1)", [id], |r| r.get::<_, bool>(0))
+                    .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?,
+                None => true,
+            };
+            let doublon = nouveau
+                && tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM appareil WHERE lower(trim(numero_serie)) = lower(?1))",
+                        [ns],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
+            if doublon {
+                eprintln!("[import] appareil {:?} : numéro de série déjà attribué sur ce poste, non importé", a["id"].as_i64());
+                if let Some(id) = a["id"].as_i64() {
+                    appareils_differents.insert(id);
+                }
+                appareils_numero_serie_en_double.push(
+                    a["designation"].as_str().map(str::trim).filter(|d| !d.is_empty()).unwrap_or("(sans désignation)").to_string(),
+                );
+                continue;
+            }
+        }
         // Date de mise en service présente dans le fichier mais refusée (invalide, future) :
         // non reprise, signalée.
         let date_refusee = a["date_mise_en_service"].as_str().is_some_and(|d| !d.trim().is_empty())
@@ -2227,7 +2275,9 @@ fn importer_payload_complet(
     let delais_modifies =
         crate::commands::import_delais::appliquer(tx, payload, etablissements_base, etablissement_absent, &conflits_delais, choix_delais)?;
     // Lot T : un établissement créé par l'import reçoit le modèle pour les délais absents du fichier.
-    crate::db::completer_delais_etablissements(tx).map_err(fail())?;
+    // Seulement les établissements choisis (`garde_import`) : les autres ont été complétés à
+    // l'ouverture de la base.
+    garde.completer_delais().map_err(fail())?;
     // Lot T : même borne que la création d'un établissement, base comprise (rien n'est écrit :
     // la transaction est annulée).
     let total: i64 = tx.query_row("SELECT COUNT(*) FROM etablissement", [], |r| r.get(0)).map_err(fail())?;
@@ -2340,6 +2390,7 @@ fn importer_payload_complet(
         verifications_added,
         controles_added,
         appareils_non_rattaches,
+        appareils_numero_serie_en_double,
         lignes_non_importees,
         externes_planifies_en_double: bilan_cq.externes_planifies_en_double,
         controles_a_verifier: bilan_cq.controles_a_verifier,
@@ -2640,6 +2691,20 @@ impl EtablissementsImport {
     pub(crate) fn pour_reconnaitre(&self, ligne: &serde_json::Value) -> Option<i64> {
         etablissement_pour_reconnaitre(ligne, self.en_base(ligne), self.absent)
     }
+}
+
+/// Établissements de la base que l'utilisateur a choisis pour les établissements du fichier
+/// (même nom, « Fusionner dans », « Créer une nouvelle entreprise » : ids qu'ils auront après
+/// l'import), lus sans rien écrire. Un établissement refusé ou à décider n'en donne aucun.
+fn etablissements_choisis(conn: &rusqlite::Connection, payload: &ExportPayload) -> Result<Vec<i64>, String> {
+    use crate::commands::import_etablissement::Cible;
+    Ok(crate::commands::import_etablissement::apparier_etablissements(conn, &payload.etablissements, payload.rattachements.as_deref())?
+        .into_iter()
+        .filter_map(|(_, cible)| match cible {
+            Cible::Existant(b) | Cible::Rattache(b) | Cible::Nouveau(b) => Some(b),
+            Cible::Refuse | Cible::ADecider => None,
+        })
+        .collect())
 }
 
 /// Établissement de la base d'une ligne dont l'`etablissement_id` n'est pas dans la liste des
@@ -7297,6 +7362,170 @@ mod tests {
 
         assert!(resultat.travailleurs_non_rattaches.is_empty());
         assert_eq!(compte(&dst, "SELECT COUNT(*) FROM habilitation WHERE travailleur_id = 5"), 1);
+    }
+
+    // ── Revue sécurité du lot T, cycle 3 : garde de l'import et numéro de série unique ──
+
+    /// Toutes les lignes du Cabinet (établissement n°2) et de ce qui s'y rattache, sous forme
+    /// de texte : une écriture dans le Cabinet change l'empreinte.
+    fn empreinte_cabinet(conn: &rusqlite::Connection) -> Vec<String> {
+        const T: &str = "(SELECT id FROM travailleur WHERE etablissement_id = 2)";
+        const A: &str = "(SELECT id FROM appareil WHERE etablissement_id = 2)";
+        let requetes = [
+            "SELECT * FROM etablissement WHERE id = 2".to_string(),
+            "SELECT * FROM etablissement_delai_alerte WHERE etablissement_id = 2 ORDER BY item_type".to_string(),
+            "SELECT * FROM travailleur WHERE etablissement_id = 2 ORDER BY id".to_string(),
+            "SELECT * FROM appareil WHERE etablissement_id = 2 ORDER BY id".to_string(),
+            format!("SELECT * FROM habilitation WHERE travailleur_id IN {T} ORDER BY id"),
+            format!("SELECT * FROM evaluation WHERE travailleur_id IN {T} ORDER BY id"),
+            format!("SELECT * FROM travailleur_appareil WHERE travailleur_id IN {T} OR appareil_id IN {A} ORDER BY id"),
+            format!("SELECT * FROM formation_appareil WHERE travailleur_id IN {T} OR appareil_id IN {A} ORDER BY id"),
+            format!("SELECT * FROM verification_technique WHERE appareil_id IN {A} ORDER BY id"),
+            format!("SELECT * FROM controle_qualite WHERE appareil_id IN {A} ORDER BY id"),
+            format!("SELECT * FROM panne WHERE appareil_id IN {A} ORDER BY id"),
+            format!("SELECT * FROM maintenance_preventive WHERE appareil_id IN {A} ORDER BY id"),
+            format!(
+                "SELECT * FROM document WHERE (entity_type = 'etablissement' AND entity_id = 2) \
+                 OR (entity_type = 'travailleur' AND entity_id IN {T}) OR (entity_type = 'appareil' AND entity_id IN {A}) ORDER BY id"
+            ),
+        ];
+        let mut lignes = Vec::new();
+        for sql in requetes {
+            let mut st = conn.prepare(&sql).unwrap();
+            let n = st.column_count();
+            let mut rows = st.query([]).unwrap();
+            while let Some(r) = rows.next().unwrap() {
+                lignes.push(format!("{sql} => {:?}", (0..n).map(|i| format!("{:?}", r.get_ref(i).unwrap())).collect::<Vec<_>>()));
+            }
+        }
+        lignes
+    }
+
+    /// Poste à deux établissements, Cabinet rempli : Durand Léa (n°7, habilitation), appareil
+    /// n°8 « Scope » SN-8 (vérification, panne), affectation, document du travailleur.
+    fn base_cabinet_rempli() -> rusqlite::Connection {
+        let dst = base_deux_etablissements();
+        dst.execute_batch(
+            "INSERT INTO appareil (id, etablissement_id, designation, numero_serie, utilisation_partagee, created_at) VALUES (8, 2, 'Scope', 'SN-8', 0, '2020-01-01 00:00:00');
+             INSERT INTO habilitation (id, travailleur_id, visite_medicale_date) VALUES (70, 7, '2025-01-01');
+             INSERT INTO verification_technique (id, appareil_id, type, date_realisation) VALUES (80, 8, 'annuelle_interne', '2025-02-01');
+             INSERT INTO panne (id, appareil_id, type_panne, date_panne, constat) VALUES (81, 8, 'Tube', '2025-03-01', 'x');
+             INSERT INTO travailleur_appareil (travailleur_id, appareil_id) VALUES (7, 8);
+             INSERT INTO document (entity_type, entity_id, type_document, nom_fichier, chemin_relatif) VALUES ('travailleur', 7, 'autre', 'a.pdf', 'documents/a.pdf');",
+        )
+        .unwrap();
+        crate::db::completer_delais_etablissements(&dst).unwrap();
+        dst
+    }
+
+    #[test]
+    fn import_fichier_fabrique_jamais_aucune_ecriture_dans_un_etablissement_non_choisi() {
+        // Toutes les formes d'`etablissement_id` d'un fichier modifié, pour des fiches qui
+        // recopient celles du Cabinet, avec toutes leurs lignes liées et des lignes qui visent
+        // le Cabinet. Le Cabinet n'est jamais choisi (liste « Etab » seule, vide, ou « Etab »
+        // sous l'id 2 du Cabinet).
+        let ids: Vec<serde_json::Value> = vec![
+            json!(null), json!(0), json!(-1), json!(1), json!(2), json!("2"), json!(2.0), json!(i64::MAX), json!(i64::MIN), json!(true),
+        ];
+        let listes = [vec![json!({"id": 1, "denomination": "Etab"})], vec![], vec![json!({"id": 2, "denomination": "Etab"})]];
+        for liste in &listes {
+            for id in &ids {
+                for sans_cle in [false, true] {
+                    let mut dst = base_cabinet_rempli();
+                    let avant = empreinte_cabinet(&dst);
+                    let mut payload = payload_fiches_sans_etablissement(liste.clone());
+                    payload.appareils[0]["created_at"] = json!("2020-01-01 00:00:00");
+                    for fiche in payload.travailleurs.iter_mut().chain(payload.appareils.iter_mut()) {
+                        if !sans_cle {
+                            fiche["etablissement_id"] = id.clone();
+                        }
+                    }
+                    // Doublons contradictoires : même id, puis l'établissement choisi.
+                    let mut copie = payload.travailleurs[0].clone();
+                    copie["etablissement_id"] = json!(1);
+                    payload.travailleurs.push(copie);
+                    let mut copie = payload.appareils[0].clone();
+                    copie["etablissement_id"] = json!(1);
+                    payload.appareils.push(copie);
+                    payload.verifications = vec![json!({"id": 80, "appareil_id": 8, "type_": "annuelle_interne", "date_realisation": "2025-02-01", "observations": "modifié"})];
+                    payload.maintenances_preventives = vec![json!({"id": 4, "appareil_id": 8, "date_maintenance": "2026-01-01"})];
+                    payload.delais_alerte = vec![json!({"etablissement_id": 2, "item_type": "visite_medicale", "delai_alerte_mois": 11})];
+                    let tx = dst.transaction().unwrap();
+                    let _ = importer_payload(&tx, &payload);
+                    let _ = tx.commit();
+                    assert_eq!(empreinte_cabinet(&dst), avant, "liste {liste:?}, etablissement_id {id:?}, sans clé {sans_cle}");
+                    let restants: i64 = dst.query_row("SELECT COUNT(*) FROM sqlite_temp_master", [], |r| r.get(0)).unwrap();
+                    assert_eq!(restants, 0, "garde retirée après l'import");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn import_garde_retiree_apres_un_import_refuse() {
+        let mut dst = base_deux_etablissements();
+        let mut payload = payload_vide();
+        payload.etablissements = vec![json!({"id": 9, "denomination": "Inconnu"})];
+        payload.rattachements = Some(vec![]);
+        let tx = dst.transaction().unwrap();
+        let e = importer_payload(&tx, &payload).unwrap_err();
+        assert!(e.contains("Import interrompu"), "{e}");
+        let restants: i64 = tx.query_row("SELECT COUNT(*) FROM sqlite_temp_master", [], |r| r.get(0)).unwrap();
+        assert_eq!(restants, 0);
+        drop(tx);
+        dst.execute("UPDATE travailleur SET nom = 'Durand' WHERE id = 7", []).unwrap();
+    }
+
+    #[test]
+    fn import_appareil_nouveau_au_numero_de_serie_deja_pris_non_importe_et_signale() {
+        let mut dst = base_cabinet_rempli();
+        let avant = empreinte_cabinet(&dst);
+        let mut payload = payload_vide();
+        payload.etablissements = vec![json!({"id": 1, "denomination": "Etab"})];
+        // n°30 : numéro du Scope du Cabinet (casse et blancs près) ; n°31 et n°32 : même numéro
+        // entre eux (le second est un doublon) ; n°33 : numéro libre.
+        payload.appareils = vec![
+            json!({"id": 30, "etablissement_id": 1, "designation": "Copie", "numero_serie": " sn-8 ", "utilisation_partagee": 0}),
+            json!({"id": 31, "etablissement_id": 1, "designation": "Arceau", "numero_serie": "SN-31", "utilisation_partagee": 0}),
+            json!({"id": 32, "etablissement_id": 1, "designation": "Arceau bis", "numero_serie": "sn-31", "utilisation_partagee": 0}),
+            json!({"id": 33, "etablissement_id": 1, "designation": "Mobile", "numero_serie": "SN-33", "utilisation_partagee": 0}),
+        ];
+        payload.pannes = vec![
+            json!({"id": 3, "appareil_id": 30, "type_panne": "Tube", "date_panne": "2026-10-01", "constat": "x"}),
+            json!({"id": 4, "appareil_id": 32, "type_panne": "Tube", "date_panne": "2026-10-01", "constat": "x"}),
+            json!({"id": 5, "appareil_id": 33, "type_panne": "Tube", "date_panne": "2026-10-01", "constat": "x"}),
+        ];
+        payload.controles_qualite = vec![externe_fichier(30)];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert_eq!(resultat.appareils_numero_serie_en_double, vec!["Copie".to_string(), "Arceau bis".to_string()]);
+        assert!(resultat.appareils_non_rattaches.is_empty());
+        assert_eq!(resultat.appareils_added, 2);
+        assert_eq!(compte(&dst, "SELECT COUNT(*) FROM appareil WHERE id IN (30, 32)"), 0);
+        assert_eq!(compte(&dst, "SELECT COUNT(*) FROM appareil WHERE lower(trim(numero_serie)) = 'sn-8'"), 1);
+        assert_eq!(compte(&dst, "SELECT COUNT(*) FROM appareil WHERE lower(trim(numero_serie)) = 'sn-31'"), 1);
+        assert_eq!(compte(&dst, "SELECT COUNT(*) FROM panne WHERE appareil_id IN (30, 32)"), 0);
+        assert_eq!(compte(&dst, "SELECT COUNT(*) FROM panne WHERE appareil_id = 33"), 1);
+        assert_eq!(compte(&dst, "SELECT COUNT(*) FROM controle_qualite WHERE appareil_id = 30"), 0);
+        assert!(resultat.lignes_non_importees >= 1);
+        assert_eq!(empreinte_cabinet(&dst), avant);
+    }
+
+    #[test]
+    fn import_appareil_deja_en_base_meme_numero_de_serie_toujours_reconnu() {
+        // Même appareil (même id, même numéro) : pas un doublon, ses lignes sont importées.
+        let mut dst = base_cabinet_rempli();
+        let mut payload = payload_vide();
+        payload.etablissements = vec![json!({"id": 2, "denomination": "Cabinet"})];
+        payload.appareils = vec![json!({"id": 8, "etablissement_id": 2, "designation": "Scope", "numero_serie": "SN-8", "utilisation_partagee": 0, "created_at": "2020-01-01 00:00:00"})];
+        payload.pannes = vec![json!({"id": 3, "appareil_id": 8, "type_panne": "Tube", "date_panne": "2026-10-01", "constat": "y"})];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert!(resultat.appareils_numero_serie_en_double.is_empty());
+        assert!(resultat.appareils_non_rattaches.is_empty());
+        assert_eq!(compte(&dst, "SELECT COUNT(*) FROM panne WHERE appareil_id = 8"), 2);
     }
 
     #[test]

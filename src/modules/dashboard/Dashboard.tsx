@@ -1481,6 +1481,18 @@ export default function Dashboard() {
                   </div>
                 )}
 
+                {(importSuccess.appareils_numero_serie_en_double?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1" data-testid="import-numero-serie-en-double">
+                    <p className="font-semibold">
+                      Appareil(s) non importé(s), numéro de série déjà attribué : {importSuccess.appareils_numero_serie_en_double?.join(', ')}
+                    </p>
+                    <p>
+                      Un autre appareil de ce poste (dans cet établissement ou un autre) porte déjà ce numéro de série : un numéro de série est unique sur tout le poste. Ce(s) appareil(s) et leurs lignes liées (contrôles, vérifications, affectations, formations, pannes, maintenances, documents) n'ont pas été importés.
+                      {' '}Vérifiez le numéro sur la plaque signalétique et corrigez-le sur le poste où il est faux, puis refaites l'export et l'import.
+                    </p>
+                  </div>
+                )}
+
                 {(importSuccess.travailleurs_non_rattaches?.length ?? 0) > 0 && (
                   <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
                     <p className="font-semibold">

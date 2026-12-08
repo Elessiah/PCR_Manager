@@ -606,6 +606,13 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     expect(alerte).toHaveTextContent("vérifiez-la depuis la fiche de l'appareil, sur les deux postes.");
   });
 
+  it("import_numeroSerieEnDouble_afficheAlerteAvecLesAppareils", async () => {
+    const alerte = await importerAvec({ appareils_numero_serie_en_double: ['Arceau', 'Scope'] });
+
+    expect(alerte).toHaveTextContent('Appareil(s) non importé(s), numéro de série déjà attribué : Arceau, Scope');
+    expect(alerte).toHaveTextContent('un numéro de série est unique sur tout le poste');
+  });
+
   it("import_miseEnServiceInvalide_alerteMentionneLaDateInvalide", async () => {
     const alerte = await importerAvec({ mises_en_service_non_reprises: ['Arceau (Bloc 1)', 'Arceau (Bloc 2)'] });
 

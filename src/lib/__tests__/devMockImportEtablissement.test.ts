@@ -457,6 +457,16 @@ describe('devMockInvoke — dénominations (revue sécurité du lot T)', () => {
     expect((await etab()).denomination).toBe('Clinique Saint-Exupéry [DEV]');
   });
 
+  it('creerEtAnalyser_caractereSansLargeur_refuseEtRetireALAffichage', async () => {
+    // Revue sécurité du lot T, cycle 3 (validators::caractere_invisible).
+    for (const c of ['\u200b', '\u200c', '\u200d', '\u2060', '\ufeff']) {
+      await expect(mock.devMockInvoke('etablissement_create', { denomination: `Cab${c}inet` })).rejects.toThrow(/caractère non autorisé/);
+    }
+    const f = fichier([{ id: 5, denomination: '\ufeffCab\u200binet\u2060' }]);
+    const noms = ((await analyser(f, [])).etablissements_a_rattacher ?? []).map(e => e.denomination);
+    expect(noms).toEqual(['Cabinet']);
+  });
+
   it('creer_blancsAutourRetiresCommeRust', async () => {
     const id = await mock.devMockInvoke<number>('etablissement_create', { denomination: '  Cabinet Nord  ' });
     expect((await mock.devMockInvoke<Etablissement>('etablissement_get', { id })).denomination).toBe('Cabinet Nord');

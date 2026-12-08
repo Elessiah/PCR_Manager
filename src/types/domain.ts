@@ -361,6 +361,8 @@ export interface ImportResultExtended {
   controles_added: number;
   /** Appareils du fichier dont le numéro est pris en base par un autre appareil (ou refusés). */
   appareils_non_rattaches: string[];
+  /** Appareils nouveaux pour ce poste dont le numéro de série est déjà attribué à un autre appareil du poste (numéro unique sur tout le poste) : ni eux ni leurs lignes liées ne sont importés. */
+  appareils_numero_serie_en_double?: string[];
   /** Contrôles, vérifications, affectations et formations de ces appareils, non importés. */
   lignes_non_importees: number;
   /** Contrôles externes planifiés conservés à côté d'un externe réalisé importé (même appareil, même échéance) : « désignation — JJ/MM/AAAA ». */

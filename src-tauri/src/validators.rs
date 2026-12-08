@@ -427,7 +427,9 @@ pub fn db_err<'a>(action: &'a str, doublon: &'a str, lien: &'a str) -> impl Fn(r
     move |e: rusqlite::Error| {
         eprintln!("[db] {action}: {e}");
         let detail = e.to_string();
-        if detail.contains("UNIQUE constraint failed") {
+        if detail.contains(crate::commands::garde_import::MARQUEUR) {
+            format!("{action} : {}", crate::commands::garde_import::MESSAGE)
+        } else if detail.contains("UNIQUE constraint failed") {
             format!("{action} : {doublon}")
         } else if detail.contains("FOREIGN KEY constraint failed") {
             format!("{action} : {lien}")
@@ -542,22 +544,30 @@ pub fn valider_denomination(v: &str) -> Result<String, String> {
     if d.chars().count() > TEXTE_IMPORT_MAX {
         return Err(format!("La dénomination de l'établissement : {TEXTE_IMPORT_MAX} caractères au maximum."));
     }
-    if d.chars().any(caractere_interdit) {
+    if d.chars().any(|c| caractere_interdit(c) || caractere_invisible(c)) {
         return Err("La dénomination de l'établissement contient un caractère non autorisé.".to_string());
     }
     Ok(d.to_string())
 }
 
+/// Caractère sans largeur (U+200B à U+200D, U+2060, U+FEFF) : deux dénominations qui ne
+/// diffèrent que par lui s'affichent pareil (sélecteur, confirmation de suppression), et
+/// `String.prototype.trim` (fenêtre) retire U+FEFF quand `str::trim` le garde. Refusé dans une
+/// dénomination saisie, retiré à l'affichage. Revue sécurité du lot T, cycle 3.
+pub fn caractere_invisible(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}')
+}
+
 /// Dénomination enregistrée telle qu'elle est affichée (sélecteur, fiche, confirmation de
 /// suppression, étapes de l'import) : une dénomination enregistrée avant `valider_denomination`
 /// (version précédente, ancien import) peut contenir des caractères interdits. Caractères de
-/// mise en forme bidirectionnelle retirés, caractères de contrôle remplacés par une espace.
-/// Revue sécurité du lot T, cycle 2.
+/// mise en forme bidirectionnelle et sans largeur retirés, caractères de contrôle remplacés
+/// par une espace. Revue sécurité du lot T, cycles 2 et 3.
 pub fn denomination_affichable(v: &str) -> String {
     v.chars()
         .filter_map(|c| match c {
             c if c.is_control() => Some(' '),
-            c if caractere_interdit(c) => None,
+            c if caractere_interdit(c) || caractere_invisible(c) => None,
             c => Some(c),
         })
         .collect()
@@ -1296,6 +1306,17 @@ mod tests {
         assert_eq!(denomination_affichable("Cli\nnique\t\u{0}"), "Cli nique  ");
         assert_eq!(denomination_affichable("Saint-Éloi ✓"), "Saint-Éloi ✓");
         assert!(valider_denomination(denomination_affichable("X\u{202E}\n").trim()).is_ok());
+    }
+
+    #[test]
+    fn denomination_caracteres_sans_largeur_refuses_et_retires_a_l_affichage() {
+        for c in ['\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}'] {
+            assert!(valider_denomination(&format!("Cab{c}inet")).is_err(), "{:?}", c);
+            assert_eq!(denomination_affichable(&format!("{c}Cab{c}inet{c}")), "Cabinet");
+        }
+        // U+FEFF autour : `str::trim` le garde, la fenêtre (`trim` JavaScript) le retire ; la
+        // dénomination à taper pour supprimer est la même des deux côtés.
+        assert_eq!(crate::commands::etablissement::confirmation_attendue("Cabinet\u{FEFF}"), "Cabinet");
     }
 
     #[test]

@@ -852,16 +852,18 @@ function validerDenomination(v: unknown): string {
   const d = trimRust(typeof v === 'string' ? v : '');
   if (d === '') fail('La dénomination de l\'établissement est obligatoire. Ex. Clinique du Parc.');
   if ([...d].length > TEXTE_IMPORT_MAX) fail(`La dénomination de l'établissement : ${TEXTE_IMPORT_MAX} caractères au maximum.`);
-  if (CARACTERE_INTERDIT.test(d)) fail('La dénomination de l\'établissement contient un caractère non autorisé.');
+  if (CARACTERE_INTERDIT.test(d) || CARACTERE_INVISIBLE.test(d)) fail('La dénomination de l\'établissement contient un caractère non autorisé.');
   return d;
 }
+/** Miroir de validators::caractere_invisible (Rust, revue sécurité du lot T, cycle 3) : sans largeur. */
+const CARACTERE_INVISIBLE = /[\u200b-\u200d\u2060\ufeff]/;
 /** Miroir de nom_fichier_affichable (Rust) : nom du fichier montré à l'étape « Fusionner dans » /
  *  « Créer », sans caractère interdit, borné, nom par défaut s'il est vide. */
 function nomFichierAffichable(v: unknown): string {
   const sans = (typeof v === 'string' ? v : '')
     // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
-    .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '');
+    .replace(/[\u200b-\u200f\u2060\ufeff\u202a-\u202e\u2066-\u2069]/g, '');
   const d = trimRust([...trimRust(sans)].slice(0, TEXTE_IMPORT_MAX).join(''));
   return d || DENOMINATION_PAR_DEFAUT;
 }
@@ -2339,7 +2341,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         travailleurs_added: 0, appareils_added: 0, habilitations_added: 0,
         etablissements_added: bilan.ajoutes, etablissement_champs_modifies: bilan.champsModifies,
         verifications_added: 0, controles_added: 0,
-        habilitations_mises_a_jour: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [], evaluations_added: 0, evaluations_remplacees: 0, evaluations_non_importees: 0, delais_modifies: 0, formations_added: 0, formations_remplacees: 0, formations_non_importees: 0, pannes_added: 0, preventives_added: 0, grilles_vt_interne_added: 0, maintenances_remplacees: 0, maintenances_non_importees: 0, grilles_non_rattachees: [], documents_added: 0, documents_non_importes: 0, numeros_dosimetrie_non_repris: numerosDosimetrieNonReprisMock(fileB64), mises_en_service_non_reprises: [],
+        habilitations_mises_a_jour: 0, appareils_non_rattaches: [], appareils_numero_serie_en_double: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [], evaluations_added: 0, evaluations_remplacees: 0, evaluations_non_importees: 0, delais_modifies: 0, formations_added: 0, formations_remplacees: 0, formations_non_importees: 0, pannes_added: 0, preventives_added: 0, grilles_vt_interne_added: 0, maintenances_remplacees: 0, maintenances_non_importees: 0, grilles_non_rattachees: [], documents_added: 0, documents_non_importes: 0, numeros_dosimetrie_non_repris: numerosDosimetrieNonReprisMock(fileB64), mises_en_service_non_reprises: [],
       } as T;
     }
 
