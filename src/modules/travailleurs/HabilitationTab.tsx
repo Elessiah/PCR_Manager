@@ -117,12 +117,19 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
         delaiAlerteVisiteMed: actuelle.delai_alerte_visite_med,
         ...input, // override with the specific field(s) being saved; includes travailleurId
       });
-      queryClient.invalidateQueries({ queryKey: ['habilitation', travailleurId] });
-      queryClient.invalidateQueries({ queryKey: ['habilitationRaw', travailleurId] });
-      queryClient.invalidateQueries({ queryKey: ['habilitation', 'raw', travailleurId] });
+      // Fenêtre fermée une fois les données relues : rouverte aussitôt, elle montre la date enregistrée.
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['habilitation', travailleurId] }),
+        queryClient.invalidateQueries({ queryKey: ['habilitationRaw', travailleurId] }),
+        queryClient.invalidateQueries({ queryKey: ['habilitation', 'raw', travailleurId] }),
+      ]);
       setEditingModal(null);
-      if (alerte && alerte.oldDelai !== alerte.newDelai) {
-        setPendingAlerte(alerte);
+      // Ancien délai pris en base (relue ci-dessus), pas dans un cache éventuellement en retard.
+      const ancienDelai = alerte
+        ? effectiveAlertDelay(alerte.itemType as HabDelaiItemType, actuelle, alertConfig)
+        : 0;
+      if (alerte && ancienDelai !== alerte.newDelai) {
+        setPendingAlerte({ ...alerte, oldDelai: ancienDelai });
       }
     } finally {
       setIsLoadingUpdate(false);

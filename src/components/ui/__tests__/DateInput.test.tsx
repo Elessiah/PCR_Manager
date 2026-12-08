@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useState } from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { DateInput } from '../DateInput';
 import { FormField } from '../FormField';
@@ -745,6 +745,46 @@ describe('DateInput — calendrier : clic sous Safari macOS (hors lot, 07/12/202
     render(<CalDansPanneau initial="2024-05-20" />);
     await ouvrir();
     deplacerFocusSafari(screen.getByRole('tabpanel', { name: 'panneau' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('boutonCalendrierSousSafari_calendrierOuvert_leFermeSansLeRouvrir', async () => {
+    render(<CalDansPanneau initial="2024-05-20" />);
+    await ouvrir();
+    const bouton = screen.getByRole('button', { name: 'Choisir dans le calendrier' });
+    clicSafari(bouton, screen.getByRole('tabpanel', { name: 'panneau' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(bouton).toHaveFocus();
+  });
+
+  it('listeDesMoisSousSafari_apresLeChoix_leFocusRevientAuJourActif', async () => {
+    render(<CalDansPanneau initial="2024-05-20" />);
+    await ouvrir();
+    const liste = screen.getByRole('combobox', { name: 'Mois' });
+    fireEvent.mouseDown(liste);
+    deplacerFocusSafari(screen.getByRole('tabpanel', { name: 'panneau' }));
+    fireEvent.change(liste, { target: { value: '2' } });
+    expect((document.activeElement as HTMLElement).getAttribute('data-date')).toBe('2024-03-20');
+  });
+
+  it('focusArriveAilleursApresUneListe_fermeLeCalendrier', async () => {
+    render(<><CalDansPanneau initial="2024-05-20" /><button type="button">autre</button></>);
+    await ouvrir();
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Mois' }));
+    deplacerFocusSafari(screen.getByRole('tabpanel', { name: 'panneau' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await new Promise(r => setTimeout(r, 0));
+    // Tab depuis le panneau : le focus entre ailleurs sans quitter le calendrier.
+    act(() => screen.getByRole('button', { name: 'autre' }).focus());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('pressionSurUnJour_puisFocusVraimentSorti_fermeLeCalendrier', async () => {
+    render(<><CalDansPanneau initial="2024-05-20" /><button type="button">autre</button></>);
+    await ouvrir();
+    fireEvent.mouseDown(jour('mardi 14 mai 2024'));
+    // Seules les listes tolèrent une perte de focus pendant la pression.
+    deplacerFocusSafari(screen.getByRole('button', { name: 'autre' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 });

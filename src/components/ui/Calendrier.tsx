@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import { ANNEE_MIN, isValidIsoDate, todayIso } from '../../lib/dates';
@@ -183,23 +183,42 @@ export function Calendrier({ valeur, min, max, ancreRef, zoneRef, onSelect, onCl
   // `tabIndex=0` de la fiche appareil, qui contient les fenêtres de saisie), hors du champ. Le
   // calendrier perdait alors le focus vers « l'extérieur » et se fermait avant le `click` : le
   // jour cliqué n'était jamais choisi. Les boutons ne prennent donc plus le focus à la pression
-  // (`preventDefault`, comme Safari, dans tous les navigateurs), et une perte de focus pendant
-  // une pression dans le calendrier (liste mois / année, qui garde son ouverture native) ne le
-  // ferme pas.
-  const pressionInterne = useRef(false);
+  // (`preventDefault`, comme Safari, dans tous les navigateurs). Seules les listes mois / année
+  // gardent leur pression native (sinon leur menu ne s'ouvre pas) : la perte de focus qu'elles
+  // causent ne ferme pas le calendrier, et le focus revient au jour actif après le choix.
+  const pressionListe = useRef(false);
   const surPression = (e: React.MouseEvent | React.TouchEvent) => {
-    pressionInterne.current = true;
-    // La perte de focus suit la pression dans la même tâche : le drapeau tombe juste après.
-    window.setTimeout(() => { pressionInterne.current = false; }, 0);
     const cible = e.target;
-    if (e.type === 'mousedown' && cible instanceof Element && !cible.closest('select')) e.preventDefault();
+    if (!(cible instanceof Element)) return;
+    if (cible.closest('select')) {
+      pressionListe.current = true;
+      // La perte de focus suit la pression dans la même tâche : le drapeau tombe juste après.
+      window.setTimeout(() => { pressionListe.current = false; }, 0);
+    } else if (e.type === 'mousedown') {
+      e.preventDefault();
+    }
   };
 
-  const surFocusSortant = (e: React.FocusEvent) => {
-    if (pressionInterne.current) return;
-    const suivant = e.relatedTarget;
+  const sortiVers = useCallback((suivant: EventTarget | null) => {
+    if (pressionListe.current) return;
     const zone = zoneRef.current;
     if (suivant instanceof Node && zone && !zone.contains(suivant)) onClose(false);
+  }, [zoneRef, onClose]);
+
+  const surFocusSortant = (e: React.FocusEvent) => sortiVers(e.relatedTarget);
+
+  // Focus arrivé hors du champ et du calendrier sans en partir (ex. Tab depuis le panneau qui
+  // l'a reçu lors d'une pression sur une liste sous Safari) : le calendrier se ferme aussi.
+  useEffect(() => {
+    const surFocusEntrant = (e: FocusEvent) => sortiVers(e.target);
+    document.addEventListener('focusin', surFocusEntrant);
+    return () => document.removeEventListener('focusin', surFocusEntrant);
+  }, [sortiVers]);
+
+  // Mois ou année choisi dans une liste : le focus revient au jour actif (flèches, Échap, Tab).
+  const choisirMoisAnnee = (calcul: (f: string) => string) => {
+    suivreFocus.current = true;
+    setFocus(calcul);
   };
 
   const aujourdhuiHorsBornes = horsBornes(today, bornes.min, bornes.max);
@@ -233,7 +252,7 @@ export function Calendrier({ valeur, min, max, ancreRef, zoneRef, onSelect, onCl
           <select
             aria-label="Mois"
             value={mois}
-            onChange={e => setFocus(f => allerA(f, annee, Number(e.target.value)))}
+            onChange={e => { const m = Number(e.target.value); choisirMoisAnnee(f => allerA(f, annee, m)); }}
             className="mr-1 rounded border border-border bg-surface px-1 py-0.5 text-sm text-text"
           >
             {MOIS_FR.map((m, i) => (
@@ -243,7 +262,7 @@ export function Calendrier({ valeur, min, max, ancreRef, zoneRef, onSelect, onCl
           <select
             aria-label="Année"
             value={annee}
-            onChange={e => setFocus(f => allerA(f, Number(e.target.value), mois))}
+            onChange={e => { const a = Number(e.target.value); choisirMoisAnnee(f => allerA(f, a, mois)); }}
             className="rounded border border-border bg-surface px-1 py-0.5 text-sm text-text tabular-nums"
           >
             {annees.map(a => (

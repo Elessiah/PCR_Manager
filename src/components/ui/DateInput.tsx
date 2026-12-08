@@ -91,7 +91,12 @@ export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
       else send(t);
     };
 
+    // Date choisie dans le calendrier alors que le champ avait le focus : déjà remontée au parent,
+    // la sortie du champ qui suit ne la renvoie pas une seconde fois (elle appelle seulement onBlur).
+    const choixEmis = useRef<string | null>(null);
+
     const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+      choixEmis.current = null;
       const masked = maskFrDate(e.target.value, texteRef.current);
       changerTexte(masked);
       emit(masked);
@@ -99,9 +104,11 @@ export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
 
     const handleBlur = (e: React.FocusEvent<HTMLInputElement>) => {
       const iso = parseFrDate(texteRef.current);
+      const dejaEmis = iso !== null && choixEmis.current === iso;
+      choixEmis.current = null;
       if (iso) {
         changerTexte(isoToFr(iso));
-        onChange(iso);
+        if (!dejaEmis) onChange(iso);
       }
       onBlur?.(e);
     };
@@ -119,13 +126,14 @@ export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
     const choisir = (iso: string) => {
       changerTexte(isoToFr(iso));
       const input = inputRef.current;
+      onChange(iso);
       // Champ encore focalisé (les boutons du calendrier ne prennent pas le focus) : le focus
-      // rendu au bouton le fait sortir pour de bon, et sa sortie émet la date et appelle onBlur.
+      // rendu au bouton le fait sortir pour de bon, et sa sortie appelle onBlur.
       if (input && document.activeElement === input && boutonRef.current) {
+        choixEmis.current = iso;
         fermer(true);
         return;
       }
-      onChange(iso);
       // Choisir une date termine la saisie du champ : les validations « à la sortie du champ »
       // (onBlur des formulaires) s'appliquent comme après une saisie au clavier.
       if (input && onBlur) onBlur({ target: input, currentTarget: input, relatedTarget: null, type: 'blur' } as unknown as React.FocusEvent<HTMLInputElement>);
@@ -154,7 +162,11 @@ export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
             <button
               ref={boutonRef}
               type="button"
-              onClick={() => setOuvert(o => !o)}
+              // Calendrier ouvert : la pression ne déplace pas le focus (Safari le donnerait au
+              // panneau focalisable parent, ce qui fermerait le calendrier avant le clic, qui le
+              // rouvrirait) ; le clic le ferme et rend le focus au bouton.
+              onMouseDown={e => { if (ouvert) e.preventDefault(); }}
+              onClick={() => { if (ouvert) fermer(true); else setOuvert(true); }}
               className="absolute right-1 top-1/2 -translate-y-1/2 p-1.5 rounded text-textSoft hover:text-text hover:bg-surfaceHover"
               aria-label="Choisir dans le calendrier"
               title="Choisir dans le calendrier"

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, onTestFinished } from 'vitest'
+import { describe, it, expect, vi, onTestFinished, beforeEach, afterEach } from 'vitest'
 import { renderWithProviders, screen, waitFor } from '../../../test/test-utils'
 import userEvent from '@testing-library/user-event'
 import { invoke } from '@tauri-apps/api/core'
@@ -560,9 +560,25 @@ describe('HabilitationTab — inscription aux dosimétries (sans échéance)', (
 // champs. Deux items enregistrés à la suite, avant le rafraîchissement du cache, effaçaient la
 // date du premier (renvoyée avec son ancienne valeur, vide) : badge « Partielle » à tort.
 describe('HabilitationTab — enregistrements enchaînés (aucune date perdue)', () => {
-  it('deuxItemsAvantRafraichissement_laDateDuPremierEstGardee', async () => {
-    const base = vi.mocked(invoke).getMockImplementation()!
-    const enBase: Record<string, unknown> = {
+  let base: typeof invoke
+  let enBase: Record<string, unknown>
+  // Après chaque enregistrement, la relecture échoue (cache non rafraîchi) jusqu'à remise à false.
+  let lectureEnEchec: boolean
+  const cles: Record<string, string> = {
+    formationRpTravailleursDate: 'formation_rp_travailleurs_date',
+    formationRpPatientsDate: 'formation_rp_patients_date',
+    visiteMedicaleDate: 'visite_medicale_date',
+    visiteMedicaleDureeMois: 'visite_medicale_duree_mois',
+    visiteMedicaleDatePeremption: 'visite_medicale_date_peremption',
+    delaiAlerteFormationRpTrav: 'delai_alerte_formation_rp_trav',
+    delaiAlerteFormationRpPat: 'delai_alerte_formation_rp_pat',
+    delaiAlerteVisiteMed: 'delai_alerte_visite_med',
+  }
+
+  beforeEach(() => {
+    base = vi.mocked(invoke).getMockImplementation()! as typeof invoke
+    lectureEnEchec = false
+    enBase = {
       id: 1, travailleur_id: 1,
       dosimetrie_passive_date: null, dosimetrie_operationnelle_date: null,
       formation_rp_travailleurs_date: null, formation_rp_patients_date: null,
@@ -571,56 +587,73 @@ describe('HabilitationTab — enregistrements enchaînés (aucune date perdue)',
       delai_alerte_dosimetrie_passive: null, delai_alerte_dosimetrie_op: null,
       delai_alerte_formation_rp_trav: null, delai_alerte_formation_rp_pat: null, delai_alerte_visite_med: null,
     }
-    const cles: Record<string, string> = {
-      formationRpTravailleursDate: 'formation_rp_travailleurs_date',
-      formationRpPatientsDate: 'formation_rp_patients_date',
-      visiteMedicaleDate: 'visite_medicale_date',
-      visiteMedicaleDureeMois: 'visite_medicale_duree_mois',
-      visiteMedicaleDatePeremption: 'visite_medicale_date_peremption',
-      delaiAlerteFormationRpTrav: 'delai_alerte_formation_rp_trav',
-      delaiAlerteFormationRpPat: 'delai_alerte_formation_rp_pat',
-      delaiAlerteVisiteMed: 'delai_alerte_visite_med',
-    }
-    // Après le premier enregistrement, les lectures restent en attente : le cache n'est pas rafraîchi.
-    let bloquer = false
-    const enAttente: Array<() => void> = []
     vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
       if (cmd === 'habilitation_get_for_travailleur') {
-        const copie = { ...enBase }
-        if (!bloquer) return copie
-        return new Promise(r => { enAttente.push(() => r(copie)) })
+        if (lectureEnEchec) throw new Error('lecture indisponible')
+        return { ...enBase }
       }
       if (cmd === 'habilitation_update') {
         const a = args as Record<string, unknown>
         for (const [k, col] of Object.entries(cles)) enBase[col] = a[k] ?? null
-        bloquer = true
+        lectureEnEchec = true
         return undefined
       }
       return base(cmd, args as never)
     })
-    try {
-      const user = userEvent.setup()
-      renderWithProviders(<TravailleurFiche />, { route: '/travailleurs/1' })
-      await user.click(await screen.findByRole('button', { name: /Habilitation/ }))
-      await screen.findByText("Items d'habilitation")
+  })
+  afterEach(() => {
+    vi.mocked(invoke).mockImplementation(base)
+  })
 
-      await user.click(screen.getByText('Formation RP travailleurs'))
-      await user.type(await screen.findByLabelText(/Date de réalisation/), '10/02/2025')
-      await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
-      await waitFor(() => expect(screen.queryByLabelText(/Date de réalisation/)).not.toBeInTheDocument())
+  async function ouvrirHabilitation() {
+    const user = userEvent.setup()
+    renderWithProviders(<TravailleurFiche />, { route: '/travailleurs/1' })
+    await user.click(await screen.findByRole('button', { name: /Habilitation/ }))
+    await screen.findByText("Items d'habilitation")
+    return user
+  }
 
-      await user.click(screen.getByText('Formation RP patients'))
-      await user.type(await screen.findByLabelText(/Date de réalisation/), '11/02/2025')
-      await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
-      // Les lectures en cours aboutissent (avec l'état de la base au moment de la lecture).
-      await waitFor(() => expect(enAttente.length).toBeGreaterThan(0))
-      bloquer = false
-      enAttente.splice(0).forEach(f => f())
+  it('deuxItemsAvantRafraichissement_laDateDuPremierEstGardee', async () => {
+    const user = await ouvrirHabilitation()
+    await user.click(screen.getByText('Formation RP travailleurs'))
+    await user.type(await screen.findByLabelText(/Date de réalisation/), '10/02/2025')
+    await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+    await waitFor(() => expect(screen.queryByLabelText(/Date de réalisation/)).not.toBeInTheDocument())
+    lectureEnEchec = false
 
-      await waitFor(() => expect(enBase.formation_rp_patients_date).toBe('2025-02-11'))
-      expect(enBase.formation_rp_travailleurs_date).toBe('2025-02-10')
-    } finally {
-      vi.mocked(invoke).mockImplementation(base)
-    }
+    await user.click(screen.getByText('Formation RP patients'))
+    await user.type(await screen.findByLabelText(/Date de réalisation/), '11/02/2025')
+    await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+
+    await waitFor(() => expect(enBase.formation_rp_patients_date).toBe('2025-02-11'))
+    expect(enBase.formation_rp_travailleurs_date).toBe('2025-02-10')
+  })
+
+  it('delaiDejaEnregistre_cacheEnRetard_pasDeNouvelleProposition', async () => {
+    const user = await ouvrirHabilitation()
+    await user.click(screen.getByText('Formation RP travailleurs'))
+    await user.type(await screen.findByLabelText(/Date de réalisation/), '10/02/2025')
+    const delai = screen.getByLabelText(/Délai d'alerte/)
+    await user.clear(delai)
+    await user.type(delai, '7')
+    await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+    // Délai changé : proposition de l'appliquer aux autres travailleurs, refusée ici.
+    expect(await screen.findByRole('heading', { name: "Délai d'alerte modifié" })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Fermer' }))
+    lectureEnEchec = false
+
+    // Même délai renvoyé avec une autre date : la base a déjà 7 mois, aucune nouvelle proposition.
+    await user.click(screen.getByText('Formation RP travailleurs'))
+    const date = await screen.findByLabelText(/Date de réalisation/)
+    await user.clear(date)
+    await user.type(date, '12/02/2025')
+    const delai2 = screen.getByLabelText(/Délai d'alerte/)
+    await user.clear(delai2)
+    await user.type(delai2, '7')
+    await user.click(screen.getByRole('button', { name: /^Enregistrer$/ }))
+    await waitFor(() => expect(enBase.formation_rp_travailleurs_date).toBe('2025-02-12'))
+    await waitFor(() => expect(screen.queryByLabelText(/Date de réalisation/)).not.toBeInTheDocument())
+    expect(screen.queryByRole('heading', { name: "Délai d'alerte modifié" })).not.toBeInTheDocument()
+    expect(enBase.delai_alerte_formation_rp_trav).toBe(7)
   })
 })

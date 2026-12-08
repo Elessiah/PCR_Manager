@@ -11,8 +11,7 @@ type FieldProps = React.HTMLAttributes<HTMLDivElement>;
 
 export const Field = React.forwardRef<HTMLDivElement, FieldProps>(
   ({ className, ...props }, ref) => (
-    // `min-w-0` : une valeur longue (e-mail) ne force jamais la colonne de grille à s'élargir.
-    <div ref={ref} className={cn('flex flex-col gap-1.5 min-w-0', className)} {...props} />
+    <div ref={ref} className={cn('flex flex-col gap-1.5', className)} {...props} />
   )
 );
 
