@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { useLocation, useNavigate } from 'react-router';
+import { useLocation, useNavigate, useNavigationType } from 'react-router';
 import { renderWithProviders, screen, fireEvent, within, waitFor } from '../../../test/test-utils';
 import Actions from '../Actions';
 import { invoke } from '@tauri-apps/api/core';
@@ -133,6 +133,19 @@ describe('Actions — filtres statut et catégorie (lot U)', () => {
     expect(pill(/^À prévoir/)).toHaveAttribute('aria-pressed', 'true');
     expect(lignes()).toHaveLength(1);
     expect(screen.getByRole('status')).toHaveTextContent('1 action');
+  });
+
+  it('filtres_ancienneValeurAVenir_adresseReecriteEnRemplacement', async () => {
+    function TypeNavigation() {
+      return <div data-testid="type-navigation">{useNavigationType()}</div>;
+    }
+    renderWithProviders(<><Actions /><Emplacement /><TypeNavigation /></>, { route: '/actions?statut=a_venir&categorie=zzz', path: '/actions' });
+    await waitFor(() => expect(emplacement()).toBe('/actions?statut=a_prevoir'));
+    expect(pill(/^À prévoir/)).toHaveAttribute('aria-pressed', 'true');
+    // Remplacement de l'entrée d'historique, pas d'ajout : le retour arrière ne ramène pas l'ancienne adresse.
+    expect(screen.getByTestId('type-navigation').textContent).toBe('REPLACE');
+    fireEvent.click(screen.getByRole('button', { name: 'Précédent' }));
+    expect(emplacement()).toBe('/actions?statut=a_prevoir');
   });
 
   it('filtres_retourArriereEtAvant', async () => {

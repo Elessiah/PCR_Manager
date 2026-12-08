@@ -133,6 +133,15 @@ export function ecrireFiltres(params: URLSearchParams, filtres: Filtres): URLSea
   return next;
 }
 
+/**
+ * Adresse canonique : valeur ancienne (`a_venir`), inconnue ou en double réécrite. Renvoie `null`
+ * si l'adresse est déjà canonique (rien à remplacer dans l'historique).
+ */
+export function adresseNormalisee(params: URLSearchParams): URLSearchParams | null {
+  const next = ecrireFiltres(params, lireFiltres(params));
+  return next.toString() === params.toString() ? null : next;
+}
+
 export function filtresActifs(filtres: Filtres): boolean {
   return filtres.statut !== FILTRES_PAR_DEFAUT.statut || filtres.categorie !== FILTRES_PAR_DEFAUT.categorie;
 }

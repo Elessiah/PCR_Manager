@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery, useQueries } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router';
 import { ChevronRight } from 'lucide-react';
@@ -23,6 +23,7 @@ import { ArFaitModal } from '../appareils/ArFaitModal';
 import type { StatusColor } from '../../lib/status';
 import {
   DOMAINE_DE,
+  adresseNormalisee,
   FILTRES_PAR_DEFAUT,
   LIBELLE_DOMAINE,
   appliquerFiltres,
@@ -66,6 +67,12 @@ export default function Actions() {
     // Bouton déjà actif : pas de nouvelle entrée d'historique (le retour arrière resterait sans effet).
     if (next.toString() !== searchParams.toString()) setSearchParams(next);
   };
+  // Adresse ancienne (`?statut=a_venir`) ou valeur inconnue : réécrite tout de suite, en
+  // remplaçant l'entrée d'historique (pas de nouvelle entrée, le retour arrière reste direct).
+  useEffect(() => {
+    const canonique = adresseNormalisee(searchParams);
+    if (canonique) setSearchParams(canonique, { replace: true });
+  }, [searchParams, setSearchParams]);
   const [arEnCours, setArEnCours] = useState<{ itemId: number; depuis: string; libelle: string } | null>(null);
   const jour = useTodayIso();
 

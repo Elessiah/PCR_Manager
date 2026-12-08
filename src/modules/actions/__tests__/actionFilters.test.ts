@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { StatusColor } from '../../../lib/status';
 import {
+  adresseNormalisee,
   appliquerFiltres,
   correspondCategorie,
   correspondStatut,
@@ -54,6 +55,54 @@ describe('lireFiltres', () => {
     expect(lireFiltres(p('statut=a_venir')).statut).toBe('a_prevoir');
     expect(lireFiltres(p('categorie=controles')).categorie).toBe('controle');
     expect(lireFiltres(p('categorie=verifications')).categorie).toBe('verification');
+  });
+});
+
+describe('lireFiltres, adresses hostiles', () => {
+  it('lireFiltres_valeursEncodees_decodeesPuisListeBlanche', () => {
+    // Valeur valide encodée : décodée par URLSearchParams puis acceptée.
+    expect(lireFiltres(p('statut=en%5Fretard')).statut).toBe('en_retard');
+    // Espaces, octet nul, balise, crochets : refusés.
+    expect(lireFiltres(p('statut=en_retard%20')).statut).toBe('tout');
+    expect(lireFiltres(p('statut=en_retard%00')).statut).toBe('tout');
+    expect(lireFiltres(p('categorie=%3Cimg%20src%3Dx%3E')).categorie).toBe('toutes');
+    expect(lireFiltres(p('statut[]=en_retard&categorie[0]=appareils'))).toEqual({ statut: 'tout', categorie: 'toutes' });
+  });
+
+  it('lireFiltres_valeurRepetee_premiereSeulement', () => {
+    expect(lireFiltres(p('statut=zzz&statut=en_retard')).statut).toBe('tout');
+    expect(lireFiltres(p('statut=en_retard&statut=zzz')).statut).toBe('en_retard');
+  });
+
+  it('lireFiltres_valeurTresLongue_ignoree', () => {
+    const longue = 'en_retard'.repeat(20000);
+    expect(lireFiltres(p(`statut=${longue}&categorie=${longue}`))).toEqual({ statut: 'tout', categorie: 'toutes' });
+  });
+});
+
+describe('adresseNormalisee', () => {
+  it('adresseNormalisee_dejaCanonique_null', () => {
+    expect(adresseNormalisee(p(''))).toBeNull();
+    expect(adresseNormalisee(p('statut=en_retard&categorie=appareils'))).toBeNull();
+  });
+
+  it('adresseNormalisee_ancienneValeur_reecrite', () => {
+    expect(adresseNormalisee(p('statut=a_venir'))?.toString()).toBe('statut=a_prevoir');
+    expect(adresseNormalisee(p('statut=a_venir&categorie=controles'))?.toString()).toBe('statut=a_prevoir&categorie=controle');
+  });
+
+  it('adresseNormalisee_valeurInconnueOuDoublon_retiree', () => {
+    expect(adresseNormalisee(p('statut=zzz&categorie=__proto__'))?.toString()).toBe('');
+    expect(adresseNormalisee(p('statut=tout&categorie=toutes'))?.toString()).toBe('');
+    expect(adresseNormalisee(p('statut=en_retard&statut=zzz'))?.toString()).toBe('statut=en_retard');
+  });
+
+  it('adresseNormalisee_idempotente', () => {
+    for (const q of ['statut=a_venir', 'statut=zzz&x=1', 'categorie=rapports&statut=en_retard&statut=a']) {
+      const once = adresseNormalisee(p(q));
+      expect(once).not.toBeNull();
+      expect(adresseNormalisee(once as URLSearchParams)).toBeNull();
+    }
   });
 });
 
