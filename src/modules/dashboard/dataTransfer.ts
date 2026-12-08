@@ -125,13 +125,21 @@ export const FORMATIONS_MODIFIEES = "Import interrompu, aucune donnée n'a été
 /** Miroir de MAINTENANCES_MODIFIEES (Rust, import_maintenance.rs). */
 export const MAINTENANCES_MODIFIEES = "Import interrompu, aucune donnée n'a été modifiée : les pannes, maintenances ou vérifications techniques internes de ce poste ont été modifiées depuis l'analyse du fichier. Relancez l'import pour voir les valeurs à jour.";
 
+/** Miroirs de `RATTACHEMENT_REQUIS` / `RATTACHEMENT_INVALIDE` (Rust, décision du 08/12/2026) :
+ *  établissements de ce poste changés depuis les choix « Fusionner dans » / « Créer ». */
+export const RATTACHEMENT_REQUIS = "Import interrompu, aucune donnée n'a été modifiée : choisissez, pour chaque établissement de la sauvegarde qui n'existe pas sur ce poste, s'il faut le fusionner dans un établissement existant ou créer une nouvelle entreprise.";
+export const RATTACHEMENT_INVALIDE = "Import interrompu, aucune donnée n'a été modifiée : les choix des établissements ne correspondent plus au fichier ou à ce poste. Relancez l'import.";
+
 /** Refus de l'import parce que les différences affichées sont périmées : message à afficher
  *  (retour au formulaire, fichier et code conservés), ou null pour une autre erreur. */
 export function messageAnalysePerimee(err: unknown): string | null {
   const m = rawMessage(err);
-  for (const msg of [ETABLISSEMENT_MODIFIE, DELAIS_MODIFIES, EVALUATIONS_MODIFIEES, FORMATIONS_MODIFIEES, MAINTENANCES_MODIFIEES]) {
+  for (const msg of [ETABLISSEMENT_MODIFIE, DELAIS_MODIFIES, EVALUATIONS_MODIFIEES, FORMATIONS_MODIFIEES, MAINTENANCES_MODIFIEES, RATTACHEMENT_REQUIS, RATTACHEMENT_INVALIDE]) {
     if (m.includes(msg)) return msg;
   }
+  // Nom choisi pour « Créer une nouvelle entreprise » pris entre-temps sur ce poste : les choix
+  // sont à refaire depuis le début de l'import.
+  if (/Import interrompu, aucune donnée n'a été modifiée : un autre établissement s'appelle déjà/.test(m)) return m;
   return null;
 }
 

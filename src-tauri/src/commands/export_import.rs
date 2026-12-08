@@ -88,6 +88,12 @@ pub struct ExportPayload {
     /// dans `documents`). Jamais sérialisé.
     #[serde(skip)]
     pub(crate) documents_prepares: Option<Vec<Option<sauvegarde_flux::DocumentPrepare>>>,
+    /// Choix de l'utilisateur pour les établissements du fichier sans correspondant par leur nom
+    /// (`import_etablissement::Rattachement`, décision du 08/12/2026), donnés à l'analyse et à
+    /// l'import par l'application. `None` (tests) : un tel établissement est créé. Jamais
+    /// sérialisé.
+    #[serde(skip)]
+    pub(crate) rattachements: Option<Vec<crate::commands::import_etablissement::Rattachement>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -768,6 +774,7 @@ pub async fn data_export_encrypted(
             grilles_vt_interne,
             documents: Vec::new(),
             documents_prepares: None,
+            rattachements: None,
         };
 
         // Bornes de l'import (nombre de lignes, de documents…) : une sauvegarde que l'import
@@ -1090,6 +1097,9 @@ pub async fn data_import_encrypted(
     choix_maintenances: Option<crate::commands::import_maintenance::ChoixMaintenances>,
     // `AnalyseImport.jour_analyse` : jour de référence des dates futures, le même qu'à l'analyse.
     jour_analyse: Option<String>,
+    // Choix de l'utilisateur pour les établissements sans correspondant par leur nom (les mêmes
+    // qu'à la dernière analyse) ; absent : aucun choix, un tel établissement fait refuser l'import.
+    rattachements: Option<Vec<crate::commands::import_etablissement::Rattachement>>,
 ) -> Result<ImportResultExtended, String> {
     auth_totp::ensure_authenticated(&session)?;
     let dossier = crate::commands::document::dossier_application(&app_handle)?;
@@ -1098,8 +1108,10 @@ pub async fn data_import_encrypted(
     // pour l'import. Documents préparés (`prepares`) supprimés à la sortie de cette fonction,
     // erreur ou panique comprises, sauf ceux gardés après la validation.
     drop(state.get()?);
-    let (payload, mut prepares) =
+    let (mut payload, mut prepares) =
         lire_sauvegarde_hors_verrou(app_handle.clone(), dossier.clone(), fichier.clone(), Zeroizing::new(code), true).await?;
+    // Jamais de création ni de fusion d'un établissement sans le choix de l'utilisateur.
+    payload.rattachements = Some(rattachements.unwrap_or_default());
     let mut conn = reprendre_base_apres_lecture(&state, &session)?;
 
     let tx = conn.transaction().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
@@ -1220,7 +1232,13 @@ fn importer_payload_complet(
     // travailleurs et appareils du fichier sont rattachés à l'établissement correspondant de
     // la base, jamais à un autre établissement qui porterait le même id.
     let bilan_etablissements =
-        crate::commands::import_etablissement::importer_etablissements(tx, &payload.etablissements, choix, appariement_vu)?;
+        crate::commands::import_etablissement::importer_etablissements(
+            tx,
+            &payload.etablissements,
+            choix,
+            appariement_vu,
+            payload.rattachements.as_deref(),
+        )?;
     let etablissements_base = &bilan_etablissements.correspondances;
     // Logo (lot F) : repris du fichier seulement si l'établissement de la base n'en a pas ;
     // un logo invalide (type, taille) est ignoré.
@@ -2563,13 +2581,17 @@ impl EtablissementsImport {
     /// Appariement lu sans rien écrire (analyse, ou début de l'import).
     pub(crate) fn apparier(conn: &rusqlite::Connection, payload: &ExportPayload) -> Result<Self, String> {
         use crate::commands::import_etablissement::Cible;
-        let appariement = crate::commands::import_etablissement::apparier_etablissements(conn, &payload.etablissements)?;
+        let appariement = crate::commands::import_etablissement::apparier_etablissements(
+            conn,
+            &payload.etablissements,
+            payload.rattachements.as_deref(),
+        )?;
         let mut base = std::collections::HashMap::new();
         for (e, cible) in &appariement {
             if let Some(id) = e["id"].as_i64() {
                 let b = match cible {
                     Cible::Existant(b) | Cible::Rattache(b) | Cible::Nouveau(b) => Some(*b),
-                    Cible::Refuse => None,
+                    Cible::Refuse | Cible::ADecider => None,
                 };
                 base.entry(id).or_insert(b);
             }
@@ -4315,6 +4337,8 @@ mod tests {
     /// `super::importer_payload` sur le fichier tel quel.
     fn fichier_complet(conn: &rusqlite::Connection, payload: &ExportPayload) -> ExportPayload {
         let mut complet: ExportPayload = serde_json::from_value(serde_json::to_value(payload).unwrap()).unwrap();
+        // Choix des établissements (jamais sérialisés) : gardés.
+        complet.rattachements = payload.rattachements.clone();
         let cites = |listes: &[&Vec<serde_json::Value>], cle: &str| -> std::collections::BTreeSet<i64> {
             listes.iter().flat_map(|l| l.iter().filter_map(|x| x[cle].as_i64())).collect()
         };
@@ -4517,6 +4541,67 @@ mod tests {
         }
     }
 
+    /// Décision utilisateur du 08/12/2026 : les trois formats de sauvegarde (fixtures) sur un poste
+    /// à un seul établissement d'un autre nom. Sans choix : refus, rien n'est écrit ; « Fusionner
+    /// dans » : tout dans l'établissement choisi ; « Créer une nouvelle entreprise » : tout dans
+    /// le nouvel établissement, sous le nom choisi. Aucune perte dans les deux cas.
+    #[test]
+    fn fixtures_anciens_formats_etablissement_d_un_autre_nom_choix_de_l_utilisateur() {
+        use crate::commands::import_etablissement::{Rattachement, RATTACHEMENT_REQUIS};
+        let dir = tempfile::tempdir().unwrap();
+        for (fixture, code) in [(FIXTURE_PCREXP01, "FIXTR-V1AB2"), (FIXTURE_PCREXP02, "FIXTR-V2CD3"), (FIXTURE_PCREXP03, CODE_FIXTURE_V3)] {
+            let jeton = deposer_import(dir.path(), &octets(fixture));
+            let (mut p, _) = lire_sauvegarde_en_cours(dir.path(), &jeton, code, false, &|| Ok(())).unwrap();
+            let poste = || {
+                let c = db_vide();
+                c.execute("INSERT INTO etablissement (id, denomination) VALUES (1, 'Clinique Locale')", []).unwrap();
+                crate::db::completer_delais_etablissements(&c).unwrap();
+                c
+            };
+            let ids_travailleurs = |c: &rusqlite::Connection| -> Vec<(i64, i64)> {
+                c.prepare("SELECT id, etablissement_id FROM travailleur ORDER BY id")
+                    .unwrap()
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .unwrap()
+                    .collect::<rusqlite::Result<_>>()
+                    .unwrap()
+            };
+            assert!(!p.travailleurs.is_empty());
+
+            // Sans choix : refus, rien n'est écrit.
+            let mut dst = poste();
+            p.rattachements = Some(vec![]);
+            let tx = dst.transaction().unwrap();
+            assert_eq!(importer_payload(&tx, &p).unwrap_err(), RATTACHEMENT_REQUIS);
+            drop(tx);
+            assert_eq!((compter(&dst, "etablissement"), compter(&dst, "travailleur")), (1, 0));
+
+            // Fusionner dans l'établissement n°1.
+            p.rattachements = Some(vec![Rattachement { ligne: 0, fusionner_dans: Some(1), denomination: None }]);
+            importer_tout(&mut dst, &p);
+            let t = ids_travailleurs(&dst);
+            assert_eq!(t.len(), p.travailleurs.len());
+            assert!(t.iter().all(|(_, e)| *e == 1));
+            assert_eq!(compter(&dst, "etablissement"), 1);
+            assert_eq!(compter(&dst, "appareil"), p.appareils.len() as i64);
+
+            // Créer une nouvelle entreprise.
+            let mut dst = poste();
+            p.rattachements = Some(vec![Rattachement { ligne: 0, fusionner_dans: None, denomination: Some("Fixture Lyon".into()) }]);
+            importer_tout(&mut dst, &p);
+            let nouveau: i64 = dst.query_row("SELECT id FROM etablissement WHERE denomination = 'Fixture Lyon'", [], |r| r.get(0)).unwrap();
+            assert_ne!(nouveau, 1);
+            let t = ids_travailleurs(&dst);
+            assert_eq!(t.len(), p.travailleurs.len());
+            assert!(t.iter().all(|(_, e)| *e == nouveau));
+            assert_eq!(compter(&dst, "appareil"), p.appareils.len() as i64);
+            let delais: i64 = dst
+                .query_row("SELECT COUNT(*) FROM etablissement_delai_alerte WHERE etablissement_id = ?1", [nouveau], |r| r.get(0))
+                .unwrap();
+            assert!(delais > 0, "délais d'alerte du nouvel établissement");
+        }
+    }
+
     /// Import du fichier transmis : documents écrits dans `documents/` pendant la lecture,
     /// supprimés si le résultat est abandonné (import refusé ensuite), gardés seulement par
     /// `garder`.
@@ -4714,6 +4799,7 @@ mod tests {
             grilles_vt_interne: vec![json!({"id": 1, "libelle": "Grille"})],
             documents: vec![json!({"id": 1, "nom": "rapport.pdf", "contenu": general_purpose::STANDARD.encode([0u8, 1, 2, 255, 254, 37, 80, 68, 70])})],
             documents_prepares: None,
+            rattachements: None,
         }
     }
 
@@ -6675,7 +6761,7 @@ mod tests {
     }
 
     #[test]
-    fn importer_payload_etablissement_renomme_meme_siret_rattache() {
+    fn importer_payload_etablissement_renomme_meme_siret_fusion_choisie_rattache() {
         let mut dst = db_avec_appareil();
         dst.execute_batch(
             "UPDATE etablissement SET siret = '12345678901234' WHERE id = 1;
@@ -6684,6 +6770,8 @@ mod tests {
         ).unwrap();
         let mut payload = payload_vide();
         payload.etablissements = vec![json!({"id": 1, "denomination": "Clinique Nord", "siret": "12345678901234"})];
+        // Décision du 08/12/2026 : autre nom, même SIRET : fusion seulement sur choix de l'utilisateur.
+        payload.rattachements = Some(vec![crate::commands::import_etablissement::Rattachement { ligne: 0, fusionner_dans: Some(1), denomination: None }]);
         payload.appareils = vec![json!({"id": 1, "etablissement_id": 1, "designation": "App", "lieu_utilisation": "Bloc A", "utilisation_partagee": 0})];
         payload.controles_qualite = vec![externe_fichier(1)];
 
@@ -6859,7 +6947,7 @@ mod tests {
     }
 
     #[test]
-    fn importer_payload_etablissement_siret_prioritaire_sur_denomination() {
+    fn importer_payload_etablissement_meme_nom_autre_que_le_choix_fusion_choisie_gagne() {
         let mut dst = db_avec_appareil();
         dst.execute_batch(
             "UPDATE etablissement SET denomination = 'Clinique' WHERE id = 1;
@@ -6868,6 +6956,17 @@ mod tests {
         let mut payload = payload_vide();
         payload.etablissements = vec![json!({"id": 1, "denomination": "Clinique", "siret": "12345678901234"})];
         payload.appareils = vec![json!({"id": 5, "etablissement_id": 1, "designation": "Scanner", "utilisation_partagee": 0})];
+        // « Clinique » (sans SIRET) correspond par son nom : apparié à l'établissement n°1 sans question.
+        let detail = crate::commands::import_etablissement::apparier_detail(&dst, &payload.etablissements, Some(&[])).unwrap();
+        assert!(detail.1.is_empty());
+        assert_eq!(detail.0[0].1, crate::commands::import_etablissement::Cible::Existant(1));
+        // SIRET de la base n°1 renseigné et différent : plus de correspondant par le nom, l'utilisateur
+        // choisit (ici la n°2, même SIRET).
+        dst.execute("UPDATE etablissement SET siret = '73282932000074' WHERE id = 1", []).unwrap();
+        let detail = crate::commands::import_etablissement::apparier_detail(&dst, &payload.etablissements, Some(&[])).unwrap();
+        assert_eq!(detail.1.len(), 1);
+        assert_eq!((detail.1[0].meme_siret, detail.1[0].meme_nom), (Some(2), Some(1)));
+        payload.rattachements = Some(vec![crate::commands::import_etablissement::Rattachement { ligne: 0, fusionner_dans: Some(2), denomination: None }]);
 
         let resultat = importer_tout(&mut dst, &payload);
 
@@ -6877,11 +6976,12 @@ mod tests {
     }
 
     #[test]
-    fn importer_payload_un_etablissement_de_chaque_cote_noms_differents_meme_etablissement() {
+    fn importer_payload_un_etablissement_de_chaque_cote_noms_differents_fusion_choisie() {
         let mut dst = db_avec_appareil();
         dst.execute("UPDATE etablissement SET denomination = 'CHU de Lyon' WHERE id = 1", []).unwrap();
         let mut payload = payload_vide();
         payload.etablissements = vec![json!({"id": 1, "denomination": "CHU Lyon"})];
+        payload.rattachements = Some(vec![crate::commands::import_etablissement::Rattachement { ligne: 0, fusionner_dans: Some(1), denomination: None }]);
         payload.travailleurs = vec![json!({"id": 5, "etablissement_id": 1, "nom": "Martin", "prenom": "Paul"})];
         payload.appareils = vec![json!({"id": 5, "etablissement_id": 1, "designation": "Scanner", "utilisation_partagee": 0})];
 

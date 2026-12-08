@@ -16,6 +16,7 @@ import type {
   ExportEncryptedResult,
   ImportResultExtended,
   AnalyseImport,
+  Rattachement,
   ChoixEtablissement,
   ChoixDelais,
   ChoixEvaluations,
@@ -417,10 +418,12 @@ export const api = {
     /** Fichier transmis supprimé (fenêtre fermée, autre fichier choisi). */
     importFichierAbandonner: (fichier: string) => invoke<void>('data_import_fichier_abandonner', { fichier }),
     /** Première étape de l'import : conflits avec l'établissement existant (rien n'est écrit). */
-    analyseImport: (input: { fichier: string; code: string }) =>
+    analyseImport: (input: { fichier: string; code: string; rattachements?: Rattachement[] }) =>
       invoke<AnalyseImport>('data_import_analyser', {
         fichier: input.fichier,
         code: input.code,
+        // Choix des établissements sans correspondant (deuxième analyse) ; absent : première analyse.
+        rattachements: input.rattachements ?? null,
       }),
     importEncrypted: (input: {
       /** Fichier transmis (`importFichierDebut`). */
@@ -439,6 +442,8 @@ export const api = {
       choixMaintenances?: ChoixMaintenances;
       /** `AnalyseImport.jour_analyse` : jour de référence des dates futures. */
       jourAnalyse?: string;
+      /** Choix des établissements sans correspondant, les mêmes qu'à la dernière analyse. */
+      rattachements?: Rattachement[];
     }) =>
       invoke<ImportResultExtended>('data_import_encrypted', {
         fichier: input.fichier,
@@ -450,6 +455,7 @@ export const api = {
         choixFormations: input.choixFormations ?? { formationsImportees: [], formationsVues: [] },
         choixMaintenances: input.choixMaintenances ?? { maintenancesImportees: [], maintenancesVues: [] },
         jourAnalyse: input.jourAnalyse ?? null,
+        rattachements: input.rattachements ?? [],
       }),
   },
 

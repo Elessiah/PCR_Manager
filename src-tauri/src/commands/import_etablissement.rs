@@ -120,6 +120,13 @@ pub struct ConflitEtablissement {
 
 #[derive(Debug, Serialize)]
 pub struct AnalyseImport {
+    /// Un établissement du fichier attend le choix de l'utilisateur (fusion ou création) :
+    /// l'interface affiche l'étape « Établissements » puis relance l'analyse avec les choix.
+    pub rattachements_requis: bool,
+    /// Établissements du fichier sans correspondant par leur nom (décision du 08/12/2026).
+    pub etablissements_a_rattacher: Vec<EtablissementARattacher>,
+    /// Établissements de ce poste, proposés dans « Fusionner dans ».
+    pub etablissements_poste: Vec<EtablissementPoste>,
     pub conflits_etablissement: Vec<ConflitEtablissement>,
     /// Appariement vu à l'analyse (voir `appariement_vu`) : renvoyé à la confirmation, l'import
     /// est refusé s'il a changé depuis.
@@ -377,6 +384,9 @@ pub enum Cible {
     /// Ligne refusée (dénomination absente, comme l'ancien `INSERT OR IGNORE` sur une colonne
     /// NOT NULL) : rien n'est créé, ses lignes liées sont refusées.
     Refuse,
+    /// Aucun établissement de ce poste ne porte ce nom et l'utilisateur n'a pas encore choisi
+    /// (fusion ou création, décision du 08/12/2026) : l'import est refusé, rien n'est écrit.
+    ADecider,
 }
 
 fn norme_texte(v: Option<&str>) -> Option<String> {
@@ -394,19 +404,91 @@ fn norme_siret(v: Option<&str>) -> Option<String> {
     v.map(|s| s.split_whitespace().collect::<String>()).filter(|s| !s.is_empty())
 }
 
+/// Choix de l'utilisateur pour un établissement du fichier qu'aucun établissement de ce poste ne
+/// porte sous le même nom (décision utilisateur du 08/12/2026) : le fusionner dans un
+/// établissement de ce poste (`fusionner_dans`), ou créer une nouvelle entreprise sous la
+/// dénomination choisie (`denomination`). Exactement l'un des deux.
+#[derive(Debug, Default, Deserialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Rattachement {
+    /// Rang de l'établissement dans le fichier (`EtablissementARattacher::ligne`).
+    pub ligne: usize,
+    #[serde(default)]
+    pub fusionner_dans: Option<i64>,
+    #[serde(default)]
+    pub denomination: Option<String>,
+}
+
+/// Établissement du fichier sans correspondant par son nom : l'utilisateur choisit où le placer.
+#[derive(Debug, Serialize, PartialEq, Eq, Clone)]
+pub struct EtablissementARattacher {
+    /// Rang dans le fichier (doublons d'id retirés), repris dans `Rattachement::ligne`.
+    pub ligne: usize,
+    /// Dénomination du fichier (`DENOMINATION_PAR_DEFAUT` si elle est vide ou absente).
+    pub denomination: String,
+    pub siret: Option<String>,
+    /// Établissement de ce poste de même SIRET (sous un autre nom) : simple indication.
+    pub meme_siret: Option<i64>,
+    /// Établissement de ce poste de même nom mais d'un autre SIRET : simple indication.
+    pub meme_nom: Option<i64>,
+}
+
+/// Établissement de ce poste, proposé dans « Fusionner dans ».
+#[derive(Debug, Serialize, PartialEq, Eq, Clone)]
+pub struct EtablissementPoste {
+    pub id: i64,
+    pub denomination: String,
+}
+
+/// Import confirmé sans le choix de l'utilisateur pour un établissement sans correspondant.
+pub const RATTACHEMENT_REQUIS: &str = "Import interrompu, aucune donnée n'a été modifiée : choisissez, pour chaque établissement de la sauvegarde qui n'existe pas sur ce poste, s'il faut le fusionner dans un établissement existant ou créer une nouvelle entreprise.";
+/// Choix reçus incohérents (établissement inconnu, choisi deux fois, ou ni fusion ni création).
+pub const RATTACHEMENT_INVALIDE: &str = "Import interrompu, aucune donnée n'a été modifiée : les choix des établissements ne correspondent plus au fichier ou à ce poste. Relancez l'import.";
+
+/// Établissements de ce poste (id, dénomination), pour la liste « Fusionner dans ».
+pub fn etablissements_poste(conn: &rusqlite::Connection) -> Result<Vec<EtablissementPoste>, String> {
+    conn.prepare("SELECT id, denomination FROM etablissement ORDER BY denomination COLLATE NOCASE, id")
+        .and_then(|mut st| {
+            st.query_map([], |r| {
+                Ok(EtablissementPoste { id: r.get(0)?, denomination: r.get::<_, Option<String>>(1)?.unwrap_or_default() })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(db_err())
+}
+
 /// Apparie les établissements du fichier (première occurrence de chaque id) à la base, en
-/// lecture seule (règles de l'import, lot A). Les ids sont propres à chaque poste ;
-/// l'application gère un seul établissement (id 1) : un seul établissement dans le fichier et
-/// un seul en base sont le même (renommé, SIRET saisi d'un seul côté), sauf SIRET renseignés
-/// des deux côtés et différents. Sinon, un établissement du fichier est celui de la base de
-/// même SIRET (renseigné des deux côtés, cherché dans toute la base d'abord), sinon de même
-/// dénomination (casse et blancs ignorés, SIRET non contradictoire) ; sinon il est ajouté,
-/// sous son id s'il est libre, sinon sous un nouvel id. Un établissement ajouté par une ligne
-/// précédente du fichier compte comme présent pour les lignes suivantes.
+/// lecture seule. Décision utilisateur du 08/12/2026 : un établissement du fichier est celui de
+/// la base de même dénomination (casse et blancs ignorés, SIRET non contradictoire ; une
+/// dénomination vide vaut `DENOMINATION_PAR_DEFAUT`) ; jamais de fusion silencieuse entre deux
+/// noms différents, même avec un seul établissement de chaque côté ou le même SIRET.
+///
+/// Sans correspondant : avec `rattachements` (import de l'application), c'est le choix de
+/// l'utilisateur qui s'applique (fusion dans un établissement de ce poste, ou création sous la
+/// dénomination choisie, unique, casse ignorée) ; sans choix pour cette ligne : `ADecider`
+/// (l'import est refusé). Les choix sont validés : ligne inconnue ou déjà appariée par son nom,
+/// ligne choisie deux fois, établissement inconnu, dénomination vide ou déjà prise, plus de
+/// `MAX_ETABLISSEMENTS` : refus. Sans `rattachements` (tests) : ajouté sous son id s'il est
+/// libre, sinon sous un nouvel id. Un établissement ajouté par une ligne précédente du fichier
+/// (sous le nom du fichier) compte comme présent pour les lignes suivantes ; un établissement
+/// créé sous un nom choisi n'est jamais retrouvé par une autre ligne.
 pub fn apparier_etablissements<'a>(
     conn: &rusqlite::Connection,
     etablissements: &'a [serde_json::Value],
+    rattachements: Option<&[Rattachement]>,
 ) -> Result<Vec<(&'a serde_json::Value, Cible)>, String> {
+    Ok(apparier_detail(conn, etablissements, rattachements)?.0)
+}
+
+type Appariement<'a> = (Vec<(&'a serde_json::Value, Cible)>, Vec<EtablissementARattacher>);
+
+/// `apparier_etablissements`, avec la liste des établissements du fichier sans correspondant
+/// (remplie seulement avec `rattachements`).
+pub fn apparier_detail<'a>(
+    conn: &rusqlite::Connection,
+    etablissements: &'a [serde_json::Value],
+    rattachements: Option<&[Rattachement]>,
+) -> Result<Appariement<'a>, String> {
     let fichier = sans_doublons(etablissements);
     // (id, dénomination, SIRET, présent en base avant l'import)
     let mut base: Vec<(i64, Option<String>, Option<String>, bool)> = conn
@@ -419,13 +501,24 @@ pub fn apparier_etablissements<'a>(
         .into_iter()
         .map(|(id, d, s)| (id, nom_appariement(d.as_deref()), norme_siret(s.as_deref()), true))
         .collect();
+    let nombre_base = base.len();
     let mut prochain = base
         .iter()
         .map(|e| e.0)
         .chain(fichier.iter().filter_map(|e| e["id"].as_i64()))
         .fold(0, i64::max)
         + 1;
-    let un_de_chaque_cote = fichier.len() == 1 && base.len() == 1;
+    // Choix de l'utilisateur par ligne : une ligne choisie deux fois est refusée.
+    let mut par_ligne = std::collections::HashMap::new();
+    for r in rattachements.unwrap_or(&[]) {
+        if par_ligne.insert(r.ligne, r).is_some() {
+            return Err(RATTACHEMENT_INVALIDE.to_string());
+        }
+    }
+    let mut utilises = std::collections::HashSet::new();
+    // Noms déjà pris (casse et blancs ignorés) : ceux de ce poste, puis ceux choisis.
+    let mut noms_pris: std::collections::HashSet<String> = base.iter().filter_map(|b| b.1.clone()).collect();
+    let mut crees = 0usize;
     let nom_par_defaut = Some(DENOMINATION_PAR_DEFAUT.to_lowercase());
     let mut fusionnes = std::collections::HashSet::new();
     // SIRET du fichier : un établissement de la base portant l'un d'eux revient à cette ligne,
@@ -433,30 +526,87 @@ pub fn apparier_etablissements<'a>(
     let sirets_fichier: std::collections::HashSet<String> =
         fichier.iter().filter_map(|e| norme_siret(e["siret"].as_str())).collect();
     let mut resultat = Vec::with_capacity(fichier.len());
-    for e in fichier {
+    let mut a_rattacher = Vec::new();
+    for (k, e) in fichier.into_iter().enumerate() {
         let (denomination, siret) = (nom_appariement(e["denomination"].as_str()), norme_siret(e["siret"].as_str()));
         // Sans nom : dénomination vide, ou nom par défaut qu'un import précédent lui a donné
         // (fichier réexporté depuis un autre poste).
         let nom_vide = denomination == nom_par_defaut;
         let siret_contradictoire = |s: &Option<String>| siret.is_some() && s.is_some() && *s != siret;
-        let correspondant = if un_de_chaque_cote && !base.first().is_some_and(|b| siret_contradictoire(&b.2)) {
-            base.first()
-        } else {
-            base.iter().find(|(_, _, s, _)| siret.is_some() && *s == siret).or_else(|| {
-                base.iter().find(|(id, d, s, existant)| {
-                    denomination.is_some()
-                        && *d == denomination
-                        && (siret.is_none() || s.is_none())
-                        // Nom vide : seulement un établissement présent avant l'import et pas
-                        // encore apparié (deux établissements sans nom du fichier restent deux).
-                        && (!nom_vide
-                            || (*existant && !fusionnes.contains(id) && !s.as_ref().is_some_and(|s| sirets_fichier.contains(s))))
-                })
-            })
-        };
+        let correspondant = base.iter().find(|(id, d, s, existant)| {
+            denomination.is_some()
+                && *d == denomination
+                && !siret_contradictoire(s)
+                // Nom vide : seulement un établissement présent avant l'import et pas
+                // encore apparié (deux établissements sans nom du fichier restent deux).
+                // Un établissement de la base dont le SIRET est porté par une autre ligne du
+                // fichier lui est réservé.
+                && (!nom_vide
+                    || (*existant
+                        && !fusionnes.contains(id)
+                        && !s.as_ref().is_some_and(|s| sirets_fichier.contains(s) && Some(s) != siret.as_ref())))
+        });
         let cible = match correspondant {
             Some(&(id, _, _, true)) if fusionnes.insert(id) => Cible::Existant(id),
             Some(&(id, _, _, _)) => Cible::Rattache(id),
+            None if rattachements.is_some() => {
+                a_rattacher.push(EtablissementARattacher {
+                    ligne: k,
+                    denomination: e["denomination"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|d| !d.is_empty())
+                        .unwrap_or(DENOMINATION_PAR_DEFAUT)
+                        .to_string(),
+                    siret: siret.clone(),
+                    meme_siret: base.iter().find(|b| b.3 && siret.is_some() && b.2 == siret).map(|b| b.0),
+                    meme_nom: base.iter().find(|b| b.3 && denomination.is_some() && b.1 == denomination).map(|b| b.0),
+                });
+                match par_ligne.get(&k) {
+                    None => Cible::ADecider,
+                    Some(r) => {
+                        utilises.insert(k);
+                        match (r.fusionner_dans, r.denomination.as_deref()) {
+                            (Some(id), None) => {
+                                if !base.iter().any(|b| b.0 == id && b.3) {
+                                    return Err(RATTACHEMENT_INVALIDE.to_string());
+                                }
+                                if fusionnes.insert(id) {
+                                    Cible::Existant(id)
+                                } else {
+                                    Cible::Rattache(id)
+                                }
+                            }
+                            (None, Some(nom)) => {
+                                let Some(norme) = norme_texte(Some(nom)) else {
+                                    return Err(RATTACHEMENT_INVALIDE.to_string());
+                                };
+                                if !noms_pris.insert(norme) {
+                                    return Err(format!(
+                                        "Import interrompu, aucune donnée n'a été modifiée : un autre établissement s'appelle déjà « {} ». Choisissez une dénomination différente (ex. ajoutez la ville).",
+                                        nom.trim()
+                                    ));
+                                }
+                                crees += 1;
+                                if nombre_base + crees > crate::commands::export_import::MAX_ETABLISSEMENTS {
+                                    return Err(crate::commands::export_import::TROP_D_ETABLISSEMENTS_APRES_IMPORT.to_string());
+                                }
+                                let id = match e["id"].as_i64() {
+                                    Some(id) if !base.iter().any(|b| b.0 == id) => id,
+                                    _ => {
+                                        prochain += 1;
+                                        prochain - 1
+                                    }
+                                };
+                                // Nom choisi : jamais retrouvé par une autre ligne du fichier.
+                                base.push((id, None, siret, false));
+                                Cible::Nouveau(id)
+                            }
+                            _ => return Err(RATTACHEMENT_INVALIDE.to_string()),
+                        }
+                    }
+                }
+            }
             // Dénomination absente : refusé. Vide : créé sous `DENOMINATION_PAR_DEFAUT`.
             None if e["denomination"].as_str().is_none() => Cible::Refuse,
             None => {
@@ -474,7 +624,11 @@ pub fn apparier_etablissements<'a>(
         };
         resultat.push((e, cible));
     }
-    Ok(resultat)
+    // Choix pour une ligne inconnue ou déjà appariée par son nom : refus.
+    if par_ligne.keys().any(|k| !utilises.contains(k)) {
+        return Err(RATTACHEMENT_INVALIDE.to_string());
+    }
+    Ok((resultat, a_rattacher))
 }
 
 /// Appariement tel que vu à l'analyse, une entrée par ligne retenue du fichier (dans l'ordre) :
@@ -504,23 +658,29 @@ fn signature_appariement(conn: &rusqlite::Connection, appariement: &[(&serde_jso
                 "nouveau".to_string()
             }
             Cible::Refuse => "refuse".to_string(),
+            Cible::ADecider => "a-decider".to_string(),
         });
     }
     Ok(signature)
 }
 
 /// Appariement des établissements du fichier à la base (lecture seule), pour `AnalyseImport`.
-pub fn appariement_vu(conn: &rusqlite::Connection, etablissements: &[serde_json::Value]) -> Result<Vec<String>, String> {
-    signature_appariement(conn, &apparier_etablissements(conn, etablissements)?)
+pub fn appariement_vu(
+    conn: &rusqlite::Connection,
+    etablissements: &[serde_json::Value],
+    rattachements: Option<&[Rattachement]>,
+) -> Result<Vec<String>, String> {
+    signature_appariement(conn, &apparier_etablissements(conn, etablissements, rattachements)?)
 }
 
 /// Liste les conflits de tous les établissements du fichier (lecture seule).
 pub fn analyser_etablissements(
     conn: &rusqlite::Connection,
     etablissements: &[serde_json::Value],
+    rattachements: Option<&[Rattachement]>,
 ) -> Result<Vec<ConflitEtablissement>, String> {
     let mut conflits = Vec::new();
-    for (e, cible) in apparier_etablissements(conn, etablissements)? {
+    for (e, cible) in apparier_etablissements(conn, etablissements, rattachements)? {
         let Cible::Existant(id) = cible else { continue };
         if let Some(c) = conflit(conn, e, id)? {
             conflits.push(c);
@@ -559,7 +719,7 @@ fn mettre_a_jour(tx: &rusqlite::Connection, id: i64, actuelles: &Valeurs, v: &Va
 /// valeur invalide est laissée vide ; dénomination vide : `DENOMINATION_PAR_DEFAUT`). Chaque
 /// groupe d'échéances est repris s'il est cohérent. Aucun document : le chemin du K-bis de
 /// l'autre poste n'est pas repris (les documents ne sont pas exportés).
-fn creer(tx: &rusqlite::Connection, e: &serde_json::Value, id: i64) -> Result<usize, String> {
+fn creer(tx: &rusqlite::Connection, e: &serde_json::Value, id: i64, denomination: Option<&str>) -> Result<usize, String> {
     let mut v: Valeurs = Default::default();
     for (i, c) in CHAMPS.iter().enumerate().filter(|(_, c)| c.groupe == Groupe::Identite) {
         v[i] = valeur_importee(c, e[c.colonne].as_str());
@@ -568,6 +728,10 @@ fn creer(tx: &rusqlite::Connection, e: &serde_json::Value, id: i64) -> Result<us
         for (i, val) in groupe_importe(e, g).unwrap_or_default() {
             v[i] = val;
         }
+    }
+    // Dénomination choisie par l'utilisateur (« Créer une nouvelle entreprise »).
+    if let Some(d) = denomination {
+        v[0] = Some(d.trim().to_string());
     }
     if v[0].is_none() {
         v[0] = Some(DENOMINATION_PAR_DEFAUT.to_string());
@@ -597,9 +761,14 @@ pub fn importer_etablissements(
     etablissements: &[serde_json::Value],
     choix: &[ChoixEtablissement],
     appariement_analyse: Option<&[String]>,
+    rattachements: Option<&[Rattachement]>,
 ) -> Result<BilanEtablissements, String> {
     let mut bilan = BilanEtablissements::default();
-    let appariement = apparier_etablissements(tx, etablissements)?;
+    let appariement = apparier_etablissements(tx, etablissements, rattachements)?;
+    // Établissement sans correspondant que l'utilisateur n'a pas placé : refus avant toute écriture.
+    if appariement.iter().any(|(_, c)| *c == Cible::ADecider) {
+        return Err(RATTACHEMENT_REQUIS.to_string());
+    }
     // Appariement différent de celui de l'analyse (établissement renommé, ajouté, supprimé ou
     // modifié depuis) : une ligne vue comme nouvelle serait fusionnée, ou rattachée ailleurs,
     // sans que l'utilisateur l'ait vu, ou l'inverse. Refus avant toute écriture.
@@ -625,13 +794,14 @@ pub fn importer_etablissements(
     }
     // Établissements que l'import n'a pas pu créer : les lignes qui s'y rattachent sont refusées.
     let mut non_crees = std::collections::HashSet::new();
-    for (e, cible) in appariement {
+    for (k, (e, cible)) in appariement.into_iter().enumerate() {
         let id_base = match cible {
-            Cible::Refuse => continue,
+            Cible::Refuse | Cible::ADecider => continue,
             Cible::Rattache(id) if non_crees.contains(&id) => continue,
             Cible::Rattache(id) => id,
             Cible::Nouveau(id) => {
-                let n = creer(tx, e, id)?;
+                let nom = rattachements.and_then(|r| r.iter().find(|r| r.ligne == k)).and_then(|r| r.denomination.as_deref());
+                let n = creer(tx, e, id, nom)?;
                 if n == 0 {
                     non_crees.insert(id);
                     continue;
@@ -680,6 +850,9 @@ pub async fn data_import_analyser(
     // Sauvegarde transmise par la fenêtre (`data_import_fichier_debut`), jamais un chemin.
     fichier: String,
     code: String,
+    // Choix de l'utilisateur pour les établissements sans correspondant (deuxième analyse) ;
+    // absent : première analyse, les établissements à placer sont listés.
+    rattachements: Option<Vec<Rattachement>>,
 ) -> Result<AnalyseImport, String> {
     auth_totp::ensure_authenticated(&session)?;
     let dossier = crate::commands::document::dossier_application(&app_handle)?;
@@ -687,15 +860,21 @@ pub async fn data_import_analyser(
     // rendu pendant la lecture (Argon2id, flux entier authentifié), repris pour l'analyse. Les
     // documents sont vérifiés puis oubliés : rien n'est écrit.
     drop(state.get()?);
-    let (payload, _) = lire_sauvegarde_hors_verrou(app_handle, dossier, fichier, zeroize::Zeroizing::new(code), false).await?;
+    let (mut payload, _) = lire_sauvegarde_hors_verrou(app_handle, dossier, fichier, zeroize::Zeroizing::new(code), false).await?;
+    payload.rattachements = Some(rattachements.unwrap_or_default());
     let conn = reprendre_base_apres_lecture(&state, &session)?;
     // Mêmes bornes que l'import : un fichier qui serait refusé l'est dès l'analyse.
     verifier_bornes(&payload)?;
     crate::commands::import_maintenance::verifier_bornes(&payload)?;
     let jour = crate::commands::controle_qualite::aujourd_hui();
+    let rattachements = payload.rattachements.as_deref();
+    let (appariement, etablissements_a_rattacher) = apparier_detail(&conn, &payload.etablissements, rattachements)?;
     Ok(AnalyseImport {
-        conflits_etablissement: analyser_etablissements(&conn, &payload.etablissements)?,
-        appariement_etablissements: appariement_vu(&conn, &payload.etablissements)?,
+        rattachements_requis: appariement.iter().any(|(_, c)| *c == Cible::ADecider),
+        etablissements_a_rattacher,
+        etablissements_poste: etablissements_poste(&conn)?,
+        conflits_etablissement: analyser_etablissements(&conn, &payload.etablissements, rattachements)?,
+        appariement_etablissements: appariement_vu(&conn, &payload.etablissements, rattachements)?,
         conflits_delais: crate::commands::import_delais::analyser(&conn, &payload)?,
         conflits_evaluations: crate::commands::evaluation::analyser(&conn, &payload, &jour)?,
         conflits_formations: crate::commands::formation::analyser(&conn, &payload, &jour)?,
@@ -729,10 +908,25 @@ mod tests {
         conn
     }
 
+    /// Décision du 08/12/2026 : l'utilisateur choisit « Fusionner dans » l'établissement n°1 pour
+    /// la première ligne du fichier, dont le nom diffère de celui de ce poste.
+    fn dans_1() -> Vec<Rattachement> {
+        vec![Rattachement { ligne: 0, fusionner_dans: Some(1), denomination: None }]
+    }
+
     fn importer(conn: &mut rusqlite::Connection, etabs: &[serde_json::Value], choix: &[ChoixEtablissement]) -> Result<BilanEtablissements, String> {
+        importer_r(conn, etabs, choix, None)
+    }
+
+    fn importer_r(
+        conn: &mut rusqlite::Connection,
+        etabs: &[serde_json::Value],
+        choix: &[ChoixEtablissement],
+        r: Option<&[Rattachement]>,
+    ) -> Result<BilanEtablissements, String> {
         // Comme l'étape des conflits : les différences affichées accompagnent les choix.
-        let analyse = analyser_etablissements(conn, etabs).unwrap();
-        let existants: Vec<i64> = apparier_etablissements(conn, etabs)
+        let analyse = analyser_etablissements(conn, etabs, r).unwrap();
+        let existants: Vec<i64> = apparier_etablissements(conn, etabs, r)
             .unwrap()
             .into_iter()
             .filter_map(|(_, c)| if let Cible::Existant(id) = c { Some(id) } else { None })
@@ -750,9 +944,9 @@ mod tests {
             })
             .collect();
         let tx = conn.transaction().unwrap();
-        let r = importer_etablissements(&tx, etabs, &choix, None)?;
+        let bilan = importer_etablissements(&tx, etabs, &choix, None, r)?;
         tx.commit().unwrap();
-        Ok(r)
+        Ok(bilan)
     }
 
     fn vus_de(c: &ConflitEtablissement) -> Vec<ChampVu> {
@@ -787,7 +981,11 @@ mod tests {
     }
 
     fn noms_conflits(conn: &rusqlite::Connection, etabs: &[serde_json::Value]) -> Vec<String> {
-        let c = analyser_etablissements(conn, etabs).unwrap();
+        noms_conflits_r(conn, etabs, None)
+    }
+
+    fn noms_conflits_r(conn: &rusqlite::Connection, etabs: &[serde_json::Value], r: Option<&[Rattachement]>) -> Vec<String> {
+        let c = analyser_etablissements(conn, etabs, r).unwrap();
         c.first().map(|c| c.champs.iter().map(|ch| ch.champ.clone()).collect()).unwrap_or_default()
     }
 
@@ -807,21 +1005,21 @@ mod tests {
     fn analyser_etablissement_nouveau_aucun_conflit() {
         let conn = db_avec_etab();
         let etabs = [json!({"id": 2, "denomination": "Autre"}), json!({"denomination": "Sans id"})];
-        assert!(analyser_etablissements(&conn, &etabs).unwrap().is_empty());
+        assert!(analyser_etablissements(&conn, &etabs, None).unwrap().is_empty());
     }
 
     #[test]
     fn analyser_valeurs_identiques_aux_espaces_pres_aucun_conflit() {
         let conn = db_avec_etab();
         let etabs = [json!({"id": 1, "denomination": "  Clinique Locale ", "siret": "732 829 320 00074"})];
-        assert!(analyser_etablissements(&conn, &etabs).unwrap().is_empty());
+        assert!(analyser_etablissements(&conn, &etabs, None).unwrap().is_empty());
     }
 
     #[test]
     fn analyser_champ_vide_sur_ce_poste_aucun_conflit() {
         let conn = db_avec_etab();
         let etabs = [json!({"id": 1, "denomination": "Clinique Locale", "ville": "Lyon"})];
-        assert!(analyser_etablissements(&conn, &etabs).unwrap().is_empty());
+        assert!(analyser_etablissements(&conn, &etabs, None).unwrap().is_empty());
     }
 
     #[test]
@@ -829,7 +1027,7 @@ mod tests {
         let conn = db_avec_etab();
         conn.execute("UPDATE etablissement SET adresse = '1 rue A' WHERE id = 1", []).unwrap();
         let etabs = [json!({"id": 1, "denomination": "Clinique Importée", "siret": SIRET_A, "adresse": "2 rue B"})];
-        let conflits = analyser_etablissements(&conn, &etabs).unwrap();
+        let conflits = analyser_etablissements(&conn, &etabs, Some(&dans_1())).unwrap();
         assert_eq!(
             conflits,
             vec![ConflitEtablissement {
@@ -886,7 +1084,7 @@ mod tests {
         let conn = db_vide();
         conn.execute("INSERT INTO etablissement (id, denomination, numero_enregistrement) VALUES (1, 'C', 'N-1')", []).unwrap();
         let etabs = [json!({"id": 1, "numero_enregistrement": "é".repeat(100)})];
-        assert_eq!(noms_conflits(&conn, &etabs), vec!["numero_enregistrement"]);
+        assert_eq!(noms_conflits_r(&conn, &etabs, Some(&dans_1())), vec!["numero_enregistrement"]);
     }
 
     #[test]
@@ -902,7 +1100,7 @@ mod tests {
         let conn = db_vide();
         conn.execute("INSERT INTO etablissement (id, denomination, numero_enregistrement) VALUES (1, 'C', 'N-1')", []).unwrap();
         let etabs = [json!({"id": 1, "numero_enregistrement": "N-1", "enregistrement_date_echeance": "2029-03-31"})];
-        let champs = &analyser_etablissements(&conn, &etabs).unwrap()[0].champs;
+        let champs = &analyser_etablissements(&conn, &etabs, Some(&dans_1())).unwrap()[0].champs;
         assert_eq!(
             champs,
             &vec![ChampConflit {
@@ -920,7 +1118,7 @@ mod tests {
     fn analyser_id_en_double_un_seul_conflit() {
         let conn = db_avec_etab();
         let etabs = [json!({"id": 1, "denomination": "X"}), json!({"id": 1, "denomination": "Y"})];
-        assert_eq!(analyser_etablissements(&conn, &etabs).unwrap().len(), 1);
+        assert_eq!(analyser_etablissements(&conn, &etabs, Some(&dans_1())).unwrap().len(), 1);
     }
 
     #[test]
@@ -948,7 +1146,7 @@ mod tests {
         let mut conn = db_avec_etab();
         conn.execute("UPDATE etablissement SET adresse = '1 rue A' WHERE id = 1", []).unwrap();
         let etabs = [json!({"id": 1, "denomination": "Clinique Importée", "adresse": "2 rue B", "ville": "Lyon"})];
-        let bilan = importer(&mut conn, &etabs, &[]).unwrap();
+        let bilan = importer_r(&mut conn, &etabs, &[], Some(&dans_1())).unwrap();
         assert_eq!((bilan.ajoutes, bilan.champs_modifies), (0, 1));
         assert_eq!(texte(&conn, "denomination"), s("Clinique Locale"));
         assert_eq!(texte(&conn, "adresse"), s("1 rue A"));
@@ -960,7 +1158,7 @@ mod tests {
         let mut conn = db_avec_etab();
         conn.execute("UPDATE etablissement SET adresse = '1 rue A' WHERE id = 1", []).unwrap();
         let etabs = [json!({"id": 1, "denomination": "Clinique Importée", "adresse": "2 rue B"})];
-        let bilan = importer(&mut conn, &etabs, &choix(&["denomination"])).unwrap();
+        let bilan = importer_r(&mut conn, &etabs, &choix(&["denomination"]), Some(&dans_1())).unwrap();
         assert_eq!(bilan.champs_modifies, 1);
         assert_eq!(texte(&conn, "denomination"), s("Clinique Importée"));
         assert_eq!(texte(&conn, "adresse"), s("1 rue A"));
@@ -978,7 +1176,7 @@ mod tests {
     #[test]
     fn importer_groupes_echeances_vides_repris_en_bloc() {
         let mut conn = db_avec_etab();
-        importer(&mut conn, &[etab_export_complet()], &[]).unwrap();
+        importer_r(&mut conn, &[etab_export_complet()], &[], Some(&dans_1())).unwrap();
         assert_eq!(
             echeances_etab(&conn, 1),
             (s("CODEP-LYO-2024-012345"), s("2029-03-31"), s("2026-01-15"), s("2027-01-15"))
@@ -989,7 +1187,7 @@ mod tests {
     #[test]
     fn importer_irsn_sans_echeance_sur_groupe_vide_envoi_plus_un_an() {
         let mut conn = db_avec_etab();
-        importer(&mut conn, &[json!({"id": 1, "irsn_date_envoi": "2024-02-29"})], &[]).unwrap();
+        importer_r(&mut conn, &[json!({"id": 1, "irsn_date_envoi": "2024-02-29"})], &[], Some(&dans_1())).unwrap();
         assert_eq!(echeances_etab(&conn, 1), (None, None, s("2024-02-29"), s("2025-02-28")));
     }
 
@@ -1014,7 +1212,7 @@ mod tests {
         )
         .unwrap();
         let etabs = [json!({"id": 1, "ville": "Lyon", "irsn_date_envoi": "2026-06-01"})];
-        importer(&mut conn, &etabs, &choix(&["irsn_date_envoi"])).unwrap();
+        importer_r(&mut conn, &etabs, &choix(&["irsn_date_envoi"]), Some(&dans_1())).unwrap();
         assert_eq!(texte(&conn, "ville"), s("Lyon"));
         assert_eq!(echeances_etab(&conn, 1), (None, None, s("2026-06-01"), s("2027-06-01")));
     }
@@ -1028,7 +1226,7 @@ mod tests {
         )
         .unwrap();
         let etabs = [json!({"id": 1, "irsn_date_envoi": "2026-06-01"})];
-        assert_eq!(noms_conflits(&conn, &etabs), vec!["irsn_date_envoi", "irsn_date_echeance"]);
+        assert_eq!(noms_conflits_r(&conn, &etabs, Some(&dans_1())), vec!["irsn_date_envoi", "irsn_date_echeance"]);
     }
 
     #[test]
@@ -1039,7 +1237,7 @@ mod tests {
             [],
         )
         .unwrap();
-        let champs = &analyser_etablissements(&conn, &[json!({"id": 1, "numero_enregistrement": "N-2"})]).unwrap()[0].champs;
+        let champs = &analyser_etablissements(&conn, &[json!({"id": 1, "numero_enregistrement": "N-2"})], Some(&dans_1())).unwrap()[0].champs;
         assert_eq!(champs[1].champ, "enregistrement_date_echeance");
         assert_eq!(champs[1].valeur_importee, None);
     }
@@ -1053,7 +1251,7 @@ mod tests {
         )
         .unwrap();
         let etabs = [json!({"id": 1, "numero_enregistrement": "N-2", "enregistrement_date_echeance": "2029-03-31"})];
-        importer(&mut conn, &etabs, &choix(&["numero_enregistrement"])).unwrap();
+        importer_r(&mut conn, &etabs, &choix(&["numero_enregistrement"]), Some(&dans_1())).unwrap();
         assert_eq!(echeances_etab(&conn, 1), (s("N-2"), s("2029-03-31"), None, None));
     }
 
@@ -1067,7 +1265,7 @@ mod tests {
         )
         .unwrap();
         let etabs = [json!({"id": 1, "denomination": "X", "ville": "Lyon", "irsn_date_envoi": "2026-06-01"})];
-        importer(&mut conn, &etabs, &[]).unwrap();
+        importer_r(&mut conn, &etabs, &[], Some(&dans_1())).unwrap();
         assert_eq!(texte(&conn, "ville"), s("Lyon"));
         assert_eq!(echeances_etab(&conn, 1), (None, None, s("2026-05-01"), s("2026-04-01")));
     }
@@ -1094,7 +1292,7 @@ mod tests {
     fn importer_champs_vides_valeurs_valides_normalisees() {
         let mut conn = db_avec_etab();
         let etabs = [json!({"id": 1, "code_postal": "69 003", "telephone": "+33 4 72 12 34 56", "site_internet": "https://www.a.fr/x"})];
-        importer(&mut conn, &etabs, &[]).unwrap();
+        importer_r(&mut conn, &etabs, &[], Some(&dans_1())).unwrap();
         assert_eq!(texte(&conn, "code_postal"), s("69003"));
         assert_eq!(texte(&conn, "telephone"), s("04 72 12 34 56"), "normalisé comme la fiche");
         assert_eq!(texte(&conn, "site_internet"), s("https://www.a.fr/x"));
@@ -1104,7 +1302,7 @@ mod tests {
     fn importer_id_en_double_seule_la_premiere_ligne_appliquee() {
         let mut conn = db_avec_etab();
         let etabs = [json!({"id": 1, "denomination": "X"}), json!({"id": 1, "denomination": "Y"})];
-        importer(&mut conn, &etabs, &choix(&["denomination"])).unwrap();
+        importer_r(&mut conn, &etabs, &choix(&["denomination"]), Some(&dans_1())).unwrap();
         assert_eq!(texte(&conn, "denomination"), s("X"));
     }
 
@@ -1231,7 +1429,7 @@ mod tests {
         let mut conn = db_avec_etab();
         let etabs = [json!({"id": 1, "denomination": "Clinique Locale", "siret": SIRET_B, "ville": "Lyon"})];
 
-        assert!(analyser_etablissements(&conn, &etabs).unwrap().is_empty());
+        assert!(analyser_etablissements(&conn, &etabs, None).unwrap().is_empty());
         let bilan = importer(&mut conn, &etabs, &choix(&["ville"])).unwrap();
 
         assert_eq!((bilan.ajoutes, bilan.champs_modifies), (1, 0));
@@ -1245,8 +1443,8 @@ mod tests {
         let mut conn = deux_etabs_en_base();
         let etabs = [json!({"id": 7, "denomination": "Clinique Renommée", "siret": SIRET_A})];
 
-        let conflits = analyser_etablissements(&conn, &etabs).unwrap();
-        let bilan = importer(&mut conn, &etabs, &choix(&["denomination"])).unwrap();
+        let conflits = analyser_etablissements(&conn, &etabs, Some(&dans_1())).unwrap();
+        let bilan = importer_r(&mut conn, &etabs, &choix(&["denomination"]), Some(&dans_1())).unwrap();
 
         assert_eq!(conflits.len(), 1);
         assert_eq!(conflits[0].etablissement_id, 1);
@@ -1262,7 +1460,7 @@ mod tests {
             json!({"id": 8, "denomination": "clinique  locale", "ville": "Paris", "adresse": "1 rue A"}),
         ];
 
-        let conflits = analyser_etablissements(&conn, &etabs).unwrap();
+        let conflits = analyser_etablissements(&conn, &etabs, None).unwrap();
         let bilan = importer(&mut conn, &etabs, &[]).unwrap();
 
         assert!(conflits.is_empty());
@@ -1289,7 +1487,7 @@ mod tests {
         let mut conn = db_vide();
         let etabs = [
             json!({"id": 3, "denomination": "Nouvelle", "siret": SIRET_B}),
-            json!({"id": 4, "denomination": "Nouvelle bis", "siret": SIRET_B}),
+            json!({"id": 4, "denomination": "NOUVELLE", "siret": SIRET_B}),
         ];
 
         let bilan = importer(&mut conn, &etabs, &[]).unwrap();
@@ -1331,7 +1529,7 @@ mod tests {
         let etabs = [json!({"id": 1, "denomination": "Clinique Importée"})];
         let vus = vec![vu("denomination", "Clinique Locale", "Clinique Importée")];
 
-        let bilan = importer(&mut conn, &etabs, &choix_vus(&["denomination"], vus)).unwrap();
+        let bilan = importer_r(&mut conn, &etabs, &choix_vus(&["denomination"], vus), Some(&dans_1())).unwrap();
 
         assert_eq!(bilan.champs_modifies, 1);
         assert_eq!(texte(&conn, "denomination"), s("Clinique Importée"));
@@ -1350,7 +1548,7 @@ mod tests {
     fn importer_statut_de_la_liste_complete() {
         let mut conn = db_avec_etab();
 
-        importer(&mut conn, &[json!({"id": 1, "statut_juridique": "SARL"})], &[]).unwrap();
+        importer_r(&mut conn, &[json!({"id": 1, "statut_juridique": "SARL"})], &[], Some(&dans_1())).unwrap();
 
         assert_eq!(texte(&conn, "statut_juridique"), s("SARL"));
     }
@@ -1369,7 +1567,7 @@ mod tests {
     fn importer_email_vide_complete_en_minuscules() {
         let mut conn = db_avec_etab();
 
-        importer(&mut conn, &[json!({"id": 1, "email": "Contact@Clinique.FR"})], &[]).unwrap();
+        importer_r(&mut conn, &[json!({"id": 1, "email": "Contact@Clinique.FR"})], &[], Some(&dans_1())).unwrap();
 
         assert_eq!(texte(&conn, "email"), s("contact@clinique.fr"));
     }
@@ -1409,7 +1607,7 @@ mod tests {
         conn.execute("UPDATE etablissement SET denomination = '' WHERE id = 2", []).unwrap();
         let etabs = [json!({"id": 5, "denomination": DENOMINATION_PAR_DEFAUT})];
 
-        let appariement = apparier_etablissements(&conn, &etabs).unwrap();
+        let appariement = apparier_etablissements(&conn, &etabs, None).unwrap();
 
         assert_eq!(appariement[0].1, Cible::Existant(2));
     }
@@ -1419,7 +1617,7 @@ mod tests {
         let mut conn = deux_etabs_en_base();
         conn.execute("UPDATE etablissement SET ville = 'Paris' WHERE id = 2", []).unwrap();
         let etabs = [json!({"id": 5, "denomination": "Cabinet Voisin", "siret": SIRET_B, "ville": "Lyon"})];
-        assert_eq!(analyser_etablissements(&conn, &etabs).unwrap()[0].etablissement_id, 2);
+        assert_eq!(analyser_etablissements(&conn, &etabs, None).unwrap()[0].etablissement_id, 2);
         // Modifié dans une autre fenêtre après l'analyse : le SIRET contredit désormais le fichier.
         conn.execute("UPDATE etablissement SET siret = '11111111111111' WHERE id = 2", []).unwrap();
         let choix = [ChoixEtablissement {
@@ -1464,7 +1662,7 @@ mod tests {
         let conn = deux_etabs_en_base();
         let etabs = [json!({"id": 5, "denomination": ""}), json!({"id": 6, "denomination": " "})];
 
-        let appariement = apparier_etablissements(&conn, &etabs).unwrap();
+        let appariement = apparier_etablissements(&conn, &etabs, None).unwrap();
 
         assert_eq!(appariement[0].1, Cible::Nouveau(5));
         assert_eq!(appariement[1].1, Cible::Nouveau(6));
@@ -1475,7 +1673,7 @@ mod tests {
         let conn = deux_etabs_en_base();
         let etabs = [json!({"id": 5, "denomination": "", "siret": SIRET_B}), json!({"id": 6, "denomination": ""})];
 
-        let appariement = apparier_etablissements(&conn, &etabs).unwrap();
+        let appariement = apparier_etablissements(&conn, &etabs, None).unwrap();
 
         assert_eq!(appariement[0].1, Cible::Nouveau(5));
         assert_eq!(appariement[1].1, Cible::Nouveau(6));
@@ -1499,13 +1697,13 @@ mod tests {
     fn importer_appariement_change_nouveau_devenu_existant_refuse_sans_ecrire() {
         let mut conn = deux_etabs_en_base();
         let etabs = [json!({"id": 7, "denomination": "Cabinet Nouveau", "ville": "Lyon"})];
-        let vu = appariement_vu(&conn, &etabs).unwrap();
+        let vu = appariement_vu(&conn, &etabs, None).unwrap();
         assert_eq!(vu, vec!["nouveau".to_string()]);
         // Renommé dans une autre fenêtre après l'analyse : la ligne serait fusionnée sans avoir été vue.
         conn.execute("UPDATE etablissement SET denomination = 'Cabinet Nouveau' WHERE id = 2", []).unwrap();
 
         let tx = conn.transaction().unwrap();
-        let resultat = importer_etablissements(&tx, &etabs, &[], Some(&vu));
+        let resultat = importer_etablissements(&tx, &etabs, &[], Some(&vu), None);
         drop(tx);
 
         assert_eq!(resultat.unwrap_err(), ETABLISSEMENT_MODIFIE);
@@ -1518,12 +1716,12 @@ mod tests {
     fn importer_appariement_identique_a_l_analyse_importe() {
         let mut conn = deux_etabs_en_base();
         let etabs = [json!({"id": 2, "denomination": "Cabinet Voisin", "ville": "Lyon"}), json!({"id": 7, "denomination": "Autre"})];
-        let vu = appariement_vu(&conn, &etabs).unwrap();
+        let vu = appariement_vu(&conn, &etabs, None).unwrap();
         assert!(vu[0].starts_with("existant:2:"));
         assert_eq!(vu[1], "nouveau");
 
         let tx = conn.transaction().unwrap();
-        let bilan = importer_etablissements(&tx, &etabs, &[], Some(&vu)).unwrap();
+        let bilan = importer_etablissements(&tx, &etabs, &[], Some(&vu), None).unwrap();
         tx.commit().unwrap();
 
         assert_eq!(bilan.ajoutes, 1);
@@ -1550,7 +1748,7 @@ mod tests {
             json!({"id": 6, "denomination": DENOMINATION_PAR_DEFAUT}),
         ];
 
-        let appariement = apparier_etablissements(&conn, &etabs).unwrap();
+        let appariement = apparier_etablissements(&conn, &etabs, None).unwrap();
 
         assert_eq!(appariement[0].1, Cible::Nouveau(5));
         assert_eq!(appariement[1].1, Cible::Nouveau(6));
@@ -1561,7 +1759,7 @@ mod tests {
         let conn = deux_etabs_en_base();
         let etabs = [json!({"id": 5, "denomination": ""}), json!({"id": 6, "denomination": DENOMINATION_PAR_DEFAUT})];
 
-        let appariement = apparier_etablissements(&conn, &etabs).unwrap();
+        let appariement = apparier_etablissements(&conn, &etabs, None).unwrap();
 
         assert_eq!(appariement[0].1, Cible::Nouveau(5));
         assert_eq!(appariement[1].1, Cible::Nouveau(6));
@@ -1573,7 +1771,7 @@ mod tests {
         conn.execute("INSERT INTO etablissement (id, denomination) VALUES (3, ?1)", [DENOMINATION_PAR_DEFAUT]).unwrap();
         let etabs = [json!({"id": 9, "denomination": DENOMINATION_PAR_DEFAUT})];
 
-        let appariement = apparier_etablissements(&conn, &etabs).unwrap();
+        let appariement = apparier_etablissements(&conn, &etabs, None).unwrap();
 
         assert_eq!(appariement[0].1, Cible::Existant(3));
     }
@@ -1585,15 +1783,15 @@ mod tests {
             json!({"id": 7, "denomination": "Nouveau Cabinet", "siret": SIRET_B}),
             json!({"id": 8, "denomination": "Nouveau Cabinet", "ville": "Lyon"}),
         ];
-        let vu = appariement_vu(&conn, &etabs).unwrap();
+        let vu = appariement_vu(&conn, &etabs, None).unwrap();
         assert_eq!(vu, vec!["nouveau".to_string(), "rattache-ligne:0".to_string()]);
         // Ajouté après l'analyse, même nom, SIRET contredisant la 1re ligne seule : la 1re ligne
         // reste « nouveau », seule la 2e serait fusionnée avec cet établissement sans avoir été vue.
         conn.execute("INSERT INTO etablissement (id, denomination, siret) VALUES (3, 'Nouveau Cabinet', ?1)", [SIRET_A]).unwrap();
-        assert_eq!(appariement_vu(&conn, &etabs).unwrap()[0], "nouveau");
+        assert_eq!(appariement_vu(&conn, &etabs, None).unwrap()[0], "nouveau");
 
         let tx = conn.transaction().unwrap();
-        let resultat = importer_etablissements(&tx, &etabs, &[], Some(&vu));
+        let resultat = importer_etablissements(&tx, &etabs, &[], Some(&vu), None);
         drop(tx);
 
         assert_eq!(resultat.unwrap_err(), ETABLISSEMENT_MODIFIE);
@@ -1606,11 +1804,11 @@ mod tests {
     fn importer_existant_sans_conflit_modifie_depuis_analyse_refuse() {
         let mut conn = deux_etabs_en_base();
         let etabs = [json!({"id": 2, "denomination": "Cabinet Voisin", "telephone": "0612345678"})];
-        let vu = appariement_vu(&conn, &etabs).unwrap();
+        let vu = appariement_vu(&conn, &etabs, None).unwrap();
         conn.execute("UPDATE etablissement SET ville = 'Lyon' WHERE id = 2", []).unwrap();
 
         let tx = conn.transaction().unwrap();
-        let resultat = importer_etablissements(&tx, &etabs, &[], Some(&vu));
+        let resultat = importer_etablissements(&tx, &etabs, &[], Some(&vu), None);
         drop(tx);
 
         assert_eq!(resultat.unwrap_err(), ETABLISSEMENT_MODIFIE);
@@ -1626,7 +1824,7 @@ mod tests {
         conn.execute("INSERT INTO etablissement (id, denomination, siret) VALUES (3, ?1, ?2)", [DENOMINATION_PAR_DEFAUT, SIRET_B]).unwrap();
         let etabs = [json!({"id": 5, "denomination": ""}), json!({"id": 6, "denomination": "", "siret": SIRET_B})];
 
-        let appariement = apparier_etablissements(&conn, &etabs).unwrap();
+        let appariement = apparier_etablissements(&conn, &etabs, None).unwrap();
 
         assert_eq!(appariement[0].1, Cible::Nouveau(5));
         assert_eq!(appariement[1].1, Cible::Existant(3));
@@ -1638,7 +1836,7 @@ mod tests {
         conn.execute("INSERT INTO etablissement (id, denomination, siret) VALUES (3, ?1, ?2)", [DENOMINATION_PAR_DEFAUT, SIRET_B]).unwrap();
         let etabs = [json!({"id": 5, "denomination": ""}), json!({"id": 6, "denomination": "Autre"})];
 
-        let appariement = apparier_etablissements(&conn, &etabs).unwrap();
+        let appariement = apparier_etablissements(&conn, &etabs, None).unwrap();
 
         assert_eq!(appariement[0].1, Cible::Existant(3));
     }
@@ -1648,7 +1846,7 @@ mod tests {
         let conn = db_avec_etab();
         let etabs = [json!({"id": 4, "denomination": "  établissement IMPORTÉ  (sans dénomination) "})];
 
-        assert!(analyser_etablissements(&conn, &etabs).unwrap().is_empty());
+        assert!(analyser_etablissements(&conn, &etabs, None).unwrap().is_empty());
     }
 
     #[test]
@@ -1656,7 +1854,7 @@ mod tests {
         let mut conn = db_avec_etab();
         let etabs = [json!({"id": 4, "denomination": DENOMINATION_PAR_DEFAUT, "ville": "Lyon"})];
 
-        importer(&mut conn, &etabs, &choix(&["denomination"])).unwrap();
+        importer_r(&mut conn, &etabs, &choix(&["denomination"]), Some(&dans_1())).unwrap();
 
         assert_eq!(texte(&conn, "denomination"), s("Clinique Locale"));
         assert_eq!(texte(&conn, "ville"), s("Lyon"));
@@ -1667,10 +1865,11 @@ mod tests {
         let conn = deux_etabs_en_base();
         let etabs = [
             json!({"id": 7, "denomination": "Nouveau Cabinet", "siret": SIRET_B}),
-            json!({"id": 8, "denomination": "Nouveau Cabinet bis", "siret": SIRET_B}),
+            json!({"id": 8, "denomination": "nouveau  cabinet", "siret": SIRET_B}),
         ];
 
-        let vu = appariement_vu(&conn, &etabs).unwrap();
+        // Décision du 08/12/2026 : rattachée à la ligne créée par son nom (même SIRET ne suffit plus).
+        let vu = appariement_vu(&conn, &etabs, None).unwrap();
 
         assert_eq!(vu, vec!["nouveau".to_string(), "rattache-ligne:0".to_string()]);
     }
@@ -1680,7 +1879,7 @@ mod tests {
         let conn = deux_etabs_en_base();
         let etabs = [json!({"id": 7, "ville": "Lyon"})];
 
-        let vu = appariement_vu(&conn, &etabs).unwrap();
+        let vu = appariement_vu(&conn, &etabs, None).unwrap();
 
         assert_eq!(vu, vec!["refuse".to_string()]);
     }
@@ -1692,11 +1891,11 @@ mod tests {
         let conn = db_avec_etab();
         let fichier_a = [json!({"id": 1, "denomination": "Clinique Locale", "ville": "Lyon"})];
         let fichier_b = [json!({"id": 1, "denomination": "Clinique Locale", "ville": "Nice"})];
-        let vu = appariement_vu(&conn, &fichier_a).unwrap();
+        let vu = appariement_vu(&conn, &fichier_a, None).unwrap();
         let mut conn = conn;
         let tx = conn.transaction().unwrap();
 
-        let resultat = importer_etablissements(&tx, &fichier_b, &[], Some(&vu));
+        let resultat = importer_etablissements(&tx, &fichier_b, &[], Some(&vu), None);
 
         assert_eq!(resultat.unwrap_err(), ETABLISSEMENT_MODIFIE);
         drop(tx);
@@ -1710,7 +1909,7 @@ mod tests {
         let choix = [ChoixEtablissement { etablissement_id: 1, champs_importes: vec!["denomination".into()], conflits_vus: None }];
         let tx = conn.transaction().unwrap();
 
-        let resultat = importer_etablissements(&tx, &etabs, &choix, None);
+        let resultat = importer_etablissements(&tx, &etabs, &choix, None, Some(&dans_1()));
 
         assert_eq!(resultat.unwrap_err(), ETABLISSEMENT_MODIFIE);
         drop(tx);
@@ -1724,7 +1923,7 @@ mod tests {
         let choix = [ChoixEtablissement { etablissement_id: 1, champs_importes: vec![], conflits_vus: None }];
         let tx = conn.transaction().unwrap();
 
-        importer_etablissements(&tx, &etabs, &choix, None).unwrap();
+        importer_etablissements(&tx, &etabs, &choix, None, Some(&dans_1())).unwrap();
         tx.commit().unwrap();
 
         assert_eq!(texte(&conn, "denomination"), s("Clinique Locale"));
@@ -1744,7 +1943,7 @@ mod tests {
     fn importer_texte_de_500_caracteres_repris() {
         let mut conn = db_avec_etab();
 
-        importer(&mut conn, &[json!({"id": 1, "ville": "a".repeat(500)})], &[]).unwrap();
+        importer_r(&mut conn, &[json!({"id": 1, "ville": "a".repeat(500)})], &[], Some(&dans_1())).unwrap();
 
         assert_eq!(texte(&conn, "ville"), Some("a".repeat(500)));
     }
@@ -1756,5 +1955,193 @@ mod tests {
         importer(&mut conn, &[json!({"id": 1, "adresse": "12 rue\u{0007}de Paris"})], &[]).unwrap();
 
         assert_eq!(texte(&conn, "adresse"), None);
+    }
+
+    // ── Décision utilisateur du 08/12/2026 : rattachement des établissements sans correspondant ──
+
+    fn fusion(ligne: usize, id: i64) -> Rattachement {
+        Rattachement { ligne, fusionner_dans: Some(id), denomination: None }
+    }
+
+    fn creation(ligne: usize, nom: &str) -> Rattachement {
+        Rattachement { ligne, fusionner_dans: None, denomination: Some(nom.to_string()) }
+    }
+
+    fn nombre_etabs(conn: &rusqlite::Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM etablissement", [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn rattachement_meme_nom_casse_et_espaces_ignores_fusion_sans_question() {
+        let conn = db_avec_etab();
+        let etabs = [json!({"id": 7, "denomination": "  CLINIQUE   locale "})];
+        let (appariement, a_rattacher) = apparier_detail(&conn, &etabs, Some(&[])).unwrap();
+        assert_eq!(appariement[0].1, Cible::Existant(1));
+        assert!(a_rattacher.is_empty());
+    }
+
+    #[test]
+    fn rattachement_un_seul_de_chaque_cote_noms_differents_demande_a_l_utilisateur() {
+        // Cas signalé par la revue data-1 : plus aucune fusion silencieuse entre deux noms.
+        let conn = db_avec_etab();
+        let etabs = [json!({"id": 1, "denomination": "Autre Société", "siret": SIRET_A})];
+        let (appariement, a_rattacher) = apparier_detail(&conn, &etabs, Some(&[])).unwrap();
+        assert_eq!(appariement[0].1, Cible::ADecider);
+        assert_eq!(
+            a_rattacher,
+            vec![EtablissementARattacher {
+                ligne: 0,
+                denomination: "Autre Société".into(),
+                siret: s(SIRET_A),
+                meme_siret: Some(1),
+                meme_nom: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn rattachement_meme_nom_siret_contradictoire_demande_avec_indication() {
+        let conn = db_avec_etab();
+        let etabs = [json!({"id": 1, "denomination": "Clinique Locale", "siret": SIRET_B})];
+        let (appariement, a_rattacher) = apparier_detail(&conn, &etabs, Some(&[])).unwrap();
+        assert_eq!(appariement[0].1, Cible::ADecider);
+        assert_eq!((a_rattacher[0].meme_siret, a_rattacher[0].meme_nom), (None, Some(1)));
+    }
+
+    #[test]
+    fn rattachement_sans_choix_import_refuse_rien_n_est_ecrit() {
+        let mut conn = db_avec_etab();
+        let etabs = [json!({"id": 1, "denomination": "Autre Société", "ville": "Lyon"})];
+        let err = importer_r(&mut conn, &etabs, &[], Some(&[])).unwrap_err();
+        assert_eq!(err, RATTACHEMENT_REQUIS);
+        assert_eq!(nombre_etabs(&conn), 1);
+        assert_eq!(texte(&conn, "ville"), None);
+    }
+
+    #[test]
+    fn rattachement_analyse_n_ecrit_rien() {
+        // « Annuler l'import » après l'analyse : la base est inchangée (lecture seule).
+        let conn = db_avec_etab();
+        let etabs = [json!({"id": 1, "denomination": "Autre Société", "ville": "Lyon"})];
+        for r in [vec![], vec![fusion(0, 1)], vec![creation(0, "Autre Société")]] {
+            apparier_detail(&conn, &etabs, Some(&r)).unwrap();
+            analyser_etablissements(&conn, &etabs, Some(&r)).unwrap();
+            appariement_vu(&conn, &etabs, Some(&r)).unwrap();
+        }
+        assert_eq!(nombre_etabs(&conn), 1);
+        assert_eq!(texte(&conn, "ville"), None);
+        assert_eq!(texte(&conn, "denomination"), s("Clinique Locale"));
+    }
+
+    #[test]
+    fn rattachement_fusion_choisie_nom_en_conflit_valeur_actuelle_gardee() {
+        let mut conn = db_avec_etab();
+        let etabs = [json!({"id": 9, "denomination": "Autre Société", "ville": "Lyon"})];
+        let r = [fusion(0, 1)];
+        assert_eq!(noms_conflits_r(&conn, &etabs, Some(&r)), vec!["denomination"]);
+        let bilan = importer_r(&mut conn, &etabs, &[], Some(&r)).unwrap();
+        assert_eq!(bilan.ajoutes, 0);
+        assert_eq!(bilan.correspondances.get(&9), Some(&1));
+        assert_eq!(texte(&conn, "denomination"), s("Clinique Locale"));
+        assert_eq!(texte(&conn, "ville"), s("Lyon"));
+    }
+
+    #[test]
+    fn rattachement_creation_sous_le_nom_choisi() {
+        let mut conn = db_avec_etab();
+        let etabs = [json!({"id": 1, "denomination": "Autre Société", "ville": "Lyon"})];
+        let bilan = importer_r(&mut conn, &etabs, &[], Some(&[creation(0, "  Autre Société (Lyon) ")])).unwrap();
+        assert_eq!(bilan.ajoutes, 1);
+        let nouveau = *bilan.correspondances.get(&1).unwrap();
+        assert_ne!(nouveau, 1, "jamais fusionné dans l'établissement n°1");
+        let (nom, ville): (String, String) = conn
+            .query_row("SELECT denomination, ville FROM etablissement WHERE id = ?1", [nouveau], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((nom.as_str(), ville.as_str()), ("Autre Société (Lyon)", "Lyon"));
+        assert_eq!(texte(&conn, "ville"), None, "établissement n°1 intact");
+    }
+
+    #[test]
+    fn rattachement_creation_nom_pris_casse_ignoree_refusee() {
+        let conn = db_avec_etab();
+        let etabs = [json!({"id": 1, "denomination": "Autre Société"})];
+        let err = apparier_etablissements(&conn, &etabs, Some(&[creation(0, "clinique  LOCALE")])).unwrap_err();
+        assert!(err.contains("s'appelle déjà"), "{err}");
+        // Deux créations sous le même nom.
+        let etabs = [json!({"id": 1, "denomination": "A"}), json!({"id": 2, "denomination": "B"})];
+        let err = apparier_etablissements(&conn, &etabs, Some(&[creation(0, "Nouvelle"), creation(1, "NOUVELLE")])).unwrap_err();
+        assert!(err.contains("s'appelle déjà"), "{err}");
+    }
+
+    #[test]
+    fn rattachement_choix_invalides_refuses() {
+        let conn = db_avec_etab();
+        let etabs = [json!({"id": 1, "denomination": "Autre"}), json!({"id": 2, "denomination": "Clinique Locale"})];
+        let cas: Vec<Vec<Rattachement>> = vec![
+            // Établissement inconnu.
+            vec![fusion(0, 42)],
+            // Ligne choisie deux fois.
+            vec![fusion(0, 1), creation(0, "X")],
+            // Ligne appariée par son nom (pas de choix à faire).
+            vec![fusion(0, 1), fusion(1, 1)],
+            // Ligne absente du fichier.
+            vec![fusion(0, 1), fusion(5, 1)],
+            // Ni fusion ni création, ou les deux.
+            vec![Rattachement { ligne: 0, fusionner_dans: None, denomination: None }],
+            vec![Rattachement { ligne: 0, fusionner_dans: Some(1), denomination: Some("X".into()) }],
+            // Dénomination vide.
+            vec![creation(0, "   ")],
+        ];
+        for r in cas {
+            assert_eq!(apparier_etablissements(&conn, &etabs, Some(&r)).unwrap_err(), RATTACHEMENT_INVALIDE, "{r:?}");
+        }
+        // Fusion dans un établissement créé par une ligne précédente du fichier : inconnu de ce poste.
+        let etabs = [json!({"id": 5, "denomination": "A"}), json!({"id": 6, "denomination": "B"})];
+        let r = [creation(0, "A"), fusion(1, 5)];
+        assert_eq!(apparier_etablissements(&conn, &etabs, Some(&r)).unwrap_err(), RATTACHEMENT_INVALIDE);
+    }
+
+    #[test]
+    fn rattachement_deux_lignes_fusionnees_dans_le_meme_etablissement_volontairement() {
+        let mut conn = db_avec_etab();
+        let etabs = [json!({"id": 1, "denomination": "A"}), json!({"id": 2, "denomination": "B"})];
+        let r = [fusion(0, 1), fusion(1, 1)];
+        let appariement = apparier_etablissements(&conn, &etabs, Some(&r)).unwrap();
+        assert_eq!(appariement.iter().map(|a| a.1).collect::<Vec<_>>(), [Cible::Existant(1), Cible::Rattache(1)]);
+        let bilan = importer_r(&mut conn, &etabs, &[], Some(&r)).unwrap();
+        assert_eq!((bilan.correspondances.get(&1), bilan.correspondances.get(&2)), (Some(&1), Some(&1)));
+        assert_eq!(nombre_etabs(&conn), 1);
+    }
+
+    #[test]
+    fn rattachement_creation_au_dela_de_la_limite_refusee() {
+        let conn = db_vide();
+        for i in 1..=crate::commands::export_import::MAX_ETABLISSEMENTS as i64 {
+            conn.execute("INSERT INTO etablissement (id, denomination) VALUES (?1, ?2)", rusqlite::params![i, format!("E{i}")]).unwrap();
+        }
+        let etabs = [json!({"id": 1, "denomination": "Nouveau"})];
+        let err = apparier_etablissements(&conn, &etabs, Some(&[creation(0, "Nouveau")])).unwrap_err();
+        assert_eq!(err, crate::commands::export_import::TROP_D_ETABLISSEMENTS_APRES_IMPORT);
+        // Fusion : aucun établissement ajouté, accepté.
+        assert!(apparier_etablissements(&conn, &etabs, Some(&[fusion(0, 3)])).is_ok());
+    }
+
+    #[test]
+    fn rattachement_signature_change_avec_le_choix_import_refuse() {
+        // Choix différent entre l'analyse et la confirmation : l'appariement vu ne correspond plus.
+        let mut conn = db_avec_etab();
+        let etabs = [json!({"id": 1, "denomination": "Autre"})];
+        let vu = appariement_vu(&conn, &etabs, Some(&[creation(0, "Autre")])).unwrap();
+        let tx = conn.transaction().unwrap();
+        let err = importer_etablissements(&tx, &etabs, &[], Some(&vu), Some(&[fusion(0, 1)])).unwrap_err();
+        assert_eq!(err, ETABLISSEMENT_MODIFIE);
+    }
+
+    #[test]
+    fn rattachement_etablissements_poste_listes_par_nom() {
+        let conn = db_avec_etab();
+        conn.execute("INSERT INTO etablissement (id, denomination) VALUES (2, 'cabinet')", []).unwrap();
+        let poste = etablissements_poste(&conn).unwrap();
+        assert_eq!(poste.iter().map(|p| p.id).collect::<Vec<_>>(), [2, 1]);
     }
 }

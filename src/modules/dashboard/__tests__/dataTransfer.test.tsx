@@ -522,7 +522,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     expect(alerte).toHaveTextContent('saisissez le même numéro de série sur les deux postes');
     expect(alerte).toHaveTextContent("lieu d'utilisation et année de mise en service");
     expect(alerte).toHaveTextContent("la même désignation, marque, modèle, établissement, lieu d'utilisation");
-    expect(alerte).toHaveTextContent('un établissement renommé est reconnu par son SIRET');
+    expect(alerte).toHaveTextContent("un établissement renommé se fusionne dans celui d'origine");
     expect(alerte).toHaveTextContent("sans numéro de série, ni lieu d'utilisation ni année de mise en service identiques des deux côtés");
   });
 

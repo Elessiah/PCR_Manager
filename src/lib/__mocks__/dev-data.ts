@@ -828,8 +828,17 @@ function sansDoublons(fichier: EtabFichier[]): EtabFichier[] {
 type CibleImport =
   | { type: 'existant'; id: number }
   | { type: 'rattache'; id: number }
-  | { type: 'nouveau'; id: number }
-  | { type: 'refuse' };
+  | { type: 'nouveau'; id: number; denomination?: string }
+  | { type: 'refuse' }
+  | { type: 'a_decider' };
+
+/** Miroir de Rattachement (Rust) : choix de l'utilisateur pour un établissement sans correspondant. */
+export type RattachementMock = { ligne: number; fusionnerDans?: number | null; denomination?: string | null };
+/** Miroir de EtablissementARattacher (Rust). */
+export type ARattacherMock = { ligne: number; denomination: string; siret: string | null; meme_siret: number | null; meme_nom: number | null };
+/** Miroirs des messages Rust. */
+export const RATTACHEMENT_REQUIS = "Import interrompu, aucune donnée n'a été modifiée : choisissez, pour chaque établissement de la sauvegarde qui n'existe pas sur ce poste, s'il faut le fusionner dans un établissement existant ou créer une nouvelle entreprise.";
+export const RATTACHEMENT_INVALIDE = "Import interrompu, aucune donnée n'a été modifiée : les choix des établissements ne correspondent plus au fichier ou à ce poste. Relancez l'import.";
 
 /** Blancs de Rust `char::is_whitespace` (`split_whitespace`) : sans U+FEFF, avec U+0085. */
 const BLANCS_RUST = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
@@ -846,38 +855,85 @@ const normeSiretImport = (v: unknown) => {
   return t === '' ? null : t;
 };
 
-/** Miroir de `apparier_etablissements` (Rust, règles de l'import du lot A) : un seul de chaque
- *  côté = le même sauf SIRET contradictoires ; sinon même SIRET, sinon même dénomination avec
- *  SIRET non contradictoire ; sinon créé (id du fichier s'il est libre, sinon nouvel id). */
-export function apparierEtablissementsMock(fichier: EtabFichier[]): Array<{ e: EtabFichier; cible: CibleImport }> {
+/** Miroir de `apparier_detail` (Rust, décision utilisateur du 08/12/2026) : même dénomination
+ *  (casse et blancs ignorés, SIRET non contradictoire) ; sinon choix de l'utilisateur
+ *  (`rattachements` : « Fusionner dans » ou « Créer »), `a_decider` sans choix. Sans
+ *  `rattachements` (tests) : créé (id du fichier s'il est libre, sinon nouvel id). */
+export function apparierDetailMock(
+  fichier: EtabFichier[],
+  rattachements?: RattachementMock[],
+): { appariement: Array<{ e: EtabFichier; cible: CibleImport }>; aRattacher: ARattacherMock[] } {
   const lignes = sansDoublons(fichier);
   const base: Array<{ id: number; denomination: string | null; siret: string | null; existant: boolean }> = etablissements.map(x => ({
     id: x.id, denomination: nomAppariementImport(x.denomination), siret: normeSiretImport(x.siret), existant: true,
   }));
+  const nombreBase = base.length;
   let prochain = Math.max(0, ...base.map(b => b.id), ...lignes.flatMap(e => (typeof e.id === 'number' ? [e.id] : []))) + 1;
-  const unDeChaqueCote = lignes.length === 1 && base.length === 1;
+  const parLigne = new Map<number, RattachementMock>();
+  for (const r of rattachements ?? []) {
+    if (parLigne.has(r.ligne)) fail(RATTACHEMENT_INVALIDE);
+    parLigne.set(r.ligne, r);
+  }
+  const utilises = new Set<number>();
+  const nomsPris = new Set(base.flatMap(b => (b.denomination === null ? [] : [b.denomination])));
+  let crees = 0;
   const fusionnes = new Set<number>();
   // SIRET du fichier : l'établissement de la base qui le porte revient à cette ligne, jamais à
-  // une ligne sans nom et sans SIRET placée avant elle.
+  // une ligne sans nom placée avant elle.
   const siretsFichier = new Set(lignes.flatMap(e => { const s = normeSiretImport(e.siret); return s === null ? [] : [s]; }));
-  return lignes.map(e => {
+  const aRattacher: ARattacherMock[] = [];
+  const appariement = lignes.map((e, k) => {
     const denomination = nomAppariementImport(e.denomination);
     // Sans nom : vide, ou nom par défaut donné par un import précédent (fichier réexporté).
     const nomVide = denomination === DENOMINATION_PAR_DEFAUT.toLowerCase();
     const siret = normeSiretImport(e.siret);
     const contradictoire = (sb: string | null) => siret !== null && sb !== null && sb !== siret;
-    // Nom vide : seulement un établissement présent avant l'import et pas encore apparié.
-    const correspondant = unDeChaqueCote && !contradictoire(base[0].siret)
-      ? base[0]
-      : base.find(b => siret !== null && b.siret === siret)
-        ?? base.find(b => denomination !== null && b.denomination === denomination && (siret === null || b.siret === null)
-          && (!nomVide || (b.existant && !fusionnes.has(b.id) && !(b.siret !== null && siretsFichier.has(b.siret)))));
+    const correspondant = base.find(b => denomination !== null && b.denomination === denomination && !contradictoire(b.siret)
+      && (!nomVide || (b.existant && !fusionnes.has(b.id) && !(b.siret !== null && siretsFichier.has(b.siret) && b.siret !== siret))));
     let cible: CibleImport;
     if (correspondant) {
       cible = correspondant.existant && !fusionnes.has(correspondant.id)
         ? { type: 'existant', id: correspondant.id }
         : { type: 'rattache', id: correspondant.id };
       if (cible.type === 'existant') fusionnes.add(correspondant.id);
+    } else if (rattachements) {
+      // Comme `str::trim` (Rust) : blancs Unicode retirés, U+FEFF gardé.
+      const bord = new RegExp(`^${BLANCS_RUST.source}|${BLANCS_RUST.source}$`, 'g');
+      const nomFichier = typeof e.denomination === 'string' ? e.denomination.replace(bord, '') : '';
+      aRattacher.push({
+        ligne: k,
+        denomination: nomFichier || DENOMINATION_PAR_DEFAUT,
+        siret,
+        meme_siret: base.find(b => b.existant && siret !== null && b.siret === siret)?.id ?? null,
+        meme_nom: base.find(b => b.existant && denomination !== null && b.denomination === denomination)?.id ?? null,
+      });
+      const r = parLigne.get(k);
+      if (!r) {
+        cible = { type: 'a_decider' };
+      } else {
+        utilises.add(k);
+        const fusion = typeof r.fusionnerDans === 'number';
+        const creation = typeof r.denomination === 'string';
+        if (fusion && !creation) {
+          const id = r.fusionnerDans as number;
+          if (!base.some(b => b.id === id && b.existant)) fail(RATTACHEMENT_INVALIDE);
+          cible = fusionnes.has(id) ? { type: 'rattache', id } : { type: 'existant', id };
+          fusionnes.add(id);
+        } else if (creation && !fusion) {
+          const nom = normeTexteImport(r.denomination);
+          if (nom === null) fail(RATTACHEMENT_INVALIDE);
+          if (nomsPris.has(nom as string)) fail(`Import interrompu, aucune donnée n'a été modifiée : un autre établissement s'appelle déjà « ${(r.denomination as string).trim()} ». Choisissez une dénomination différente (ex. ajoutez la ville).`);
+          nomsPris.add(nom as string);
+          crees += 1;
+          if (nombreBase + crees > 1000) fail("Import refusé : ce poste aurait plus de 1000 établissements après l'import. Supprimez les établissements inutiles avant d'importer ce fichier.");
+          const id = typeof e.id === 'number' && !base.some(b => b.id === e.id) ? e.id : prochain++;
+          // Nom choisi : jamais retrouvé par une autre ligne du fichier.
+          base.push({ id, denomination: null, siret, existant: false });
+          cible = { type: 'nouveau', id, denomination: (r.denomination as string).trim() };
+        } else {
+          fail(RATTACHEMENT_INVALIDE);
+        }
+      }
     } else if (typeof e.denomination !== 'string') {
       cible = { type: 'refuse' };
     } else {
@@ -888,6 +944,13 @@ export function apparierEtablissementsMock(fichier: EtabFichier[]): Array<{ e: E
     }
     return { e, cible };
   });
+  if ([...parLigne.keys()].some(k => !utilises.has(k))) fail(RATTACHEMENT_INVALIDE);
+  return { appariement, aRattacher };
+}
+
+/** Miroir de `apparier_etablissements` (Rust). */
+export function apparierEtablissementsMock(fichier: EtabFichier[], rattachements?: RattachementMock[]): Array<{ e: EtabFichier; cible: CibleImport }> {
+  return apparierDetailMock(fichier, rattachements).appariement;
 }
 
 /** Différences entre une ligne du fichier et l'établissement `id` de la base. */
@@ -908,9 +971,9 @@ function analyserUn(e: EtabFichier, id: number) {
 }
 
 /** data_import_analyser : conflits avec les établissements existants (rien n'est écrit). */
-export function analyserImportEtablissements(fichier: EtabFichier[]) {
+export function analyserImportEtablissements(fichier: EtabFichier[], rattachements?: RattachementMock[]) {
   const conflits: Array<{ etablissement_id: number; denomination: string; champs: unknown[] }> = [];
-  for (const { e, cible } of apparierEtablissementsMock(fichier)) {
+  for (const { e, cible } of apparierEtablissementsMock(fichier, rattachements)) {
     if (cible.type !== 'existant') continue;
     const existant = etablissements.find(x => x.id === cible.id);
     if (!existant) continue;
@@ -943,6 +1006,8 @@ function signatureAppariementMock(appariement: Array<{ e: EtabFichier; cible: Ci
       case 'nouveau':
         crees.set(cible.id, k);
         return 'nouveau';
+      case 'a_decider':
+        return 'a-decider';
       default:
         return 'refuse';
     }
@@ -950,8 +1015,8 @@ function signatureAppariementMock(appariement: Array<{ e: EtabFichier; cible: Ci
 }
 
 /** Miroir de appariement_vu (Rust). */
-export function appariementVuMock(fichier: EtabFichier[]): string[] {
-  return signatureAppariementMock(apparierEtablissementsMock(fichier));
+export function appariementVuMock(fichier: EtabFichier[], rattachements?: RattachementMock[]): string[] {
+  return signatureAppariementMock(apparierEtablissementsMock(fichier, rattachements));
 }
 
 type ChoixImportMock = {
@@ -965,9 +1030,12 @@ export function importerEtablissementsMock(
   fichier: EtabFichier[],
   choix: ChoixImportMock[],
   appariementVu: string[],
+  rattachements?: RattachementMock[],
 ): { ajoutes: number; champsModifies: number } {
   // Vérification avant toute écriture (une transaction en Rust).
-  const appariement = apparierEtablissementsMock(fichier);
+  const appariement = apparierEtablissementsMock(fichier, rattachements);
+  // Établissement sans correspondant non placé par l'utilisateur : refus, comme en Rust.
+  if (appariement.some(({ cible }) => cible.type === 'a_decider')) fail(RATTACHEMENT_REQUIS);
   // Appariement différent de celui de l'analyse : refus, comme en Rust.
   if (JSON.stringify(signatureAppariementMock(appariement)) !== JSON.stringify(appariementVu)) fail(ETABLISSEMENT_MODIFIE);
   // Différences vues pour un établissement que le fichier ne désigne plus comme existant
@@ -989,12 +1057,14 @@ export function importerEtablissementsMock(
   let champsModifies = 0;
   const maintenant = new Date().toISOString();
   for (const { e, cible } of appariement) {
-    if (cible.type === 'refuse' || cible.type === 'rattache') continue;
+    if (cible.type === 'refuse' || cible.type === 'rattache' || cible.type === 'a_decider') continue;
     if (cible.type === 'nouveau') {
       // Aucun document : le K-bis de l'autre poste n'est pas repris.
       const etab: Record<string, unknown> = { id: cible.id, created_at: maintenant, updated_at: maintenant, kbis_chemin: null };
       CHAMPS_IMPORT_ETAB.forEach(c => { etab[c.champ] = c.groupe === 'identite' ? valeurImportee(c, e[c.champ]) : null; });
       for (const g of GROUPES_ECHEANCES) for (const [i, v] of groupeImporte(e, g) ?? []) etab[CHAMPS_IMPORT_ETAB[i].champ] = v;
+      // Dénomination choisie par l'utilisateur (« Créer une nouvelle entreprise »).
+      if (cible.denomination !== undefined) etab.denomination = cible.denomination;
       if (etab.denomination === null) etab.denomination = DENOMINATION_PAR_DEFAUT;
       etablissements.push(etab as unknown as Etablissement);
       ajoutes += 1;
@@ -2208,9 +2278,17 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return undefined as T;
     case 'data_import_analyser': {
       const fichier = lireFichierImportMock(fichierImportB64(a?.fichier));
+      // Comme le Rust : choix des établissements toujours fournis par l'application (vides à la première analyse).
+      const rattachements = (a?.rattachements as RattachementMock[] | null | undefined) ?? [];
+      const detail = fichier ? apparierDetailMock(fichier, rattachements) : { appariement: [], aRattacher: [] };
       return {
-        conflits_etablissement: fichier ? analyserImportEtablissements(fichier) : [],
-        appariement_etablissements: fichier ? appariementVuMock(fichier) : [],
+        rattachements_requis: detail.appariement.some(({ cible }) => cible.type === 'a_decider'),
+        etablissements_a_rattacher: detail.aRattacher,
+        etablissements_poste: [...etablissements]
+          .sort((x, y) => (x.denomination ?? '').localeCompare(y.denomination ?? '', 'fr', { sensitivity: 'base' }) || x.id - y.id)
+          .map(x => ({ id: x.id, denomination: x.denomination ?? '' })),
+        conflits_etablissement: fichier ? analyserImportEtablissements(fichier, rattachements) : [],
+        appariement_etablissements: fichier ? appariementVuMock(fichier, rattachements) : [],
         // Délais d'alerte, évaluations et formations : fusion simulée seulement côté Rust (tests Rust).
         conflits_delais: [],
         conflits_evaluations: [],
@@ -2226,7 +2304,8 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       // Obligatoire, comme le paramètre de la commande Rust.
       const appariementVu = a?.appariementVu;
       if (!Array.isArray(appariementVu)) fail('invalid args `appariementVu` for command `data_import_encrypted`: missing required key appariementVu');
-      const bilan = fichier ? importerEtablissementsMock(fichier, choix, appariementVu as string[]) : { ajoutes: 0, champsModifies: 0 };
+      const rattachements = (a?.rattachements as RattachementMock[] | null | undefined) ?? [];
+      const bilan = fichier ? importerEtablissementsMock(fichier, choix, appariementVu as string[], rattachements) : { ajoutes: 0, champsModifies: 0 };
       // Comme le Rust : le fichier transmis est supprimé par l'import validé.
       fichiersImport.delete(String(a?.fichier ?? ''));
       return {

@@ -152,7 +152,7 @@ fn cle_config(etablissement_base: i64, item: &str) -> String {
 /// créer n'a aucun délai ici : ses délais seront repris du fichier sans question.
 fn etablissements_existants(conn: &rusqlite::Connection, payload: &ExportPayload) -> Result<Vec<(i64, i64)>, String> {
     use crate::commands::import_etablissement::Cible;
-    let appariement = crate::commands::import_etablissement::apparier_etablissements(conn, &payload.etablissements)?;
+    let appariement = crate::commands::import_etablissement::apparier_etablissements(conn, &payload.etablissements, payload.rattachements.as_deref())?;
     let mut vus = std::collections::HashSet::new();
     let mut paires = Vec::new();
     for (e, cible) in &appariement {

@@ -1,7 +1,8 @@
 /**
  * E2E : import d'une sauvegarde dont l'établissement diffère de celui du poste.
  *
- *  - même SIRET : c'est l'établissement du poste (règles d'appariement de l'import) ;
+ *  - même SIRET, autre nom : l'import demande où le placer (décision utilisateur du 08/12/2026) ;
+ *    « Fusionner dans » l'établissement du poste, au clavier, puis « Continuer l'import » ;
  *  - l'analyse affiche l'étape « conflits » : seuls les champs différents (dénomination, adresse) ;
  *    le site internet, vide sur le poste, n'est pas demandé ;
  *  - on prend la dénomination importée, on garde l'adresse actuelle, puis « Confirmer l'import » ;
@@ -68,6 +69,13 @@ describe('Import — conflits avec l\'établissement existant (E2E)', { timeout:
     await input.uploadFile(fichier);
     await fill(page, "Code d'export (16 caractères)", 'AB3KD7XQ2MPR9TW4');
     await clickButton(page, 'Importer', { exact: true });
+
+    // Étape « Établissements » : aucun choix par défaut, rien n'est encore enregistré.
+    await page.waitForSelector('[data-testid="import-rattachement"]');
+    await waitForText(page, 'Même SIRET que');
+    await page.focus('#rattachement-0-fusionner');
+    await page.keyboard.press('Space');
+    await clickButton(page, "Continuer l'import", { exact: true });
 
     await page.waitForSelector('[data-testid="import-conflits"]');
     const champs = await page.$$eval('[data-testid="import-conflits"] tr[data-champ]', rows =>
