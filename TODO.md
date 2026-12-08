@@ -269,6 +269,17 @@ Demande (07/12/2026) : « Travailler le filtrage des actions dans la page Action
   - Décisions confirmées (décision utilisateur du 08/12/2026 : un second clic désactive le filtre) : cliquer un filtre déjà actif le désactive (statut → « Tout », catégorie, domaine ou « Établissement » → « Toutes ») ; « Tout » / « Toutes » déjà actifs : sans effet. Autres choix gardés : boutons de domaine nommés d'après le domaine (« Travailleurs », « Appareils »), un seul bouton « Établissement », filtres sans résultat visibles et atténués.
   - Fait : deux rangées de pastilles « Statut » et « Catégorie » (Toutes ; Travailleurs + ses 5 catégories ; Appareils + vérifications, contrôles qualité, rapports ; Établissement), boutons `aria-pressed` groupés et nommés, nombre de résultats annoncé (`role=status`), compteurs selon l'autre filtre, « Réinitialiser les filtres » (barre et état vide). Adresse `?statut=&categorie=` (valeurs inconnues ignorées, `a_venir` lu comme `a_prevoir`, retour arrière / avant). Pastille de domaine sur le badge « Type » de chaque ligne (`--dom-*`, ≥ 3:1). Aucun défilement horizontal de `<main>` à 1024 et 1440 px (E2E). Logique des actions et compteurs du tableau de bord inchangés.
 
+## Lot V — Import de travailleurs depuis Excel (feat)
+
+Demande (08/12/2026) : « Faire un bouton import dans la page de la liste des travailleurs pour importer rapidement une liste de travailleurs depuis un Excel. » Fichier d'exemple de l'utilisateur (non versionné, faux n° de sécu) : feuille « Travailleurs ICV », ligne 1 = groupes (IDENTITE, FORMATION RP PATIENT, FORMATION RP TRAVAILLEURS, SUIVI MEDICAL, DOSIMETRIE), ligne 2 = 26 en-têtes, données dès la ligne 3.
+
+- [ ] **V1 · Bouton « Importer depuis Excel » sur la liste des travailleurs** : import dans l'établissement actif, aperçu avant validation (lignes à importer, doublons, erreurs par ligne), écriture en une transaction, compte rendu.
+  - Décisions confirmées (décision utilisateur du 08/12/2026) :
+    1. Importer l'identité et les dates : fiche (nom, prénom, fonction, date de naissance, n° de sécu, catégorie, n° carte suivi médical, n° Landauer) et dates de formation RP patients, formation RP travailleurs et suivi médical dans l'habilitation. L'application recalcule ses échéances : « échéance (en année) », « à faire avant le » et « VALIDE » sont ignorés.
+    2. Modèle fixe : seulement ce format de colonnes, fichier refusé sinon ; l'application fournit un modèle vide à remplir.
+    3. Travailleur déjà présent dans l'établissement actif (même n° de sécu, ou même nom + prénom + date de naissance) : ignoré et signalé, la fiche existante n'est jamais modifiée.
+    4. Colonnes sans champ dans l'application (« Secteur d'activité », « APVL », « Habilitation ») : ignorées.
+
 ## Hors lot
 
 <!-- Problèmes trouvés en dehors du périmètre d'un lot. -->
