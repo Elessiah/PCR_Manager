@@ -18,20 +18,20 @@ pub(crate) fn ligne_verification(row: &rusqlite::Row) -> rusqlite::Result<Verifi
 }
 
 #[tauri::command]
-pub async fn verification_list(session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<Vec<VerificationTechnique>, String> {
+pub async fn verification_list(etablissement_id: i64, session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<Vec<VerificationTechnique>, String> {
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
-    let mut stmt = conn
-        .prepare(&format!("SELECT {COLONNES} FROM verification_technique ORDER BY id"))
-        .map_err(|e| e.to_string())?;
+    lister_verifications(&conn, etablissement_id).map_err(|e| e.to_string())
+}
 
-    let verifications = stmt
-        .query_map([], ligne_verification)
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-
-    Ok(verifications)
+/// Vérifications des appareils d'un établissement (lot T : jamais celles d'un autre).
+pub(crate) fn lister_verifications(conn: &rusqlite::Connection, etablissement_id: i64) -> rusqlite::Result<Vec<VerificationTechnique>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLONNES} FROM verification_technique \
+         WHERE appareil_id IN (SELECT id FROM appareil WHERE etablissement_id = ?1) ORDER BY id"
+    ))?;
+    let lignes = stmt.query_map([etablissement_id], ligne_verification)?;
+    lignes.collect()
 }
 
 #[tauri::command]

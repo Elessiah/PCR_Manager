@@ -10,7 +10,9 @@ const COLONNES: &str = "id, denomination, statut_juridique, siret, adresse, code
 fn ligne_etablissement(row: &rusqlite::Row) -> rusqlite::Result<Etablissement> {
     Ok(Etablissement {
         id: row.get(0)?,
-        denomination: row.get(1)?,
+        // Revue sécurité du lot T, cycle 2 : affichée sans caractère interdit (dénomination
+        // enregistrée avant `valider_denomination`).
+        denomination: crate::validators::denomination_affichable(&row.get::<_, String>(1)?),
         statut_juridique: row.get(2)?,
         siret: row.get(3)?,
         adresse: row.get(4)?,
@@ -70,9 +72,7 @@ pub async fn etablissement_create(
     state: tauri::State<'_, DbState>,
 ) -> Result<i64, String> {
     auth_totp::ensure_authenticated(&session)?;
-    if denomination.trim().is_empty() {
-        return Err("La dénomination de l'établissement est obligatoire. Ex. Clinique du Parc.".to_string());
-    }
+    let denomination = crate::validators::valider_denomination(&denomination)?;
     let siret = crate::validators::opt_siret(siret)?;
     let email = crate::validators::opt_email(email)?;
     crate::validators::valider_coordonnees_etablissement(
@@ -81,30 +81,83 @@ pub async fn etablissement_create(
         telephone.as_deref(),
         site_internet.as_deref(),
     )?;
-    let conn = state.get()?;
-    conn.execute(
+    let identite = IdentiteEtablissement {
+        denomination,
+        statut_juridique,
+        siret,
+        adresse,
+        code_postal,
+        ville,
+        telephone,
+        email,
+        site_internet,
+        kbis_chemin,
+    };
+    let mut conn = state.get()?;
+    creer_etablissement(&mut conn, &identite)
+}
+
+/// Nombre maximal d'établissements sur un poste (borne de l'import, `MAX_ETABLISSEMENTS`).
+pub const ETABLISSEMENTS_MAX: usize = crate::commands::export_import::MAX_ETABLISSEMENTS;
+
+/// Refuse une dénomination déjà portée par un autre établissement (sans tenir compte de la
+/// casse ni des espaces autour) : le sélecteur et la confirmation de suppression les
+/// distinguent par leur nom.
+fn verifier_denomination_libre(conn: &rusqlite::Connection, denomination: &str, sauf: Option<i64>) -> Result<(), String> {
+    let prise: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM etablissement WHERE lower(trim(denomination)) = lower(trim(?1)) AND (?2 IS NULL OR id <> ?2))",
+            rusqlite::params![denomination, sauf],
+            |r| r.get(0),
+        )
+        .map_err(crate::validators::db_err("Impossible d'enregistrer l'établissement", "", ""))?;
+    if prise {
+        return Err(format!(
+            "Un autre établissement s'appelle déjà « {} ». Choisissez une dénomination différente (ex. ajoutez la ville).",
+            denomination.trim()
+        ));
+    }
+    Ok(())
+}
+
+/// Crée un établissement (lot T) avec ses délais d'alerte par défaut (copie du modèle), en une
+/// transaction. Renvoie son id.
+pub(crate) fn creer_etablissement(conn: &mut rusqlite::Connection, identite: &IdentiteEtablissement) -> Result<i64, String> {
+    let err = || {
+        crate::validators::db_err(
+            "Impossible de créer l'établissement",
+            "un établissement identique existe déjà.",
+            "référence invalide.",
+        )
+    };
+    let tx = conn.transaction().map_err(err())?;
+    verifier_denomination_libre(&tx, &identite.denomination, None)?;
+    let nombre: i64 = tx.query_row("SELECT COUNT(*) FROM etablissement", [], |r| r.get(0)).map_err(err())?;
+    if nombre as usize >= ETABLISSEMENTS_MAX {
+        return Err(format!("Impossible de créer l'établissement : {ETABLISSEMENTS_MAX} établissements au plus sur ce poste."));
+    }
+    tx.execute(
         "INSERT INTO etablissement (denomination, statut_juridique, siret, adresse, code_postal, ville, telephone, email, site_internet, kbis_chemin)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         rusqlite::params![
-            denomination,
-            statut_juridique,
-            siret,
-            adresse,
-            code_postal,
-            ville,
-            telephone,
-            email,
-            site_internet,
-            kbis_chemin,
+            identite.denomination,
+            identite.statut_juridique,
+            identite.siret,
+            identite.adresse,
+            identite.code_postal,
+            identite.ville,
+            identite.telephone,
+            identite.email,
+            identite.site_internet,
+            identite.kbis_chemin,
         ],
     )
-    .map_err(crate::validators::db_err(
-        "Impossible de créer l'établissement",
-        "un établissement identique existe déjà.",
-        "référence invalide.",
-    ))?;
-
-    Ok(conn.last_insert_rowid())
+    .map_err(err())?;
+    let id = tx.last_insert_rowid();
+    crate::db::completer_delais_etablissements(&tx).map_err(err())?;
+    crate::db::journaliser(&tx, "CREATION", "etablissement", Some(id), false).map_err(err())?;
+    tx.commit().map_err(err())?;
+    Ok(id)
 }
 
 /// Saisie brute du numéro d'enregistrement et de l'inventaire IRSN, transmise avec
@@ -144,6 +197,18 @@ pub fn enregistrer_etablissement(
         eprintln!("[ERR] etablissement_update transaction: {}", e);
         "Impossible d'enregistrer l'établissement".to_string()
     })?;
+    // Seulement si la dénomination change : deux établissements homonymes (créés par un import,
+    // ou avant le lot T) restent modifiables ; c'est le renommage vers un nom pris qui est refusé.
+    let inchangee: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM etablissement WHERE id = ?1 AND lower(trim(denomination)) = lower(trim(?2)))",
+            rusqlite::params![id, identite.denomination],
+            |r| r.get(0),
+        )
+        .map_err(crate::validators::db_err("Impossible d'enregistrer l'établissement", "", ""))?;
+    if !inchangee {
+        verifier_denomination_libre(&tx, &identite.denomination, Some(id))?;
+    }
     tx.execute(
         "UPDATE etablissement SET denomination = ?1, statut_juridique = ?2, siret = ?3, adresse = ?4, code_postal = ?5, ville = ?6, telephone = ?7, email = ?8, site_internet = ?9, kbis_chemin = ?10 WHERE id = ?11",
         rusqlite::params![
@@ -192,9 +257,9 @@ pub async fn etablissement_update(
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
-    if denomination.trim().is_empty() {
-        return Err("La dénomination de l'établissement est obligatoire. Ex. Clinique du Parc.".to_string());
-    }
+    // Revue sécurité du lot T : enregistrée sans espaces autour, longueur bornée, sans
+    // caractère de contrôle ni de mise en forme bidirectionnelle.
+    let denomination = crate::validators::valider_denomination(&denomination)?;
     let siret = crate::validators::opt_siret(siret)?;
     let email = crate::validators::opt_email(email)?;
     crate::validators::valider_coordonnees_etablissement(
@@ -349,34 +414,86 @@ pub async fn etablissement_update_echeances(
     enregistrer_echeances(&conn, id, &echeances)
 }
 
+/// Supprime un établissement et TOUTES ses données (décision utilisateur du 08/12/2026, lot T).
+/// `confirmation` : la dénomination tapée par l'utilisateur, vérifiée ici.
 #[tauri::command]
 pub async fn etablissement_delete(
     app_handle: tauri::AppHandle,
     id: i64,
+    confirmation: String,
     session: tauri::State<'_, auth_totp::SessionState>,
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
     auth_totp::ensure_authenticated(&session)?;
     eprintln!("[AUDIT] etablissement_delete id={}", id);
     let mut conn = state.get()?;
-    let fichiers = supprimer_etablissement(&mut conn, id)?;
+    let fichiers = supprimer_etablissement(&mut conn, id, &confirmation)?;
     drop(conn);
+    // Fichiers supprimés seulement après la validation ; un arrêt avant leur suppression est
+    // rattrapé à l'ouverture suivante (`noter_suppressions`).
     crate::commands::document::supprimer_fichiers_documents(&app_handle, &fichiers);
     Ok(())
 }
 
-/// Supprime un établissement et ses documents (K-bis…) en une transaction ; renvoie les
-/// chemins des fichiers à supprimer après validation (un établissement importé plus tard sous
-/// le même id n'en hérite jamais).
-pub(crate) fn supprimer_etablissement(conn: &mut rusqlite::Connection, id: i64) -> Result<Vec<String>, String> {
+/// Mot à taper pour confirmer la suppression d'un établissement : sa dénomination, ou
+/// « SUPPRIMER » s'il n'en a pas encore.
+pub(crate) fn confirmation_attendue(denomination: &str) -> String {
+    // Telle qu'affichée (`denomination_affichable`) : celle que l'utilisateur peut taper.
+    let d = crate::validators::denomination_affichable(denomination);
+    let d = d.trim();
+    if d.is_empty() { "SUPPRIMER".to_string() } else { d.to_string() }
+}
+
+/// Supprime un établissement et toutes ses données en une transaction : travailleurs (avec
+/// habilitations, évaluations, formations, affectations), appareils (avec contrôles,
+/// vérifications et grilles, pannes, maintenances), délais d'alerte, logo et documents joints
+/// (lignes supprimées, chemins des fichiers renvoyés pour suppression APRÈS validation : un
+/// établissement importé plus tard sous le même id n'en hérite jamais). Refusée pour le seul
+/// établissement du poste (la réinitialisation sert à tout effacer) et si `confirmation` n'est
+/// pas la dénomination. Journal : identifiants seulement.
+pub(crate) fn supprimer_etablissement(conn: &mut rusqlite::Connection, id: i64, confirmation: &str) -> Result<Vec<String>, String> {
+    use rusqlite::OptionalExtension;
     let err = || {
         crate::validators::db_err(
             "Impossible de supprimer l'établissement",
             "conflit de données.",
-            "des travailleurs ou appareils y sont encore rattachés. Supprimez-les ou déplacez-les d'abord.",
+            "des données y sont encore rattachées. Rechargez la page puis réessayez.",
         )
     };
+    // Les données liées partent par ON DELETE CASCADE : jamais sans les clés étrangères.
+    let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).map_err(err())?;
+    if fk != 1 {
+        return Err("Impossible de supprimer l'établissement : contrôle d'intégrité de la base inactif. Redémarrez l'application.".to_string());
+    }
     let tx = conn.transaction().map_err(err())?;
+    let denomination: Option<String> = tx
+        .query_row("SELECT denomination FROM etablissement WHERE id = ?1", [id], |r| r.get(0))
+        .optional()
+        .map_err(err())?;
+    let Some(denomination) = denomination else {
+        return Err("Impossible de supprimer l'établissement : il n'existe plus. Rechargez la page.".to_string());
+    };
+    let nombre: i64 = tx.query_row("SELECT COUNT(*) FROM etablissement", [], |r| r.get(0)).map_err(err())?;
+    if nombre <= 1 {
+        return Err("C'est le seul établissement de ce poste : il ne peut pas être supprimé. Pour tout effacer, utilisez « Réinitialiser l'application » depuis l'écran de connexion.".to_string());
+    }
+    if confirmation.trim() != confirmation_attendue(&denomination) {
+        return Err(format!(
+            "Suppression annulée : tapez exactement « {} » pour confirmer.",
+            confirmation_attendue(&denomination)
+        ));
+    }
+    crate::db::journaliser(&tx, "SUPPRESSION", "etablissement", Some(id), false).map_err(err())?;
+    let ids = |sql: &str| -> rusqlite::Result<Vec<i64>> {
+        tx.prepare(sql)?.query_map([id], |r| r.get::<_, i64>(0))?.collect()
+    };
+    for t in ids("SELECT id FROM travailleur WHERE etablissement_id = ?1 ORDER BY id").map_err(err())? {
+        crate::db::journaliser(&tx, "SUPPRESSION", "travailleur", Some(t), false).map_err(err())?;
+        crate::commands::formation::journaliser_cascade(&tx, crate::commands::formation::Cascade::Travailleur, t).map_err(err())?;
+    }
+    for a in ids("SELECT id FROM appareil WHERE etablissement_id = ?1 ORDER BY id").map_err(err())? {
+        crate::db::journaliser(&tx, "SUPPRESSION", "appareil", Some(a), false).map_err(err())?;
+    }
     tx.execute("DELETE FROM etablissement WHERE id = ?1", [id]).map_err(err())?;
     let fichiers = crate::commands::document::purger_documents_orphelins(&tx).map_err(err())?;
     tx.commit().map_err(err())?;
@@ -679,15 +796,118 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(include_str!("../schema.sql")).unwrap();
         conn.execute_batch(
-            "INSERT INTO etablissement (id, denomination) VALUES (2, 'Clinique');
+            "INSERT INTO etablissement (id, denomination) VALUES (1, 'Cabinet');
+             INSERT INTO etablissement (id, denomination) VALUES (2, 'Clinique');
              INSERT INTO document (entity_type, entity_id, type_document, nom_fichier, chemin_relatif) VALUES ('etablissement', 2, 'kbis', 'k.pdf', 'documents/k.pdf');",
         )
         .unwrap();
 
-        let fichiers = supprimer_etablissement(&mut conn, 2).unwrap();
+        let fichiers = supprimer_etablissement(&mut conn, 2, " Clinique ").unwrap();
 
         assert_eq!(fichiers, vec!["documents/k.pdf".to_string()]);
         let restants: i64 = conn.query_row("SELECT COUNT(*) FROM document", [], |r| r.get(0)).unwrap();
         assert_eq!(restants, 0);
+    }
+
+    #[test]
+    fn supprimer_etablissement_refuse_une_confirmation_fausse_sans_rien_effacer() {
+        let mut conn = init_test_db();
+        conn.execute_batch(
+            "INSERT INTO etablissement (id, denomination) VALUES (1, 'Cabinet');
+             INSERT INTO etablissement (id, denomination) VALUES (2, 'Clinique');
+             INSERT INTO travailleur (etablissement_id, nom, prenom) VALUES (2, 'Durand', 'Léa');",
+        )
+        .unwrap();
+        for faux in ["", "clinique", "Cabinet", "Clinique du Parc"] {
+            let e = supprimer_etablissement(&mut conn, 2, faux).unwrap_err();
+            assert!(e.contains("« Clinique »"), "{faux:?} : {e}");
+        }
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM travailleur WHERE etablissement_id = 2", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1, "rien n'est effacé");
+    }
+
+    #[test]
+    fn etablissement_enregistre_avec_caractere_interdit_affiche_et_supprime_sans() {
+        let mut conn = init_test_db();
+        conn.execute_batch(
+            "INSERT INTO etablissement (id, denomination) VALUES (1, 'Cabinet');
+             INSERT INTO etablissement (id, denomination) VALUES (2, 'Clinique' || char(8238) || 'kraP' || char(10));",
+        )
+        .unwrap();
+        let affiche = conn
+            .query_row(&format!("SELECT {COLONNES} FROM etablissement WHERE id = 2"), [], ligne_etablissement)
+            .unwrap()
+            .denomination;
+        assert_eq!(affiche, "CliniquekraP ");
+        assert_eq!(confirmation_attendue("Clinique\u{202E}kraP\n"), "CliniquekraP");
+        // Le nom affiché se tape pour confirmer ; le nom brut (invisible) n'est jamais demandé.
+        supprimer_etablissement(&mut conn, 2, "CliniquekraP").unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM etablissement", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn supprimer_etablissement_refuse_le_seul_etablissement() {
+        let mut conn = init_test_db();
+        conn.execute("INSERT INTO etablissement (id, denomination) VALUES (1, 'Cabinet')", []).unwrap();
+        let e = supprimer_etablissement(&mut conn, 1, "Cabinet").unwrap_err();
+        assert!(e.contains("seul établissement") && e.contains("Réinitialiser"), "{e}");
+        assert!(supprimer_etablissement(&mut conn, 9, "X").unwrap_err().contains("n'existe plus"));
+    }
+
+    #[test]
+    fn supprimer_etablissement_sans_denomination_demande_supprimer() {
+        let mut conn = init_test_db();
+        conn.execute_batch(
+            "INSERT INTO etablissement (id, denomination) VALUES (1, 'Cabinet');
+             INSERT INTO etablissement (id, denomination) VALUES (2, '  ');",
+        )
+        .unwrap();
+        assert!(supprimer_etablissement(&mut conn, 2, "").is_err());
+        supprimer_etablissement(&mut conn, 2, "SUPPRIMER").unwrap();
+    }
+
+    #[test]
+    fn supprimer_etablissement_journalise_sans_donnee_personnelle() {
+        let mut conn = init_test_db();
+        conn.execute_batch(
+            "INSERT INTO etablissement (id, denomination) VALUES (1, 'Cabinet');
+             INSERT INTO etablissement (id, denomination) VALUES (2, 'Clinique');
+             INSERT INTO travailleur (id, etablissement_id, nom, prenom) VALUES (7, 2, 'Durand', 'Léa');
+             INSERT INTO appareil (id, etablissement_id, designation) VALUES (8, 2, 'Arceau');",
+        )
+        .unwrap();
+        supprimer_etablissement(&mut conn, 2, "Clinique").unwrap();
+        let lignes: Vec<(String, String, Option<i64>)> = conn
+            .prepare("SELECT operation, entite, entite_id FROM journal_acces ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(lignes.contains(&("SUPPRESSION".into(), "etablissement".into(), Some(2))));
+        assert!(lignes.contains(&("SUPPRESSION".into(), "travailleur".into(), Some(7))));
+        assert!(lignes.contains(&("SUPPRESSION".into(), "appareil".into(), Some(8))));
+    }
+
+    #[test]
+    fn creer_etablissement_copie_les_delais_du_modele_et_refuse_un_doublon() {
+        let mut conn = init_test_db();
+        conn.execute("UPDATE habilitation_config SET delai_alerte_mois = 5 WHERE item_type = 'visite_medicale'", []).unwrap();
+        let id = creer_etablissement(&mut conn, &identite("Clinique")).unwrap();
+        let delai: i64 = conn
+            .query_row(
+                "SELECT delai_alerte_mois FROM etablissement_delai_alerte WHERE etablissement_id = ?1 AND item_type = 'visite_medicale'",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(delai, 5);
+        let e = creer_etablissement(&mut conn, &identite(" clinique ")).unwrap_err();
+        assert!(e.contains("déjà"), "{e}");
+        // Renommer un autre établissement avec le même nom est refusé aussi.
+        let autre = creer_etablissement(&mut conn, &identite("Cabinet")).unwrap();
+        assert!(enregistrer_etablissement(&mut conn, autre, &identite("CLINIQUE"), None).unwrap_err().contains("déjà"));
+        enregistrer_etablissement(&mut conn, id, &identite("Clinique"), None).unwrap();
     }
 }

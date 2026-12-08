@@ -41,7 +41,7 @@ beforeEach(() => {
 /** Liste affichée par l'écran (ex. ['verifications']) : un observateur actif est relu à l'invalidation. */
 function Liste({ cle }: { cle: string }) {
   const commande = observee;
-  useQuery({ queryKey: [cle], queryFn: () => invoke(commande) });
+  useQuery({ queryKey: [cle, 1], queryFn: () => invoke(commande) });
   return null;
 }
 

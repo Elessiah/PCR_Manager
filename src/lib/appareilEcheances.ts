@@ -32,6 +32,7 @@ import type {
   VerificationTechnique,
   VtInterneGrille,
 } from '../types/domain';
+import { useEtablissementId } from '../context/EtablissementActifContext';
 
 /** Délais de rappel par défaut (mois), mêmes valeurs que schema.sql (habilitation_config). */
 export const DEFAULT_APPAREIL_DELAYS = { controle_qualite: 2, vt_interne: 1, vt_externe: 3 } as const;
@@ -301,12 +302,13 @@ export function estAction(e: AppareilEcheance): boolean {
 
 /** Charge toutes les données utiles aux échéances des appareils (caches partagés). */
 export function useDonneesAppareils(): DonneesAppareils & { isLoading: boolean } {
-  const verifications = useQuery({ queryKey: ['verifications'], queryFn: () => api.verification.list() });
-  const controles = useQuery({ queryKey: ['controles'], queryFn: () => api.controleQualite.list() });
-  const grilles = useQuery({ queryKey: ['vtGrilles'], queryFn: () => api.vtInterne.list() });
-  const documents = useQuery({ queryKey: ['documents'], queryFn: () => api.document.list() });
-  const pannes = useQuery({ queryKey: ['pannes'], queryFn: () => api.panne.list() });
-  const preventives = useQuery({ queryKey: ['preventives'], queryFn: () => api.preventive.list() });
+  const etablissementId = useEtablissementId();
+  const verifications = useQuery({ queryKey: ['verifications', etablissementId], queryFn: () => api.verification.list(etablissementId) });
+  const controles = useQuery({ queryKey: ['controles', etablissementId], queryFn: () => api.controleQualite.list(etablissementId) });
+  const grilles = useQuery({ queryKey: ['vtGrilles', etablissementId], queryFn: () => api.vtInterne.list(etablissementId) });
+  const documents = useQuery({ queryKey: ['documents', etablissementId], queryFn: () => api.document.list(etablissementId) });
+  const pannes = useQuery({ queryKey: ['pannes', etablissementId], queryFn: () => api.panne.list(etablissementId) });
+  const preventives = useQuery({ queryKey: ['preventives', etablissementId], queryFn: () => api.preventive.list(etablissementId) });
   const arr = <T,>(d: T[] | null | undefined): T[] => (Array.isArray(d) ? d : []);
   return {
     verifications: arr(verifications.data),

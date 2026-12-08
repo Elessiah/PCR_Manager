@@ -225,29 +225,69 @@ pub async fn habilitation_get_for_travailleur(
 
 #[tauri::command]
 pub async fn habilitation_config_get(
+    etablissement_id: i64,
     session: tauri::State<'_, auth_totp::SessionState>,
     state: tauri::State<'_, DbState>,
 ) -> Result<Vec<HabilitationConfig>, String> {
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
-    let mut stmt = conn
-        .prepare("SELECT item_type, delai_alerte_mois FROM habilitation_config ORDER BY item_type")
-        .map_err(|e| e.to_string())?;
-    let configs = stmt
-        .query_map([], |row| {
-            Ok(HabilitationConfig {
-                item_type: row.get(0)?,
-                delai_alerte_mois: row.get(1)?,
-            })
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-    Ok(configs)
+    delais_etablissement(&conn, etablissement_id).map_err(|e| e.to_string())
+}
+
+/// Délais d'alerte par défaut d'un établissement (lot T) ; un item qui lui manquerait prend la
+/// valeur du modèle (`habilitation_config`).
+pub(crate) fn delais_etablissement(conn: &rusqlite::Connection, etablissement_id: i64) -> rusqlite::Result<Vec<HabilitationConfig>> {
+    let mut stmt = conn.prepare(
+        "SELECT c.item_type, COALESCE(d.delai_alerte_mois, c.delai_alerte_mois) FROM habilitation_config c \
+         LEFT JOIN etablissement_delai_alerte d ON d.item_type = c.item_type AND d.etablissement_id = ?1 \
+         ORDER BY c.item_type",
+    )?;
+    let lignes = stmt.query_map([etablissement_id], |row| {
+        Ok(HabilitationConfig { item_type: row.get(0)?, delai_alerte_mois: row.get(1)? })
+    })?;
+    lignes.collect()
+}
+
+/// Enregistre le délai par défaut d'un item pour un établissement ; `scope == "all"` remet au
+/// délai par défaut les délais personnalisés des seuls travailleurs de cet établissement.
+pub(crate) fn enregistrer_delai(
+    conn: &mut rusqlite::Connection,
+    etablissement_id: i64,
+    item_type: &str,
+    delai_mois: i64,
+    scope: &str,
+) -> Result<(), String> {
+    let col = colonne_delai_travailleur(item_type)?;
+    let err = || {
+        crate::validators::db_err(
+            "Impossible d'enregistrer le délai d'alerte",
+            "conflit de données.",
+            "l'établissement n'existe plus. Rechargez la page.",
+        )
+    };
+    let tx = conn.transaction().map_err(err())?;
+    tx.execute(
+        "INSERT INTO etablissement_delai_alerte (etablissement_id, item_type, delai_alerte_mois) VALUES (?1, ?2, ?3) \
+         ON CONFLICT(etablissement_id, item_type) DO UPDATE SET delai_alerte_mois = excluded.delai_alerte_mois",
+        rusqlite::params![etablissement_id, item_type, delai_mois],
+    )
+    .map_err(err())?;
+    if let Some(col) = col
+        && scope == "all"
+    {
+        // Colonne issue de `colonne_delai_travailleur` (constante, jamais saisie).
+        tx.execute(
+            &format!("UPDATE habilitation SET {col} = NULL WHERE travailleur_id IN (SELECT id FROM travailleur WHERE etablissement_id = ?1)"),
+            [etablissement_id],
+        )
+        .map_err(err())?;
+    }
+    tx.commit().map_err(err())
 }
 
 #[tauri::command]
 pub async fn habilitation_alerte_propagate(
+    etablissement_id: i64,
     item_type: String,
     delai_mois: i64,
     scope: String, // "all" | "default"
@@ -259,31 +299,8 @@ pub async fn habilitation_alerte_propagate(
     if !(1..=max).contains(&delai_mois) {
         return Err(format!("Délai d'alerte invalide : il doit être compris entre 1 et {max} mois (saisi : {delai_mois}). Ex. 3."));
     }
-    let col = colonne_delai_travailleur(&item_type)?;
-    let conn = state.get()?;
-
-    conn.execute(
-        "INSERT INTO habilitation_config (item_type, delai_alerte_mois) VALUES (?1, ?2) ON CONFLICT(item_type) DO UPDATE SET delai_alerte_mois = excluded.delai_alerte_mois",
-        rusqlite::params![item_type, delai_mois],
-    )
-    .map_err(crate::validators::db_err(
-        "Impossible d'enregistrer le délai d'alerte",
-        "conflit de données.",
-        "référence invalide.",
-    ))?;
-
-    if let Some(col) = col
-        && scope == "all"
-    {
-        // Réinitialise tous les délais par travailleur → héritage du nouveau défaut global
-        conn.execute(
-            &format!("UPDATE habilitation SET {} = NULL", col),
-            [],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-
-    Ok(())
+    let mut conn = state.get()?;
+    enregistrer_delai(&mut conn, etablissement_id, &item_type, delai_mois, &scope)
 }
 
 /// Colonne du délai personnalisé d'un travailleur pour un item réglable ; `None` pour les

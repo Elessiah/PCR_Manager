@@ -14,6 +14,7 @@ import { FormError, FormField, Input, Textarea } from '../../components/ui/FormF
 import type { Appareil, CotationVt, GrilleVtSaisie, VtInterneGrille } from '../../types/domain';
 import { FormActions, ModalShell, focusFirstError } from './AppareilModals';
 import { parseDecimalFr } from './labels';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 
 export interface GrilleValeurs {
   date_realisation: string;
@@ -164,9 +165,10 @@ export function VtGrilleModal({ appareil, grille, observations: observationsInit
   observations?: string | null;
   onClose: () => void;
 }) {
+  const etablissementId = useEtablissementId();
   const qc = useQueryClient();
-  const { data: grilles = [] } = useQuery({ queryKey: ['vtGrilles'], queryFn: () => api.vtInterne.list() });
-  const { data: verifications = [] } = useQuery({ queryKey: ['verifications'], queryFn: () => api.verification.list() });
+  const { data: grilles = [] } = useQuery({ queryKey: ['vtGrilles', etablissementId], queryFn: () => api.vtInterne.list(etablissementId) });
+  const { data: verifications = [] } = useQuery({ queryKey: ['verifications', etablissementId], queryFn: () => api.verification.list(etablissementId) });
   const precedente = derniereGrille(grilles.filter(g => g.verification_id !== grille?.verification_id), appareil.id);
   const [valeurs, setValeurs] = useState<GrilleValeurs>(() => valeursInitiales(appareil, grille, precedente));
   // Détecteur et réglages repris de la précédente une fois chargée (nouvelle grille encore vide).

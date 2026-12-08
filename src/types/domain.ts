@@ -361,6 +361,8 @@ export interface ImportResultExtended {
   controles_added: number;
   /** Appareils du fichier dont le numéro est pris en base par un autre appareil (ou refusés). */
   appareils_non_rattaches: string[];
+  /** Appareils nouveaux pour ce poste dont le numéro de série est déjà attribué à un autre appareil du poste (numéro unique sur tout le poste) : ni eux ni leurs lignes liées ne sont importés. */
+  appareils_numero_serie_en_double?: string[];
   /** Contrôles, vérifications, affectations et formations de ces appareils, non importés. */
   lignes_non_importees: number;
   /** Contrôles externes planifiés conservés à côté d'un externe réalisé importé (même appareil, même échéance) : « désignation — JJ/MM/AAAA ». */
@@ -433,6 +435,13 @@ export interface ConflitEtablissement {
 
 /** Résultat de `data_import_analyser` (rien n'est écrit). */
 export interface AnalyseImport {
+  /** Un établissement du fichier attend le choix de l'utilisateur (« Fusionner dans » ou
+   *  « Créer une nouvelle entreprise », décision du 08/12/2026) : relancer l'analyse avec les choix. */
+  rattachements_requis?: boolean;
+  /** Établissements du fichier qu'aucun établissement de ce poste ne porte sous le même nom. */
+  etablissements_a_rattacher?: EtablissementARattacher[];
+  /** Établissements de ce poste, proposés dans « Fusionner dans ». */
+  etablissements_poste?: EtablissementPoste[];
   conflits_etablissement: ConflitEtablissement[];
   /** Appariement vu à l'analyse (une entrée opaque par ligne du fichier : établissement reconnu
    *  et ses valeurs, rattaché, nouveau ou refusé) : renvoyé tel quel à la confirmation, l'import
@@ -480,6 +489,32 @@ export interface ConflitDelai {
 export interface ChoixDelais {
   delaisImportes: string[];
   delaisVus: { cle: string; valeurActuelle: number | null; valeurImportee: number | null }[];
+}
+
+/** Établissement de la sauvegarde sans correspondant par son nom sur ce poste. */
+export interface EtablissementARattacher {
+  /** Rang dans le fichier, renvoyé dans `Rattachement.ligne`. */
+  ligne: number;
+  denomination: string;
+  siret: string | null;
+  /** Établissement de ce poste de même SIRET (simple indication). */
+  meme_siret: number | null;
+  /** Établissement de ce poste de même nom mais d'un autre SIRET (simple indication). */
+  meme_nom: number | null;
+}
+
+export interface EtablissementPoste {
+  id: number;
+  denomination: string;
+}
+
+/** Choix de l'utilisateur pour un établissement sans correspondant : exactement l'un des deux. */
+export interface Rattachement {
+  ligne: number;
+  /** « Fusionner dans » cet établissement de ce poste. */
+  fusionnerDans?: number;
+  /** « Créer une nouvelle entreprise » sous cette dénomination (unique, casse ignorée). */
+  denomination?: string;
 }
 
 /** Champs pour lesquels l'utilisateur garde la valeur importée (les autres conflits gardent la valeur actuelle). */

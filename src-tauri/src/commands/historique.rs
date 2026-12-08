@@ -57,17 +57,25 @@ fn colonnes(alias: &str, liste: &str) -> String {
 
 type Ligne<T> = fn(&rusqlite::Row) -> rusqlite::Result<T>;
 
-fn lister<T>(conn: &rusqlite::Connection, sql: &str, appareil_id: Option<i64>, ligne: Ligne<T>) -> rusqlite::Result<Vec<T>> {
-    conn.prepare(sql)?.query_map([appareil_id], ligne)?.collect()
+fn lister<T>(conn: &rusqlite::Connection, sql: &str, filtres: [Option<i64>; 2], ligne: Ligne<T>) -> rusqlite::Result<Vec<T>> {
+    conn.prepare(sql)?.query_map(filtres, ligne)?.collect()
 }
 
-/// Lit l'historique de tous les appareils (`None`) ou d'un seul.
-pub(crate) fn lire_historique(conn: &rusqlite::Connection, appareil_id: Option<i64>) -> rusqlite::Result<HistoriqueControles> {
-    // `?1 IS NULL OR x = ?1` : une seule requête pour la page et pour l'onglet de la fiche.
+/// Lit l'historique de tous les appareils d'un établissement (`None`) ou d'un seul de ses
+/// appareils (lot T : un appareil d'un autre établissement ne renvoie rien).
+pub(crate) fn lire_historique(
+    conn: &rusqlite::Connection,
+    etablissement_id: i64,
+    appareil_id: Option<i64>,
+) -> rusqlite::Result<HistoriqueControles> {
+    // `?1 IS NULL OR x = ?1` : une seule requête pour la page et pour l'onglet de la fiche ;
+    // `a.etablissement_id = ?2` : jamais les appareils d'un autre établissement.
+    let appareil_id = [appareil_id, Some(etablissement_id)];
     let appareils = lister(
         conn,
         &format!(
-            "SELECT {} FROM appareil a WHERE ?1 IS NULL OR a.id = ?1 ORDER BY a.designation COLLATE NOCASE, a.id",
+            "SELECT {} FROM appareil a WHERE (?1 IS NULL OR a.id = ?1) AND a.etablissement_id = ?2 \
+             ORDER BY a.designation COLLATE NOCASE, a.id",
             colonnes("a", crate::commands::appareil::COLONNES)
         ),
         appareil_id,
@@ -77,7 +85,7 @@ pub(crate) fn lire_historique(conn: &rusqlite::Connection, appareil_id: Option<i
         conn,
         &format!(
             "SELECT {} FROM controle_qualite c JOIN appareil a ON a.id = c.appareil_id \
-             WHERE ?1 IS NULL OR c.appareil_id = ?1 \
+             WHERE (?1 IS NULL OR c.appareil_id = ?1) AND a.etablissement_id = ?2 \
              ORDER BY c.appareil_id, COALESCE(NULLIF(trim(c.date_realisation), ''), c.date_echeance) DESC, c.id DESC",
             colonnes("c", crate::commands::controle_qualite::COLONNES_CQ)
         ),
@@ -88,7 +96,7 @@ pub(crate) fn lire_historique(conn: &rusqlite::Connection, appareil_id: Option<i
         conn,
         &format!(
             "SELECT {} FROM verification_technique v JOIN appareil a ON a.id = v.appareil_id \
-             WHERE ?1 IS NULL OR v.appareil_id = ?1 ORDER BY v.appareil_id, v.date_realisation DESC, v.id DESC",
+             WHERE (?1 IS NULL OR v.appareil_id = ?1) AND a.etablissement_id = ?2 ORDER BY v.appareil_id, v.date_realisation DESC, v.id DESC",
             colonnes("v", crate::commands::verification::COLONNES)
         ),
         appareil_id,
@@ -97,7 +105,7 @@ pub(crate) fn lire_historique(conn: &rusqlite::Connection, appareil_id: Option<i
     let pannes = lister(
         conn,
         "SELECT p.id, p.appareil_id, p.type_panne, p.date_panne, p.constat, p.created_at FROM panne p \
-         JOIN appareil a ON a.id = p.appareil_id WHERE ?1 IS NULL OR p.appareil_id = ?1 \
+         JOIN appareil a ON a.id = p.appareil_id WHERE (?1 IS NULL OR p.appareil_id = ?1) AND a.etablissement_id = ?2 \
          ORDER BY p.appareil_id, p.date_panne DESC, p.id DESC",
         appareil_id,
         crate::commands::maintenance::ligne_panne,
@@ -105,16 +113,16 @@ pub(crate) fn lire_historique(conn: &rusqlite::Connection, appareil_id: Option<i
     let preventives = lister(
         conn,
         "SELECT m.id, m.appareil_id, m.date_maintenance, m.constat, m.intervenant, m.created_at FROM maintenance_preventive m \
-         JOIN appareil a ON a.id = m.appareil_id WHERE ?1 IS NULL OR m.appareil_id = ?1 \
+         JOIN appareil a ON a.id = m.appareil_id WHERE (?1 IS NULL OR m.appareil_id = ?1) AND a.etablissement_id = ?2 \
          ORDER BY m.appareil_id, m.date_maintenance DESC, m.id DESC",
         appareil_id,
         crate::commands::maintenance::ligne_preventive,
     )?;
     let verification_ids: HashSet<i64> = verifications.iter().map(|v| v.id).collect();
     // Une fiche ne relit que les grilles de son appareil (filtre SQL), la page les lit toutes.
-    let mut grilles = match appareil_id {
+    let mut grilles = match appareil_id[0] {
         Some(id) => crate::commands::vt_interne::lister_grilles_appareil(conn, id)?,
-        None => crate::commands::vt_interne::lister_grilles(conn)?,
+        None => crate::commands::vt_interne::lister_grilles_etablissement(conn, etablissement_id)?,
     };
     grilles.retain(|g| verification_ids.contains(&g.verification_id));
     grilles.sort_by(|a, b| {
@@ -145,7 +153,7 @@ pub(crate) fn lire_historique(conn: &rusqlite::Connection, appareil_id: Option<i
              (d.entity_type = 'preventive' AND d.entity_id IN (SELECT id FROM maintenance_preventive WHERE appareil_id = ?1))) \
              ORDER BY d.id",
         )?
-        .query_map([appareil_id], ligne_document)?
+        .query_map([appareil_id[0]], ligne_document)?
         .collect::<rusqlite::Result<Vec<_>>>()?
         .into_iter()
         .filter(|d| entites.contains(&(d.entity_type.as_str(), d.entity_id)))
@@ -158,21 +166,23 @@ pub(crate) fn lire_historique(conn: &rusqlite::Connection, appareil_id: Option<i
 pub(crate) fn historique_controles_pour(
     session: &auth_totp::SessionState,
     state: &DbState,
+    etablissement_id: i64,
     appareil_id: Option<i64>,
 ) -> Result<HistoriqueControles, String> {
     auth_totp::ensure_authenticated(session)?;
     let conn = state.get()?;
-    lire_historique(&conn, appareil_id).map_err(crate::validators::db_err("Impossible de charger l'historique des contrôles", "", ""))
+    lire_historique(&conn, etablissement_id, appareil_id).map_err(crate::validators::db_err("Impossible de charger l'historique des contrôles", "", ""))
 }
 
 /// Historique des contrôles (lecture seule) : tous les appareils, ou seulement `appareil_id`.
 #[tauri::command]
 pub async fn historique_controles(
+    etablissement_id: i64,
     appareil_id: Option<i64>,
     session: tauri::State<'_, auth_totp::SessionState>,
     state: tauri::State<'_, DbState>,
 ) -> Result<HistoriqueControles, String> {
-    historique_controles_pour(&session, &state, appareil_id)
+    historique_controles_pour(&session, &state, etablissement_id, appareil_id)
 }
 
 /// Nom de fichier du PDF de l'historique (mêmes caractères permis que la grille VT).
@@ -276,7 +286,7 @@ mod tests {
     #[test]
     fn tous_les_types_tries_par_appareil_puis_du_plus_recent() {
         let conn = base();
-        let h = lire_historique(&conn, None).unwrap();
+        let h = lire_historique(&conn, 1, None).unwrap();
         // Appareils par désignation, sans tenir compte de la casse.
         assert_eq!(ids(&h.appareils, |a| a.id), vec![20, 10]);
         // CQ : par appareil, puis date de réalisation, à défaut échéance (date blanche ignorée),
@@ -300,14 +310,14 @@ mod tests {
     #[test]
     fn seuls_les_rapports_des_lignes_renvoyees() {
         let conn = base();
-        let h = lire_historique(&conn, None).unwrap();
+        let h = lire_historique(&conn, 1, None).unwrap();
         assert_eq!(ids(&h.documents, |d| d.id), vec![100, 101]);
     }
 
     #[test]
     fn filtre_sur_un_appareil() {
         let conn = base();
-        let h = lire_historique(&conn, Some(20)).unwrap();
+        let h = lire_historique(&conn, 1, Some(20)).unwrap();
         assert_eq!(ids(&h.appareils, |a| a.id), vec![20]);
         assert!(h.controles.iter().all(|c| c.appareil_id == 20));
         assert!(h.controles.iter().any(|c| c.id == 3000));
@@ -318,10 +328,10 @@ mod tests {
         assert_eq!(ids(&h.preventives, |p| p.id), vec![11]);
         assert!(h.documents.is_empty());
         // Appareil 10 : ses seuls rapports (filtre SQL), et ses grilles seulement.
-        let dix = lire_historique(&conn, Some(10)).unwrap();
+        let dix = lire_historique(&conn, 1, Some(10)).unwrap();
         assert_eq!(ids(&dix.documents, |d| d.id), vec![100, 101]);
         assert!(dix.grilles.is_empty());
-        let vide = lire_historique(&conn, Some(999)).unwrap();
+        let vide = lire_historique(&conn, 1, Some(999)).unwrap();
         assert!(vide.appareils.is_empty() && vide.controles.is_empty() && vide.verifications.is_empty());
     }
 
@@ -329,13 +339,13 @@ mod tests {
     fn appareil_supprime_historique_absent() {
         let mut conn = base();
         crate::commands::appareil::supprimer_appareil(&mut conn, 10).unwrap();
-        let h = lire_historique(&conn, None).unwrap();
+        let h = lire_historique(&conn, 1, None).unwrap();
         assert_eq!(ids(&h.appareils, |a| a.id), vec![20]);
         assert!(h.controles.iter().all(|c| c.appareil_id == 20));
         assert!(h.verifications.iter().all(|v| v.appareil_id == 20));
         assert!(h.pannes.is_empty());
         assert!(h.documents.is_empty());
-        assert!(lire_historique(&conn, Some(10)).unwrap().appareils.is_empty());
+        assert!(lire_historique(&conn, 1, Some(10)).unwrap().appareils.is_empty());
     }
 
     #[test]
@@ -349,7 +359,7 @@ mod tests {
              INSERT INTO verification_technique (id, appareil_id, type, date_realisation) VALUES (51, 777, 'annuelle_interne', '2020-01-01');",
         )
         .unwrap();
-        let h = lire_historique(&conn, None).unwrap();
+        let h = lire_historique(&conn, 1, None).unwrap();
         assert!(h.pannes.iter().all(|p| p.id != 50));
         assert!(h.verifications.iter().all(|v| v.id != 51));
     }
@@ -358,11 +368,11 @@ mod tests {
     fn garde_d_authentification() {
         let session = auth_totp::SessionState::new();
         let state = DbState { conn: parking_lot::Mutex::new(Some(base())) };
-        assert_eq!(historique_controles_pour(&session, &state, None).unwrap_err(), "Non authentifié");
+        assert_eq!(historique_controles_pour(&session, &state, 1, None).unwrap_err(), "Non authentifié");
         *session.authenticated.lock() = true;
-        assert_eq!(historique_controles_pour(&session, &state, None).unwrap().appareils.len(), 2);
+        assert_eq!(historique_controles_pour(&session, &state, 1, None).unwrap().appareils.len(), 2);
         let ferme = DbState { conn: parking_lot::Mutex::new(None) };
-        assert!(historique_controles_pour(&session, &ferme, None).is_err());
+        assert!(historique_controles_pour(&session, &ferme, 1, None).is_err());
     }
 
     #[test]

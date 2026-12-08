@@ -251,7 +251,7 @@ describe('HabilitationTab — item daté (formations RP)', () => {
     await user.click(screen.getByRole('button', { name: /Tous les travailleurs/ }))
     await waitFor(() => {
       expect(vi.mocked(invoke)).toHaveBeenCalledWith('habilitation_alerte_propagate', {
-        itemType: 'formation_rp_patient', delaiMois: 4, scope: 'all',
+        etablissementId: 1, itemType: 'formation_rp_patient', delaiMois: 4, scope: 'all',
       })
     })
   })

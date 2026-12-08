@@ -2,45 +2,49 @@ use crate::db::{DbState, log_acces};
 use crate::models::Travailleur;
 use crate::auth_totp;
 
+/// Colonnes lues par `ligne_travailleur` (même ordre).
+const COLONNES_TRAVAILLEUR: &str = "id, etablissement_id, nom, prenom, sexe, date_naissance, lieu_naissance, pays_naissance, fonction, date_debut_activite, categorie_reglementaire, numero_adeli_rpps, email, telephone, numero_securite_sociale, numero_porteur_dosimetrie_passive, numero_suivi_medical, created_at, updated_at, numero_dosimetrie_operationnelle";
+
+fn ligne_travailleur(row: &rusqlite::Row) -> rusqlite::Result<Travailleur> {
+    Ok(Travailleur {
+        id: row.get(0)?,
+        etablissement_id: row.get(1)?,
+        nom: row.get(2)?,
+        prenom: row.get(3)?,
+        sexe: row.get(4)?,
+        date_naissance: row.get(5)?,
+        lieu_naissance: row.get(6)?,
+        pays_naissance: row.get(7)?,
+        fonction: row.get(8)?,
+        date_debut_activite: row.get(9)?,
+        categorie_reglementaire: row.get(10)?,
+        numero_adeli_rpps: row.get(11)?,
+        email: row.get(12)?,
+        telephone: row.get(13)?,
+        numero_securite_sociale: row.get(14)?,
+        numero_porteur_dosimetrie_passive: row.get(15)?,
+        numero_suivi_medical: row.get(16)?,
+        numero_dosimetrie_operationnelle: row.get(19)?,
+        created_at: row.get(17)?,
+        updated_at: row.get(18)?,
+    })
+}
+
+/// Travailleurs d'un établissement (lot T : jamais ceux d'un autre établissement).
+pub(crate) fn lister_travailleurs(conn: &rusqlite::Connection, etablissement_id: i64) -> rusqlite::Result<Vec<Travailleur>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLONNES_TRAVAILLEUR} FROM travailleur WHERE etablissement_id = ?1 ORDER BY id"
+    ))?;
+    let lignes = stmt.query_map([etablissement_id], ligne_travailleur)?;
+    lignes.collect()
+}
+
 #[tauri::command]
-pub async fn travailleur_list(session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<Vec<Travailleur>, String> {
+pub async fn travailleur_list(etablissement_id: i64, session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<Vec<Travailleur>, String> {
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
     log_acces(&conn, "LECTURE", "travailleur", None, true);
-    let mut stmt = conn
-        .prepare("SELECT id, etablissement_id, nom, prenom, sexe, date_naissance, lieu_naissance, pays_naissance, fonction, date_debut_activite, categorie_reglementaire, numero_adeli_rpps, email, telephone, numero_securite_sociale, numero_porteur_dosimetrie_passive, numero_suivi_medical, created_at, updated_at, numero_dosimetrie_operationnelle FROM travailleur ORDER BY id")
-        .map_err(|e| e.to_string())?;
-
-    let travailleurs = stmt
-        .query_map([], |row| {
-            Ok(Travailleur {
-                id: row.get(0)?,
-                etablissement_id: row.get(1)?,
-                nom: row.get(2)?,
-                prenom: row.get(3)?,
-                sexe: row.get(4)?,
-                date_naissance: row.get(5)?,
-                lieu_naissance: row.get(6)?,
-                pays_naissance: row.get(7)?,
-                fonction: row.get(8)?,
-                date_debut_activite: row.get(9)?,
-                categorie_reglementaire: row.get(10)?,
-                numero_adeli_rpps: row.get(11)?,
-                email: row.get(12)?,
-                telephone: row.get(13)?,
-                numero_securite_sociale: row.get(14)?,
-                numero_porteur_dosimetrie_passive: row.get(15)?,
-                numero_suivi_medical: row.get(16)?,
-                numero_dosimetrie_operationnelle: row.get(19)?,
-                created_at: row.get(17)?,
-                updated_at: row.get(18)?,
-            })
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-
-    Ok(travailleurs)
+    lister_travailleurs(&conn, etablissement_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -208,11 +212,12 @@ pub async fn travailleur_update(
     )?;
     let numero_porteur_dosimetrie_passive = crate::validators::numero_dosimetrie_nettoye(numero_porteur_dosimetrie_passive);
     let numero_dosimetrie_operationnelle = crate::validators::numero_dosimetrie_nettoye(numero_dosimetrie_operationnelle);
-    log_acces(&conn, "MODIFICATION", "travailleur", Some(id), numero_securite_sociale.is_some());
     // Remplacement complet de la fiche (toutes les colonnes) : l'écran envoie toujours chaque
     // champ, numéros de dosimétrie compris (absent = effacé, comme les autres champs).
-    conn.execute(
-        "UPDATE travailleur SET etablissement_id = ?1, nom = ?2, prenom = ?3, sexe = ?4, date_naissance = ?5, lieu_naissance = ?6, pays_naissance = ?7, fonction = ?8, date_debut_activite = ?9, categorie_reglementaire = ?10, numero_adeli_rpps = ?11, email = ?12, telephone = ?13, numero_securite_sociale = ?14, numero_porteur_dosimetrie_passive = ?15, numero_suivi_medical = ?16, numero_dosimetrie_operationnelle = ?17 WHERE id = ?18",
+    // Lot T : un travailleur appartient à un seul établissement, jamais déplacé (`etablissement_id`
+    // doit être le sien ; sinon rien n'est écrit).
+    let n = conn.execute(
+        "UPDATE travailleur SET etablissement_id = ?1, nom = ?2, prenom = ?3, sexe = ?4, date_naissance = ?5, lieu_naissance = ?6, pays_naissance = ?7, fonction = ?8, date_debut_activite = ?9, categorie_reglementaire = ?10, numero_adeli_rpps = ?11, email = ?12, telephone = ?13, numero_securite_sociale = ?14, numero_porteur_dosimetrie_passive = ?15, numero_suivi_medical = ?16, numero_dosimetrie_operationnelle = ?17 WHERE id = ?18 AND etablissement_id = ?1",
         rusqlite::params![
             etablissement_id,
             nom,
@@ -239,6 +244,11 @@ pub async fn travailleur_update(
         "un travailleur identique existe déjà.",
         "l'établissement sélectionné n'existe plus. Rechargez la page.",
     ))?;
+    if n == 0 {
+        return Err("Impossible d'enregistrer le travailleur : il n'existe plus ou appartient à un autre établissement. Rechargez la page.".to_string());
+    }
+    // Journal seulement pour une modification réellement écrite (revue lot T).
+    log_acces(&conn, "MODIFICATION", "travailleur", Some(id), numero_securite_sociale.is_some());
 
     Ok(())
 }

@@ -17,12 +17,14 @@ import type { Travailleur } from '../../types/domain';
 import SaisieDateFormation from './SaisieDateFormation';
 import { libelleFormation } from './FormationAppareilLigne';
 import { formationsAppareilKey, invalidateFormations } from './formationQueries';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 
 const nomComplet = (t: Travailleur) => `${t.prenom} ${t.nom}`;
 const parNom = (a: Travailleur, b: Travailleur) =>
   a.nom.localeCompare(b.nom, 'fr', { sensitivity: 'base' }) || a.prenom.localeCompare(b.prenom, 'fr', { sensitivity: 'base' });
 
 export default function TravailleursAffectes({ appareilId, designation }: { appareilId: number; designation: string }) {
+  const etablissementId = useEtablissementId();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [saisie, setSaisie] = useState(false);
@@ -35,8 +37,8 @@ export default function TravailleursAffectes({ appareilId, designation }: { appa
   const retourFocus = useRef(false);
 
   const { data: travailleursBruts, error: erreurTravailleurs, isLoading: chargementTravailleurs } = useQuery({
-    queryKey: ['travailleurs'],
-    queryFn: () => api.travailleur.list(),
+    queryKey: ['travailleurs', etablissementId],
+    queryFn: () => api.travailleur.list(etablissementId),
   });
   const { data: affectationsBrutes, error: erreurAffectations, isLoading: chargementAffectations } = useQuery({
     queryKey: formationsAppareilKey(appareilId),

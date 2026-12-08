@@ -16,6 +16,7 @@ import { api } from './api';
 import { habilitationDeadlines, type HabilitationDeadlines } from './deadlines';
 import { statusFromDate, type StatusColor } from './status';
 import type { Habilitation, HabilitationConfig } from '../types/domain';
+import { useEtablissementId } from '../context/EtablissementActifContext';
 
 export type HabItemType =
   | 'dosimetrie_passive'
@@ -140,9 +141,10 @@ export function habilitationItemStatuses(
 
 /** Charge (et met en cache sous ['habilitationConfig']) les délais configurés pour l'établissement. */
 export function useAlertDelayConfig(): AlertDelayConfig {
+  const etablissementId = useEtablissementId();
   const { data } = useQuery({
-    queryKey: ['habilitationConfig'],
-    queryFn: () => api.habilitation.getConfig(),
+    queryKey: ['habilitationConfig', etablissementId],
+    queryFn: () => api.habilitation.getConfig(etablissementId),
   });
   return useMemo(() => alertDelayConfigMap(data), [data]);
 }

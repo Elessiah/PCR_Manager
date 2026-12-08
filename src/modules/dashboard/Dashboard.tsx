@@ -34,11 +34,14 @@ import {
   validateImportCode,
   validateImportFile,
 } from './dataTransfer';
+import type { AnalyseImport, EtablissementARattacher, EtablissementPoste, Rattachement } from '../../types/domain';
 import type { Habilitation, HabilitationStatus, ImportResultExtended, ChoixEtablissement, ConflitEtablissement, ChoixDelais, ChoixEvaluations, ChoixFormations, ChoixMaintenances, ConflitDelai, ConflitEvaluation, ConflitFormation, ConflitMaintenance } from '../../types/domain';
 import { competenceActions, formationActions } from '../../lib/evaluationActions';
 import { ImportConflitsEtablissement } from './ImportConflitsEtablissement';
+import { ImportRattachementEtablissements } from './ImportRattachementEtablissements';
 import { LectureFichierImpossible, transmettreFichier } from './importUpload';
 import { RefreshCw, FileCheck, CheckCircle, ShieldCheck, Activity, Zap, Database, ChevronDown, GraduationCap, X, Building2, FileWarning } from 'lucide-react';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 
 // Mêmes catégories / libellés / seuils que la page Actions (src/modules/actions/Actions.tsx) :
 // délais de rappel des appareils réglables (lib/appareilEcheances), délai par item (travailleur >
@@ -96,6 +99,7 @@ function actionUrl(cible: Action['cible']): string {
 }
 
 export default function Dashboard() {
+  const etablissementId = useEtablissementId();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const dataMenuRef = useRef<HTMLDivElement>(null);
@@ -152,6 +156,17 @@ export default function Dashboard() {
     appariement: string[];
     /** `AnalyseImport.jour_analyse` : renvoyé à la confirmation. */
     jourAnalyse?: string;
+    /** Choix des établissements sans correspondant (étape « Établissements »), renvoyés à l'import. */
+    rattachements?: Rattachement[];
+  } | null>(null);
+  // Étape « Établissements » (décision du 08/12/2026) : établissements du fichier dont le nom ne
+  // correspond à aucun établissement de ce poste, en attente de « Fusionner dans » ou « Créer ».
+  const [importRattachement, setImportRattachement] = useState<{
+    fichier: string;
+    code: string;
+    aRattacher: EtablissementARattacher[];
+    poste: EtablissementPoste[];
+    initiaux?: Rattachement[];
   } | null>(null);
   const [importAnnule, setImportAnnule] = useState(false);
 
@@ -219,6 +234,7 @@ export default function Dashboard() {
         setImportFileError(null);
         setImportCodeError(null);
         setImportConflits(null);
+        setImportRattachement(null);
         setImportAnnule(false);
       }
     };
@@ -228,29 +244,29 @@ export default function Dashboard() {
   }, [exportModalOpen, importModalOpen, exportLoading, exportEnregistrement, importLoading]);
 
   const { data: travailleurs = [], isLoading: loadingTrav, isError: errorTrav } = useQuery({
-    queryKey: ['travailleurs'],
-    queryFn: () => api.travailleur.list(),
+    queryKey: ['travailleurs', etablissementId],
+    queryFn: () => api.travailleur.list(etablissementId),
     refetchOnMount: 'always',
     retry: 1,
   });
 
   const { data: appareils = [], isLoading: loadingApp } = useQuery({
-    queryKey: ['appareils'],
-    queryFn: () => api.appareil.list(),
+    queryKey: ['appareils', etablissementId],
+    queryFn: () => api.appareil.list(etablissementId),
     refetchOnMount: 'always',
     retry: 1,
   });
 
   const { isLoading: loadingVerif } = useQuery({
-    queryKey: ['verifications'],
-    queryFn: () => api.verification.list(),
+    queryKey: ['verifications', etablissementId],
+    queryFn: () => api.verification.list(etablissementId),
     refetchOnMount: 'always',
     retry: 1,
   });
 
   const { isLoading: loadingControle } = useQuery({
-    queryKey: ['controles'],
-    queryFn: () => api.controleQualite.list(),
+    queryKey: ['controles', etablissementId],
+    queryFn: () => api.controleQualite.list(etablissementId),
     refetchOnMount: 'always',
     retry: 1,
   });
@@ -273,15 +289,15 @@ export default function Dashboard() {
 
   // Dernière évaluation terminée de chaque travailleur (lot F).
   const { data: dernieresEvaluations = [], isLoading: loadingEvaluations } = useQuery({
-    queryKey: ['evaluations', 'dernieres'],
-    queryFn: () => api.evaluation.dernieres(),
+    queryKey: ['evaluations', 'dernieres', etablissementId],
+    queryFn: () => api.evaluation.dernieres(etablissementId),
     retry: 1,
   });
 
   // Appareils assignés sans date de formation (lot G) : « À former ».
   const { data: aFormer = [], isLoading: loadingAFormer } = useQuery({
-    queryKey: ['formations', 'aFormer'],
-    queryFn: () => api.formation.aFormer(),
+    queryKey: ['formations', 'aFormer', etablissementId],
+    queryFn: () => api.formation.aFormer(etablissementId),
     retry: 1,
   });
 
@@ -575,6 +591,7 @@ export default function Dashboard() {
     setImportFileError(null);
     setImportCodeError(null);
     setImportConflits(null);
+    setImportRattachement(null);
     setImportAnnule(false);
     setImportFichierConserve(false);
   };
@@ -590,9 +607,10 @@ export default function Dashboard() {
     choixFormations?: ChoixFormations,
     jourAnalyse?: string,
     choixMaintenances?: ChoixMaintenances,
+    rattachements?: Rattachement[],
   ) => {
     setImportProgression('Import en cours…');
-    const result = await api.data.importEncrypted({ fichier, code, choixEtablissement, appariementVu, choixDelais, choixEvaluations, choixFormations, choixMaintenances, jourAnalyse });
+    const result = await api.data.importEncrypted({ fichier, code, choixEtablissement, appariementVu, choixDelais, choixEvaluations, choixFormations, choixMaintenances, jourAnalyse, rattachements });
     // Fichier transmis supprimé par l'import validé.
     if (importFichier.current === fichier) importFichier.current = null;
     setImportSuccess(result);
@@ -600,6 +618,8 @@ export default function Dashboard() {
 
     // Invalider toutes les requêtes impactées par l'import
     await qc.invalidateQueries({ queryKey: ['etablissement'] });
+    // Établissements créés par l'import : proposés dans le sélecteur (lot T).
+    await qc.invalidateQueries({ queryKey: ['etablissements'] });
     await qc.invalidateQueries({ queryKey: ['travailleurs'] });
     await qc.invalidateQueries({ queryKey: ['appareils'] });
     // Fiches en cache (['travailleur', id], ['appareil', id]) : sans cela, une section de fiche
@@ -620,21 +640,80 @@ export default function Dashboard() {
     await qc.invalidateQueries({ queryKey: ['preventives'] });
     await qc.invalidateQueries({ queryKey: ['vtGrilles'] });
     await qc.invalidateQueries({ queryKey: ['documents'] });
+    await qc.invalidateQueries({ queryKey: ['kbis'] });
+    await qc.invalidateQueries({ queryKey: ['historique'] });
   };
 
   useEffect(() => {
-    if (importModalOpen && !importConflits && retourFormulaire.current) {
+    if (importModalOpen && !importConflits && !importRattachement && retourFormulaire.current) {
       retourFormulaire.current = false;
       document.getElementById('import-file')?.focus();
     }
-  }, [importModalOpen, importConflits]);
+  }, [importModalOpen, importConflits, importRattachement]);
+
+  /** Après l'analyse (et les choix des établissements) : étape des différences, ou import direct. */
+  const poursuivreApresAnalyse = async (fichier: string, code: string, analyse: AnalyseImport, rattachements?: Rattachement[]) => {
+    const delais = analyse.conflits_delais ?? [];
+    const evaluations = analyse.conflits_evaluations ?? [];
+    const formations = analyse.conflits_formations ?? [];
+    const maintenances = analyse.conflits_maintenances ?? [];
+    if (analyse.conflits_etablissement.length > 0 || delais.length > 0 || evaluations.length > 0 || formations.length > 0 || maintenances.length > 0) {
+      setImportConflits({ fichier, code, conflits: analyse.conflits_etablissement, delais, evaluations, formations, maintenances, appariement: analyse.appariement_etablissements, jourAnalyse: analyse.jour_analyse, rattachements });
+      return;
+    }
+    await appliquerImport(fichier, code, [], analyse.appariement_etablissements, undefined, undefined, undefined, analyse.jour_analyse, undefined, rattachements);
+  };
+
+  /** Étape « Établissements » validée : nouvelle analyse avec les choix (rien n'est écrit), puis suite. */
+  const handleConfirmRattachement = async (rattachements: Rattachement[]) => {
+    if (!importRattachement || importLoading) return;
+    const { fichier, code } = importRattachement;
+    setImportLoading(true);
+    setImportError('');
+    try {
+      setImportProgression('Vérification du fichier (code et intégrité)…');
+      const analyse = await api.data.analyseImport({ fichier, code, rattachements });
+      if (analyse.rattachements_requis) {
+        // Établissements de ce poste modifiés entre-temps : l'étape est reproposée, à jour.
+        setImportRattachement({ fichier, code, aRattacher: analyse.etablissements_a_rattacher ?? [], poste: analyse.etablissements_poste ?? [], initiaux: rattachements });
+        setImportError('Les établissements de ce poste ont changé : vérifiez vos choix.');
+        return;
+      }
+      setImportRattachement(null);
+      await poursuivreApresAnalyse(fichier, code, analyse, rattachements);
+    } catch (err) {
+      // Rien n'a été écrit. Choix périmés (établissement choisi supprimé, établissements modifiés) :
+      // retour au formulaire, fichier et code conservés. Sinon (ex. dénomination déjà prise),
+      // l'étape reste affichée pour corriger les choix.
+      const perime = messageAnalysePerimee(err);
+      if (perime && !perime.includes("s'appelle déjà")) {
+        setImportRattachement(null);
+        setImportFichierConserve(true);
+        setImportError(perime);
+        retourFormulaire.current = true;
+      } else {
+        setImportError(importErrorMessage(err));
+      }
+    } finally {
+      setImportLoading(false);
+      setImportProgression('');
+    }
+  };
+
+  const handleCancelRattachement = () => {
+    setImportRattachement(null);
+    setImportError('');
+    setImportAnnule(true);
+    setImportFichierConserve(true);
+    retourFormulaire.current = true;
+  };
 
   const handleConfirmConflits = async (choix: ChoixEtablissement[], choixDelais: ChoixDelais, choixEvaluations: ChoixEvaluations, choixFormations: ChoixFormations, choixMaintenances: ChoixMaintenances) => {
     if (!importConflits || importLoading) return;
     setImportLoading(true);
     setImportError('');
     try {
-      await appliquerImport(importConflits.fichier, importConflits.code, choix, importConflits.appariement, choixDelais, choixEvaluations, choixFormations, importConflits.jourAnalyse, choixMaintenances);
+      await appliquerImport(importConflits.fichier, importConflits.code, choix, importConflits.appariement, choixDelais, choixEvaluations, choixFormations, importConflits.jourAnalyse, choixMaintenances, importConflits.rattachements);
     } catch (err) {
       // L'étape reste affichée : l'utilisateur peut corriger ses choix (rien n'a été écrit).
       // Établissement, délais ou évaluations modifiés depuis l'analyse : les différences
@@ -710,15 +789,13 @@ export default function Dashboard() {
       // celui de ce poste, l'utilisateur choisit champ par champ avant tout import.
       setImportProgression('Vérification du fichier (code et intégrité)…');
       const analyse = await api.data.analyseImport({ fichier, code });
-      const delais = analyse.conflits_delais ?? [];
-      const evaluations = analyse.conflits_evaluations ?? [];
-      const formations = analyse.conflits_formations ?? [];
-      const maintenances = analyse.conflits_maintenances ?? [];
-      if (analyse.conflits_etablissement.length > 0 || delais.length > 0 || evaluations.length > 0 || formations.length > 0 || maintenances.length > 0) {
-        setImportConflits({ fichier, code, conflits: analyse.conflits_etablissement, delais, evaluations, formations, maintenances, appariement: analyse.appariement_etablissements, jourAnalyse: analyse.jour_analyse });
+      // Établissement du fichier dont le nom ne correspond à aucun de ce poste : l'utilisateur
+      // choisit « Fusionner dans » ou « Créer une nouvelle entreprise » (jamais de fusion silencieuse).
+      if (analyse.rattachements_requis) {
+        setImportRattachement({ fichier, code, aRattacher: analyse.etablissements_a_rattacher ?? [], poste: analyse.etablissements_poste ?? [] });
         return;
       }
-      await appliquerImport(fichier, code, [], analyse.appariement_etablissements, undefined, undefined, undefined, analyse.jour_analyse);
+      await poursuivreApresAnalyse(fichier, code, analyse);
     } catch (err) {
       // Refus « modifié depuis l'analyse » sans étape de différences : aucune différence n'a
       // été affichée, message sans « différences ».
@@ -1082,7 +1159,7 @@ export default function Dashboard() {
                   </button>
                 </div>
                 <p className="text-xs text-textSoft mb-4">
-                  Générez un code d'export chiffré avec les données de votre établissement. Vous pourrez utiliser ce code et le fichier généré pour restaurer vos données ailleurs.
+                  Générez un code d'export chiffré avec les données de TOUS les établissements de ce poste (pas seulement l'établissement affiché) : une sauvegarde les contient tous. Vous pourrez utiliser ce code et le fichier généré pour restaurer vos données ailleurs.
                 </p>
                 <p className="text-xs text-textSoft mb-4" data-testid="export-documents-inclus">
                   Les documents joints (K-bis, rapports de contrôle, bons d'intervention…) sont inclus dans la sauvegarde chiffrée, sans limite de taille totale. Seul un document de plus de 50 Mo (la limite d'un document joint) n'est pas inclus et vous est signalé.
@@ -1188,14 +1265,26 @@ export default function Dashboard() {
       {/* Import Modal */}
       {importModalOpen && (
         <div role="dialog" aria-modal="true" aria-labelledby="import-titre" style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className={`bg-surface rounded-lg shadow-lg ${importConflits ? 'max-w-2xl' : 'max-w-md'} w-full p-6 max-h-[90vh] overflow-y-auto`}>
+          <div className={`bg-surface rounded-lg shadow-lg ${importConflits || importRattachement ? 'max-w-2xl' : 'max-w-md'} w-full p-6 max-h-[90vh] overflow-y-auto`}>
             <h2 id="import-titre" className="text-lg font-semibold mb-4">Importer les données</h2>
             {/* Conteneur permanent : le texte est ajouté après coup, donc annoncé par les lecteurs d'écran. */}
             <p role="status" className={importAnnule ? 'text-xs text-textMuted mb-3' : 'sr-only'} data-testid="import-annule">
               {importAnnule ? "Import annulé : aucune donnée n'a été modifiée." : ''}
             </p>
 
-            {importConflits && !importSuccess ? (
+            {importRattachement && !importSuccess ? (
+              <ImportRattachementEtablissements
+                // Étape reproposée avec d'autres établissements : choix réinitialisés depuis `initiaux`.
+                key={JSON.stringify([importRattachement.aRattacher, importRattachement.poste])}
+                aRattacher={importRattachement.aRattacher}
+                poste={importRattachement.poste}
+                initiaux={importRattachement.initiaux}
+                loading={importLoading}
+                error={importError}
+                onConfirm={handleConfirmRattachement}
+                onCancel={handleCancelRattachement}
+              />
+            ) : importConflits && !importSuccess ? (
               <ImportConflitsEtablissement
                 conflits={importConflits.conflits}
                 conflitsDelais={importConflits.delais}
@@ -1211,10 +1300,12 @@ export default function Dashboard() {
               <form noValidate onSubmit={handleImport} className="space-y-4">
                 {/* Sémantique réelle (export_import.rs) : INSERT OR IGNORE par identifiant, dans une transaction. */}
                 <p className="text-xs text-textSoft" data-testid="import-help">
-                  Les données du fichier s'ajoutent à celles déjà présentes sur ce poste. Un élément qui existe déjà
+                  Les données du fichier (tous les établissements de la sauvegarde) s'ajoutent à celles déjà présentes sur ce poste. Un élément qui existe déjà
                   (même identifiant) est conservé tel quel : il n'est ni remplacé ni mis à jour par l'import.
                   Seule exception, l'établissement : ses champs vides sont complétés et, si des valeurs diffèrent,
                   vous choisissez champ par champ celle à garder avant que rien ne soit enregistré.
+                  Un établissement de la sauvegarde est reconnu par son nom ; s'il ne porte le nom d'aucun établissement
+                  de ce poste, vous choisissez de le fusionner dans un établissement existant ou de créer une nouvelle entreprise.
                   Rien n'est supprimé, ni les documents joints.
                 </p>
                 <FormError>{importError || null}</FormError>
@@ -1385,7 +1476,19 @@ export default function Dashboard() {
                     <p>
                       Dans cette base, le même numéro interne désigne un autre appareil, ou un appareil qui n'a pas pu être reconnu comme le même (numéro de série, désignation, marque, modèle, établissement, lieu d'utilisation ou année de mise en service différents, marque et modèle renseignés d'un seul côté, ou, sans numéro de série, ni lieu d'utilisation ni année de mise en service identiques des deux côtés), ou l'appareil du fichier est incomplet.
                       {' '}{importSuccess.lignes_non_importees} ligne(s) liée(s) (contrôles, vérifications, affectations, formations) n'ont pas été importées, pour ne pas les rattacher au mauvais appareil.
-                      {' '}Si c'est le même appareil, saisissez le même numéro de série sur les deux postes (ou, à défaut, la même désignation, marque, modèle, établissement, lieu d'utilisation et année de mise en service ; un établissement renommé est reconnu par son SIRET), puis refaites l'export et l'import.
+                      {' '}Si c'est le même appareil, saisissez le même numéro de série sur les deux postes (ou, à défaut, la même désignation, marque, modèle, établissement, lieu d'utilisation et année de mise en service ; un établissement renommé se fusionne dans celui d'origine à l'étape « Établissements » de l'import), puis refaites l'export et l'import.
+                    </p>
+                  </div>
+                )}
+
+                {(importSuccess.appareils_numero_serie_en_double?.length ?? 0) > 0 && (
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1" data-testid="import-numero-serie-en-double">
+                    <p className="font-semibold">
+                      Appareil(s) non importé(s), numéro de série déjà attribué : {importSuccess.appareils_numero_serie_en_double?.join(', ')}
+                    </p>
+                    <p>
+                      Un autre appareil de ce poste (dans cet établissement ou un autre) porte déjà ce numéro de série : un numéro de série est unique sur tout le poste. Ce(s) appareil(s) et leurs lignes liées (contrôles, vérifications, affectations, formations, pannes, maintenances, documents) n'ont pas été importés.
+                      {' '}Vérifiez le numéro sur la plaque signalétique et corrigez-le sur le poste où il est faux, puis refaites l'export et l'import.
                     </p>
                   </div>
                 )}

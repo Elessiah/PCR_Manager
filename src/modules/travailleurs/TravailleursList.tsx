@@ -14,6 +14,7 @@ import { useClicFond } from '../../hooks/useClicFond';
 import TravailleurFormFields from './TravailleurFormFields';
 import { CREATE_FIELDS, emptyTravailleurValues, normalizeTravailleur, useTravailleurForm } from './travailleurForm';
 import { Plus, Search, ChevronRight } from 'lucide-react';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 
 type HabilitationFilter = 'tous' | 'validee' | 'partielle' | 'non_validee';
 
@@ -30,6 +31,7 @@ function Avatar({ name, size = 28 }: { name: string; size?: number }) {
 }
 
 export default function TravailleursList() {
+  const etablissementId = useEtablissementId();
   const navigate = useNavigate();
   const [q, setQ] = useState('');
   const [filter, setFilter] = useState<HabilitationFilter>('tous');
@@ -46,8 +48,8 @@ export default function TravailleursList() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
   const { data: travailleurs = [] } = useQuery({
-    queryKey: ['travailleurs'],
-    queryFn: () => api.travailleur.list(),
+    queryKey: ['travailleurs', etablissementId],
+    queryFn: () => api.travailleur.list(etablissementId),
   });
 
   const habilitationQueries = useQueries({
@@ -151,6 +153,7 @@ export default function TravailleursList() {
 }
 
 function AddTravailleurModal({ onClose }: { onClose: () => void }) {
+  const etablissementId = useEtablissementId();
   const qc = useQueryClient();
   const form = useTravailleurForm(emptyTravailleurValues(), CREATE_FIELDS);
   const [mutationError, setMutationError] = useState<string | null>(null);
@@ -163,7 +166,7 @@ function AddTravailleurModal({ onClose }: { onClose: () => void }) {
 
   const { mutate, isPending } = useMutation({
     mutationFn: (input: ReturnType<typeof normalizeTravailleur>) =>
-      api.travailleur.create({ etablissementId: 1, ...input }),
+      api.travailleur.create({ etablissementId, ...input }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['travailleurs'] });
       onClose();

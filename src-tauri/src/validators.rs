@@ -427,7 +427,9 @@ pub fn db_err<'a>(action: &'a str, doublon: &'a str, lien: &'a str) -> impl Fn(r
     move |e: rusqlite::Error| {
         eprintln!("[db] {action}: {e}");
         let detail = e.to_string();
-        if detail.contains("UNIQUE constraint failed") {
+        if detail.contains(crate::commands::garde_import::MARQUEUR) {
+            format!("{action} : {}", crate::commands::garde_import::MESSAGE)
+        } else if detail.contains("UNIQUE constraint failed") {
             format!("{action} : {doublon}")
         } else if detail.contains("FOREIGN KEY constraint failed") {
             format!("{action} : {lien}")
@@ -519,9 +521,56 @@ pub fn texte_importe(v: &str) -> Option<String> {
 }
 
 /// Texte libre importé acceptable : au plus `TEXTE_IMPORT_MAX` caractères, sans caractère de
-/// contrôle (fichier modifié).
+/// contrôle ni de mise en forme bidirectionnelle (fichier modifié).
 pub fn texte_importe_valide(v: &str) -> bool {
-    v.chars().count() <= TEXTE_IMPORT_MAX && !v.chars().any(char::is_control)
+    v.chars().count() <= TEXTE_IMPORT_MAX && !v.chars().any(caractere_interdit)
+}
+
+/// Caractère de contrôle, ou de mise en forme bidirectionnelle (U+200E, U+200F, U+202A à
+/// U+202E, U+2066 à U+2069) : il ferait afficher un nom autrement qu'il n'est écrit (sélecteur,
+/// confirmation de suppression, PDF). Revue sécurité du lot T.
+pub fn caractere_interdit(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Dénomination d'un établissement saisie (création, fiche, « Créer une nouvelle entreprise » à
+/// l'import) : sans espaces autour, obligatoire, au plus `TEXTE_IMPORT_MAX` caractères (comme une
+/// dénomination importée), sans caractère interdit (`caractere_interdit`). Revue sécurité du lot T.
+pub fn valider_denomination(v: &str) -> Result<String, String> {
+    let d = v.trim();
+    if d.is_empty() {
+        return Err("La dénomination de l'établissement est obligatoire. Ex. Clinique du Parc.".to_string());
+    }
+    if d.chars().count() > TEXTE_IMPORT_MAX {
+        return Err(format!("La dénomination de l'établissement : {TEXTE_IMPORT_MAX} caractères au maximum."));
+    }
+    if d.chars().any(|c| caractere_interdit(c) || caractere_invisible(c)) {
+        return Err("La dénomination de l'établissement contient un caractère non autorisé.".to_string());
+    }
+    Ok(d.to_string())
+}
+
+/// Caractère sans largeur (U+200B à U+200D, U+2060, U+FEFF) : deux dénominations qui ne
+/// diffèrent que par lui s'affichent pareil (sélecteur, confirmation de suppression), et
+/// `String.prototype.trim` (fenêtre) retire U+FEFF quand `str::trim` le garde. Refusé dans une
+/// dénomination saisie, retiré à l'affichage. Revue sécurité du lot T, cycle 3.
+pub fn caractere_invisible(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}')
+}
+
+/// Dénomination enregistrée telle qu'elle est affichée (sélecteur, fiche, confirmation de
+/// suppression, étapes de l'import) : une dénomination enregistrée avant `valider_denomination`
+/// (version précédente, ancien import) peut contenir des caractères interdits. Caractères de
+/// mise en forme bidirectionnelle et sans largeur retirés, caractères de contrôle remplacés
+/// par une espace. Revue sécurité du lot T, cycles 2 et 3.
+pub fn denomination_affichable(v: &str) -> String {
+    v.chars()
+        .filter_map(|c| match c {
+            c if c.is_control() => Some(' '),
+            c if caractere_interdit(c) || caractere_invisible(c) => None,
+            c => Some(c),
+        })
+        .collect()
 }
 
 pub const STATUT_MSG: &str = "Statut juridique non pris en charge : choisissez une valeur de la liste.";
@@ -1244,6 +1293,41 @@ mod tests {
         assert!(!texte_importe_valide(&"é".repeat(TEXTE_IMPORT_MAX + 1)));
         assert!(!texte_importe_valide("Radio\u{0}protection"));
         assert!(!texte_importe_valide("Radio\tprotection"));
+        assert!(!texte_importe_valide("Clinique\u{202E}kraP"));
+        assert!(!texte_importe_valide("Clinique\u{2066}A"));
+        assert!(texte_importe_valide("Clinique Saint-Éloi ✓"));
+    }
+
+    #[test]
+    fn denomination_affichable_sans_caractere_interdit() {
+        assert_eq!(denomination_affichable("Clinique du Parc"), "Clinique du Parc");
+        assert_eq!(denomination_affichable("Clinique \u{202E}kraP\u{202C}"), "Clinique kraP");
+        assert_eq!(denomination_affichable("A\u{200E}\u{200F}\u{2066}B\u{2069}"), "AB");
+        assert_eq!(denomination_affichable("Cli\nnique\t\u{0}"), "Cli nique  ");
+        assert_eq!(denomination_affichable("Saint-Éloi ✓"), "Saint-Éloi ✓");
+        assert!(valider_denomination(denomination_affichable("X\u{202E}\n").trim()).is_ok());
+    }
+
+    #[test]
+    fn denomination_caracteres_sans_largeur_refuses_et_retires_a_l_affichage() {
+        for c in ['\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}'] {
+            assert!(valider_denomination(&format!("Cab{c}inet")).is_err(), "{:?}", c);
+            assert_eq!(denomination_affichable(&format!("{c}Cab{c}inet{c}")), "Cabinet");
+        }
+        // U+FEFF autour : `str::trim` le garde, la fenêtre (`trim` JavaScript) le retire ; la
+        // dénomination à taper pour supprimer est la même des deux côtés.
+        assert_eq!(crate::commands::etablissement::confirmation_attendue("Cabinet\u{FEFF}"), "Cabinet");
+    }
+
+    #[test]
+    fn valider_denomination_bornes_et_caracteres() {
+        assert_eq!(valider_denomination("  Clinique du Parc ").unwrap(), "Clinique du Parc");
+        assert!(valider_denomination("   ").unwrap_err().contains("obligatoire"));
+        assert!(valider_denomination(&"é".repeat(TEXTE_IMPORT_MAX)).is_ok());
+        assert!(valider_denomination(&"é".repeat(TEXTE_IMPORT_MAX + 1)).unwrap_err().contains("500"));
+        for faux in ["Clinique\nParc", "Clinique\tParc", "Clinique\u{0}", "Cli\u{85}nique", "Clinique \u{202E}kraP", "A\u{200F}B", "A\u{2069}"] {
+            assert!(valider_denomination(faux).unwrap_err().contains("non autorisé"), "{faux:?}");
+        }
     }
 
     // ── Numéro de dosimétrie (lot E) ──

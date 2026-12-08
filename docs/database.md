@@ -28,6 +28,7 @@ Les évolutions de schéma suivantes sont appliquées par `run_migrations()` (db
 | 7 | `travailleur` : colonne `numero_dosimetrie_operationnelle` (n° attribué au travailleur par l'application de dosimétrie opérationnelle, lot E), ajoutée seulement si absente (sans effet sur une base neuve, aucune perte de données). `user_version` passe à 7 si la base est en version 6. |
 | 8 | Lot F : compétences générales remplacées par l'évaluation des compétences par grille. Table `competence_travailleur_general` supprimée, compétences `propre_appareil = 0` supprimées avec leurs liens `appareil_competence_ref` et `competence_travailleur` (décision de l'utilisateur : aucune compatibilité gardée). Tables `evaluation` / `evaluation_item` créées par `schema.sql`. `etablissement` : colonnes `logo` (BLOB) et `logo_mime` (`image/png` ou `image/jpeg`), ajoutées seulement si absentes. `user_version` passe à 8 si la base est en version 7. |
 | 10 | Lot H : colonne `appareil.date_mise_en_service` (AAAA-MM-JJ, ajoutée si absente) ; table `document` reconstruite (ids et horodatages conservés) pour accepter les rapports PDF rattachés à `controle_qualite`, `verification`, `panne` et `preventive`. Tables `panne`, `maintenance_preventive`, `vt_interne_grille` et `vt_interne_item` créées par `schema.sql` ; délais de rappel `controle_qualite` (2 mois), `vt_interne` (1) et `vt_externe` (3) ajoutés à `habilitation_config`. `user_version` passe à 10 si la base est en version 9. |
+| 11 | Lot T (plusieurs établissements) : table `etablissement_delai_alerte` créée par `schema.sql` et remplie pour chaque établissement par `completer_delais_etablissements` (copie des valeurs de `habilitation_config`, `INSERT OR IGNORE` : rien n'est écrasé ni supprimé). `habilitation_config` reste en base comme modèle des établissements créés ensuite. `user_version` passe à 11 si la base est en version 10. |
 | 9 | Lot G : les compétences par appareil sont remplacées par une date de formation par couple (travailleur, appareil). Tables `competence_travailleur`, `appareil_competence_ref` et `competence_ref` supprimées sans conversion (décision de l'utilisateur, 05/12/2026 : aucun poste n'a encore de données). Table `formation_appareil` créée par `schema.sql`. `user_version` passe à 9 si la base est en version 8. |
 
 ## Tables
@@ -115,6 +116,16 @@ Professionnel rattaché à un établissement. Les colonnes sensibles (SSN, dosim
 | updated_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp de mise à jour |
 
 Synthétise les autorisations d'un travailleur. Le statut (valide, expirant, expiré) est calculé dynamiquement ; seules les dates de complétion sont stockées. Les dosimétries n'ont pas d'échéance (lot E) : les colonnes `delai_alerte_dosimetrie_passive` / `delai_alerte_dosimetrie_op` et les lignes `dosimetrie_*` de `habilitation_config` sont conservées (anciennes bases, anciennes sauvegardes) mais ne sont plus lues ni écrites.
+
+### etablissement_delai_alerte (lot T)
+
+| Nom | Type | Contraintes | Description |
+|-----|------|-------------|-------------|
+| etablissement_id | INTEGER | NOT NULL REFERENCES etablissement(id) ON DELETE CASCADE | Établissement |
+| item_type | TEXT | NOT NULL | Item (même liste que `habilitation_config`) |
+| delai_alerte_mois | INTEGER | NOT NULL | Délai d'alerte par défaut de cet établissement |
+
+Clé primaire (`etablissement_id`, `item_type`). Chaque établissement a ses propres délais d'alerte par défaut (habilitations et rappels des appareils) ; `habilitation_config` n'est plus que le modèle copié à la création d'un établissement (création, import, migration 11). Toutes les commandes de liste (travailleurs, appareils, vérifications, contrôles, maintenances, grilles VT, documents, formations à faire, dernières évaluations, historique) prennent l'`etablissement_id` actif et ne renvoient que ses données ; une affectation ou une formation entre deux établissements est refusée (et une ancienne, d'avant le lot T, est gardée mais n'apparaît dans aucun établissement). Supprimer un établissement (`etablissement_delete`) efface toutes ses données par `ON DELETE CASCADE` et ses documents (fichiers retirés après la validation de la transaction).
 
 ### evaluation
 

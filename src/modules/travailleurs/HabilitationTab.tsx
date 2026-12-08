@@ -17,6 +17,7 @@ import type { Habilitation, Travailleur } from '../../types/domain';
 import FormationAppareilLigne from '../formations/FormationAppareilLigne';
 import { formationsTravailleurKey, invalidateFormations } from '../formations/formationQueries';
 import EvaluationHistorique from '../evaluations/EvaluationHistorique';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 
 interface HabilitationTabProps {
   travailleurId: number;
@@ -33,6 +34,7 @@ interface PendingAlerte {
 }
 
 export default function HabilitationTab({ travailleurId }: HabilitationTabProps) {
+  const etablissementId = useEtablissementId();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [editingModal, setEditingModal] = useState<EditModalType>(null);
@@ -55,8 +57,8 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
   });
 
   const { data: appareils = [] } = useQuery({
-    queryKey: ['appareils'],
-    queryFn: () => api.appareil.list(),
+    queryKey: ['appareils', etablissementId],
+    queryFn: () => api.appareil.list(etablissementId),
   });
 
   const { data: travailleur } = useQuery({
@@ -141,6 +143,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     try {
       setIsPropagating(true);
       await api.habilitation.propagateAlerte({
+        etablissementId,
         itemType: pendingAlerte.itemType,
         delaiMois: pendingAlerte.newDelai,
         scope,
@@ -1137,9 +1140,9 @@ function AlerteDelaiConfirmModal({
                 <Users className="w-4 h-4 text-accent" />
               </div>
               <div>
-                <div className="font-semibold text-sm">Tous les travailleurs</div>
+                <div className="font-semibold text-sm">Tous les travailleurs de cet établissement</div>
                 <div className="text-xs text-textMuted mt-0.5">
-                  Ce délai s'appliquera immédiatement à tous les travailleurs pour cet item. Les délais personnalisés existants seront réinitialisés.
+                  Ce délai s'appliquera immédiatement à tous les travailleurs de cet établissement pour cet item (les autres établissements ne changent pas). Les délais personnalisés existants seront réinitialisés.
                 </div>
               </div>
             </button>
@@ -1155,7 +1158,7 @@ function AlerteDelaiConfirmModal({
               <div>
                 <div className="font-semibold text-sm">Nouveau délai par défaut uniquement</div>
                 <div className="text-xs text-textMuted mt-0.5">
-                  Ce délai sera utilisé par défaut pour les nouveaux items. Les travailleurs avec un délai personnalisé conservent le leur.
+                  Ce délai sera utilisé par défaut pour les nouveaux items de cet établissement. Les travailleurs avec un délai personnalisé conservent le leur.
                 </div>
               </div>
             </button>

@@ -116,6 +116,19 @@ describe('Dashboard — modale d\'import', () => {
     expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'data_import_encrypted')).toBe(false);
   });
 
+  it('texte_import_dit_que_la_sauvegarde_contient_tous_les_etablissements', async () => {
+    await openImport();
+    expect(screen.getByTestId('import-help')).toHaveTextContent(/tous les établissements de la sauvegarde/);
+  });
+
+  it('texte_export_dit_que_la_sauvegarde_contient_tous_les_etablissements', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<Dashboard />, { route: '/' });
+    await user.click(await screen.findByRole('button', { name: /Données/i }));
+    await user.click(screen.getByText('Exporter (chiffré)'));
+    expect(await screen.findByText(/TOUS les établissements de ce poste/)).toBeInTheDocument();
+  });
+
   it('met le code en forme pendant la frappe et refuse un fichier non .pcrexp', async () => {
     const user = await openImport();
     const code = screen.getByLabelText(/Code d'export/);
@@ -509,7 +522,7 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
     expect(alerte).toHaveTextContent('saisissez le même numéro de série sur les deux postes');
     expect(alerte).toHaveTextContent("lieu d'utilisation et année de mise en service");
     expect(alerte).toHaveTextContent("la même désignation, marque, modèle, établissement, lieu d'utilisation");
-    expect(alerte).toHaveTextContent('un établissement renommé est reconnu par son SIRET');
+    expect(alerte).toHaveTextContent("un établissement renommé se fusionne dans celui d'origine");
     expect(alerte).toHaveTextContent("sans numéro de série, ni lieu d'utilisation ni année de mise en service identiques des deux côtés");
   });
 
@@ -591,6 +604,13 @@ describe('Dashboard — import : conflits avec l\'établissement existant', () =
 
     expect(alerte).toHaveTextContent('Date(s) de mise en service non reprise(s) pour : Arceau');
     expect(alerte).toHaveTextContent("vérifiez-la depuis la fiche de l'appareil, sur les deux postes.");
+  });
+
+  it("import_numeroSerieEnDouble_afficheAlerteAvecLesAppareils", async () => {
+    const alerte = await importerAvec({ appareils_numero_serie_en_double: ['Arceau', 'Scope'] });
+
+    expect(alerte).toHaveTextContent('Appareil(s) non importé(s), numéro de série déjà attribué : Arceau, Scope');
+    expect(alerte).toHaveTextContent('un numéro de série est unique sur tout le poste');
   });
 
   it("import_miseEnServiceInvalide_alerteMentionneLaDateInvalide", async () => {

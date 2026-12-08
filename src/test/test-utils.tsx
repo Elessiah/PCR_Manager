@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Routes, Route } from 'react-router'
 import { render, RenderOptions } from '@testing-library/react'
 import { AuthProvider } from '../context/AuthContext'
+import { EtablissementActifFixe } from '../context/EtablissementActifContext'
 
 const createTestQueryClient = () =>
   new QueryClient({
@@ -21,11 +22,13 @@ interface RenderWithProvidersOptions extends Omit<RenderOptions, 'wrapper'> {
    * Defaults to '*' so any `route` is matched and `useParams` works for paramaterised paths.
    */
   path?: string
+  /** Établissement actif (lot T) ; 1 par défaut. */
+  etablissementId?: number
 }
 
 const renderWithProviders = (
   ui: React.ReactElement,
-  { route = '/', path = '*', ...renderOptions }: RenderWithProvidersOptions = {}
+  { route = '/', path = '*', etablissementId = 1, ...renderOptions }: RenderWithProvidersOptions = {}
 ) => {
   const testQueryClient = createTestQueryClient()
 
@@ -41,11 +44,13 @@ const renderWithProviders = (
   const Wrapper = ({ children }: { children: React.ReactNode }) => (
     <QueryClientProvider client={testQueryClient}>
       <AuthProvider>
-        <MemoryRouter initialEntries={[route]}>
-          <Routes>
-            <Route path={resolvedPath} element={children} />
-          </Routes>
-        </MemoryRouter>
+        <EtablissementActifFixe etablissementId={etablissementId}>
+          <MemoryRouter initialEntries={[route]}>
+            <Routes>
+              <Route path={resolvedPath} element={children} />
+            </Routes>
+          </MemoryRouter>
+        </EtablissementActifFixe>
       </AuthProvider>
     </QueryClientProvider>
   )

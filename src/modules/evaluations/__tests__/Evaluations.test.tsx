@@ -309,6 +309,23 @@ describe('lot F — revue UI/UX cycle 1', () => {
     expect(screen.getByLabelText(/Travailleur/)).toBeEnabled();
   });
 
+  it('lotT_travailleurDUnAutreEtablissement_enregistrementBloque', async () => {
+    mockInvoke();
+    const user = userEvent.setup();
+    renderWithProviders(<EvaluationForm />, { route: '/evaluations/nouvelle?travailleur=999', path: '/evaluations/nouvelle' });
+    await screen.findByRole('option', { name: /Durand Alice/ });
+    await coterTout(user);
+    await user.click(screen.getByRole('button', { name: "Enregistrer l'évaluation" }));
+    expect(await screen.findByText('Choisissez le travailleur évalué.')).toBeInTheDocument();
+    expect(callsOf('evaluation_create')).toEqual([]);
+  });
+
+  it('lotT_modifierEvaluationDUnAutreEtablissement_pageIntrouvable', async () => {
+    mockInvoke({ evaluation_list_for_travailleur: () => [evaluation({ id: 7 })] });
+    renderWithProviders(<EvaluationForm />, { route: '/evaluations/7/modifier?travailleur=999', path: '/evaluations/:id/modifier' });
+    expect(await screen.findByRole('heading', { name: 'Évaluation introuvable' })).toBeInTheDocument();
+  });
+
   it('supprimer_annuler_rendLeFocusAuBoutonSupprimer', async () => {
     mockInvoke({ evaluation_list_for_travailleur: () => [evaluation({ id: 3 })] });
     const user = userEvent.setup();

@@ -21,20 +21,20 @@ pub(crate) fn ligne_controle(row: &rusqlite::Row) -> rusqlite::Result<ControleQu
 }
 
 #[tauri::command]
-pub async fn controle_qualite_list(session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<Vec<ControleQualite>, String> {
+pub async fn controle_qualite_list(etablissement_id: i64, session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<Vec<ControleQualite>, String> {
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
-    let mut stmt = conn
-        .prepare(&format!("SELECT {COLONNES_CQ} FROM controle_qualite ORDER BY id"))
-        .map_err(|e| e.to_string())?;
+    lister_controles(&conn, etablissement_id).map_err(|e| e.to_string())
+}
 
-    let controles = stmt
-        .query_map([], ligne_controle)
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-
-    Ok(controles)
+/// Contrôles qualité des appareils d'un établissement (lot T : jamais ceux d'un autre).
+pub(crate) fn lister_controles(conn: &rusqlite::Connection, etablissement_id: i64) -> rusqlite::Result<Vec<ControleQualite>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLONNES_CQ} FROM controle_qualite \
+         WHERE appareil_id IN (SELECT id FROM appareil WHERE etablissement_id = ?1) ORDER BY id"
+    ))?;
+    let lignes = stmt.query_map([etablissement_id], ligne_controle)?;
+    lignes.collect()
 }
 
 #[tauri::command]

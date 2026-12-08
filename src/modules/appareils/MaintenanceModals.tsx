@@ -13,6 +13,7 @@ import { FormError, FormField, Input, Textarea } from '../../components/ui/FormF
 import type { MaintenancePreventive, Panne } from '../../types/domain';
 import { FormActions, ModalShell, focusFirstError } from './AppareilModals';
 import { CaseJoindre, joindreApresCreation } from './RapportPdf';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 
 /** Date d'une maintenance : obligatoire, jamais dans le futur. */
 function erreurDate(label: string, v: string): string | null {
@@ -33,6 +34,7 @@ export function validatePanne(v: { typePanne: string; datePanne: string; constat
 }
 
 export function PanneModal({ appareilId, panne, onClose }: { appareilId: number; panne?: Panne; onClose: () => void }) {
+  const etablissementId = useEtablissementId();
   const qc = useQueryClient();
   const [typePanne, setTypePanne] = useState(panne?.type_panne ?? '');
   const [datePanne, setDatePanne] = useState(panne?.date_panne ?? todayIso());
@@ -42,7 +44,7 @@ export function PanneModal({ appareilId, panne, onClose }: { appareilId: number;
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   // Types déjà saisis sur tous les appareils (casse et blancs ignorés, ordre alphabétique).
-  const { data: pannes = [] } = useQuery({ queryKey: ['pannes'], queryFn: () => api.panne.list() });
+  const { data: pannes = [] } = useQuery({ queryKey: ['pannes', etablissementId], queryFn: () => api.panne.list(etablissementId) });
   const suggestions = suggestionsUniques(pannes.map(p => p.type_panne));
 
   const errors = validatePanne({ typePanne, datePanne, constat });
@@ -116,6 +118,7 @@ export function validatePreventive(v: { dateMaintenance: string; constat: string
 }
 
 export function PreventiveModal({ appareilId, preventive, onClose }: { appareilId: number; preventive?: MaintenancePreventive; onClose: () => void }) {
+  const etablissementId = useEtablissementId();
   const qc = useQueryClient();
   const [dateMaintenance, setDateMaintenance] = useState(preventive?.date_maintenance ?? todayIso());
   const [constat, setConstat] = useState(preventive?.constat ?? '');
@@ -124,7 +127,7 @@ export function PreventiveModal({ appareilId, preventive, onClose }: { appareilI
   const [attempted, setAttempted] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
-  const { data: preventives = [] } = useQuery({ queryKey: ['preventives'], queryFn: () => api.preventive.list() });
+  const { data: preventives = [] } = useQuery({ queryKey: ['preventives', etablissementId], queryFn: () => api.preventive.list(etablissementId) });
   const suggestions = suggestionsUniques(preventives.map(p => p.intervenant));
 
   const errors = validatePreventive({ dateMaintenance, constat, intervenant });

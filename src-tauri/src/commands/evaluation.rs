@@ -330,17 +330,19 @@ pub(crate) fn lister_evaluations(conn: &rusqlite::Connection, travailleur_id: i6
     Ok(evaluations)
 }
 
-/// Dernière évaluation terminée (hors brouillons) de chaque travailleur évalué.
-pub(crate) fn dernieres_evaluations(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<EvaluationResume>> {
+/// Dernière évaluation terminée (hors brouillons) de chaque travailleur évalué d'un
+/// établissement (lot T ; `None` : tous les travailleurs).
+pub(crate) fn dernieres_evaluations(conn: &rusqlite::Connection, etablissement_id: Option<i64>) -> rusqlite::Result<Vec<EvaluationResume>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT id, travailleur_id, date_evaluation FROM (
              SELECT id, travailleur_id, date_evaluation,
                     ROW_NUMBER() OVER (PARTITION BY travailleur_id ORDER BY {ORDRE_RECENT}) AS rang
              FROM evaluation WHERE brouillon = 0
+               AND (?1 IS NULL OR travailleur_id IN (SELECT id FROM travailleur WHERE etablissement_id = ?1))
          ) WHERE rang = 1 ORDER BY travailleur_id"
     ))?;
     let lignes = stmt
-        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?
+        .query_map([etablissement_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut out = Vec::with_capacity(lignes.len());
     for (evaluation_id, travailleur_id, date_evaluation) in lignes {
@@ -360,11 +362,13 @@ pub(crate) fn dernieres_evaluations(conn: &rusqlite::Connection) -> rusqlite::Re
 pub(crate) fn evaluation_ok(conn: &rusqlite::Connection, travailleur_id: i64) -> rusqlite::Result<bool> {
     conn.query_row(
         &format!(
-            "SELECT NOT EXISTS(SELECT 1 FROM travailleur_appareil WHERE travailleur_id = ?1)
+            "SELECT NOT EXISTS(SELECT 1 FROM travailleur_appareil ta WHERE travailleur_id = ?1 AND {meme_etab})
                  OR COALESCE((
                      SELECT NOT EXISTS(SELECT 1 FROM evaluation_item i WHERE i.evaluation_id = e.id AND i.cotation <> 'A')
                      FROM evaluation e WHERE e.travailleur_id = ?1 AND e.brouillon = 0 ORDER BY {ORDRE_RECENT} LIMIT 1
-                 ), 0)"
+                 ), 0)",
+            // Lot T : une ancienne affectation entre deux établissements n'exige rien.
+            meme_etab = crate::commands::travailleur_appareil::sql_meme_etablissement("ta.travailleur_id", "ta.appareil_id")
         ),
         [travailleur_id],
         |r| r.get(0),
@@ -427,12 +431,13 @@ pub async fn evaluation_list_for_travailleur(
 
 #[tauri::command]
 pub async fn evaluation_dernieres(
+    etablissement_id: i64,
     session: tauri::State<'_, auth_totp::SessionState>,
     state: tauri::State<'_, DbState>,
 ) -> Result<Vec<EvaluationResume>, String> {
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
-    dernieres_evaluations(&conn).map_err(crate::validators::db_err("Impossible de lire les évaluations", "", ""))
+    dernieres_evaluations(&conn, Some(etablissement_id)).map_err(crate::validators::db_err("Impossible de lire les évaluations", "", ""))
 }
 
 /// Taille maximale d'un PDF d'évaluation reçu du frontend (une page et un logo : quelques
@@ -712,6 +717,8 @@ pub(crate) fn analyser(
     let mut reconnus: std::collections::HashMap<i64, Option<String>> = std::collections::HashMap::new();
     // Index par id construit une fois (jamais de recherche linéaire par évaluation).
     let travailleurs_fichier = crate::commands::export_import::par_id(&payload.travailleurs);
+    // Lot T : une fiche d'un autre établissement n'est jamais reconnue (comme l'import).
+    let etablissements = crate::commands::export_import::EtablissementsImport::apparier(conn, payload)?;
     // Une évaluation par travailleur et par date : la première valide du fichier, comme
     // l'import (`cles_traitees`), qu'elle soit en conflit ou non.
     let mut cles_vues: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -725,7 +732,7 @@ pub(crate) fn analyser(
             std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
             std::collections::hash_map::Entry::Vacant(v) => {
                 v.insert(match travailleurs_fichier.get(&tid).copied() {
-                    Some(t) if crate::commands::export_import::travailleur_reconnu_en_base(conn, t)? => {
+                    Some(t) if crate::commands::export_import::travailleur_reconnu_en_base(conn, t, &etablissements)? => {
                         Some(crate::commands::import_delais::nom(t))
                     }
                     _ => None,
@@ -996,14 +1003,14 @@ mod tests {
         assert!(evaluation_ok(&conn, t).unwrap(), "sans appareil : l'évaluation n'est pas exigée");
         affecter(&conn, t);
         assert!(!evaluation_ok(&conn, t).unwrap(), "avec un appareil, non évalué");
-        assert!(dernieres_evaluations(&conn).unwrap().is_empty());
+        assert!(dernieres_evaluations(&conn, None).unwrap().is_empty());
 
         let mut s = saisie("A");
         s[2].cotation = "N".into();
         s[5].cotation = "NV".into();
         creer(&mut conn, t, "2026-03-01", &s);
         assert!(!evaluation_ok(&conn, t).unwrap(), "items à acquérir");
-        let d = dernieres_evaluations(&conn).unwrap();
+        let d = dernieres_evaluations(&conn, None).unwrap();
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].date_evaluation, "2026-03-01");
         assert_eq!(d[0].non_acquis, vec![ITEMS[2].libelle.to_string(), ITEMS[5].libelle.to_string()]);
@@ -1014,11 +1021,11 @@ mod tests {
         // Un brouillon plus récent, même entièrement « A », ne compte pas.
         creer_evaluation(&mut conn, t, "2026-05-01", &saisie("A"), true, AUJ).unwrap();
         assert!(!evaluation_ok(&conn, t).unwrap(), "brouillon ignoré");
-        assert_eq!(dernieres_evaluations(&conn).unwrap()[0].date_evaluation, "2026-03-01");
+        assert_eq!(dernieres_evaluations(&conn, None).unwrap()[0].date_evaluation, "2026-03-01");
         // Une évaluation terminée plus récente, entièrement « A » : habilité.
         let ev = creer(&mut conn, t, "2026-04-01", &saisie("A"));
         assert!(evaluation_ok(&conn, t).unwrap());
-        let d = dernieres_evaluations(&conn).unwrap();
+        let d = dernieres_evaluations(&conn, None).unwrap();
         assert_eq!(d[0].evaluation_id, ev.id);
         assert!(d[0].non_acquis.is_empty());
     }
@@ -1029,7 +1036,7 @@ mod tests {
         affecter(&conn, t);
         creer_evaluation(&mut conn, t, "2026-03-01", &saisie("A"), true, AUJ).unwrap();
         assert!(!evaluation_ok(&conn, t).unwrap());
-        assert!(dernieres_evaluations(&conn).unwrap().is_empty());
+        assert!(dernieres_evaluations(&conn, None).unwrap().is_empty());
     }
 
     #[test]

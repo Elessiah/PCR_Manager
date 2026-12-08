@@ -50,8 +50,8 @@ describe('api', () => {
   describe('travailleur', () => {
     it('should call invoke with travailleur_list', async () => {
       vi.mocked(invoke).mockResolvedValue([]);
-      await api.travailleur.list();
-      expect(vi.mocked(invoke)).toHaveBeenCalledWith('travailleur_list');
+      await api.travailleur.list(2);
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith('travailleur_list', { etablissementId: 2 });
     });
 
     it('should call invoke with travailleur_get for get method', async () => {

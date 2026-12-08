@@ -23,6 +23,7 @@ import {
   type AppareilFormValues,
 } from './AppareilModals';
 import { appareilTypeLabel } from './labels';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 
 export type SectionAppareil = 'generales' | 'caracteristiques';
 
@@ -60,9 +61,10 @@ export default function AppareilInformations({ appareil, dataUpdatedAt, cle }: {
   dataUpdatedAt: number;
   cle: QueryKey;
 }) {
+  const etablissementId = useEtablissementId();
   const qc = useQueryClient();
   // Autres appareils : numéro de série unique (même contrôle que l'ancienne fenêtre).
-  const { data: tous } = useQuery({ queryKey: ['appareils'], queryFn: () => api.appareil.list() });
+  const { data: tous } = useQuery({ queryKey: ['appareils', etablissementId], queryFn: () => api.appareil.list(etablissementId) });
   const autres = (Array.isArray(tous) ? tous : []).filter(a => a.id !== appareil.id);
 
   const fiche = useEditionFiche<Appareil, AppareilFormValues, AppareilChamp, SectionAppareil>({

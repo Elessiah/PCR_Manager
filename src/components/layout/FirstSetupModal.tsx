@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { api } from '../../lib/api';
 import { getErrorMessage } from '../../lib/errors';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 import { formatSiret, normalizeEmail, normalizePhone, validatePhone, validateSiret } from '../../lib/formats';
 import { Button } from '../ui/Button';
 import { Input, Select, FormField, FormError } from '../ui/FormField';
@@ -24,6 +25,7 @@ const FIELD_ORDER: EtablissementField[] = ['denomination', 'siret', 'code_postal
 
 export default function FirstSetupModal() {
   const queryClient = useQueryClient();
+  const etablissementId = useEtablissementId();
 
   // isDone = true : l'utilisateur a validé pendant cette session → reste fermé
   const [isDone, setIsDone] = useState(false);
@@ -41,8 +43,8 @@ export default function FirstSetupModal() {
   });
 
   const { data: etablissement, isLoading } = useQuery({
-    queryKey: ['etablissement', 1],
-    queryFn: () => api.etablissement.get(1),
+    queryKey: ['etablissement', etablissementId],
+    queryFn: () => api.etablissement.get(etablissementId),
     staleTime: 5 * 60 * 1000,
   });
 
@@ -65,7 +67,7 @@ export default function FirstSetupModal() {
   const updateMutation = useMutation({
     mutationFn: (values: EtablissementFormValues) =>
       api.etablissement.update({
-        id: 1,
+        id: etablissementId,
         denomination: values.denomination,
         statutJuridique: values.statut_juridique,
         siret: values.siret,
@@ -82,6 +84,7 @@ export default function FirstSetupModal() {
       // Fermeture immédiate + feedback, sans attendre le refetch de la query
       setIsDone(true);
       queryClient.invalidateQueries({ queryKey: ['etablissement'] });
+      queryClient.invalidateQueries({ queryKey: ['etablissements'] });
       toast.success('Établissement configuré avec succès !');
     },
     onError: (err: unknown) => {

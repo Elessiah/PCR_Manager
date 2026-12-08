@@ -10,29 +10,32 @@ import { habilitationDeadlines } from '../../lib/deadlines';
 import { useAppareilsEcheances } from '../../lib/appareilEcheances';
 import { etablissementEcheances } from '../../lib/etablissementEcheances';
 import { useTodayIso } from '../../hooks/useMidnightRefresh';
+import { nomEtablissement } from './EtablissementSelecteur';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 import type { Etablissement, Travailleur, Appareil, Habilitation } from '../../types/domain';
 
 export default function Topbar() {
   const location = useLocation();
   const params = useParams();
   const navigate = useNavigate();
+  const etablissementId = useEtablissementId();
 
   const { data: etablissement } = useQuery<Etablissement>({
-    queryKey: ['etablissement', 1],
-    queryFn: () => api.etablissement.get(1),
+    queryKey: ['etablissement', etablissementId],
+    queryFn: () => api.etablissement.get(etablissementId),
     staleTime: 60_000,
   });
 
   const { data: appareilsData } = useQuery<Appareil[]>({
-    queryKey: ['appareils'],
-    queryFn: () => api.appareil.list(),
+    queryKey: ['appareils', etablissementId],
+    queryFn: () => api.appareil.list(etablissementId),
     staleTime: 60_000,
   });
   const appareils = useMemo(() => (Array.isArray(appareilsData) ? appareilsData : []), [appareilsData]);
 
   const { data: travailleurs = [] } = useQuery<Travailleur[]>({
-    queryKey: ['travailleurs'],
-    queryFn: () => api.travailleur.list(),
+    queryKey: ['travailleurs', etablissementId],
+    queryFn: () => api.travailleur.list(etablissementId),
     staleTime: 60_000,
   });
 
@@ -159,10 +162,12 @@ export default function Topbar() {
   return (
     <header className="sticky top-0 z-10 h-14 shrink-0 bg-surface border-b border-border flex items-center gap-4 px-6">
       {/* Breadcrumb */}
-      <div className="flex items-center gap-2 text-[13px] text-textSoft">
-        <span>{etablissement?.denomination ?? 'PCR Manager'}</span>
-        <span className="opacity-50">›</span>
-        <span className="text-text font-semibold">{getPageLabel()}</span>
+      <div className="flex items-center gap-2 text-[13px] text-textSoft min-w-0">
+        <span className="truncate min-w-0" title={etablissement ? nomEtablissement(etablissement) : undefined} data-testid="topbar-etablissement">
+          {etablissement ? nomEtablissement(etablissement) : 'PCR Manager'}
+        </span>
+        <span className="opacity-50 shrink-0" aria-hidden="true">›</span>
+        <span className="text-text font-semibold shrink-0">{getPageLabel()}</span>
       </div>
 
       {/* Spacer */}

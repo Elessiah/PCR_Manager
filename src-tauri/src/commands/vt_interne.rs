@@ -154,30 +154,38 @@ fn ligne_grille(r: &rusqlite::Row) -> rusqlite::Result<VtInterneGrille> {
 
 /// Toutes les grilles avec leurs items (ordre de la grille), la plus récente d'abord.
 pub(crate) fn lister_grilles(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<VtInterneGrille>> {
-    grilles_ou(conn, None, None)
+    grilles_ou(conn, None, None, None)
+}
+
+/// Les grilles des appareils d'un établissement (lot T : jamais celles d'un autre).
+pub(crate) fn lister_grilles_etablissement(conn: &rusqlite::Connection, etablissement_id: i64) -> rusqlite::Result<Vec<VtInterneGrille>> {
+    grilles_ou(conn, None, None, Some(etablissement_id))
 }
 
 /// Une seule grille (celle de la vérification `verification_id`), ou `None`.
 pub(crate) fn lire_grille(conn: &rusqlite::Connection, verification_id: i64) -> rusqlite::Result<Option<VtInterneGrille>> {
-    Ok(grilles_ou(conn, Some(verification_id), None)?.pop())
+    Ok(grilles_ou(conn, Some(verification_id), None, None)?.pop())
 }
 
 /// Les grilles d'un seul appareil (historique de la fiche, sans relire toute la base).
 pub(crate) fn lister_grilles_appareil(conn: &rusqlite::Connection, appareil_id: i64) -> rusqlite::Result<Vec<VtInterneGrille>> {
-    grilles_ou(conn, None, Some(appareil_id))
+    grilles_ou(conn, None, Some(appareil_id), None)
 }
 
-/// Toutes les grilles, ou seulement celle d'une vérification, ou celles d'un appareil.
+/// Toutes les grilles, ou seulement celle d'une vérification, celles d'un appareil ou celles
+/// des appareils d'un établissement.
 fn grilles_ou(
     conn: &rusqlite::Connection,
     verification_id: Option<i64>,
     appareil_id: Option<i64>,
+    etablissement_id: Option<i64>,
 ) -> rusqlite::Result<Vec<VtInterneGrille>> {
-    let filtres = [verification_id, appareil_id];
+    let filtres = [verification_id, appareil_id, etablissement_id];
     let mut grilles = conn
         .prepare(&format!(
             "SELECT {COLONNES} FROM vt_interne_grille g JOIN verification_technique v ON v.id = g.verification_id \
              WHERE (?1 IS NULL OR g.verification_id = ?1) AND (?2 IS NULL OR v.appareil_id = ?2) \
+             AND (?3 IS NULL OR v.appareil_id IN (SELECT id FROM appareil WHERE etablissement_id = ?3)) \
              ORDER BY v.date_realisation DESC, g.verification_id DESC"
         ))?
         .query_map(filtres, ligne_grille)?
@@ -186,7 +194,8 @@ fn grilles_ou(
     let mut stmt = conn.prepare(
         "SELECT i.verification_id, i.id, i.code, i.cotation, i.ar_fait_le, i.ar_commentaire FROM vt_interne_item i \
          JOIN verification_technique v ON v.id = i.verification_id \
-         WHERE (?1 IS NULL OR i.verification_id = ?1) AND (?2 IS NULL OR v.appareil_id = ?2)",
+         WHERE (?1 IS NULL OR i.verification_id = ?1) AND (?2 IS NULL OR v.appareil_id = ?2) \
+         AND (?3 IS NULL OR v.appareil_id IN (SELECT id FROM appareil WHERE etablissement_id = ?3))",
     )?;
     let lignes = stmt.query_map(filtres, |r| {
         Ok((
@@ -209,12 +218,13 @@ fn grilles_ou(
 
 #[tauri::command]
 pub async fn vt_interne_grille_list(
+    etablissement_id: i64,
     session: tauri::State<'_, auth_totp::SessionState>,
     state: tauri::State<'_, DbState>,
 ) -> Result<Vec<VtInterneGrille>, String> {
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
-    lister_grilles(&conn).map_err(crate::validators::db_err("Impossible de charger les vérifications techniques internes", "", ""))
+    lister_grilles_etablissement(&conn, etablissement_id).map_err(crate::validators::db_err("Impossible de charger les vérifications techniques internes", "", ""))
 }
 
 fn err_grille() -> impl Fn(rusqlite::Error) -> String {

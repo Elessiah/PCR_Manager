@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { api } from '../../lib/api';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 import { FormField, Input } from '../../components/ui/FormField';
 import { SectionEditable, useEditionSections } from '../../components/ui/EditionSection';
 import { getErrorMessage } from '../../lib/errors';
@@ -35,6 +36,7 @@ export const SECTION_DELAIS = 'delais-appareils';
 const TITRE = 'Rappels des appareils';
 
 export default function DelaisAppareilsSection() {
+  const etablissementId = useEtablissementId();
   const qc = useQueryClient();
   const config = useAlertDelayConfig();
   const { active, terminer } = useEditionSections();
@@ -81,7 +83,7 @@ export default function DelaisAppareilsSection() {
       for (const item of APPAREIL_DELAI_ITEMS) {
         const n = Number(v[item].trim());
         if (n !== Number(ref[item]) && n !== appareilAlertDelay(item, config)) {
-          await api.habilitation.propagateAlerte({ itemType: item, delaiMois: n, scope: 'default' });
+          await api.habilitation.propagateAlerte({ etablissementId, itemType: item, delaiMois: n, scope: 'default' });
         }
       }
     },

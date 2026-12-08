@@ -6,9 +6,12 @@ import { api } from '../../lib/api';
 import { formatDateFr, utcTimestampToLocalIso } from '../../lib/dates';
 import { getErrorMessage } from '../../lib/errors';
 import type { Document } from '../../types/domain';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 
-/** Clé du cache des documents joints à l'établissement n°1 (K-bis, enregistrement, IRSN). */
-export const ETAB_DOCUMENTS_KEY = ['kbis', 1] as const;
+/** Préfixe du cache des documents joints à un établissement (K-bis, enregistrement, IRSN) ;
+ *  clé complète : `etabDocumentsKey(id)`. */
+export const ETAB_DOCUMENTS_KEY = ['kbis'] as const;
+export const etabDocumentsKey = (etablissementId: number) => [...ETAB_DOCUMENTS_KEY, etablissementId] as const;
 
 interface DocumentPdfRowProps {
   /** Document actuellement joint (le plus récent de ce type), ou null. */
@@ -42,6 +45,8 @@ export default function DocumentPdfRow({
   ariaLabel,
 }: DocumentPdfRowProps) {
   const queryClient = useQueryClient();
+  // Lot T : documents de l'établissement actif (la fiche affichée), jamais d'un autre.
+  const etablissementId = useEtablissementId();
   const [confirmRemove, setConfirmRemove] = useState(false);
   const removeMutation = useMutation({
     mutationFn: (id: number) => api.document.delete(id),
@@ -58,7 +63,7 @@ export default function DocumentPdfRow({
     mutationFn: (replaceDocumentId: number | null) =>
       api.document.pickAndUpload({
         entityType: 'etablissement',
-        entityId: 1,
+        entityId: etablissementId,
         typeDocument,
         replaceDocumentId,
       }),

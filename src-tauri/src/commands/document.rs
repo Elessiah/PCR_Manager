@@ -492,15 +492,33 @@ pub async fn document_save_as(
 }
 
 #[tauri::command]
-pub async fn document_list(session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<Vec<Document>, String> {
+pub async fn document_list(etablissement_id: i64, session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<Vec<Document>, String> {
     crate::auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
-    let mut stmt = conn
-        .prepare("SELECT id, entity_type, entity_id, type_document, nom_fichier, chemin_relatif, uploaded_at FROM document ORDER BY id")
-        .map_err(|e| e.to_string())?;
+    lister_documents_etablissement(&conn, etablissement_id).map_err(|e| e.to_string())
+}
 
+/// Condition SQL « le document `d` appartient à l'établissement `?1` » (lot T) : rattaché à
+/// l'établissement lui-même, à l'un de ses travailleurs ou appareils, ou à un contrôle, une
+/// vérification, une panne ou une maintenance de l'un de ses appareils.
+pub(crate) const DOCUMENT_DE_L_ETABLISSEMENT: &str = "CASE d.entity_type \
+    WHEN 'etablissement' THEN d.entity_id = ?1 \
+    WHEN 'travailleur' THEN d.entity_id IN (SELECT id FROM travailleur WHERE etablissement_id = ?1) \
+    WHEN 'appareil' THEN d.entity_id IN (SELECT id FROM appareil WHERE etablissement_id = ?1) \
+    WHEN 'controle_qualite' THEN d.entity_id IN (SELECT c.id FROM controle_qualite c JOIN appareil a ON a.id = c.appareil_id WHERE a.etablissement_id = ?1) \
+    WHEN 'verification' THEN d.entity_id IN (SELECT v.id FROM verification_technique v JOIN appareil a ON a.id = v.appareil_id WHERE a.etablissement_id = ?1) \
+    WHEN 'panne' THEN d.entity_id IN (SELECT p.id FROM panne p JOIN appareil a ON a.id = p.appareil_id WHERE a.etablissement_id = ?1) \
+    WHEN 'preventive' THEN d.entity_id IN (SELECT m.id FROM maintenance_preventive m JOIN appareil a ON a.id = m.appareil_id WHERE a.etablissement_id = ?1) \
+    ELSE 0 END";
+
+/// Documents d'un établissement (lot T : jamais ceux d'un autre établissement).
+pub(crate) fn lister_documents_etablissement(conn: &rusqlite::Connection, etablissement_id: i64) -> rusqlite::Result<Vec<Document>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT d.id, d.entity_type, d.entity_id, d.type_document, d.nom_fichier, d.chemin_relatif, d.uploaded_at \
+         FROM document d WHERE {DOCUMENT_DE_L_ETABLISSEMENT} ORDER BY d.id"
+    ))?;
     let documents = stmt
-        .query_map([], |row| {
+        .query_map([etablissement_id], |row| {
             Ok(Document {
                 id: row.get(0)?,
                 entity_type: row.get(1)?,
@@ -510,11 +528,8 @@ pub async fn document_list(session: tauri::State<'_, auth_totp::SessionState>, s
                 chemin_relatif: row.get(5)?,
                 uploaded_at: row.get(6)?,
             })
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(documents)
 }
 

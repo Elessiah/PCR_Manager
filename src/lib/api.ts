@@ -16,6 +16,7 @@ import type {
   ExportEncryptedResult,
   ImportResultExtended,
   AnalyseImport,
+  Rattachement,
   ChoixEtablissement,
   ChoixDelais,
   ChoixEvaluations,
@@ -84,7 +85,9 @@ export const api = {
       irsnDateEnvoi: string | null;
       irsnDateEcheance: string | null;
     }) => invoke<void>('etablissement_update_echeances', input),
-    delete: (id: number) => invoke<void>('etablissement_delete', { id }),
+    /** Supprime l'établissement et TOUTES ses données (lot T). `confirmation` : la dénomination
+     *  tapée par l'utilisateur (« SUPPRIMER » si l'établissement n'a pas de nom), vérifiée côté Rust. */
+    delete: (id: number, confirmation: string) => invoke<void>('etablissement_delete', { id, confirmation }),
     /** Logo de l'en-tête des PDF, stocké dans la base chiffrée (PNG ou JPEG, 512 Ko au plus). */
     logoGet: (etablissementId: number) => invoke<LogoEtablissement | null>('etablissement_logo_get', { etablissementId }),
     logoSet: (etablissementId: number, fileB64: string) => invoke<void>('etablissement_logo_set', { etablissementId, fileB64 }),
@@ -92,7 +95,7 @@ export const api = {
   },
 
   travailleur: {
-    list: () => invoke<Travailleur[]>('travailleur_list'),
+    list: (etablissementId: number) => invoke<Travailleur[]>('travailleur_list', { etablissementId }),
     get: (id: number) => invoke<Travailleur>('travailleur_get', { id }),
     create: (input: {
       etablissementId: number;
@@ -183,14 +186,17 @@ export const api = {
       }),
     getForTravailleur: (travailleurId: number) =>
       invoke<Habilitation>('habilitation_get_for_travailleur', { travailleurId }),
-    getConfig: () =>
-      invoke<HabilitationConfig[]>('habilitation_config_get'),
+    /** Délais d'alerte par défaut de l'établissement (lot T : propres à chaque établissement). */
+    getConfig: (etablissementId: number) =>
+      invoke<HabilitationConfig[]>('habilitation_config_get', { etablissementId }),
     propagateAlerte: (input: {
+      etablissementId: number;
       itemType: string;
       delaiMois: number;
       scope: 'all' | 'default';
     }) =>
       invoke<void>('habilitation_alerte_propagate', {
+        etablissementId: input.etablissementId,
         itemType: input.itemType,
         delaiMois: input.delaiMois,
         scope: input.scope,
@@ -213,7 +219,7 @@ export const api = {
     listForAppareil: (appareilId: number) =>
       invoke<AffectationFormation[] | null>('formation_list_for_appareil', { appareilId }).then((r) => (Array.isArray(r) ? r : [])),
     /** Appareils assignés sans date de formation, tous travailleurs confondus. */
-    aFormer: () => invoke<AFormer[] | null>('formation_a_former').then((r) => (Array.isArray(r) ? r : [])),
+    aFormer: (etablissementId: number) => invoke<AFormer[] | null>('formation_a_former', { etablissementId }).then((r) => (Array.isArray(r) ? r : [])),
     /** Nombre de formations supprimées avec l'appareil (confirmation de suppression). */
     countForAppareil: (appareilId: number) => invoke<number>('formation_count_for_appareil', { appareilId }),
   },
@@ -229,7 +235,7 @@ export const api = {
     listForTravailleur: (travailleurId: number) =>
       invoke<Evaluation[] | null>('evaluation_list_for_travailleur', { travailleurId }).then((r) => (Array.isArray(r) ? r : [])),
     /** Dernière évaluation de chaque travailleur évalué. */
-    dernieres: () => invoke<EvaluationResume[] | null>('evaluation_dernieres').then((r) => (Array.isArray(r) ? r : [])),
+    dernieres: (etablissementId: number) => invoke<EvaluationResume[] | null>('evaluation_dernieres', { etablissementId }).then((r) => (Array.isArray(r) ? r : [])),
     /** Enregistre le PDF (généré localement) à l'emplacement choisi dans la fenêtre
      *  d'enregistrement ; `false` si l'utilisateur a annulé. */
     pdfEnregistrer: (input: { evaluationId: number; nomFichier: string; fileB64: string }) =>
@@ -237,7 +243,7 @@ export const api = {
   },
 
   appareil: {
-    list: () => invoke<Appareil[]>('appareil_list'),
+    list: (etablissementId: number) => invoke<Appareil[]>('appareil_list', { etablissementId }),
     get: (id: number) => invoke<Appareil>('appareil_get', { id }),
     create: (input: {
       etablissementId: number;
@@ -271,7 +277,7 @@ export const api = {
   },
 
   verification: {
-    list: () => invoke<VerificationTechnique[]>('verification_list'),
+    list: (etablissementId: number) => invoke<VerificationTechnique[]>('verification_list', { etablissementId }),
     get: (id: number) => invoke<VerificationTechnique>('verification_get', { id }),
     create: (input: {
       appareilId: number;
@@ -294,7 +300,7 @@ export const api = {
   },
 
   controleQualite: {
-    list: () => invoke<ControleQualite[]>('controle_qualite_list'),
+    list: (etablissementId: number) => invoke<ControleQualite[]>('controle_qualite_list', { etablissementId }),
     get: (id: number) =>
       invoke<ControleQualite>('controle_qualite_get', { id }),
     create: (input: {
@@ -325,7 +331,7 @@ export const api = {
 
   /** Pannes des appareils (lot H) : sans échéance, plusieurs par jour possibles. */
   panne: {
-    list: () => invoke<Panne[] | null>('panne_list').then(liste),
+    list: (etablissementId: number) => invoke<Panne[] | null>('panne_list', { etablissementId }).then(liste),
     create: (input: { appareilId: number; typePanne: string; datePanne: string; constat: string }) =>
       invoke<number>('panne_create', input),
     update: (input: { id: number; typePanne: string; datePanne: string; constat: string }) =>
@@ -336,7 +342,7 @@ export const api = {
 
   /** Maintenances préventives des appareils (lot H). */
   preventive: {
-    list: () => invoke<MaintenancePreventive[] | null>('preventive_list').then(liste),
+    list: (etablissementId: number) => invoke<MaintenancePreventive[] | null>('preventive_list', { etablissementId }).then(liste),
     create: (input: { appareilId: number; dateMaintenance: string; constat?: string | null; intervenant?: string | null }) =>
       invoke<number>('preventive_create', input),
     update: (input: { id: number; dateMaintenance: string; constat?: string | null; intervenant?: string | null }) =>
@@ -346,7 +352,7 @@ export const api = {
 
   /** Vérification technique interne saisie avec la grille (lot H). */
   vtInterne: {
-    list: () => invoke<VtInterneGrille[] | null>('vt_interne_grille_list').then(liste),
+    list: (etablissementId: number) => invoke<VtInterneGrille[] | null>('vt_interne_grille_list', { etablissementId }).then(liste),
     /** Crée la vérification interne et sa grille ; renvoie l'id de la vérification. */
     create: (appareilId: number, grille: GrilleVtSaisie, observations: string | null = null) =>
       invoke<number>('vt_interne_grille_create', { appareilId, grille, observations }),
@@ -363,16 +369,16 @@ export const api = {
 
   /** Historique des contrôles des appareils (lot R), lecture seule. */
   historique: {
-    /** Tous les appareils, ou seulement `appareilId` (onglet de la fiche). */
-    get: (appareilId: number | null = null) =>
-      invoke<HistoriqueControles>('historique_controles', { appareilId }),
+    /** Tous les appareils de l'établissement, ou seulement `appareilId` (onglet de la fiche). */
+    get: (etablissementId: number, appareilId: number | null = null) =>
+      invoke<HistoriqueControles>('historique_controles', { etablissementId, appareilId }),
     /** Enregistre le PDF de l'historique là où l'utilisateur le choisit ; `false` s'il annule. */
     pdfEnregistrer: (input: { nomFichier: string; fileB64: string }) =>
       invoke<boolean>('historique_pdf_enregistrer', input),
   },
 
   document: {
-    list: () => invoke<Document[]>('document_list'),
+    list: (etablissementId: number) => invoke<Document[]>('document_list', { etablissementId }),
     get: (id: number) => invoke<Document>('document_get', { id }),
     upload: (input: {
       entityType: string;
@@ -412,10 +418,12 @@ export const api = {
     /** Fichier transmis supprimé (fenêtre fermée, autre fichier choisi). */
     importFichierAbandonner: (fichier: string) => invoke<void>('data_import_fichier_abandonner', { fichier }),
     /** Première étape de l'import : conflits avec l'établissement existant (rien n'est écrit). */
-    analyseImport: (input: { fichier: string; code: string }) =>
+    analyseImport: (input: { fichier: string; code: string; rattachements?: Rattachement[] }) =>
       invoke<AnalyseImport>('data_import_analyser', {
         fichier: input.fichier,
         code: input.code,
+        // Choix des établissements sans correspondant (deuxième analyse) ; absent : première analyse.
+        rattachements: input.rattachements ?? null,
       }),
     importEncrypted: (input: {
       /** Fichier transmis (`importFichierDebut`). */
@@ -434,6 +442,8 @@ export const api = {
       choixMaintenances?: ChoixMaintenances;
       /** `AnalyseImport.jour_analyse` : jour de référence des dates futures. */
       jourAnalyse?: string;
+      /** Choix des établissements sans correspondant, les mêmes qu'à la dernière analyse. */
+      rattachements?: Rattachement[];
     }) =>
       invoke<ImportResultExtended>('data_import_encrypted', {
         fichier: input.fichier,
@@ -445,6 +455,7 @@ export const api = {
         choixFormations: input.choixFormations ?? { formationsImportees: [], formationsVues: [] },
         choixMaintenances: input.choixMaintenances ?? { maintenancesImportees: [], maintenancesVues: [] },
         jourAnalyse: input.jourAnalyse ?? null,
+        rattachements: input.rattachements ?? [],
       }),
   },
 
