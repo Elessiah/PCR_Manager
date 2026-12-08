@@ -213,7 +213,7 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
       `${TRAVAILLEUR} | ${isoToFr(addMonthsIso(TODAY, 2))} | À prévoir`, // visite médicale
     ].sort());
     expect(pills['En retard']).toBe(3);
-    expect(pills['À venir']).toBe(3);
+    expect(pills['À prévoir']).toBe(3);
 
     // Dosimétrie (lot E) : l'inscription ancienne n'est jamais signalée, la non-inscription l'est.
     const dosiPaul = actions.filter(a => a.label === TRAVAILLEUR && a.libelle.startsWith('Dosimétrie'));
@@ -246,10 +246,10 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
     const { entries: dash, kpi } = await dashboardEntries(page);
     const dashRetard = dash.filter(d => d.status === 'En retard').length;
     const dashAPrevoir = dash.filter(d => d.status === 'À prévoir').length;
-    const detail = `KPI ${JSON.stringify(kpi)} — lignes tableau de bord : ${dashRetard} en retard, ${dashAPrevoir} à prévoir — Actions : ${pills['En retard']} en retard, ${pills['À venir']} à venir`;
+    const detail = `KPI ${JSON.stringify(kpi)} — lignes tableau de bord : ${dashRetard} en retard, ${dashAPrevoir} à prévoir — Actions : ${pills['En retard']} en retard, ${pills['À prévoir']} à venir`;
     expect(Number(kpi['En retard']), detail).toBe(dashRetard);
     expect(Number(kpi['En retard']), detail).toBe(pills['En retard']);
-    expect(Number(kpi['À prévoir']), detail).toBe(pills['À venir']);
+    expect(Number(kpi['À prévoir']), detail).toBe(pills['À prévoir']);
   });
 
   it('fiche travailleur (onglet Habilitation) : mêmes statuts que la page Actions', async () => {
@@ -303,5 +303,74 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
       actions: 'À jour',
       dashboard: 'À jour',
     });
+  });
+
+  it('page Actions : filtres statut × catégorie, adresse, retour arrière et largeur (lot U)', async () => {
+    const recherche = (attendu: string) =>
+      page.waitForFunction((q: string) => location.search === q, {}, attendu);
+    const lignes = (n: number) =>
+      page.waitForFunction((k: number) => document.querySelectorAll('tbody tr').length === k, {}, n);
+    const pressed = (texte: string) =>
+      page.evaluate((t: string) => {
+        const norm = (x: string | null) => (x ?? '').replace(/\s+/g, ' ').trim();
+        const b = Array.from(document.querySelectorAll('button[aria-pressed]')).find(x => norm(x.textContent).startsWith(t));
+        return b?.getAttribute('aria-pressed') ?? null;
+      }, texte);
+
+    await goto(page, '/actions');
+    await page.waitForFunction((t: string) => document.body.innerText.includes(t), {}, APPAREIL);
+    await settle(page);
+
+    // Statut ET catégorie : en retard parmi les appareils.
+    await clickButton(page, 'En retard');
+    await recherche('?statut=en_retard');
+    await clickButton(page, 'Appareils');
+    await recherche('?statut=en_retard&categorie=appareils');
+    // L'adresse change avant le rendu (transition de React Router) : attendre le tableau filtré.
+    await lignes(2);
+    let r = await actionsEntries(page);
+    expect(r.entries.map(e => `${e.label} | ${e.status}`)).toEqual([`${APPAREIL} | En retard`, `${APPAREIL} | En retard`]);
+    // Compteurs : ceux du statut suivent la catégorie, ceux de la catégorie suivent le statut.
+    expect(r.pills['En retard']).toBe(2);
+    expect(r.pills['Travailleurs']).toBe(1);
+    expect(r.pills['Toutes']).toBe(3);
+    expect(await pressed('Appareils')).toBe('true');
+
+    // Retour arrière / avant : les filtres suivent l'adresse.
+    await page.goBack();
+    await recherche('?statut=en_retard');
+    await lignes(3);
+    expect(await pressed('Toutes')).toBe('true');
+    await page.goForward();
+    await recherche('?statut=en_retard&categorie=appareils');
+    await lignes(2);
+
+    // Ancienne valeur « a_venir » (filtre « À venir » renommé « À prévoir ») et rechargement.
+    await goto(page, '/actions?statut=a_venir&categorie=travailleurs');
+    await page.waitForFunction((t: string) => document.body.innerText.includes(t), {}, TRAVAILLEUR);
+    await settle(page);
+    await lignes(2);
+    r = await actionsEntries(page);
+    expect(r.entries.map(e => `${e.label} | ${e.status}`).sort()).toEqual([`${TRAVAILLEUR} | À prévoir`, `${TRAVAILLEUR} | À prévoir`]);
+    expect(await pressed('À prévoir')).toBe('true');
+
+    // Aucune correspondance : état vide avec réinitialisation.
+    await goto(page, '/actions?statut=en_retard&categorie=etablissement');
+    await waitForText(page, 'Aucune action ne correspond aux filtres choisis.');
+    await clickButton(page, 'Réinitialiser les filtres');
+    await recherche('');
+    await page.waitForFunction((t: string) => document.body.innerText.includes(t), {}, APPAREIL);
+
+    // Retour à la ligne : aucun défilement horizontal de <main> à 1024 px ni à 1440 px.
+    for (const width of [1024, 1440]) {
+      await page.setViewport({ width, height: 900 });
+      await settle(page);
+      const debord = await page.evaluate(() => {
+        const main = document.querySelector('main')!;
+        return main.scrollWidth - main.clientWidth;
+      });
+      expect(debord, `largeur ${width}`).toBeLessThanOrEqual(0);
+    }
+    await page.setViewport({ width: 1440, height: 1000 });
   });
 });
