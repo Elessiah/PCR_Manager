@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.8.0](https://github.com/Elessiah/PCR_Manager/compare/v1.7.0...v1.8.0) (2026-12-08)
+
+
+### Nouveautés
+
+* **actions:** filtres par statut et par catégorie, en couleur (lot U) ([#148](https://github.com/Elessiah/PCR_Manager/issues/148)) ([6ea24b8](https://github.com/Elessiah/PCR_Manager/commit/6ea24b89dc6a4c06577de190d875361bb69661e2))
+* **appareils:** historique des contrôles qualité, vérifications et maintenances (lot R) ([#144](https://github.com/Elessiah/PCR_Manager/issues/144)) ([9c8b0df](https://github.com/Elessiah/PCR_Manager/commit/9c8b0df6bfec05cc74dbfd5e119e04821c15d04b))
+* **etablissements:** plusieurs entreprises et changement rapide (lot T) ([#149](https://github.com/Elessiah/PCR_Manager/issues/149)) ([1242d1f](https://github.com/Elessiah/PCR_Manager/commit/1242d1f7a175271babb5024c0268df73f0ddb711))
+* **sauvegarde:** format PCREXP03 par morceaux, sans limite de taille des documents (lot S) ([#146](https://github.com/Elessiah/PCR_Manager/issues/146)) ([6a5aa16](https://github.com/Elessiah/PCR_Manager/commit/6a5aa16e0cdaa3f57f78a29d179a470a39fd96ee))
+
+
+### Corrections
+
+* clic dans les calendriers sur Safari, e-mails longs et perte de date d'habilitation ([#147](https://github.com/Elessiah/PCR_Manager/issues/147)) ([31ac268](https://github.com/Elessiah/PCR_Manager/commit/31ac2687d605b7f47247d5143385c3e680230cb1))
+
 ## [1.7.0](https://github.com/Elessiah/PCR_Manager/compare/v1.6.0...v1.7.0) (2026-12-07)
 
 
