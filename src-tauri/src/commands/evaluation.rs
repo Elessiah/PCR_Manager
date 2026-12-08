@@ -362,11 +362,13 @@ pub(crate) fn dernieres_evaluations(conn: &rusqlite::Connection, etablissement_i
 pub(crate) fn evaluation_ok(conn: &rusqlite::Connection, travailleur_id: i64) -> rusqlite::Result<bool> {
     conn.query_row(
         &format!(
-            "SELECT NOT EXISTS(SELECT 1 FROM travailleur_appareil WHERE travailleur_id = ?1)
+            "SELECT NOT EXISTS(SELECT 1 FROM travailleur_appareil ta WHERE travailleur_id = ?1 AND {meme_etab})
                  OR COALESCE((
                      SELECT NOT EXISTS(SELECT 1 FROM evaluation_item i WHERE i.evaluation_id = e.id AND i.cotation <> 'A')
                      FROM evaluation e WHERE e.travailleur_id = ?1 AND e.brouillon = 0 ORDER BY {ORDRE_RECENT} LIMIT 1
-                 ), 0)"
+                 ), 0)",
+            // Lot T : une ancienne affectation entre deux établissements n'exige rien.
+            meme_etab = crate::commands::travailleur_appareil::sql_meme_etablissement("ta.travailleur_id", "ta.appareil_id")
         ),
         [travailleur_id],
         |r| r.get(0),
@@ -715,6 +717,8 @@ pub(crate) fn analyser(
     let mut reconnus: std::collections::HashMap<i64, Option<String>> = std::collections::HashMap::new();
     // Index par id construit une fois (jamais de recherche linéaire par évaluation).
     let travailleurs_fichier = crate::commands::export_import::par_id(&payload.travailleurs);
+    // Lot T : une fiche d'un autre établissement n'est jamais reconnue (comme l'import).
+    let etablissements = crate::commands::export_import::EtablissementsImport::apparier(conn, payload)?;
     // Une évaluation par travailleur et par date : la première valide du fichier, comme
     // l'import (`cles_traitees`), qu'elle soit en conflit ou non.
     let mut cles_vues: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -728,7 +732,7 @@ pub(crate) fn analyser(
             std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
             std::collections::hash_map::Entry::Vacant(v) => {
                 v.insert(match travailleurs_fichier.get(&tid).copied() {
-                    Some(t) if crate::commands::export_import::travailleur_reconnu_en_base(conn, t)? => {
+                    Some(t) if crate::commands::export_import::travailleur_reconnu_en_base(conn, t, &etablissements)? => {
                         Some(crate::commands::import_delais::nom(t))
                     }
                     _ => None,

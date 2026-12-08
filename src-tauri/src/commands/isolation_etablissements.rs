@@ -277,3 +277,42 @@ fn affectation_ancienne_entre_deux_etablissements_gardee_mais_jamais_a_former() 
     }
     assert_eq!(compte(&conn, "SELECT COUNT(*) FROM travailleur_appareil WHERE travailleur_id = 201 AND appareil_id = 101"), 1);
 }
+
+#[test]
+fn liens_anciens_entre_deux_etablissements_invisibles_et_sans_effet_sur_les_statuts() {
+    let conn = base();
+    // Travailleur 250 de l'établissement 2, seulement lié (avant le lot T) à l'appareil 101 de 1.
+    conn.execute_batch(
+        "INSERT INTO travailleur (id, etablissement_id, nom, prenom) VALUES (250, 2, 'Seul', 'Lien');
+         INSERT INTO travailleur_appareil (travailleur_id, appareil_id) VALUES (250, 101);
+         INSERT INTO formation_appareil (travailleur_id, appareil_id, date_formation) VALUES (202, 101, '2025-03-03');",
+    )
+    .unwrap();
+    // Rien à corriger pour l'utilisateur : le lien caché ne rend pas le statut partiel.
+    assert!(crate::commands::formation::formations_ok(&conn, 250).unwrap());
+    assert!(crate::commands::evaluation::evaluation_ok(&conn, 250).unwrap());
+    assert!(crate::commands::travailleur_appareil::appareils_affectes(&conn, 250).unwrap().is_empty());
+    assert_eq!(crate::commands::travailleur_appareil::appareils_affectes(&conn, 201).unwrap(), vec![201]);
+    // Fiche appareil 101 : seulement les travailleurs de l'établissement 1.
+    let affectations = crate::commands::formation::affectations_appareil(&conn, 101).unwrap();
+    assert!(!affectations.is_empty());
+    assert!(affectations.iter().all(|a| de(1, a.travailleur_id)), "{affectations:?}");
+    // Fiche travailleur 202 : la formation à l'appareil 101 (autre établissement) n'apparaît pas.
+    let formations = crate::commands::formation::lister_pour_travailleur(&conn, 202).unwrap();
+    assert!(formations.iter().all(|f| de(2, f.appareil_id)), "{formations:?}");
+    assert_eq!(formations.len(), 1);
+    // Les liens restent en base (décision du 08/12/2026).
+    assert_eq!(compte(&conn, "SELECT COUNT(*) FROM travailleur_appareil WHERE travailleur_id = 250"), 1);
+    assert_eq!(compte(&conn, "SELECT COUNT(*) FROM formation_appareil WHERE travailleur_id = 202"), 2);
+}
+
+#[test]
+fn premier_etablissement_cree_seulement_sur_une_base_vide() {
+    let conn = base();
+    conn.execute("DELETE FROM etablissement WHERE id = 1", []).unwrap();
+    assert_eq!(crate::db::creer_premier_etablissement(&conn).unwrap(), 0);
+    assert_eq!(compte(&conn, "SELECT COUNT(*) FROM etablissement WHERE id = 1"), 0);
+    conn.execute("DELETE FROM etablissement", []).unwrap();
+    assert_eq!(crate::db::creer_premier_etablissement(&conn).unwrap(), 1);
+    assert_eq!(compte(&conn, "SELECT COUNT(*) FROM etablissement WHERE id = 1"), 1);
+}

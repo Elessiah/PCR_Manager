@@ -68,13 +68,17 @@ pub(crate) fn valider_date(date_formation: &str, aujourd_hui: &str) -> Result<St
 
 /// Formations exigées et présentes : vrai pour un travailleur sans appareil (aucune exigence) ;
 /// sinon, vrai seulement si chaque appareil assigné a une date de formation.
+/// Lot T : une ancienne affectation entre deux établissements ne compte pas.
 pub(crate) fn formations_ok(conn: &rusqlite::Connection, travailleur_id: i64) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT NOT EXISTS(
-             SELECT 1 FROM travailleur_appareil ta
-             WHERE ta.travailleur_id = ?1
-               AND NOT EXISTS(SELECT 1 FROM formation_appareil f
-                              WHERE f.travailleur_id = ta.travailleur_id AND f.appareil_id = ta.appareil_id))",
+        &format!(
+            "SELECT NOT EXISTS(
+                 SELECT 1 FROM travailleur_appareil ta
+                 WHERE ta.travailleur_id = ?1 AND {}
+                   AND NOT EXISTS(SELECT 1 FROM formation_appareil f
+                                  WHERE f.travailleur_id = ta.travailleur_id AND f.appareil_id = ta.appareil_id))",
+            meme_etab("ta")
+        ),
         [travailleur_id],
         |r| r.get(0),
     )
@@ -176,11 +180,18 @@ pub(crate) fn effacer_formation(conn: &mut rusqlite::Connection, travailleur_id:
     tx.commit().map_err(err())
 }
 
-/// Toutes les dates de formation d'un travailleur (appareils assignés ou non).
+/// Condition « travailleur et appareil de la ligne `alias` du même établissement » (lot T).
+fn meme_etab(alias: &str) -> String {
+    crate::commands::travailleur_appareil::sql_meme_etablissement(&format!("{alias}.travailleur_id"), &format!("{alias}.appareil_id"))
+}
+
+/// Toutes les dates de formation d'un travailleur (appareils assignés ou non), aux appareils de
+/// son établissement (lot T).
 pub(crate) fn lister_pour_travailleur(conn: &rusqlite::Connection, travailleur_id: i64) -> rusqlite::Result<Vec<FormationAppareil>> {
-    let mut stmt = conn.prepare(
-        "SELECT travailleur_id, appareil_id, date_formation FROM formation_appareil WHERE travailleur_id = ?1 ORDER BY appareil_id",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT travailleur_id, appareil_id, date_formation FROM formation_appareil f WHERE travailleur_id = ?1 AND {} ORDER BY appareil_id",
+        meme_etab("f")
+    ))?;
     stmt
         .query_map([travailleur_id], |r| {
             Ok(FormationAppareil { travailleur_id: r.get(0)?, appareil_id: r.get(1)?, date_formation: r.get(2)? })
@@ -191,16 +202,19 @@ pub(crate) fn lister_pour_travailleur(conn: &rusqlite::Connection, travailleur_i
 /// Travailleurs affectés à un appareil avec leur date de formation, puis travailleurs formés à
 /// cet appareil mais plus affectés (date gardée au retrait de l'appareil).
 pub(crate) fn affectations_appareil(conn: &rusqlite::Connection, appareil_id: i64) -> rusqlite::Result<Vec<AffectationFormation>> {
-    let mut stmt = conn.prepare(
+    // Lot T : seulement les travailleurs de l'établissement de l'appareil.
+    let mut stmt = conn.prepare(&format!(
         "SELECT ta.travailleur_id, f.date_formation, 1 FROM travailleur_appareil ta
          LEFT JOIN formation_appareil f ON f.travailleur_id = ta.travailleur_id AND f.appareil_id = ta.appareil_id
-         WHERE ta.appareil_id = ?1
+         WHERE ta.appareil_id = ?1 AND {}
          UNION ALL
          SELECT f.travailleur_id, f.date_formation, 0 FROM formation_appareil f
-         WHERE f.appareil_id = ?1 AND NOT EXISTS (
+         WHERE f.appareil_id = ?1 AND {} AND NOT EXISTS (
              SELECT 1 FROM travailleur_appareil ta WHERE ta.travailleur_id = f.travailleur_id AND ta.appareil_id = f.appareil_id)
          ORDER BY 1",
-    )?;
+        meme_etab("ta"),
+        meme_etab("f")
+    ))?;
     stmt
         .query_map([appareil_id], |r| {
             Ok(AffectationFormation { travailleur_id: r.get(0)?, date_formation: r.get(1)?, affecte: r.get::<_, i64>(2)? == 1 })
@@ -435,6 +449,8 @@ pub(crate) fn analyser(
     // Index par id construits une fois : un fichier modifié (beaucoup de travailleurs et de
     // formations) ne fait jamais de recherche linéaire par formation.
     let travailleurs_fichier = crate::commands::export_import::par_id(&payload.travailleurs);
+    // Lot T : une fiche d'un autre établissement n'est jamais reconnue (comme l'import).
+    let etablissements = crate::commands::export_import::EtablissementsImport::apparier(conn, payload)?;
     let appareils_fichier = crate::commands::export_import::par_id(&payload.appareils);
     let mut conflits = Vec::new();
     let mut travailleurs: std::collections::HashMap<i64, Option<String>> = std::collections::HashMap::new();
@@ -451,7 +467,7 @@ pub(crate) fn analyser(
             std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
             std::collections::hash_map::Entry::Vacant(v) => {
                 v.insert(match travailleurs_fichier.get(&f.travailleur_id).copied() {
-                    Some(t) if crate::commands::export_import::travailleur_reconnu_en_base(conn, t)? => {
+                    Some(t) if crate::commands::export_import::travailleur_reconnu_en_base(conn, t, &etablissements)? => {
                         Some(crate::commands::import_delais::nom(t))
                     }
                     _ => None,

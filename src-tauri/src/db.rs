@@ -677,13 +677,12 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
         tx.commit().context("Migration 11 : commit")?;
     }
 
-    // Production : garantit qu'une ligne établissement id=1 existe (requise par FirstSetupModal).
+    // Production : garantit un premier établissement (id=1) sur une base vide (requis par
+    // FirstSetupModal). Lot T : seulement si la base n'en a aucun ; sinon un établissement n°1
+    // supprimé reviendrait, vide, au lancement suivant.
     // Non exécuté en debug car le seed_demo insère lui-même la ligne avec INSERT OR IGNORE.
     #[cfg(not(debug_assertions))]
-    conn.execute_batch(
-        "INSERT OR IGNORE INTO etablissement (id, denomination) VALUES (1, '');",
-    )
-    .context("Initialisation établissement id=1")?;
+    creer_premier_etablissement(conn).context("Initialisation établissement id=1")?;
 
     #[cfg(debug_assertions)]
     {
@@ -698,6 +697,15 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
     // par un import) reçoit ceux du modèle ; ses délais déjà réglés ne sont jamais modifiés.
     completer_delais_etablissements(conn).context("Délais d'alerte des établissements")?;
     Ok(())
+}
+
+/// Crée l'établissement n°1 (sans dénomination) seulement si la base n'a aucun établissement.
+#[cfg_attr(debug_assertions, allow(dead_code))]
+pub(crate) fn creer_premier_etablissement(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.execute(
+        "INSERT OR IGNORE INTO etablissement (id, denomination) SELECT 1, '' WHERE NOT EXISTS (SELECT 1 FROM etablissement)",
+        [],
+    )
 }
 
 /// Ajoute à chaque établissement les délais d'alerte qui lui manquent, avec la valeur du modèle

@@ -59,7 +59,7 @@ export default function EvaluationForm() {
   const [confirmerAnnuler, setConfirmerAnnuler] = useState(false);
   const [modifie, setModifie] = useState(false);
 
-  const { data: travailleurs = [] } = useQuery({
+  const { data: travailleurs = [], isSuccess: travailleursCharges } = useQuery({
     queryKey: ['travailleurs', etablissementId],
     queryFn: () => api.travailleur.list(etablissementId),
   });
@@ -84,7 +84,11 @@ export default function EvaluationForm() {
   const travailleur = travailleurs.find((t) => t.id === travailleurId);
   const dateErreur = validateDate(date, { label: "La date de l'évaluation", required: true, notFuture: true });
   const manquants = itemsManquants(cotations);
-  const travailleurErreur = travailleurId === null ? 'Choisissez le travailleur évalué.' : null;
+  // Lot T : seul un travailleur de l'établissement actif peut être évalué (un id d'un autre
+  // établissement, ou disparu, venu de l'adresse n'est jamais envoyé).
+  const travailleurErreur = !travailleur ? 'Choisissez le travailleur évalué.' : null;
+  const travailleurHorsEtablissement =
+    travailleursCharges && travailleurParam !== null && !travailleurs.some((t) => t.id === travailleurParam);
 
   const retour = (tid: number | null) =>
     navigate(tid ? `/travailleurs/${tid}?tab=hab` : '/evaluations');
@@ -130,7 +134,7 @@ export default function EvaluationForm() {
     }
   };
 
-  if (evaluationId !== null && (travailleurParam === null || erreurHistorique || (historique && !existante))) {
+  if (evaluationId !== null && (travailleurParam === null || travailleurHorsEtablissement || erreurHistorique || (historique && !existante))) {
     return (
       <div className="space-y-4">
         <PageHead title="Évaluation introuvable" />

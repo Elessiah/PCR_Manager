@@ -1311,7 +1311,11 @@ fn importer_payload_complet(
         if let (0, Some(id)) = (rows, t["id"].as_i64()) {
             let en_base = travailleur_en_base(tx, id)
                 .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
-            if en_base.is_none_or(|base| !meme_travailleur(t, &base)) {
+            // Lot T : établissement du fichier rapporté à la base ; une fiche d'un autre
+            // établissement n'est jamais complétée (aucune écriture entre établissements).
+            let mut fichier = t.clone();
+            fichier["etablissement"] = json!(etablissement_base(t));
+            if en_base.is_none_or(|base| !meme_travailleur(&fichier, &base)) {
                 eprintln!("[import] travailleur {} : une autre personne porte cet id (ou travailleur invalide), ses lignes liées ne sont pas importées", id);
                 let nom = [t["prenom"].as_str(), t["nom"].as_str()]
                     .iter()
@@ -2481,30 +2485,14 @@ pub(crate) fn appareils_reconnus_en_base(
     conn: &rusqlite::Connection,
     payload: &ExportPayload,
 ) -> Result<std::collections::HashSet<i64>, String> {
-    use crate::commands::import_etablissement::Cible;
     let fail = crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL);
-    let appariement = crate::commands::import_etablissement::apparier_etablissements(conn, &payload.etablissements)?;
-    let mut correspondances: std::collections::HashMap<i64, Option<i64>> = std::collections::HashMap::new();
-    for (e, cible) in &appariement {
-        if let Some(id) = e["id"].as_i64() {
-            let base = match cible {
-                Cible::Existant(b) | Cible::Rattache(b) | Cible::Nouveau(b) => Some(*b),
-                Cible::Refuse => None,
-            };
-            correspondances.entry(id).or_insert(base);
-        }
-    }
-    let ids_etablissements_fichier: std::collections::HashSet<i64> =
-        payload.etablissements.iter().filter_map(|e| e["id"].as_i64()).collect();
+    let etablissements = EtablissementsImport::apparier(conn, payload)?;
     let mut reconnus = std::collections::HashSet::new();
     for a in &payload.appareils {
         let Some(id) = a["id"].as_i64() else { continue };
         let Some(base) = appareil_en_base(conn, id).map_err(&fail)? else { continue };
-        let etablissement = a["etablissement_id"].as_i64().and_then(|e| {
-            if ids_etablissements_fichier.contains(&e) { correspondances.get(&e).copied().flatten() } else { Some(e) }
-        });
         let mut fichier = a.clone();
-        fichier["etablissement"] = json!(etablissement);
+        fichier["etablissement"] = json!(etablissements.en_base(a));
         if meme_appareil(&fichier, &base) {
             reconnus.insert(id);
         }
@@ -2516,7 +2504,7 @@ pub(crate) fn appareils_reconnus_en_base(
 fn travailleur_en_base(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<Option<serde_json::Value>> {
     use rusqlite::OptionalExtension;
     conn.query_row(
-        "SELECT nom, prenom, date_naissance, created_at, numero_securite_sociale, numero_adeli_rpps, numero_suivi_medical, numero_porteur_dosimetrie_passive FROM travailleur WHERE id = ?1",
+        "SELECT nom, prenom, date_naissance, created_at, numero_securite_sociale, numero_adeli_rpps, numero_suivi_medical, numero_porteur_dosimetrie_passive, etablissement_id FROM travailleur WHERE id = ?1",
         [id],
         |r| {
             Ok(json!({
@@ -2528,6 +2516,7 @@ fn travailleur_en_base(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result
                 "numero_adeli_rpps": r.get::<_, Option<String>>(5)?,
                 "numero_suivi_medical": r.get::<_, Option<String>>(6)?,
                 "numero_porteur_dosimetrie_passive": r.get::<_, Option<String>>(7)?,
+                "etablissement": r.get::<_, Option<i64>>(8)?,
             }))
         },
     )
@@ -2549,10 +2538,66 @@ pub(crate) fn par_id(lignes: &[serde_json::Value]) -> std::collections::HashMap<
     index
 }
 
-pub(crate) fn travailleur_reconnu_en_base(conn: &rusqlite::Connection, t: &serde_json::Value) -> Result<bool, String> {
+pub(crate) fn travailleur_reconnu_en_base(
+    conn: &rusqlite::Connection,
+    t: &serde_json::Value,
+    etablissements: &EtablissementsImport,
+) -> Result<bool, String> {
     let Some(id) = t["id"].as_i64() else { return Ok(false) };
     let en_base = travailleur_en_base(conn, id).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
-    Ok(en_base.is_some_and(|base| meme_travailleur(t, &base)))
+    let mut fichier = t.clone();
+    fichier["etablissement"] = json!(etablissements.en_base(t));
+    Ok(en_base.is_some_and(|base| meme_travailleur(&fichier, &base)))
+}
+
+/// Établissement de la base de chaque ligne du fichier (lot T), comme à l'import : établissement
+/// du fichier apparié (`import_etablissement::apparier_etablissements`), un établissement absent
+/// de la liste du fichier (ancien export) gardant son id, un établissement refusé n'en ayant
+/// aucun.
+pub(crate) struct EtablissementsImport {
+    fichier: std::collections::HashSet<i64>,
+    base: std::collections::HashMap<i64, Option<i64>>,
+}
+
+impl EtablissementsImport {
+    /// Appariement lu sans rien écrire (analyse, ou début de l'import).
+    pub(crate) fn apparier(conn: &rusqlite::Connection, payload: &ExportPayload) -> Result<Self, String> {
+        use crate::commands::import_etablissement::Cible;
+        let appariement = crate::commands::import_etablissement::apparier_etablissements(conn, &payload.etablissements)?;
+        let mut base = std::collections::HashMap::new();
+        for (e, cible) in &appariement {
+            if let Some(id) = e["id"].as_i64() {
+                let b = match cible {
+                    Cible::Existant(b) | Cible::Rattache(b) | Cible::Nouveau(b) => Some(*b),
+                    Cible::Refuse => None,
+                };
+                base.entry(id).or_insert(b);
+            }
+        }
+        Ok(Self::depuis(payload, base))
+    }
+
+    /// Correspondances déjà établies par l'import (établissements écrits).
+    pub(crate) fn depuis_correspondances(payload: &ExportPayload, correspondances: &std::collections::HashMap<i64, i64>) -> Self {
+        Self::depuis(payload, correspondances.iter().map(|(f, b)| (*f, Some(*b))).collect())
+    }
+
+    fn depuis(payload: &ExportPayload, base: std::collections::HashMap<i64, Option<i64>>) -> Self {
+        let fichier = payload.etablissements.iter().filter_map(|e| e["id"].as_i64()).collect();
+        Self { fichier, base }
+    }
+
+    /// Établissement de la base d'une ligne du fichier (`etablissement_id`).
+    pub(crate) fn en_base(&self, ligne: &serde_json::Value) -> Option<i64> {
+        let id = ligne["etablissement_id"].as_i64()?;
+        if self.fichier.contains(&id) { self.base.get(&id).copied().flatten() } else { Some(id) }
+    }
+}
+
+/// Lot T : fiche du fichier rattachée (`etablissement`, id de la base) à un autre établissement
+/// que la fiche de la base : jamais la même (aucune écriture d'un établissement dans un autre).
+fn autre_etablissement(fichier: &serde_json::Value, base: &serde_json::Value) -> bool {
+    matches!((fichier["etablissement"].as_i64(), base["etablissement"].as_i64()), (Some(a), Some(b)) if a != b)
 }
 
 /// Même travailleur du fichier et de la base (id identique) : même fiche (même horodatage de
@@ -2592,6 +2637,9 @@ fn meme_travailleur(fichier: &serde_json::Value, base: &serde_json::Value) -> bo
     const IDENTIFIANTS: [&str; 4] =
         ["numero_securite_sociale", "numero_adeli_rpps", "numero_suivi_medical", "numero_porteur_dosimetrie_passive"];
     let identifiants = |egaux: bool| IDENTIFIANTS.iter().any(|c| meme_identifiant(c, &fichier[c], &base[c]) == Some(egaux));
+    if autre_etablissement(fichier, base) {
+        return false;
+    }
     meme_creation(fichier, base)
         || (egal_renseigne("nom") && egal_renseigne("prenom") && compatible("date_naissance") && !identifiants(false))
         || (egal_renseigne("date_naissance")
@@ -3127,6 +3175,11 @@ fn meme_appareil(fichier: &serde_json::Value, base: &serde_json::Value) -> bool 
     const FICHE: [&str; 3] = ["etablissement", "lieu_utilisation", "annee_mise_en_service"];
     let corrobore = || meme_renseigne("lieu_utilisation") || meme_renseigne("annee_mise_en_service");
     let meme_fiche = || FICHE.iter().all(|c| compatible(c)) && corrobore();
+    // Lot T : un appareil d'un autre établissement n'est jamais le même (même numéro de série
+    // ou même fiche copiée) : ses contrôles n'y sont jamais ajoutés.
+    if autre_etablissement(fichier, base) {
+        return false;
+    }
     if meme_creation(fichier, base) {
         return true;
     }
@@ -11213,4 +11266,51 @@ au joint"));
     }
 
     const AUJ_T: &str = "2026-12-08";
+
+    #[test]
+    fn import_fiche_de_meme_id_dans_un_autre_etablissement_jamais_completee() {
+        // Revue data lot T : le travailleur 7 et l'appareil 30 du fichier (Cabinet) ont le même
+        // id, la même identité et le même n° de série qu'une fiche de la Clinique en base : rien
+        // n'est ajouté à la fiche de la Clinique.
+        let mut dst = db_vide();
+        dst.execute_batch(
+            "INSERT INTO etablissement (id, denomination) VALUES (1, 'Cabinet'), (2, 'Clinique');
+             INSERT INTO travailleur (id, etablissement_id, nom, prenom, date_naissance) VALUES (7, 2, 'Dupont', 'Jean', '1980-01-01');
+             INSERT INTO appareil (id, etablissement_id, designation, numero_serie) VALUES (30, 2, 'Arceau', 'SN-9');",
+        )
+        .unwrap();
+        crate::db::completer_delais_etablissements(&dst).unwrap();
+        let payload = ExportPayload {
+            version: FORMAT_EXPORT,
+            etablissements: vec![json!({"id": 1, "denomination": "Cabinet"})],
+            travailleurs: vec![json!({"id": 7, "etablissement_id": 1, "nom": "Dupont", "prenom": "Jean", "date_naissance": "1980-01-01"})],
+            appareils: vec![json!({"id": 30, "etablissement_id": 1, "designation": "Arceau", "numero_serie": "SN-9", "utilisation_partagee": 0})],
+            habilitations: vec![json!({"id": 1, "travailleur_id": 7, "visite_medicale_date": "2026-01-10"})],
+            controles_qualite: vec![externe_fichier(30)],
+            ..payload_vide()
+        };
+
+        let r = importer_tout(&mut dst, &payload);
+
+        assert_eq!(r.travailleurs_non_rattaches, vec!["Jean Dupont".to_string()]);
+        assert_eq!(r.appareils_non_rattaches, vec!["Arceau".to_string()]);
+        assert_eq!(compter(&dst, "habilitation"), 0);
+        assert_eq!(compter(&dst, "controle_qualite"), 0);
+        let etab: (i64, i64) = dst
+            .query_row(
+                "SELECT (SELECT etablissement_id FROM travailleur WHERE id = 7), (SELECT etablissement_id FROM appareil WHERE id = 30)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(etab, (2, 2));
+    }
+
+    #[test]
+    fn autre_etablissement_seulement_si_les_deux_sont_connus_et_differents() {
+        assert!(autre_etablissement(&json!({"etablissement": 1}), &json!({"etablissement": 2})));
+        assert!(!autre_etablissement(&json!({"etablissement": 1}), &json!({"etablissement": 1})));
+        assert!(!autre_etablissement(&json!({"etablissement": null}), &json!({"etablissement": 2})));
+        assert!(!autre_etablissement(&json!({}), &json!({"etablissement": 2})));
+    }
 }
