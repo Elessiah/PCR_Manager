@@ -39,6 +39,7 @@ import { competenceActions, formationActions } from '../../lib/evaluationActions
 import { ImportConflitsEtablissement } from './ImportConflitsEtablissement';
 import { LectureFichierImpossible, transmettreFichier } from './importUpload';
 import { RefreshCw, FileCheck, CheckCircle, ShieldCheck, Activity, Zap, Database, ChevronDown, GraduationCap, X, Building2, FileWarning } from 'lucide-react';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 
 // Mêmes catégories / libellés / seuils que la page Actions (src/modules/actions/Actions.tsx) :
 // délais de rappel des appareils réglables (lib/appareilEcheances), délai par item (travailleur >
@@ -96,6 +97,7 @@ function actionUrl(cible: Action['cible']): string {
 }
 
 export default function Dashboard() {
+  const etablissementId = useEtablissementId();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const dataMenuRef = useRef<HTMLDivElement>(null);
@@ -228,29 +230,29 @@ export default function Dashboard() {
   }, [exportModalOpen, importModalOpen, exportLoading, exportEnregistrement, importLoading]);
 
   const { data: travailleurs = [], isLoading: loadingTrav, isError: errorTrav } = useQuery({
-    queryKey: ['travailleurs'],
-    queryFn: () => api.travailleur.list(),
+    queryKey: ['travailleurs', etablissementId],
+    queryFn: () => api.travailleur.list(etablissementId),
     refetchOnMount: 'always',
     retry: 1,
   });
 
   const { data: appareils = [], isLoading: loadingApp } = useQuery({
-    queryKey: ['appareils'],
-    queryFn: () => api.appareil.list(),
+    queryKey: ['appareils', etablissementId],
+    queryFn: () => api.appareil.list(etablissementId),
     refetchOnMount: 'always',
     retry: 1,
   });
 
   const { isLoading: loadingVerif } = useQuery({
-    queryKey: ['verifications'],
-    queryFn: () => api.verification.list(),
+    queryKey: ['verifications', etablissementId],
+    queryFn: () => api.verification.list(etablissementId),
     refetchOnMount: 'always',
     retry: 1,
   });
 
   const { isLoading: loadingControle } = useQuery({
-    queryKey: ['controles'],
-    queryFn: () => api.controleQualite.list(),
+    queryKey: ['controles', etablissementId],
+    queryFn: () => api.controleQualite.list(etablissementId),
     refetchOnMount: 'always',
     retry: 1,
   });
@@ -273,15 +275,15 @@ export default function Dashboard() {
 
   // Dernière évaluation terminée de chaque travailleur (lot F).
   const { data: dernieresEvaluations = [], isLoading: loadingEvaluations } = useQuery({
-    queryKey: ['evaluations', 'dernieres'],
-    queryFn: () => api.evaluation.dernieres(),
+    queryKey: ['evaluations', 'dernieres', etablissementId],
+    queryFn: () => api.evaluation.dernieres(etablissementId),
     retry: 1,
   });
 
   // Appareils assignés sans date de formation (lot G) : « À former ».
   const { data: aFormer = [], isLoading: loadingAFormer } = useQuery({
-    queryKey: ['formations', 'aFormer'],
-    queryFn: () => api.formation.aFormer(),
+    queryKey: ['formations', 'aFormer', etablissementId],
+    queryFn: () => api.formation.aFormer(etablissementId),
     retry: 1,
   });
 
@@ -600,6 +602,8 @@ export default function Dashboard() {
 
     // Invalider toutes les requêtes impactées par l'import
     await qc.invalidateQueries({ queryKey: ['etablissement'] });
+    // Établissements créés par l'import : proposés dans le sélecteur (lot T).
+    await qc.invalidateQueries({ queryKey: ['etablissements'] });
     await qc.invalidateQueries({ queryKey: ['travailleurs'] });
     await qc.invalidateQueries({ queryKey: ['appareils'] });
     // Fiches en cache (['travailleur', id], ['appareil', id]) : sans cela, une section de fiche
@@ -620,6 +624,8 @@ export default function Dashboard() {
     await qc.invalidateQueries({ queryKey: ['preventives'] });
     await qc.invalidateQueries({ queryKey: ['vtGrilles'] });
     await qc.invalidateQueries({ queryKey: ['documents'] });
+    await qc.invalidateQueries({ queryKey: ['kbis'] });
+    await qc.invalidateQueries({ queryKey: ['historique'] });
   };
 
   useEffect(() => {

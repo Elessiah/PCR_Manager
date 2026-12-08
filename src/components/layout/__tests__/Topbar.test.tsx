@@ -264,7 +264,7 @@ describe('Topbar', () => {
     await waitFor(() => expect(screen.getByText('Tableau de bord')).toBeInTheDocument());
     const buttons = screen.getAllByRole('button');
     await user.click(buttons[buttons.length - 1]);
-    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith('travailleur_list'));
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith('travailleur_list', { etablissementId: 1 }));
     expect(screen.queryByText(/Non évalué/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Évaluation à compléter/)).not.toBeInTheDocument();
   });
@@ -287,7 +287,7 @@ describe('Topbar', () => {
     await waitFor(() => expect(screen.getByText('Tableau de bord')).toBeInTheDocument());
     const buttons = screen.getAllByRole('button');
     await user.click(buttons[buttons.length - 1]);
-    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith('travailleur_list'));
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith('travailleur_list', { etablissementId: 1 }));
     expect(screen.queryByText(/Arceau bloc/)).not.toBeInTheDocument();
     expect(screen.queryByText(/À former/)).not.toBeInTheDocument();
     expect(mockInvoke).not.toHaveBeenCalledWith('formation_a_former');

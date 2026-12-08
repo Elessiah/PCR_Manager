@@ -17,6 +17,7 @@ import type { Habilitation, Travailleur } from '../../types/domain';
 import FormationAppareilLigne from '../formations/FormationAppareilLigne';
 import { formationsTravailleurKey, invalidateFormations } from '../formations/formationQueries';
 import EvaluationHistorique from '../evaluations/EvaluationHistorique';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 
 interface HabilitationTabProps {
   travailleurId: number;
@@ -33,6 +34,7 @@ interface PendingAlerte {
 }
 
 export default function HabilitationTab({ travailleurId }: HabilitationTabProps) {
+  const etablissementId = useEtablissementId();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [editingModal, setEditingModal] = useState<EditModalType>(null);
@@ -55,8 +57,8 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
   });
 
   const { data: appareils = [] } = useQuery({
-    queryKey: ['appareils'],
-    queryFn: () => api.appareil.list(),
+    queryKey: ['appareils', etablissementId],
+    queryFn: () => api.appareil.list(etablissementId),
   });
 
   const { data: travailleur } = useQuery({
@@ -141,6 +143,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     try {
       setIsPropagating(true);
       await api.habilitation.propagateAlerte({
+        etablissementId,
         itemType: pendingAlerte.itemType,
         delaiMois: pendingAlerte.newDelai,
         scope,

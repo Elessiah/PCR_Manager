@@ -122,7 +122,7 @@ describe('TravailleursList', () => {
     renderWithProviders(<TravailleursList />, { route: '/travailleurs' })
 
     await waitFor(() => {
-      expect(vi.mocked(invoke)).toHaveBeenCalledWith('travailleur_list')
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith('travailleur_list', { etablissementId: 1 })
     })
   })
 

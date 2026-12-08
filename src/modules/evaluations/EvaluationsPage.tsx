@@ -17,16 +17,18 @@ import { fonctionLabel } from '../../lib/labels';
 import { getErrorMessage } from '../../lib/errors';
 import { resultatDerniere } from '../../lib/evaluationGrille';
 import { DERNIERES_KEY } from './evaluationQueries';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 
 export default function EvaluationsPage() {
+  const etablissementId = useEtablissementId();
   const navigate = useNavigate();
   const { data: travailleurs = [], isLoading, error } = useQuery({
-    queryKey: ['travailleurs'],
-    queryFn: () => api.travailleur.list(),
+    queryKey: ['travailleurs', etablissementId],
+    queryFn: () => api.travailleur.list(etablissementId),
   });
   const { data: dernieres = [], error: erreurDernieres } = useQuery({
-    queryKey: DERNIERES_KEY,
-    queryFn: () => api.evaluation.dernieres(),
+    queryKey: [...DERNIERES_KEY, etablissementId],
+    queryFn: () => api.evaluation.dernieres(etablissementId),
   });
 
   const tries = [...travailleurs].sort(

@@ -4,12 +4,13 @@ import { useQuery, useQueries } from '@tanstack/react-query';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../lib/api';
 import { competenceActions, formationActions } from '../../lib/evaluationActions';
-import { formatSiret } from '../../lib/formats';
 import { estAction, useAppareilsEcheances } from '../../lib/appareilEcheances';
 import { HAB_ITEM_TYPES, habilitationItemStatuses, useAlertDelayConfig } from '../../lib/alertDelays';
 import type { StatusColor } from '../../lib/status';
 import { etablissementEcheances } from '../../lib/etablissementEcheances';
 import { useTodayIso } from '../../hooks/useMidnightRefresh';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
+import EtablissementSelecteur from './EtablissementSelecteur';
 import type { Etablissement, Travailleur, Appareil, Habilitation, HabilitationStatus } from '../../types/domain';
 
 interface NavItem {
@@ -39,21 +40,22 @@ export default function Sidebar() {
     navigate('/login', { replace: true });
   };
 
+  const etablissementId = useEtablissementId();
   const { data: etablissement } = useQuery<Etablissement>({
-    queryKey: ['etablissement', 1],
-    queryFn: () => api.etablissement.get(1),
+    queryKey: ['etablissement', etablissementId],
+    queryFn: () => api.etablissement.get(etablissementId),
     staleTime: 60_000,
   });
 
   const { data: travailleurs = [] } = useQuery<Travailleur[]>({
-    queryKey: ['travailleurs'],
-    queryFn: () => api.travailleur.list(),
+    queryKey: ['travailleurs', etablissementId],
+    queryFn: () => api.travailleur.list(etablissementId),
     staleTime: 60_000,
   });
 
   const { data: appareils = [] } = useQuery<Appareil[]>({
-    queryKey: ['appareils'],
-    queryFn: () => api.appareil.list(),
+    queryKey: ['appareils', etablissementId],
+    queryFn: () => api.appareil.list(etablissementId),
     staleTime: 60_000,
   });
 
@@ -73,12 +75,12 @@ export default function Sidebar() {
 
   // Appareils assignés sans date de formation (lot G) : « À former », comptés « non renseigné ».
   const { data: aFormer = [] } = useQuery({
-    queryKey: ['formations', 'aFormer'],
-    queryFn: () => api.formation.aFormer(),
+    queryKey: ['formations', 'aFormer', etablissementId],
+    queryFn: () => api.formation.aFormer(etablissementId),
   });
   const { data: dernieresEvaluations = [] } = useQuery({
-    queryKey: ['evaluations', 'dernieres'],
-    queryFn: () => api.evaluation.dernieres(),
+    queryKey: ['evaluations', 'dernieres', etablissementId],
+    queryFn: () => api.evaluation.dernieres(etablissementId),
   });
 
   const alertConfig = useAlertDelayConfig();
@@ -214,23 +216,8 @@ export default function Sidebar() {
           </NavLink>
         ))}
 
-        {/* Établissement Section */}
-        <div className="pt-3.5 mt-1.5">
-          <div className="text-[11px] font-semibold text-textSoft uppercase tracking-[0.06em] px-2.5 pt-3.5 pb-1.5">
-            Établissement
-          </div>
-          <div className="bg-surface2 border border-border rounded px-3 py-2.5 mx-1.5 my-1">
-            <div className="text-[12.5px] font-semibold leading-tight break-words">
-              {etablissement?.denomination ?? '—'}
-            </div>
-            <div className="text-[11px] text-textSoft mt-1 break-words">
-              {etablissement?.ville ?? '—'}
-            </div>
-            <div className="text-[10.5px] font-mono text-textSoft mt-1">
-              {etablissement?.siret ? `SIRET ${formatSiret(etablissement.siret)}` : '—'}
-            </div>
-          </div>
-        </div>
+        {/* Établissement actif et changement rapide (lot T) */}
+        <EtablissementSelecteur etablissement={etablissement} />
       </nav>
 
       {/* Footer */}

@@ -8,6 +8,8 @@ import { useParams, useNavigate, useSearchParams } from 'react-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, Trash2 } from 'lucide-react';
 import { api } from '../../lib/api';
+import FicheAutreEtablissement from '../../components/ui/FicheAutreEtablissement';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 import { statusToBadgeVariant } from '../../lib/status';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
@@ -69,6 +71,7 @@ function FicheAppareil() {
   const { id } = useParams<{ id: string }>();
   const appareilId = Number(id);
   const navigate = useNavigate();
+  const etablissementIdActif = useEtablissementId();
   const queryClient = useQueryClient();
   const { active, terminer, occupe } = useEditionSections();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -153,6 +156,9 @@ function FicheAppareil() {
   useEscapeKey(closeDelete, showDeleteModal);
 
   if (!appareil) return null;
+  if (appareil.etablissement_id !== etablissementIdActif) {
+    return <FicheAutreEtablissement etablissementId={appareil.etablissement_id} retour="/appareils" libelleRetour="Retour aux appareils" />;
+  }
 
   const verifications = donnees.verifications.filter(v => v.appareil_id === appareil.id);
   const controles = donnees.controles.filter(c => c.appareil_id === appareil.id);

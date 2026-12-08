@@ -19,6 +19,7 @@ import { fonctionLabel } from '../../lib/labels';
 import { COTATIONS, COTATION_LABELS, ITEMS_GRILLE, SECTIONS, cotationsParCode } from '../../lib/evaluationGrille';
 import type { Cotation, CotationSaisie } from '../../types/domain';
 import { evaluationsKey, invalidateEvaluations } from './evaluationQueries';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 
 /** Items non cotés (codes), dans l'ordre de la grille. */
 export function itemsManquants(cotations: Readonly<Record<string, Cotation | undefined>>): string[] {
@@ -39,6 +40,7 @@ export function messageIncomplet(n: number): string {
 }
 
 export default function EvaluationForm() {
+  const etablissementId = useEtablissementId();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const params = useParams();
@@ -58,8 +60,8 @@ export default function EvaluationForm() {
   const [modifie, setModifie] = useState(false);
 
   const { data: travailleurs = [] } = useQuery({
-    queryKey: ['travailleurs'],
-    queryFn: () => api.travailleur.list(),
+    queryKey: ['travailleurs', etablissementId],
+    queryFn: () => api.travailleur.list(etablissementId),
   });
 
   // Modification : l'évaluation est lue dans l'historique du travailleur.

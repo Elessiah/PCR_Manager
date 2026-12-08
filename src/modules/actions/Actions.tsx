@@ -34,6 +34,7 @@ import {
   type Filtres,
 } from './actionFilters';
 import { ActionFiltersBar, PastilleDomaine } from './ActionFiltersBar';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 
 /** Délai d'alerte « À prévoir » des items sans délai (non renseignés : sans effet). */
 const SANS_DELAI = 3;
@@ -58,6 +59,7 @@ interface Action {
 }
 
 export default function Actions() {
+  const etablissementId = useEtablissementId();
   const navigate = useNavigate();
   // Filtres gardés dans l'adresse (`?statut=&categorie=`, lot U) : retour arrière / avant.
   const [searchParams, setSearchParams] = useSearchParams();
@@ -77,16 +79,16 @@ export default function Actions() {
   const jour = useTodayIso();
 
   const { data: appareils = [] } = useQuery({
-    queryKey: ['appareils'],
-    queryFn: () => api.appareil.list(),
+    queryKey: ['appareils', etablissementId],
+    queryFn: () => api.appareil.list(etablissementId),
   });
 
   // VT interne / externe, CQ en chaîne, éléments « À réaliser » et rapports manquants (lot H).
   const echeancesAppareils = useAppareilsEcheances(appareils, jour);
 
   const { data: travailleurs = [] } = useQuery({
-    queryKey: ['travailleurs'],
-    queryFn: () => api.travailleur.list(),
+    queryKey: ['travailleurs', etablissementId],
+    queryFn: () => api.travailleur.list(etablissementId),
   });
 
   const alertConfig = useAlertDelayConfig();
@@ -123,13 +125,13 @@ export default function Actions() {
 
   // Appareils assignés sans date de formation (lot G), même cache que le tableau de bord.
   const { data: aFormer = [] } = useQuery({
-    queryKey: ['formations', 'aFormer'],
-    queryFn: () => api.formation.aFormer(),
+    queryKey: ['formations', 'aFormer', etablissementId],
+    queryFn: () => api.formation.aFormer(etablissementId),
   });
   // Dernière évaluation terminée de chaque travailleur (lot F).
   const { data: dernieresEvaluations = [], isSuccess: dernieresConnues } = useQuery({
-    queryKey: ['evaluations', 'dernieres'],
-    queryFn: () => api.evaluation.dernieres(),
+    queryKey: ['evaluations', 'dernieres', etablissementId],
+    queryFn: () => api.evaluation.dernieres(etablissementId),
   });
   const buildActions = (): Action[] => {
     const actions: Action[] = [];

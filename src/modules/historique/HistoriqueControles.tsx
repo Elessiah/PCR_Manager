@@ -49,6 +49,7 @@ import { VtGrilleModal } from '../appareils/VtGrilleModal';
 import { ControleInterneRealisationModal, VerificationFormModal } from '../appareils/AppareilModals';
 import { useVtInternePdf } from '../appareils/useVtInternePdf';
 import type { Appareil, ControleQualite, Document, HistoriqueControles as DonneesHistorique, MaintenancePreventive, Panne, VerificationTechnique, VtInterneGrille } from '../../types/domain';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 
 /** Lignes affichées d'abord par appareil (puis « Afficher les suivantes ») : des années
  *  d'historique restent rapides à afficher, même dans le WebKit des Mac anciens. */
@@ -415,10 +416,11 @@ export default function HistoriqueControles({ donnees, ouvrirInitial = null }: {
   /** Page : section ouverte au chargement (lien depuis la fiche). */
   ouvrirInitial?: number | null;
 }) {
+  const etablissementId = useEtablissementId();
   const dansLaFiche = donnees !== undefined;
   const requete = useQuery({
-    queryKey: ['historique', 'tous'],
-    queryFn: () => api.historique.get(null),
+    queryKey: ['historique', 'tous', etablissementId],
+    queryFn: () => api.historique.get(etablissementId, null),
     // Toujours relu à l'affichage : l'historique suit les saisies faites ailleurs.
     staleTime: 0,
     refetchOnMount: 'always',

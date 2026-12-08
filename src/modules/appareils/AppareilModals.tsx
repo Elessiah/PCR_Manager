@@ -23,6 +23,7 @@ import {
   verificationPeriodLabel,
   verificationTypeLabel,
 } from './labels';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 
 type Errors<K extends string> = Partial<Record<K, string>>;
 
@@ -337,6 +338,7 @@ export function ChampsAppareil({ values, set, blur, erreur, champs = APPAREIL_CH
 
 /** Fenêtre d'ajout d'un appareil (la fiche se modifie section par section, lot O2). */
 export function AppareilFormModal({ onClose }: { onClose: () => void }) {
+  const etablissementId = useEtablissementId();
   const qc = useQueryClient();
   const [values, setValues] = useState<AppareilFormValues>(() => valuesFromAppareil());
   const [attempted, setAttempted] = useState(false);
@@ -344,8 +346,8 @@ export function AppareilFormModal({ onClose }: { onClose: () => void }) {
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const { data: allAppareils } = useQuery({
-    queryKey: ['appareils'],
-    queryFn: () => api.appareil.list(),
+    queryKey: ['appareils', etablissementId],
+    queryFn: () => api.appareil.list(etablissementId),
   });
   const others = Array.isArray(allAppareils) ? allAppareils : [];
 
@@ -356,7 +358,7 @@ export function AppareilFormModal({ onClose }: { onClose: () => void }) {
 
   const mutation = useMutation({
     mutationFn: async (): Promise<void> => {
-      await api.appareil.create({ etablissementId: 1, ...appareilPayload(values) });
+      await api.appareil.create({ etablissementId, ...appareilPayload(values) });
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['appareils'] });
@@ -629,10 +631,11 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
   echeance?: string | null;
   onClose: () => void;
 }) {
+  const etablissementId = useEtablissementId();
   const qc = useQueryClient();
   // Le contrôle est relu dans le cache à l'envoi : si la liste a été rafraîchie pendant
   // que la modale est ouverte, on n'envoie pas une échéance ou un rattachement périmés.
-  const { data: liste } = useQuery({ queryKey: ['controles'], queryFn: () => api.controleQualite.list() });
+  const { data: liste } = useQuery({ queryKey: ['controles', etablissementId], queryFn: () => api.controleQualite.list(etablissementId) });
   const controle = liste?.find(c => c.id === snapshot.id) ?? snapshot;
   const [confirmAnnulation, setConfirmAnnulation] = useState(false);
   const minDate = externeDate ? jourIso(externeDate) : null;

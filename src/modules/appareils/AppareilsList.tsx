@@ -13,8 +13,10 @@ import { Card } from '../../components/ui/Card';
 import { formatDateFr } from '../../lib/dates';
 import { Plus, Search, ChevronRight } from 'lucide-react';
 import { AppareilFormModal } from './AppareilModals';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 
 export default function AppareilsList() {
+  const etablissementId = useEtablissementId();
   const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState('');
   const [showAdd, setShowAdd] = useState(false);
@@ -28,8 +30,8 @@ export default function AppareilsList() {
   }, []);
 
   const { data: appareils = [] } = useQuery({
-    queryKey: ['appareils'],
-    queryFn: () => api.appareil.list(),
+    queryKey: ['appareils', etablissementId],
+    queryFn: () => api.appareil.list(etablissementId),
   });
 
   // Échéances de chaque appareil (lot H) : mêmes calculs que la fiche, le tableau de bord et Actions.

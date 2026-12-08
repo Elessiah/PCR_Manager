@@ -37,7 +37,7 @@ describe('HistoriquePage', () => {
     await bouton('Arceau A');
     const appels = vi.mocked(invoke).mock.calls.map(c => c[0]);
     expect(appels.filter(c => c === 'historique_controles')).toHaveLength(1);
-    expect(vi.mocked(invoke)).toHaveBeenCalledWith('historique_controles', { appareilId: null });
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith('historique_controles', { etablissementId: 1, appareilId: null });
     for (const c of ['verification_list', 'controle_qualite_list', 'panne_list', 'preventive_list', 'document_list']) expect(appels).not.toContain(c);
   });
 

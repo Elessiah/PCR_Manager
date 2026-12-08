@@ -279,7 +279,7 @@ describe('Dashboard — compteurs KPI basés sur les habilitations', () => {
       setupMocks([makeTravailleur(1, 'Dupont')], {}, {}, [{ travailleur_id: 99, appareil_id: 10 }],
         { details: { evaluation_ok: true, formations_ok: true } })
       renderWithProviders(<Dashboard />, { route: '/' })
-      await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith('formation_a_former'))
+      await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith('formation_a_former', { etablissementId: 1 }))
       await screen.findAllByText('Formation appareils et évaluations')
       expect(within(ligneCompetences()).queryByText(/non renseigné/)).not.toBeInTheDocument()
     })

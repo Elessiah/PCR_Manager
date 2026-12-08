@@ -10,29 +10,31 @@ import { habilitationDeadlines } from '../../lib/deadlines';
 import { useAppareilsEcheances } from '../../lib/appareilEcheances';
 import { etablissementEcheances } from '../../lib/etablissementEcheances';
 import { useTodayIso } from '../../hooks/useMidnightRefresh';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 import type { Etablissement, Travailleur, Appareil, Habilitation } from '../../types/domain';
 
 export default function Topbar() {
   const location = useLocation();
   const params = useParams();
   const navigate = useNavigate();
+  const etablissementId = useEtablissementId();
 
   const { data: etablissement } = useQuery<Etablissement>({
-    queryKey: ['etablissement', 1],
-    queryFn: () => api.etablissement.get(1),
+    queryKey: ['etablissement', etablissementId],
+    queryFn: () => api.etablissement.get(etablissementId),
     staleTime: 60_000,
   });
 
   const { data: appareilsData } = useQuery<Appareil[]>({
-    queryKey: ['appareils'],
-    queryFn: () => api.appareil.list(),
+    queryKey: ['appareils', etablissementId],
+    queryFn: () => api.appareil.list(etablissementId),
     staleTime: 60_000,
   });
   const appareils = useMemo(() => (Array.isArray(appareilsData) ? appareilsData : []), [appareilsData]);
 
   const { data: travailleurs = [] } = useQuery<Travailleur[]>({
-    queryKey: ['travailleurs'],
-    queryFn: () => api.travailleur.list(),
+    queryKey: ['travailleurs', etablissementId],
+    queryFn: () => api.travailleur.list(etablissementId),
     staleTime: 60_000,
   });
 

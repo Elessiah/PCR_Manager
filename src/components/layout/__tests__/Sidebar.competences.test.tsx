@@ -64,7 +64,7 @@ describe('Sidebar — compteur Actions et compétences', () => {
     setup([{ travailleur_id: 99, appareil_id: 7 }]);
     renderWithProviders(<Sidebar />, { route: '/' });
     await waitFor(() => expect(screen.getByRole('link', { name: /travailleurs/i }).textContent).toBe('Travailleurs1'));
-    await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith('formation_a_former'));
+    await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith('formation_a_former', { etablissementId: 1 }));
     expect(actionsLink().textContent).toBe('Actions0');
   });
 

@@ -23,7 +23,9 @@ import {
   type EtablissementField,
   type EtablissementFormValues,
 } from './validation';
-import DocumentPdfRow, { ETAB_DOCUMENTS_KEY } from './DocumentPdfRow';
+import DocumentPdfRow, { etabDocumentsKey } from './DocumentPdfRow';
+import SuppressionEtablissementSection from './SuppressionEtablissementSection';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 import LogoSection from './LogoSection';
 import DelaisAppareilsSection from './DelaisAppareilsSection';
 import { EnregistrementSection, InventaireIrsnSection } from './EcheancesSections';
@@ -165,6 +167,7 @@ export default function Etablissement() {
 
 function EtablissementPage() {
   const queryClient = useQueryClient();
+  const etablissementId = useEtablissementId();
   const { active, terminer } = useEditionSections();
   const sectionActive = estSectionEtablissement(active) ? active : null;
   const [errors, setErrors] = useState<ErreursFiche>({});
@@ -196,15 +199,15 @@ function EtablissementPage() {
   };
 
   const { data: etablissement, isLoading, dataUpdatedAt } = useQuery({
-    queryKey: ['etablissement', 1],
-    queryFn: () => api.etablissement.get(1),
+    queryKey: ['etablissement', etablissementId],
+    queryFn: () => api.etablissement.get(etablissementId),
     staleTime: 5 * 60 * 1000,
   });
 
   // Documents joints : K-Bis, numéro d'enregistrement, inventaire IRSN (le plus récent de chaque type).
   const { data: etabDocs = [] } = useQuery({
-    queryKey: ETAB_DOCUMENTS_KEY,
-    queryFn: () => api.document.listForEntity('etablissement', 1),
+    queryKey: etabDocumentsKey(etablissementId),
+    queryFn: () => api.document.listForEntity('etablissement', etablissementId),
     enabled: !!etablissement,
   });
   const docOf = (type: string) => (etabDocs ?? []).find(d => d.type_document === type) ?? null;
@@ -233,7 +236,7 @@ function EtablissementPage() {
       // Une seule commande, une seule transaction : la fiche n'est jamais enregistrée à moitié.
       // Les champs des autres sections gardent leur valeur enregistrée (saisie remise à zéro à l'ouverture).
       await api.etablissement.update({
-        id: 1,
+        id: etablissementId,
         denomination: values.denomination,
         statutJuridique: values.statut_juridique,
         siret: values.siret,
@@ -250,6 +253,8 @@ function EtablissementPage() {
     onSuccess: async (_r, { section }) => {
       // Attendre le rechargement : sinon le formulaire repart des anciennes valeurs en cache.
       await queryClient.invalidateQueries({ queryKey: ['etablissement'] });
+      // Nom affiché par le sélecteur d'établissement (lot T).
+      void queryClient.invalidateQueries({ queryKey: ['etablissements'] });
       setFormError(null);
       terminer(section);
       toast.success('Établissement mis à jour avec succès');
@@ -331,7 +336,7 @@ function EtablissementPage() {
     if (!etablissement) return;
     // Données d'avant le dernier enregistrement, ou invalidées (import, restauration…) sans
     // rechargement réussi : rechargées d'abord, jamais de valeur périmée envoyée.
-    if (dataUpdatedAt < enregistreA.current || queryClient.getQueryState(['etablissement', 1])?.isInvalidated) {
+    if (dataUpdatedAt < enregistreA.current || queryClient.getQueryState(['etablissement', etablissementId])?.isInvalidated) {
       setFormError("Les données de l'établissement n'ont pas pu être rechargées (ou sont en cours de rechargement). Réessayez dans un instant.");
       void queryClient.invalidateQueries({ queryKey: ['etablissement'] });
       return;
@@ -719,6 +724,8 @@ function EtablissementPage() {
           onBlur={handleEcheanceBlur}
           doc={docOf('inventaire_irsn')}
         />
+
+        <SuppressionEtablissementSection etablissement={etablissement} />
       </div>
     </div>
   );

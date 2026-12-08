@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
+import FicheAutreEtablissement from '../../components/ui/FicheAutreEtablissement';
+import { useEtablissementId } from '../../context/EtablissementActifContext';
 import { Avatar } from '../../components/ui/Avatar';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
@@ -82,6 +84,7 @@ function FicheTravailleur() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const qc = useQueryClient();
+  const etablissementIdActif = useEtablissementId();
   const { active, terminer, occupe } = useEditionSections();
   // Onglet dans l'adresse (?tab=hab) : l'abandon d'une saisie avant de changer d'onglet y navigue.
   const activeTab: OngletTravailleur = searchParams.get('tab') === 'hab' ? 'hab' : 'perso';
@@ -140,6 +143,9 @@ function FicheTravailleur() {
   });
 
   if (!travailleur) return null;
+  if (travailleur.etablissement_id !== etablissementIdActif) {
+    return <FicheAutreEtablissement etablissementId={travailleur.etablissement_id} retour="/travailleurs" libelleRetour="Retour aux travailleurs" />;
+  }
 
   const habBadge = computeHabBadgeFromRaw(habRaw, alertConfig, habStatus?.details.competences_ok, habStatus?.statut);
   const anneeDebut = normalizeDateValue(travailleur.date_debut_activite)?.slice(0, 4);

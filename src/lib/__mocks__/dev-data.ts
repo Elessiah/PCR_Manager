@@ -109,6 +109,31 @@ const habilitationConfig: HabilitationConfig[] = [
   { item_type: 'vt_externe',                delai_alerte_mois: 3 },
 ];
 
+/** Lot T : délais d'alerte par défaut de chaque établissement (`etablissement_delai_alerte`) ;
+ *  `habilitationConfig` n'est plus que le modèle d'un nouvel établissement. */
+const delaisParEtab = new Map<number, HabilitationConfig[]>();
+function delaisDe(etablissementId: number): HabilitationConfig[] {
+  let d = delaisParEtab.get(etablissementId);
+  if (!d) {
+    d = habilitationConfig.map(c => ({ ...c }));
+    delaisParEtab.set(etablissementId, d);
+  }
+  return d;
+}
+/** Établissement demandé par une commande de liste (lot T, comme le Rust). L'interface le passe
+ *  toujours (paramètre obligatoire de `api`) ; absent (anciens tests du mock) : aucun filtre. */
+function etabDemande(a: Record<string, unknown> | undefined): number | null {
+  if (a?.etablissementId == null) return null;
+  const id = Number(a.etablissementId);
+  if (!Number.isInteger(id) || id <= 0) fail('Établissement manquant : rechargez la page.');
+  return id;
+}
+/** Appartenance à l'établissement `e` (tout, sans filtre). */
+interface Portee { has: (id: number) => boolean }
+const TOUT: Portee = { has: () => true };
+const appareilsDe = (e: number | null): Portee => (e === null ? TOUT : new Set(appareils.filter(ap => ap.etablissement_id === e).map(ap => ap.id)));
+const travailleursDe = (e: number | null): Portee => (e === null ? TOUT : new Set(travailleurs.filter(t => t.etablissement_id === e).map(t => t.id)));
+
 // État initial (avant chargement du sessionStorage), rétabli par la réinitialisation complète.
 const ETAT_INITIAL = JSON.stringify({ etablissements, habilitationConfig });
 
@@ -134,6 +159,7 @@ function saveStore(): void {
       pannes,
       preventives,
       grilles,
+      delaisParEtab: Array.from(delaisParEtab.entries()),
     }));
   } catch { /* storage indisponible (SSR, test) */ }
 }
@@ -172,6 +198,8 @@ function loadStore(): void {
     if (Array.isArray(data.pannes)) replace(pannes, data.pannes as Panne[]);
     if (Array.isArray(data.preventives)) replace(preventives, data.preventives as MaintenancePreventive[]);
     if (Array.isArray(data.grilles)) replace(grilles, data.grilles as VtInterneGrille[]);
+    delaisParEtab.clear();
+    if (Array.isArray(data.delaisParEtab)) for (const [k, v] of (data.delaisParEtab as [number, HabilitationConfig[]][])) delaisParEtab.set(k, v);
   } catch { /* JSON corrompu ou store absent */ }
 }
 
@@ -196,6 +224,7 @@ function reinitialiserStore(): void {
   travailleurAppareils.clear();
   formations.clear();
   logos.clear();
+  delaisParEtab.clear();
   try { sessionStorage.removeItem(STORAGE_KEY); } catch { /* storage indisponible */ }
 }
 
@@ -1161,9 +1190,14 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return (etablissements.find(e => e.id === a?.id) ?? etablissements[0]) as T;
     case 'etablissement_create': {
       const v = checkEtablissement(a);
+      // Comme etablissement::creer_etablissement : dénomination unique (sans casse ni espaces).
+      const nom = String(a?.denomination ?? '').trim();
+      if (etablissements.some(e => e.denomination.trim().toLowerCase() === nom.toLowerCase())) {
+        fail(`Un autre établissement s'appelle déjà « ${nom} ». Choisissez une dénomination différente (ex. ajoutez la ville).`);
+      }
       const etab: Etablissement = {
         id: newId(),
-        denomination: a?.denomination as string,
+        denomination: nom,
         statut_juridique: (a?.statutJuridique as string | null) ?? null,
         siret: v.siret,
         adresse: (a?.adresse as string | null) ?? null,
@@ -1177,8 +1211,31 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         updated_at: new Date().toISOString(),
       };
       etablissements.push(etab);
+      delaisDe(etab.id);
       saveStore();
       return etab.id as T;
+    }
+    // Lot T : comme etablissement::supprimer_etablissement (confirmation, jamais le seul, cascade).
+    case 'etablissement_delete': {
+      const id = Number(a?.id);
+      const etab = etablissements.find(e => e.id === id);
+      if (!etab) fail("Impossible de supprimer l'établissement : il n'existe plus. Rechargez la page.");
+      if (etablissements.length <= 1) {
+        fail("C'est le seul établissement de ce poste : il ne peut pas être supprimé. Pour tout effacer, utilisez « Réinitialiser l'application » depuis l'écran de connexion.");
+      }
+      const attendu = etab.denomination.trim() || 'SUPPRIMER';
+      if (String(a?.confirmation ?? '').trim() !== attendu) fail(`Suppression annulée : tapez exactement « ${attendu} » pour confirmer.`);
+      for (const t of travailleurs.filter(x => x.etablissement_id === id)) {
+        await devMockInvoke('travailleur_delete', { id: t.id });
+        supprimerDocumentsDe('travailleur', [t.id]);
+      }
+      for (const ap of appareils.filter(x => x.etablissement_id === id)) await devMockInvoke('appareil_delete', { id: ap.id });
+      supprimerDocumentsDe('etablissement', [id]);
+      logos.delete(id);
+      delaisParEtab.delete(id);
+      etablissements.splice(etablissements.findIndex(e => e.id === id), 1);
+      saveStore();
+      return undefined as T;
     }
     case 'etablissement_update': {
       const v = checkEtablissement(a);
@@ -1216,8 +1273,10 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     }
 
     // ── Travailleurs ────────────────────────────────────────────────────────
-    case 'travailleur_list':
-      return [...travailleurs] as T;
+    case 'travailleur_list': {
+      const e = etabDemande(a);
+      return travailleurs.filter(t => e === null || t.etablissement_id === e) as T;
+    }
     case 'travailleur_get':
       return (travailleurs.find(t => t.id === a?.id) ?? null) as T;
     case 'travailleur_create': {
@@ -1393,7 +1452,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return undefined as T;
     }
     case 'habilitation_config_get':
-      return [...habilitationConfig] as T;
+      return delaisDe(etabDemande(a) ?? 1).map(c => ({ ...c })) as T;
     case 'habilitation_alerte_propagate': {
       const itemType = a?.itemType as string;
       const delaiMois = a?.delaiMois as number;
@@ -1413,12 +1472,15 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       // Lot H : délais des appareils, sans colonne par travailleur.
       const appareilItem = ['controle_qualite', 'vt_interne', 'vt_externe'].includes(itemType);
       if (!col && !appareilItem) fail("Type d'item d'habilitation inconnu");
-      const idx = habilitationConfig.findIndex(c => c.item_type === itemType);
-      if (idx >= 0) habilitationConfig[idx].delai_alerte_mois = delaiMois;
-      else habilitationConfig.push({ item_type: itemType, delai_alerte_mois: delaiMois });
+      const etabId = etabDemande(a);
+      const config = delaisDe(etabId ?? 1);
+      const idx = config.findIndex(c => c.item_type === itemType);
+      if (idx >= 0) config[idx].delai_alerte_mois = delaiMois;
+      else config.push({ item_type: itemType, delai_alerte_mois: delaiMois });
       if (scope === 'all' && col) {
+        const ids = travailleursDe(etabId);
         for (const [tId, hab] of habilitationsMap) {
-          habilitationsMap.set(tId, { ...hab, [col]: null });
+          if (ids.has(tId)) habilitationsMap.set(tId, { ...hab, [col]: null });
         }
       }
       saveStore();
@@ -1426,8 +1488,10 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     }
 
     // ── Appareils ───────────────────────────────────────────────────────────
-    case 'appareil_list':
-      return [...appareils] as T;
+    case 'appareil_list': {
+      const e = etabDemande(a);
+      return appareils.filter(ap => e === null || ap.etablissement_id === e) as T;
+    }
     case 'appareil_get':
       return (appareils.find(ap => ap.id === a?.id) ?? null) as T;
     case 'appareil_create': {
@@ -1555,7 +1619,9 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     }
     case 'formation_a_former': {
       const out: { travailleur_id: number; appareil_id: number }[] = [];
+      const ids = travailleursDe(etabDemande(a));
       for (const [tId, set] of travailleurAppareils) {
+        if (!ids.has(tId)) continue;
         for (const aId of set) if (!formations.has(`${tId}_${aId}`)) out.push({ travailleur_id: tId, appareil_id: aId });
       }
       return out.sort((x, y) => x.travailleur_id - y.travailleur_id || x.appareil_id - y.appareil_id) as T;
@@ -1587,8 +1653,10 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return undefined as T;
     case 'evaluation_list_for_travailleur':
       return structuredClone(listerEvaluations(evaluations, a?.travailleurId as number)) as T;
-    case 'evaluation_dernieres':
-      return dernieresEvaluations(evaluations) as T;
+    case 'evaluation_dernieres': {
+      const ids = travailleursDe(etabDemande(a));
+      return dernieresEvaluations(evaluations.filter(ev => ids.has(ev.travailleur_id))) as T;
+    }
     case 'evaluation_pdf_enregistrer': {
       // Pas de fenêtre d'enregistrement dans le navigateur : le PDF reste en mémoire pour les
       // vérifications (jamais écrit sur disque ni envoyé).
@@ -1622,6 +1690,13 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'travailleur_appareil_add': {
       const tId = a?.travailleurId as number;
       const aId = a?.appareilId as number;
+      // Lot T : comme travailleur_appareil::affecter, jamais entre deux établissements.
+      const t = travailleurs.find(x => x.id === tId);
+      const ap = appareils.find(x => x.id === aId);
+      // (Les deux absents du store des anciens tests du mock : non vérifié.)
+      if (t && ap && t.etablissement_id !== ap.etablissement_id) {
+        fail("Impossible d'affecter l'appareil au travailleur : le travailleur ou l'appareil n'existe plus, ou ils appartiennent à deux établissements différents. Rechargez la page.");
+      }
       if (!travailleurAppareils.has(tId)) travailleurAppareils.set(tId, new Set());
       travailleurAppareils.get(tId)!.add(aId);
       saveStore();
@@ -1635,8 +1710,10 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     }
 
     // ── Vérifications ───────────────────────────────────────────────────────
-    case 'verification_list':
-      return [...verifications] as T;
+    case 'verification_list': {
+      const ids = appareilsDe(etabDemande(a));
+      return verifications.filter(v => ids.has(v.appareil_id)) as T;
+    }
     case 'verification_get':
       return (verifications.find(v => v.id === a?.id) ?? null) as T;
     case 'verification_create': {
@@ -1677,8 +1754,10 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     }
 
     // ── Contrôles qualité ───────────────────────────────────────────────────
-    case 'controle_qualite_list':
-      return [...controles] as T;
+    case 'controle_qualite_list': {
+      const ids = appareilsDe(etabDemande(a));
+      return controles.filter(c => ids.has(c.appareil_id)) as T;
+    }
     case 'controle_qualite_get':
       return (controles.find(c => c.id === a?.id) ?? null) as T;
     case 'controle_qualite_create': {
@@ -1826,8 +1905,25 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     }
 
     // ── Documents ───────────────────────────────────────────────────────────
-    case 'document_list':
-      return [...documents] as T;
+    case 'document_list': {
+      // Comme document::DOCUMENT_DE_L_ETABLISSEMENT.
+      const e = etabDemande(a);
+      const apps = appareilsDe(e);
+      const trav = travailleursDe(e);
+      const de = (d: Document): boolean => {
+        switch (d.entity_type) {
+          case 'etablissement': return e === null || d.entity_id === e;
+          case 'travailleur': return trav.has(d.entity_id);
+          case 'appareil': return apps.has(d.entity_id);
+          case 'controle_qualite': return controles.some(c => c.id === d.entity_id && apps.has(c.appareil_id));
+          case 'verification': return verifications.some(v => v.id === d.entity_id && apps.has(v.appareil_id));
+          case 'panne': return pannes.some(p => p.id === d.entity_id && apps.has(p.appareil_id));
+          case 'preventive': return preventives.some(p => p.id === d.entity_id && apps.has(p.appareil_id));
+          default: return false;
+        }
+      };
+      return documents.filter(de) as T;
+    }
     case 'document_list_for_entity':
       return documents
         .filter(d => d.entity_type === a?.entityType && d.entity_id === a?.entityId)
@@ -1886,8 +1982,10 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return true as T;
 
     // ── Pannes (lot H) ──────────────────────────────────────────────────────
-    case 'panne_list':
-      return [...pannes].sort((x, y) => y.date_panne.localeCompare(x.date_panne) || y.id - x.id) as T;
+    case 'panne_list': {
+      const ids = appareilsDe(etabDemande(a));
+      return pannes.filter(p => ids.has(p.appareil_id)).sort((x, y) => y.date_panne.localeCompare(x.date_panne) || y.id - x.id) as T;
+    }
     case 'panne_create':
     case 'panne_update': {
       const saisie = {
@@ -1917,8 +2015,10 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     }
 
     // ── Maintenances préventives (lot H) ────────────────────────────────────
-    case 'preventive_list':
-      return [...preventives].sort((x, y) => y.date_maintenance.localeCompare(x.date_maintenance) || y.id - x.id) as T;
+    case 'preventive_list': {
+      const ids = appareilsDe(etabDemande(a));
+      return preventives.filter(p => ids.has(p.appareil_id)).sort((x, y) => y.date_maintenance.localeCompare(x.date_maintenance) || y.id - x.id) as T;
+    }
     case 'preventive_create':
     case 'preventive_update': {
       const saisie = {
@@ -1948,12 +2048,15 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     }
 
     // ── Grille de vérification technique interne (lot H) ────────────────────
-    case 'vt_interne_grille_list':
+    case 'vt_interne_grille_list': {
+      const ids = appareilsDe(etabDemande(a));
       return grilles
+        .filter(g => ids.has(g.appareil_id))
         // Copie profonde des items : « Marquer comme fait » les modifie sur place ; sans copie, le
         // partage structurel de React Query garderait l'ancienne référence (échéances non recalculées).
         .map(g => ({ ...g, items: g.items.map(i => ({ ...i })), date_realisation: verifications.find(v => v.id === g.verification_id)?.date_realisation ?? g.date_realisation }))
         .sort((x, y) => y.date_realisation.localeCompare(x.date_realisation) || y.verification_id - x.verification_id) as T;
+    }
     case 'vt_interne_grille_create': {
       const g = verifierGrilleMock(a?.grille as Record<string, unknown>);
       const observations = texteSaisi('Les observations', a?.observations, 2000, false);
@@ -2027,8 +2130,9 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     // par appareil puis de la plus récente à la plus ancienne, rapports PDF de ces entrées.
     case 'historique_controles': {
       const filtre = a?.appareilId == null ? null : Number(a.appareilId);
+      const etabHist = etabDemande(a);
       const apps = appareils
-        .filter(ap => filtre === null || ap.id === filtre)
+        .filter(ap => (etabHist === null || ap.etablissement_id === etabHist) && (filtre === null || ap.id === filtre))
         .sort((x, y) => x.designation.localeCompare(y.designation, 'fr', { sensitivity: 'base' }) || x.id - y.id); // = compareDesignation (lib/historique)
       const ids = new Set(apps.map(ap => ap.id));
       const desc = <E extends { appareil_id: number; id: number }>(liste: E[], date: (e: E) => string) =>
