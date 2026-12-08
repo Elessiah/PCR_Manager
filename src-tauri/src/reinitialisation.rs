@@ -290,6 +290,8 @@ pub async fn reinitialiser_application(
     *session.failed_totp.lock() = 0;
     *session.locked_until.lock() = None;
     *db.conn.lock() = None;
+    // Analyse d'un import Excel non confirmée (lot V) : effacée.
+    crate::commands::import_travailleurs_excel::oublier_analyse(&app);
     // Secrets effacés de la mémoire (zeroize) avant de toucher au trousseau.
     app.state::<Keychain>().forget();
 

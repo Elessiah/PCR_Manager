@@ -157,8 +157,82 @@ fn en_tete_inattendu_refuse_avec_la_colonne() {
     lignes.push(ligne_complete(3));
     let e = lire_classeur(&ecrire_classeur(&[feuille("F", lignes)]).unwrap()).unwrap_err();
     assert!(e.contains("ligne 2, colonne E"), "{e}");
-    assert!(e.contains("Numéro INSEE") && e.contains("N° sécu"), "{e}");
+    // Revue sécurité, cycle 1 : le texte de la cellule n'est jamais cité, seul l'en-tête attendu.
+    assert!(e.contains("N° sécu") && !e.contains("INSEE"), "{e}");
     assert!(!e.contains("Dupont") && !e.contains("28503"), "{e}");
+
+    // Colonnes décalées : un libellé du modèle est cité, sous sa forme du modèle.
+    let mut lignes = en_tete_modele();
+    lignes[1].1[0] = (0, p(" prénom "));
+    let e = lire_classeur(&ecrire_classeur(&[feuille("F", lignes)]).unwrap()).unwrap_err();
+    assert!(e.contains("en-tête « PRENOM » au lieu de « NOM »"), "{e}");
+}
+
+/// Revue sécurité, cycle 1 : un fichier sans la ligne des groupes, ou sans aucun en-tête, a un
+/// travailleur en ligne 1 ou 2 ; le message de refus ne reprend aucune de ses valeurs.
+#[test]
+fn modele_refuse_sans_citer_les_donnees_d_un_fichier_sans_en_tetes() {
+    let secret_nom = "Zyxwabc";
+    let secret_nss = nss("2850375123456");
+    let travailleur = |n: u32| (n, vec![(0, p(secret_nom)), (1, p("Qwertine")), (4, p(&secret_nss)), (5, p("Bloc secret"))]);
+    let une_ligne_d_en_tetes = vec![(1, EN_TETES.iter().enumerate().map(|(i, e)| (i as u32, p(e))).collect()), travailleur(2), travailleur(3)];
+    let sans_en_tete = vec![travailleur(1), travailleur(2)];
+    let groupes_de_donnees = {
+        let mut l = en_tete_modele();
+        l[0].1 = vec![(0, p(secret_nom))];
+        l
+    };
+    let en_trop = {
+        let mut l = en_tete_modele();
+        l[1].1.push((26, p(secret_nom)));
+        l
+    };
+    for lignes in [une_ligne_d_en_tetes, sans_en_tete, groupes_de_donnees, en_trop] {
+        let e = lire_classeur(&ecrire_classeur(&[feuille("F", lignes)]).unwrap()).unwrap_err();
+        assert!(e.starts_with(MODELE), "{e}");
+        for secret in [secret_nom, "Qwertine", secret_nss.as_str(), &secret_nss[..5], "secret"] {
+            assert!(!e.contains(secret), "{secret} cité : {e}");
+        }
+    }
+    assert_eq!(libelle_du_modele("n° SECU."), Some("N° sécu"));
+    assert_eq!(libelle_du_modele("Suivi médicaux"), None);
+    assert_eq!(libelle_du_modele("suivi medicals"), Some("SUIVI MEDICAL"));
+    assert_eq!(libelle_du_modele("Dupont"), None);
+}
+
+/// Revue sécurité, cycle 1 : seul un fichier ordinaire est ouvert (un tube nommé bloquerait la
+/// commande sans fin, un dossier ou un périphérique n'est pas un classeur).
+#[test]
+fn seul_un_fichier_ordinaire_est_ouvert() {
+    let dossier = tempfile::tempdir().unwrap();
+    let rep = dossier.path().join("liste.xlsx");
+    std::fs::create_dir(&rep).unwrap();
+    assert_eq!(lire_fichier(&rep).unwrap_err(), MSG_OUVERTURE);
+    assert_eq!(lire_fichier(&dossier.path().join("absent.xlsx")).unwrap_err(), MSG_OUVERTURE);
+    #[cfg(unix)]
+    {
+        let tube = dossier.path().join("tube.xlsx");
+        let ok = std::process::Command::new("mkfifo").arg(&tube).status().is_ok_and(|s| s.success());
+        if ok {
+            // Sans le contrôle, l'ouverture attendrait un écrivain sans fin.
+            assert_eq!(lire_fichier(&tube).unwrap_err(), MSG_OUVERTURE);
+        }
+        let lien = dossier.path().join("lien.xlsx");
+        std::os::unix::fs::symlink("/dev/zero", &lien).unwrap();
+        assert_eq!(lire_fichier(&lien).unwrap_err(), MSG_OUVERTURE);
+    }
+}
+
+/// Revue sécurité, cycle 1 : l'analyse en attente est effacée à la déconnexion et à la
+/// réinitialisation (`oublier_analyse`).
+#[test]
+fn analyse_en_attente_oubliee() {
+    let conn = base();
+    let (_, attente) = analyser_classeur(&conn, 1, lire(&classeur(vec![ligne_complete(3)])), auj()).unwrap();
+    let etat = ImportExcelState::default();
+    *etat.0.lock() = Some(attente);
+    etat.oublier();
+    assert!(etat.0.lock().is_none());
 }
 
 #[test]
@@ -171,7 +245,7 @@ fn en_tete_manquant_ou_colonne_en_trop_refuses() {
     let mut lignes = en_tete_modele();
     lignes[1].1.push((26, p("Commentaire")));
     let e = lire_classeur(&ecrire_classeur(&[feuille("F", lignes)]).unwrap()).unwrap_err();
-    assert!(e.contains("colonne AA") && e.contains("Commentaire"), "{e}");
+    assert!(e.contains("colonne AA") && e.contains("inattendu") && !e.contains("Commentaire"), "{e}");
 }
 
 #[test]
@@ -1158,7 +1232,8 @@ fn xls_hors_modele_ou_vide_refuse() {
     }
     let flux = flux_xls(&[("F", cellules)], false, &[]);
     let e = lire_classeur(&composite(&[("/Workbook", &flux)])).unwrap_err();
-    assert!(e.starts_with(MODELE) && e.contains("colonne C") && e.contains("POSTE"), "{e}");
+    // Le texte de la cellule n'est pas cité (revue sécurité, cycle 1), seul l'en-tête attendu.
+    assert!(e.starts_with(MODELE) && e.contains("colonne C") && e.contains("FONCTION") && !e.contains("POSTE"), "{e}");
     assert_eq!(lire_classeur(&classeur_xls(vec![], false)).unwrap_err(), MSG_VIDE);
     // Seule la première feuille compte.
     let flux = flux_xls(&[("Notes", vec![(0, 0, tx("x"))]), ("Travailleurs", feuille_xls(vec![ligne_xls(3)]))], false, &[]);

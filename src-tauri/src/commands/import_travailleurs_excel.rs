@@ -20,7 +20,9 @@
 //! lues ; la confirmation refait toute l'analyse sur la base (jamais l'aperçu montré) et écrit
 //! en une seule transaction dans l'établissement analysé. Le fichier n'est que lu. Aucun
 //! message d'erreur, aucune trace ne reprend une valeur du fichier (seulement le n° de ligne,
-//! le nom de colonne et la raison ; les en-têtes inattendus sont cités, bornés).
+//! le nom de colonne et la raison ; un en-tête inattendu n'est cité que s'il est lui-même un
+//! libellé du modèle, jamais le texte d'une cellule : sans ligne d'en-têtes, la ligne 2 est un
+//! travailleur ; revue sécurité, cycle 1).
 
 use crate::auth_totp;
 use crate::db::DbState;
@@ -221,9 +223,18 @@ pub(crate) fn cle_nom(s: &str) -> String {
     plier(s).chars().filter(|c| !c.is_whitespace()).collect()
 }
 
-/// Texte d'en-tête cité dans un message : sans caractère de contrôle, borné.
-fn en_tete_cite(s: &str) -> String {
-    crate::validators::apercu_saisie(&s.replace(['\n', '\r', '\t'], " "))
+/// Libellé du modèle (en-tête de la ligne 2 ou groupe de la ligne 1) écrit dans cette cellule,
+/// sous sa forme du modèle ; `None` pour tout autre texte. Seul un libellé du modèle est cité
+/// dans un message : le texte d'une cellule peut être une donnée (fichier sans ligne de groupes
+/// ou sans en-têtes : la ligne 2 est alors un travailleur ; revue sécurité, cycle 1).
+pub(crate) fn libelle_du_modele(s: &str) -> Option<&'static str> {
+    let n = normaliser_en_tete(s);
+    EN_TETES.iter().copied().find(|e| normaliser_en_tete(e) == n).or_else(|| {
+        GROUPES.iter().map(|g| g.0).find(|g| {
+            let g2 = normaliser_en_tete(g);
+            n == g2 || n == format!("{g2}s")
+        })
+    })
 }
 
 // ── Valeurs lues ────────────────────────────────────────────────────────────
@@ -343,6 +354,7 @@ pub(crate) const MSG_TROP_GROS: &str = "Le fichier est trop volumineux (10 Mo au
 pub(crate) const MSG_DECOMPRESSE: &str = "Le fichier est trop volumineux une fois ouvert (classeur trop grand ou anormal). Gardez seulement la liste des travailleurs dans le modèle.";
 pub(crate) const MSG_EXTENSION: &str = "Format non pris en charge : choisissez un classeur Excel .xlsx ou .xls (dans Excel : Fichier > Enregistrer sous > « Classeur Excel (.xlsx) »).";
 pub(crate) const MSG_LIGNES: &str = "Le fichier contient trop de lignes (5000 travailleurs au maximum par import). Découpez-le en plusieurs fichiers.";
+pub(crate) const MSG_OUVERTURE: &str = "Impossible d'ouvrir le fichier. Vérifiez qu'il n'est pas ouvert dans une autre application et que vous avez le droit de le lire.";
 pub(crate) const MSG_VIDE: &str = "Aucun travailleur à importer : le fichier ne contient aucune ligne remplie sous les en-têtes (données attendues à partir de la ligne 3).";
 const MODELE: &str = "Le fichier ne suit pas le modèle d'import : ";
 const MODELE_FIN: &str = " Téléchargez le modèle vide depuis la liste des travailleurs et recopiez-y vos données.";
@@ -356,12 +368,22 @@ pub(crate) fn lire_fichier(chemin: &std::path::Path) -> Result<Vec<LigneBrute>, 
     if !extension_ok {
         return Err(MSG_EXTENSION.to_string());
     }
+    // Fichier ordinaire seulement, vérifié avant l'ouverture (revue sécurité, cycle 1) : ouvrir un
+    // tube nommé « x.xlsx » bloquerait la commande sans fin, un périphérique serait lu sans fin.
+    if !std::fs::metadata(chemin).is_ok_and(|m| m.is_file()) {
+        return Err(MSG_OUVERTURE.to_string());
+    }
     let fichier = std::fs::File::open(chemin).map_err(|e| {
         // Ni le chemin ni le nom du fichier dans la trace.
         eprintln!("[import excel] ouverture : {:?}", e.kind());
-        "Impossible d'ouvrir le fichier. Vérifiez qu'il n'est pas ouvert dans une autre application et que vous avez le droit de le lire.".to_string()
+        MSG_OUVERTURE.to_string()
     })?;
-    let taille = fichier.metadata().map(|m| m.len()).unwrap_or(0);
+    // Revérifié sur le fichier ouvert (remplacé entre-temps : refusé).
+    let meta = fichier.metadata().map_err(|_| MSG_OUVERTURE.to_string())?;
+    if !meta.is_file() {
+        return Err(MSG_OUVERTURE.to_string());
+    }
+    let taille = meta.len();
     if taille > TAILLE_MAX {
         return Err(MSG_TROP_GROS.to_string());
     }
@@ -414,8 +436,8 @@ pub(crate) fn lire_classeur(octets: &[u8]) -> Result<Vec<LigneBrute>, String> {
     let lecture: fn(&[u8]) -> Result<Vec<LigneBrute>, String> = if octets.starts_with(&SIGNATURE_CFB) {
         lire_xls_verifie
     } else if octets.starts_with(b"PK\x03\x04") {
-        verifier_zip(octets)?;
-        lire_xlsx_verifie
+        // Contrôle du conteneur sous le même filet que l'analyseur (revue sécurité, cycle 1).
+        |o| verifier_zip(o).and_then(|_| lire_xlsx_verifie(o))
     } else {
         return Err(MSG_ILLISIBLE.to_string());
     };
@@ -876,13 +898,18 @@ pub(crate) fn verifier_modele(groupes: &[(u32, String)], en_tetes: &[(u32, Strin
         match (lus.get(&col), attendu) {
             (Some(t), Some(a)) if normaliser_en_tete(t) == normaliser_en_tete(a) => {}
             (Some(t), Some(a)) => {
-                return refus(format!("ligne 2, colonne {lettre} : en-tête « {} » au lieu de « {a} ».", en_tete_cite(t)));
+                return refus(match libelle_du_modele(t) {
+                    Some(l) => format!("ligne 2, colonne {lettre} : en-tête « {l} » au lieu de « {a} »."),
+                    None => format!(
+                        "ligne 2, colonne {lettre} : en-tête « {a} » attendu ; la cellule contient un autre texte (non reproduit ici). Les lignes 1 (groupes) et 2 (en-têtes) du modèle doivent précéder les travailleurs."
+                    ),
+                });
             }
             (None, Some(a)) => return refus(format!("ligne 2, colonne {lettre} : en-tête « {a} » manquant.")),
             (Some(t), None) => {
+                let cite = libelle_du_modele(t).map(|l| format!(" « {l} »")).unwrap_or_default();
                 return refus(format!(
-                    "ligne 2, colonne {lettre} : en-tête « {} » inattendu (le modèle s'arrête à la colonne Z, « {} »).",
-                    en_tete_cite(t),
+                    "ligne 2, colonne {lettre} : en-tête{cite} inattendu (le modèle s'arrête à la colonne Z, « {} »).",
                     EN_TETES[NB_COLONNES - 1]
                 ));
             }
@@ -904,7 +931,12 @@ pub(crate) fn verifier_modele(groupes: &[(u32, String)], en_tetes: &[(u32, Strin
         match trouve {
             Some(i) if !vus[i] => vus[i] = true,
             _ => {
-                return refus(format!("ligne 1, colonne {lettre} : « {} » n'est pas un groupe attendu à cet endroit.", en_tete_cite(t)));
+                return refus(match libelle_du_modele(t) {
+                    Some(l) => format!("ligne 1, colonne {lettre} : « {l} » n'est pas un groupe attendu à cet endroit."),
+                    None => format!(
+                        "ligne 1, colonne {lettre} : texte inattendu (non reproduit ici) ; seuls les groupes du modèle sont attendus sur cette ligne."
+                    ),
+                });
             }
         }
     }
@@ -1430,6 +1462,22 @@ pub(crate) struct ImportEnAttente {
 #[derive(Default)]
 pub struct ImportExcelState(pub parking_lot::Mutex<Option<ImportEnAttente>>);
 
+/// Efface l'analyse en attente (déconnexion, réinitialisation) : ses lignes (identités, n° de
+/// sécurité sociale) ne restent pas en mémoire après la session (revue sécurité, cycle 1).
+pub(crate) fn oublier_analyse<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    use tauri::Manager;
+    if let Some(attente) = app.try_state::<ImportExcelState>() {
+        attente.oublier();
+    }
+}
+
+impl ImportExcelState {
+    /// Efface l'analyse en attente (ses textes sont effacés de la mémoire en la libérant).
+    pub(crate) fn oublier(&self) {
+        *self.0.lock() = None;
+    }
+}
+
 /// Écrit les travailleurs de l'analyse en attente, en une transaction, après avoir refait
 /// toute l'analyse sur la base ; refusé si l'établissement ou le résultat ont changé.
 pub(crate) fn appliquer(
@@ -1550,6 +1598,9 @@ pub async fn travailleur_import_excel_analyser(
     let conn = state.get()?;
     let (apercu, en_attente) = analyser_classeur(&conn, etablissement_id, lignes, aujourd_hui())?;
     crate::db::log_acces(&conn, "LECTURE", "travailleur", None, true);
+    // Déconnexion pendant la lecture (sans protection, la base reste ouverte) : l'analyse n'est
+    // pas gardée en mémoire (revue sécurité, cycle 1).
+    auth_totp::ensure_authenticated(&session)?;
     *attente.0.lock() = Some(en_attente);
     Ok(Some(apercu))
 }
