@@ -10,7 +10,9 @@ const COLONNES: &str = "id, denomination, statut_juridique, siret, adresse, code
 fn ligne_etablissement(row: &rusqlite::Row) -> rusqlite::Result<Etablissement> {
     Ok(Etablissement {
         id: row.get(0)?,
-        denomination: row.get(1)?,
+        // Revue sécurité du lot T, cycle 2 : affichée sans caractère interdit (dénomination
+        // enregistrée avant `valider_denomination`).
+        denomination: crate::validators::denomination_affichable(&row.get::<_, String>(1)?),
         statut_juridique: row.get(2)?,
         siret: row.get(3)?,
         adresse: row.get(4)?,
@@ -436,7 +438,9 @@ pub async fn etablissement_delete(
 /// Mot à taper pour confirmer la suppression d'un établissement : sa dénomination, ou
 /// « SUPPRIMER » s'il n'en a pas encore.
 pub(crate) fn confirmation_attendue(denomination: &str) -> String {
-    let d = denomination.trim();
+    // Telle qu'affichée (`denomination_affichable`) : celle que l'utilisateur peut taper.
+    let d = crate::validators::denomination_affichable(denomination);
+    let d = d.trim();
     if d.is_empty() { "SUPPRIMER".to_string() } else { d.to_string() }
 }
 
@@ -820,6 +824,26 @@ mod tests {
         }
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM travailleur WHERE etablissement_id = 2", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 1, "rien n'est effacé");
+    }
+
+    #[test]
+    fn etablissement_enregistre_avec_caractere_interdit_affiche_et_supprime_sans() {
+        let mut conn = init_test_db();
+        conn.execute_batch(
+            "INSERT INTO etablissement (id, denomination) VALUES (1, 'Cabinet');
+             INSERT INTO etablissement (id, denomination) VALUES (2, 'Clinique' || char(8238) || 'kraP' || char(10));",
+        )
+        .unwrap();
+        let affiche = conn
+            .query_row(&format!("SELECT {COLONNES} FROM etablissement WHERE id = 2"), [], ligne_etablissement)
+            .unwrap()
+            .denomination;
+        assert_eq!(affiche, "CliniquekraP ");
+        assert_eq!(confirmation_attendue("Clinique\u{202E}kraP\n"), "CliniquekraP");
+        // Le nom affiché se tape pour confirmer ; le nom brut (invisible) n'est jamais demandé.
+        supprimer_etablissement(&mut conn, 2, "CliniquekraP").unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM etablissement", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
     }
 
     #[test]

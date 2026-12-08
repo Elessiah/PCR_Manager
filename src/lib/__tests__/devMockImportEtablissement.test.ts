@@ -441,3 +441,57 @@ describe('devMockInvoke — data_import_encrypted, numéros de dosimétrie non r
     expect(r.numeros_dosimetrie_non_repris).toEqual([]);
   });
 });
+
+// Revue sécurité du lot T, cycle 2 : dénominations validées comme le Rust
+// (validators::valider_denomination, nom_fichier_affichable).
+describe('devMockInvoke — dénominations (revue sécurité du lot T)', () => {
+  const INTERDITS = ['Clinique‮kraP', 'Cli\nnique', 'A⁦B', 'A‏B', 'Cli\u0085nique'];
+
+  it('creerEtModifier_caractereInterditOuTropLong_refuse', async () => {
+    for (const nom of INTERDITS) {
+      await expect(mock.devMockInvoke('etablissement_create', { denomination: nom })).rejects.toThrow(/caractère non autorisé/);
+      await expect(mock.devMockInvoke('etablissement_update', { id: 1, denomination: nom })).rejects.toThrow(/caractère non autorisé/);
+    }
+    await expect(mock.devMockInvoke('etablissement_create', { denomination: 'é'.repeat(501) })).rejects.toThrow(/500 caractères/);
+    await expect(mock.devMockInvoke('etablissement_create', { denomination: ' 　 ' })).rejects.toThrow(/obligatoire/);
+    expect((await etab()).denomination).toBe('Clinique Saint-Exupéry [DEV]');
+  });
+
+  it('creer_blancsAutourRetiresCommeRust', async () => {
+    const id = await mock.devMockInvoke<number>('etablissement_create', { denomination: '  Cabinet Nord  ' });
+    expect((await mock.devMockInvoke<Etablissement>('etablissement_get', { id })).denomination).toBe('Cabinet Nord');
+    await mock.devMockInvoke('etablissement_update', { id: 1, denomination: '  Clinique Saint-Exupéry [DEV]  ' });
+    expect((await etab()).denomination).toBe('Clinique Saint-Exupéry [DEV]');
+  });
+
+  it('importerCreer_nomInterdit_refuseSansEcrireNiRecopierLeNom', async () => {
+    const f = fichier([{ id: 7, denomination: 'Autre Société' }]);
+    for (const nom of [...INTERDITS, 'x'.repeat(501)]) {
+      const err = await importer(f, [], [{ ligne: 0, denomination: nom }]).then(() => null, (e: unknown) => String(e));
+      expect(err).toMatch(/Import interrompu, aucune donnée n'a été modifiée\. La dénomination/);
+      expect(err).not.toContain(nom);
+    }
+    expect((await mock.devMockInvoke<Etablissement[]>('etablissement_list', {})).length).toBe(1);
+  });
+
+  it('analyser_nomDuFichierAfficheSansCaractereInterditNiLongueurExcessive', async () => {
+    const f = fichier([
+      { id: 5, denomination: 'Clinique‮kraP\nB' },
+      { id: 6, denomination: 'x'.repeat(2000) },
+      { id: 8, denomination: '‮⁦' },
+    ]);
+    const noms = ((await analyser(f, [])).etablissements_a_rattacher ?? []).map(e => e.denomination);
+    expect(noms[0]).toBe('CliniquekraP B');
+    expect([...noms[1]].length).toBe(500);
+    expect(noms[2]).toBe(mock.DENOMINATION_PAR_DEFAUT);
+  });
+
+  it('importerConflit_denominationAvecCaractereInterdit_jamaisProposee', async () => {
+    // « Fusionner dans » : la dénomination du fichier n'est proposée que si elle est valide.
+    const conflits = async (nom: string) =>
+      (await analyser(fichier([{ id: 7, denomination: nom }]), [{ ligne: 0, fusionnerDans: 1 }])).conflits_etablissement
+        .flatMap(c => c.champs.filter(ch => ch.champ === 'denomination').map(ch => ch.valeur_importee));
+    expect(await conflits('Autre Société')).toEqual(['Autre Société']);
+    expect(await conflits('Autre‮Société')).toEqual([]);
+  });
+});

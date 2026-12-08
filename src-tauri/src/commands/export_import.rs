@@ -1335,9 +1335,9 @@ fn importer_payload_complet(
             // Lot T : établissement du fichier rapporté à la base ; une fiche d'un autre
             // établissement n'est jamais complétée (aucune écriture entre établissements).
             let mut fichier = t.clone();
-            let etablissement = etablissement_base(t);
+            let etablissement = etablissement_pour_reconnaitre(t, etablissement_base(t), etablissement_absent);
             fichier["etablissement"] = json!(etablissement);
-            if etablissement_non_resolu(t, etablissement) || en_base.is_none_or(|base| !meme_travailleur(&fichier, &base)) {
+            if etablissement.is_none() || en_base.is_none_or(|base| !meme_travailleur(&fichier, &base)) {
                 eprintln!("[import] travailleur {} : une autre personne porte cet id (ou travailleur invalide), ses lignes liées ne sont pas importées", id);
                 let nom = [t["prenom"].as_str(), t["nom"].as_str()]
                     .iter()
@@ -1482,9 +1482,9 @@ fn importer_payload_complet(
             // Établissement du fichier : celui de la base qui lui correspond (SIRET, sinon
             // dénomination), comparé par id.
             let mut fichier = a.clone();
-            let etablissement = etablissement_base(a);
+            let etablissement = etablissement_pour_reconnaitre(a, etablissement_base(a), etablissement_absent);
             fichier["etablissement"] = json!(etablissement);
-            if !etablissement_non_resolu(a, etablissement)
+            if etablissement.is_some()
                 && en_base.is_some_and(|base| meme_appareil(&fichier, &base))
                 && let Some(date) = mise_en_service_fichier(a, jour)
             {
@@ -1511,7 +1511,7 @@ fn importer_payload_complet(
             }
             let en_base = appareil_en_base(tx, id)
                 .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
-            let meme = !etablissement_non_resolu(a, etablissement) && en_base.as_ref().is_some_and(|base| meme_appareil(&fichier, base));
+            let meme = etablissement.is_some() && en_base.as_ref().is_some_and(|base| meme_appareil(&fichier, base));
             if meme && date_refusee {
                 mises_en_service_non_reprises.insert(id, libelle_appareil_en_base(id)?);
             }
@@ -2516,9 +2516,9 @@ pub(crate) fn appareils_reconnus_en_base(
         let Some(id) = a["id"].as_i64() else { continue };
         let Some(base) = appareil_en_base(conn, id).map_err(&fail)? else { continue };
         let mut fichier = a.clone();
-        let etablissement = etablissements.en_base(a);
+        let etablissement = etablissements.pour_reconnaitre(a);
         fichier["etablissement"] = json!(etablissement);
-        if !etablissement_non_resolu(a, etablissement) && meme_appareil(&fichier, &base) {
+        if etablissement.is_some() && meme_appareil(&fichier, &base) {
             reconnus.insert(id);
         }
     }
@@ -2571,9 +2571,9 @@ pub(crate) fn travailleur_reconnu_en_base(
     let Some(id) = t["id"].as_i64() else { return Ok(false) };
     let en_base = travailleur_en_base(conn, id).map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     let mut fichier = t.clone();
-    let etablissement = etablissements.en_base(t);
+    let etablissement = etablissements.pour_reconnaitre(t);
     fichier["etablissement"] = json!(etablissement);
-    Ok(!etablissement_non_resolu(t, etablissement) && en_base.is_some_and(|base| meme_travailleur(&fichier, &base)))
+    Ok(etablissement.is_some() && en_base.is_some_and(|base| meme_travailleur(&fichier, &base)))
 }
 
 /// Établissement de la base de chaque ligne du fichier (lot T), comme à l'import : établissement
@@ -2634,6 +2634,12 @@ impl EtablissementsImport {
             self.absent.filter(|&a| a == id)
         }
     }
+
+    /// Établissement de la base d'une fiche du fichier pour la reconnaître dans une fiche
+    /// existante (`etablissement_pour_reconnaitre`).
+    pub(crate) fn pour_reconnaitre(&self, ligne: &serde_json::Value) -> Option<i64> {
+        etablissement_pour_reconnaitre(ligne, self.en_base(ligne), self.absent)
+    }
 }
 
 /// Établissement de la base d'une ligne dont l'`etablissement_id` n'est pas dans la liste des
@@ -2655,12 +2661,15 @@ fn autre_etablissement(fichier: &serde_json::Value, base: &serde_json::Value) ->
     matches!((fichier["etablissement"].as_i64(), base["etablissement"].as_i64()), (Some(a), Some(b)) if a != b)
 }
 
-/// Revue sécurité du lot T : ligne du fichier rattachée à un établissement (`etablissement_id`)
-/// qui n'a aucun établissement dans la base (`resolu` vide : établissement refusé, ou absent de
-/// la liste du fichier). Sa fiche n'est jamais reconnue dans une fiche existante, quel que soit
-/// l'établissement de celle-ci (`autre_etablissement` ne compare que deux établissements connus).
-fn etablissement_non_resolu(ligne: &serde_json::Value, resolu: Option<i64>) -> bool {
-    ligne["etablissement_id"].as_i64().is_some() && resolu.is_none()
+/// Établissement de la base d'une fiche du fichier (travailleur, appareil) pour la reconnaître
+/// dans une fiche existante : `resolu` (établissement de son `etablissement_id`) ; sans
+/// `etablissement_id` entier (fichier modifié), seulement l'établissement unique d'un poste qui
+/// reçoit un fichier sans liste d'établissements (`etablissement_absent_du_fichier`). `None` :
+/// la fiche n'est jamais reconnue, quel que soit l'établissement de la fiche de la base
+/// (`autre_etablissement` ne compare que deux établissements connus). Revue sécurité du lot T,
+/// cycles 1 et 2.
+fn etablissement_pour_reconnaitre(ligne: &serde_json::Value, resolu: Option<i64>, absent: Option<i64>) -> Option<i64> {
+    if ligne["etablissement_id"].as_i64().is_some() { resolu } else { absent }
 }
 
 /// Même travailleur du fichier et de la base (id identique) : même fiche (même horodatage de
@@ -7200,11 +7209,13 @@ mod tests {
     }
 
     #[test]
-    fn etablissement_non_resolu_seulement_avec_un_etablissement_sans_correspondant() {
-        assert!(etablissement_non_resolu(&json!({"etablissement_id": 4}), None));
-        assert!(!etablissement_non_resolu(&json!({"etablissement_id": 4}), Some(1)));
-        // Ligne sans établissement (ancien fichier, tests) : inchangé.
-        assert!(!etablissement_non_resolu(&json!({}), None));
+    fn etablissement_pour_reconnaitre_seulement_un_etablissement_resolu() {
+        assert_eq!(etablissement_pour_reconnaitre(&json!({"etablissement_id": 4}), None, Some(1)), None);
+        assert_eq!(etablissement_pour_reconnaitre(&json!({"etablissement_id": 4}), Some(1), None), Some(1));
+        // Sans établissement (ou non entier) : l'établissement unique d'un fichier sans liste, sinon aucun.
+        assert_eq!(etablissement_pour_reconnaitre(&json!({}), None, Some(1)), Some(1));
+        assert_eq!(etablissement_pour_reconnaitre(&json!({}), None, None), None);
+        assert_eq!(etablissement_pour_reconnaitre(&json!({"etablissement_id": "2"}), None, None), None);
     }
 
     #[test]
@@ -7224,6 +7235,68 @@ mod tests {
 
         let date: Option<String> = dst.query_row("SELECT date_mise_en_service FROM appareil WHERE id = 1", [], |r| r.get(0)).unwrap();
         assert_eq!(date, None, "appareil de la base jamais complété");
+    }
+
+    // ── Revue sécurité du lot T, cycle 2 : fiche du fichier sans `etablissement_id` ──
+
+    /// Fichier modifié : fiches du Cabinet (travailleur n°7, appareil n°8) recopiées sans
+    /// `etablissement_id`, avec toutes leurs lignes liées.
+    fn payload_fiches_sans_etablissement(etablissements: Vec<serde_json::Value>) -> ExportPayload {
+        let mut payload = payload_vide();
+        payload.etablissements = etablissements;
+        payload.travailleurs = vec![json!({"id": 7, "nom": "Durand", "prenom": "Léa"})];
+        payload.appareils = vec![json!({"id": 8, "designation": "Scope", "numero_serie": "SN-8", "utilisation_partagee": 0, "date_mise_en_service": "2020-03-01"})];
+        payload.habilitations = vec![json!({"id": 1, "travailleur_id": 7, "visite_medicale_date": "2026-01-10", "delai_alerte_visite_med": 9})];
+        payload.evaluations = vec![json!({"id": 9, "travailleur_id": 7, "date_evaluation": "2026-03-01", "grille": crate::commands::evaluation::GRILLE_CODE, "brouillon": false, "items": grille("E")})];
+        payload.travailleurs_appareils = vec![json!({"id": 1, "travailleur_id": 7, "appareil_id": 8})];
+        payload.formations_appareils = vec![json!({"travailleur_id": 7, "appareil_id": 8, "date_formation": "2026-01-01"})];
+        payload.controles_qualite = vec![externe_fichier(8)];
+        payload.pannes = vec![json!({"id": 3, "appareil_id": 8, "type_panne": "Tube", "date_panne": "2026-10-01", "constat": "Plus d'émission"})];
+        payload
+    }
+
+    #[test]
+    fn importer_payload_fiche_sans_etablissement_jamais_reconnue_dans_un_autre_etablissement() {
+        // Liste avec le seul « Etab », puis liste vide : poste à deux établissements, aucun deviné.
+        for etablissements in [vec![json!({"id": 1, "denomination": "Etab"})], vec![]] {
+            let mut dst = base_deux_etablissements();
+            dst.execute_batch(
+                "INSERT INTO appareil (id, etablissement_id, designation, numero_serie, utilisation_partagee) VALUES (8, 2, 'Scope', 'SN-8', 0);",
+            )
+            .unwrap();
+            let payload = payload_fiches_sans_etablissement(etablissements);
+
+            assert!(appareils_reconnus_en_base(&dst, &payload).unwrap().is_empty());
+            assert!(crate::commands::evaluation::analyser(&dst, &payload, "2026-12-05").unwrap().is_empty());
+            let resultat = importer_tout(&mut dst, &payload);
+
+            assert_eq!(resultat.travailleurs_non_rattaches, vec!["Léa Durand".to_string()]);
+            for (table, sql) in [
+                ("habilitation", "SELECT COUNT(*) FROM habilitation WHERE travailleur_id = 7"),
+                ("evaluation", "SELECT COUNT(*) FROM evaluation WHERE travailleur_id = 7"),
+                ("travailleur_appareil", "SELECT COUNT(*) FROM travailleur_appareil"),
+                ("formation_appareil", "SELECT COUNT(*) FROM formation_appareil"),
+                ("controle_qualite", "SELECT COUNT(*) FROM controle_qualite WHERE appareil_id = 8"),
+                ("panne", "SELECT COUNT(*) FROM panne"),
+                ("mise en service", "SELECT COUNT(*) FROM appareil WHERE id = 8 AND date_mise_en_service IS NOT NULL"),
+            ] {
+                assert_eq!(compte(&dst, sql), 0, "{table} : rien écrit dans le Cabinet");
+            }
+        }
+    }
+
+    #[test]
+    fn importer_payload_fiche_sans_etablissement_reconnue_sur_un_poste_a_un_etablissement_sans_liste() {
+        // Ancien fichier sans liste d'établissements, poste à un seul établissement : inchangé.
+        let mut dst = base_travailleur_5();
+        let mut payload = payload_vide();
+        payload.travailleurs = vec![json!({"id": 5, "nom": "Dupont", "prenom": "Jean"})];
+        payload.habilitations = vec![json!({"id": 1, "travailleur_id": 5, "visite_medicale_date": "2026-01-10"})];
+
+        let resultat = importer_tout(&mut dst, &payload);
+
+        assert!(resultat.travailleurs_non_rattaches.is_empty());
+        assert_eq!(compte(&dst, "SELECT COUNT(*) FROM habilitation WHERE travailleur_id = 5"), 1);
     }
 
     #[test]

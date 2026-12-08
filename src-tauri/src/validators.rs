@@ -548,6 +548,21 @@ pub fn valider_denomination(v: &str) -> Result<String, String> {
     Ok(d.to_string())
 }
 
+/// Dénomination enregistrée telle qu'elle est affichée (sélecteur, fiche, confirmation de
+/// suppression, étapes de l'import) : une dénomination enregistrée avant `valider_denomination`
+/// (version précédente, ancien import) peut contenir des caractères interdits. Caractères de
+/// mise en forme bidirectionnelle retirés, caractères de contrôle remplacés par une espace.
+/// Revue sécurité du lot T, cycle 2.
+pub fn denomination_affichable(v: &str) -> String {
+    v.chars()
+        .filter_map(|c| match c {
+            c if c.is_control() => Some(' '),
+            c if caractere_interdit(c) => None,
+            c => Some(c),
+        })
+        .collect()
+}
+
 pub const STATUT_MSG: &str = "Statut juridique non pris en charge : choisissez une valeur de la liste.";
 pub const CODE_POSTAL_MSG: &str = "Le code postal doit comporter 5 chiffres. Ex. 75015.";
 pub const TELEPHONE_MSG_CARACTERES: &str = "Le téléphone ne doit contenir que des chiffres. Ex. 06 12 34 56 78 ou +33 6 12 34 56 78.";
@@ -1271,6 +1286,16 @@ mod tests {
         assert!(!texte_importe_valide("Clinique\u{202E}kraP"));
         assert!(!texte_importe_valide("Clinique\u{2066}A"));
         assert!(texte_importe_valide("Clinique Saint-Éloi ✓"));
+    }
+
+    #[test]
+    fn denomination_affichable_sans_caractere_interdit() {
+        assert_eq!(denomination_affichable("Clinique du Parc"), "Clinique du Parc");
+        assert_eq!(denomination_affichable("Clinique \u{202E}kraP\u{202C}"), "Clinique kraP");
+        assert_eq!(denomination_affichable("A\u{200E}\u{200F}\u{2066}B\u{2069}"), "AB");
+        assert_eq!(denomination_affichable("Cli\nnique\t\u{0}"), "Cli nique  ");
+        assert_eq!(denomination_affichable("Saint-Éloi ✓"), "Saint-Éloi ✓");
+        assert!(valider_denomination(denomination_affichable("X\u{202E}\n").trim()).is_ok());
     }
 
     #[test]

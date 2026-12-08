@@ -634,7 +634,7 @@ function checkTravailleur(a: Record<string, unknown> | undefined) {
 
 /** commands::etablissement (create/update) */
 function checkEtablissement(a: Record<string, unknown> | undefined) {
-  required(a?.denomination, 'La dénomination de l\'établissement est obligatoire. Ex. Clinique du Parc.');
+  const denomination = validerDenomination(a?.denomination);
   const siret = optSiret(a?.siret);
   const email = optEmail(a?.email);
   // Comme validators::valider_coordonnees_etablissement (Rust).
@@ -649,7 +649,7 @@ function checkEtablissement(a: Record<string, unknown> | undefined) {
   const site = nonVide(a?.siteInternet);
   const erreurSite = site === null ? null : validateSiteInternet(site);
   if (erreurSite) fail(erreurSite);
-  return { siret, email };
+  return { denomination, siret, email };
 }
 
 // ── Import : établissement existant (miroir de commands::import_etablissement) ─
@@ -745,9 +745,9 @@ function valeurImportee(c: (typeof CHAMPS_IMPORT_ETAB)[number], brute: unknown):
   const v = nonVide(brute);
   if (v === null) return null;
   switch (c.format) {
-    // Comme validators::texte_importe (Rust) : 500 caractères au plus, aucun caractère de contrôle.
-    // eslint-disable-next-line no-control-regex
-    case 'texte': return [...v].length > TEXTE_IMPORT_MAX || /[\u0000-\u001f\u007f-\u009f]/.test(v) ? null : v;
+    // Comme validators::texte_importe (Rust) : 500 caractères au plus, aucun caractère de
+    // contrôle ni de mise en forme bidirectionnelle.
+    case 'texte': return [...v].length > TEXTE_IMPORT_MAX || CARACTERE_INTERDIT.test(v) ? null : v;
     case 'statut': return STATUTS_JURIDIQUES.includes(v) ? v : null;
     case 'siret': return sansErreur(() => optSiret(v));
     case 'email': return sansErreur(() => optEmail(v))?.toLowerCase() ?? null;
@@ -842,6 +842,29 @@ export const RATTACHEMENT_INVALIDE = "Import interrompu, aucune donnée n'a ét�
 
 /** Blancs de Rust `char::is_whitespace` (`split_whitespace`) : sans U+FEFF, avec U+0085. */
 const BLANCS_RUST = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
+/** Comme `str::trim` (Rust) : blancs Unicode retirés, U+FEFF gardé. */
+const trimRust = (v: string) => v.replace(new RegExp(`^${BLANCS_RUST.source}|${BLANCS_RUST.source}$`, 'g'), '');
+/** Miroir de validators::caractere_interdit (Rust) : contrôle (Cc) ou mise en forme bidirectionnelle. */
+// eslint-disable-next-line no-control-regex
+const CARACTERE_INTERDIT = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+/** Miroir de validators::valider_denomination (Rust, revue sécurité du lot T). */
+function validerDenomination(v: unknown): string {
+  const d = trimRust(typeof v === 'string' ? v : '');
+  if (d === '') fail('La dénomination de l\'établissement est obligatoire. Ex. Clinique du Parc.');
+  if ([...d].length > TEXTE_IMPORT_MAX) fail(`La dénomination de l'établissement : ${TEXTE_IMPORT_MAX} caractères au maximum.`);
+  if (CARACTERE_INTERDIT.test(d)) fail('La dénomination de l\'établissement contient un caractère non autorisé.');
+  return d;
+}
+/** Miroir de nom_fichier_affichable (Rust) : nom du fichier montré à l'étape « Fusionner dans » /
+ *  « Créer », sans caractère interdit, borné, nom par défaut s'il est vide. */
+function nomFichierAffichable(v: unknown): string {
+  const sans = (typeof v === 'string' ? v : '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '');
+  const d = trimRust([...trimRust(sans)].slice(0, TEXTE_IMPORT_MAX).join(''));
+  return d || DENOMINATION_PAR_DEFAUT;
+}
 const normeTexteImport = (v: unknown) => {
   const t = typeof v === 'string' ? v.split(BLANCS_RUST).filter(Boolean).join(' ').toLowerCase() : '';
   return t === '' ? null : t;
@@ -897,12 +920,9 @@ export function apparierDetailMock(
         : { type: 'rattache', id: correspondant.id };
       if (cible.type === 'existant') fusionnes.add(correspondant.id);
     } else if (rattachements) {
-      // Comme `str::trim` (Rust) : blancs Unicode retirés, U+FEFF gardé.
-      const bord = new RegExp(`^${BLANCS_RUST.source}|${BLANCS_RUST.source}$`, 'g');
-      const nomFichier = typeof e.denomination === 'string' ? e.denomination.replace(bord, '') : '';
       aRattacher.push({
         ligne: k,
-        denomination: nomFichier || DENOMINATION_PAR_DEFAUT,
+        denomination: nomFichierAffichable(e.denomination),
         siret,
         meme_siret: base.find(b => b.existant && siret !== null && b.siret === siret)?.id ?? null,
         meme_nom: base.find(b => b.existant && denomination !== null && b.denomination === denomination)?.id ?? null,
@@ -922,6 +942,13 @@ export function apparierDetailMock(
         } else if (creation && !fusion) {
           const nom = normeTexteImport(r.denomination);
           if (nom === null) fail(RATTACHEMENT_INVALIDE);
+          // Comme le Rust : dénomination saisie validée comme sur la fiche.
+          let nomValide = '';
+          try {
+            nomValide = validerDenomination(r.denomination);
+          } catch (err) {
+            fail(`Import interrompu, aucune donnée n'a été modifiée. ${err instanceof MockCommandError ? err.message : ''}`);
+          }
           if (nomsPris.has(nom as string)) fail(`Import interrompu, aucune donnée n'a été modifiée : un autre établissement s'appelle déjà « ${(r.denomination as string).trim()} ». Choisissez une dénomination différente (ex. ajoutez la ville).`);
           nomsPris.add(nom as string);
           crees += 1;
@@ -929,7 +956,7 @@ export function apparierDetailMock(
           const id = typeof e.id === 'number' && !base.some(b => b.id === e.id) ? e.id : prochain++;
           // Nom choisi : jamais retrouvé par une autre ligne du fichier.
           base.push({ id, denomination: null, siret, existant: false });
-          cible = { type: 'nouveau', id, denomination: (r.denomination as string).trim() };
+          cible = { type: 'nouveau', id, denomination: nomValide };
         } else {
           fail(RATTACHEMENT_INVALIDE);
         }
@@ -1261,7 +1288,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'etablissement_create': {
       const v = checkEtablissement(a);
       // Comme etablissement::creer_etablissement : dénomination unique (sans casse ni espaces).
-      const nom = String(a?.denomination ?? '').trim();
+      const nom = v.denomination;
       if (etablissements.some(e => e.denomination.trim().toLowerCase() === nom.toLowerCase())) {
         fail(`Un autre établissement s'appelle déjà « ${nom} ». Choisissez une dénomination différente (ex. ajoutez la ville).`);
       }
@@ -1316,7 +1343,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
         etablissements[idx] = {
           ...etablissements[idx],
           ...ech,
-          denomination: a?.denomination as string,
+          denomination: v.denomination,
           statut_juridique: (a?.statutJuridique as string | null) ?? null,
           siret: v.siret,
           adresse: (a?.adresse as string | null) ?? null,

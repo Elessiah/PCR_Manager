@@ -350,13 +350,18 @@ fn conflit(conn: &rusqlite::Connection, e: &serde_json::Value, id: i64) -> Resul
             libelle: CHAMPS[i].libelle.to_string(),
             est_date: CHAMPS[i].format == Format::Date,
             groupe: CHAMPS[i].groupe.nom().map(str::to_string),
-            valeur_actuelle: actuelles[i].clone(),
+            // Dénomination de ce poste telle qu'affichée (`denomination_affichable`).
+            valeur_actuelle: if i == 0 {
+                actuelles[i].as_deref().map(crate::validators::denomination_affichable)
+            } else {
+                actuelles[i].clone()
+            },
             valeur_importee,
         })
         .collect();
     Ok((!champs.is_empty()).then(|| ConflitEtablissement {
         etablissement_id: id,
-        denomination: actuelles[0].clone().unwrap_or_default(),
+        denomination: crate::validators::denomination_affichable(actuelles[0].as_deref().unwrap_or_default()),
         champs,
     }))
 }
@@ -445,12 +450,25 @@ pub const RATTACHEMENT_REQUIS: &str = "Import interrompu, aucune donnée n'a ét
 /// Choix reçus incohérents (établissement inconnu, choisi deux fois, ou ni fusion ni création).
 pub const RATTACHEMENT_INVALIDE: &str = "Import interrompu, aucune donnée n'a été modifiée : les choix des établissements ne correspondent plus au fichier ou à ce poste. Relancez l'import.";
 
+/// Dénomination d'un établissement du fichier montrée à l'étape « Fusionner dans » / « Créer » :
+/// sans caractère interdit (`denomination_affichable`), bornée à `TEXTE_IMPORT_MAX` caractères
+/// (fichier modifié), `DENOMINATION_PAR_DEFAUT` si elle est vide. Revue sécurité du lot T, cycle 2.
+fn nom_fichier_affichable(denomination: Option<&str>) -> String {
+    let d = crate::validators::denomination_affichable(denomination.unwrap_or_default());
+    let d: String = d.trim().chars().take(crate::validators::TEXTE_IMPORT_MAX).collect();
+    let d = d.trim();
+    if d.is_empty() { DENOMINATION_PAR_DEFAUT.to_string() } else { d.to_string() }
+}
+
 /// Établissements de ce poste (id, dénomination), pour la liste « Fusionner dans ».
 pub fn etablissements_poste(conn: &rusqlite::Connection) -> Result<Vec<EtablissementPoste>, String> {
     conn.prepare("SELECT id, denomination FROM etablissement ORDER BY denomination COLLATE NOCASE, id")
         .and_then(|mut st| {
             st.query_map([], |r| {
-                Ok(EtablissementPoste { id: r.get(0)?, denomination: r.get::<_, Option<String>>(1)?.unwrap_or_default() })
+                Ok(EtablissementPoste {
+                    id: r.get(0)?,
+                    denomination: crate::validators::denomination_affichable(&r.get::<_, Option<String>>(1)?.unwrap_or_default()),
+                })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()
         })
@@ -552,12 +570,7 @@ pub fn apparier_detail<'a>(
             None if rattachements.is_some() => {
                 a_rattacher.push(EtablissementARattacher {
                     ligne: k,
-                    denomination: e["denomination"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|d| !d.is_empty())
-                        .unwrap_or(DENOMINATION_PAR_DEFAUT)
-                        .to_string(),
+                    denomination: nom_fichier_affichable(e["denomination"].as_str()),
                     siret: siret.clone(),
                     meme_siret: base.iter().find(|b| b.3 && siret.is_some() && b.2 == siret).map(|b| b.0),
                     meme_nom: base.iter().find(|b| b.3 && denomination.is_some() && b.1 == denomination).map(|b| b.0),
@@ -2123,6 +2136,24 @@ mod tests {
         importer_r(&mut conn, &etabs, &[], Some(&r)).unwrap();
         let nom: String = conn.query_row("SELECT denomination FROM etablissement WHERE id <> 1", [], |r| r.get(0)).unwrap();
         assert_eq!(nom, "Cabinet Nord");
+    }
+
+    #[test]
+    fn noms_affiches_a_l_import_sans_caractere_interdit_ni_longueur_excessive() {
+        let conn = db_avec_etab();
+        conn.execute("INSERT INTO etablissement (id, denomination) VALUES (2, 'Cabinet \u{202E}droN')", []).unwrap();
+        let etabs = [
+            json!({"id": 5, "denomination": "Clinique\u{202E}kraP\nB"}),
+            json!({"id": 6, "denomination": "x".repeat(2000)}),
+            json!({"id": 7, "denomination": "\u{202E}\u{2066}"}),
+        ];
+        let (_, a_rattacher) = apparier_detail(&conn, &etabs, Some(&[])).unwrap();
+        let noms: Vec<&str> = a_rattacher.iter().map(|a| a.denomination.as_str()).collect();
+        assert_eq!(noms[0], "CliniquekraP B");
+        assert_eq!(noms[1].chars().count(), crate::validators::TEXTE_IMPORT_MAX);
+        assert_eq!(noms[2], DENOMINATION_PAR_DEFAUT);
+        let poste = etablissements_poste(&conn).unwrap();
+        assert!(poste.iter().any(|e| e.denomination == "Cabinet droN"), "{poste:?}");
     }
 
     #[test]
