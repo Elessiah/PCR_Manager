@@ -201,9 +201,13 @@ export function VtGrilleModal({ appareil, grille, observations: observationsInit
       if (grille) await api.vtInterne.update(grille.verification_id, saisie, obs);
       else await api.vtInterne.create(appareil.id, saisie, obs);
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['vtGrilles'] });
-      qc.invalidateQueries({ queryKey: ['verifications'] });
+    // Fenêtre fermée une fois grilles et vérifications relues : « Modifier » rouvert aussitôt
+    // ne renvoie jamais d'anciennes observations (elles remplaceraient celles enregistrées).
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['vtGrilles'] }),
+        qc.invalidateQueries({ queryKey: ['verifications'] }),
+      ]);
       toast.success(grille ? 'Vérification modifiée' : 'Vérification enregistrée');
       onClose();
     },

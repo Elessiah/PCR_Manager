@@ -58,9 +58,12 @@ export function PanneModal({ appareilId, panne, onClose }: { appareilId: number;
       const id = await api.panne.create({ appareilId, ...saisie });
       if (joindre) await joindreApresCreation('panne', id, "bon d'intervention");
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['pannes'] });
-      qc.invalidateQueries({ queryKey: ['documents'] });
+    // Fenêtre fermée une fois la liste relue (jamais de ligne en cache périmée renvoyée).
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['pannes'] }),
+        qc.invalidateQueries({ queryKey: ['documents'] }),
+      ]);
       toast.success(panne ? 'Panne modifiée' : 'Panne enregistrée');
       onClose();
     },
@@ -137,9 +140,12 @@ export function PreventiveModal({ appareilId, preventive, onClose }: { appareilI
       const id = await api.preventive.create({ appareilId, ...saisie });
       if (joindre) await joindreApresCreation('preventive', id, 'rapport');
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['preventives'] });
-      qc.invalidateQueries({ queryKey: ['documents'] });
+    // Fenêtre fermée une fois la liste relue (jamais de ligne en cache périmée renvoyée).
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['preventives'] }),
+        qc.invalidateQueries({ queryKey: ['documents'] }),
+      ]);
       toast.success(preventive ? 'Maintenance modifiée' : 'Maintenance enregistrée');
       onClose();
     },

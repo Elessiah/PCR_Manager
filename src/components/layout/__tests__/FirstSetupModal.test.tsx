@@ -107,3 +107,21 @@ describe('FirstSetupModal', () => {
     expect(await screen.findByText(/Impossible d'enregistrer l'établissement : le SIRET doit comporter exactement 14 chiffres/)).toBeInTheDocument();
   });
 });
+
+// Revue data-integrity (hors lot, 08/12/2026) : `etablissement_update` réécrit toute l'identité ;
+// le site internet, absent de cette fenêtre, était envoyé vide et effacé.
+describe('FirstSetupModal — site internet conservé', () => {
+  it('siteDejaEnregistre_envoiDeLaFenetre_siteRenvoyeTelQuel', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'etablissement_get') return { ...emptyEtab, site_internet: 'https://clinique.example' };
+      return undefined;
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<FirstSetupModal />);
+    await user.type(await screen.findByLabelText(/Dénomination/), 'Clinique du Parc');
+    await user.click(screen.getByRole('button', { name: 'Enregistrer et continuer' }));
+
+    await waitFor(() => expect(updateCalls()).toHaveLength(1));
+    expect(updateCalls()[0][1]).toMatchObject({ siteInternet: 'https://clinique.example' });
+  });
+});

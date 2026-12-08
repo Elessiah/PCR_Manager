@@ -74,6 +74,9 @@ export default function FirstSetupModal() {
         ville: values.ville,
         telephone: values.telephone,
         email: values.email,
+        // Champ absent de cette fenêtre : `etablissement_update` réécrit toute l'identité, le site
+        // déjà enregistré (import d'une sauvegarde) est renvoyé tel quel au lieu d'être effacé.
+        siteInternet: etablissement?.site_internet ?? null,
       }),
     onSuccess: () => {
       // Fermeture immédiate + feedback, sans attendre le refetch de la query
