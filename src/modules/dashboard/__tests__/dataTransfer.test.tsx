@@ -5,7 +5,6 @@ import { renderWithProviders, screen, waitFor } from '../../../test/test-utils';
 import { invoke } from '@tauri-apps/api/core';
 import Dashboard from '../Dashboard';
 import {
-  IMPORT_MAX_BYTES,
   cleanImportCode,
   formatExportCode,
   formatImportCode,
@@ -62,13 +61,14 @@ describe('dataTransfer helpers', () => {
     expect(importCodeLengthNotice('A')).toMatch(/^1 caractère saisi :/);
   });
 
-  it('valide le fichier (extension, vide, taille)', () => {
+  it('valide le fichier (extension, vide ; aucune limite de taille)', () => {
     expect(validateImportFile(null)).toMatch(/Choisissez le fichier/);
     expect(validateImportFile(new File(['x'], 'photo.jpg'))).toMatch(/n'est pas un fichier d'export/);
     expect(validateImportFile(new File([], 'a.pcrexp'))).toMatch(/est vide/);
+    // Lot S : une sauvegarde de plusieurs Go est acceptée (transmise par morceaux).
     const big = new File(['x'], 'big.pcrexp');
-    Object.defineProperty(big, 'size', { value: IMPORT_MAX_BYTES + 1 });
-    expect(validateImportFile(big)).toMatch(/trop volumineux.*225 Mo/);
+    Object.defineProperty(big, 'size', { value: 3 * 1024 * 1024 * 1024 });
+    expect(validateImportFile(big)).toBeNull();
     expect(validateImportFile(new File(['x'], 'export.pcrexp'))).toBeNull();
   });
 
@@ -81,7 +81,7 @@ describe('dataTransfer helpers', () => {
   it('reformule les erreurs backend de l\'import', () => {
     expect(importErrorMessage('Code incorrect ou fichier corrompu')).toMatch(/Code incorrect pour ce fichier.*refaites l'export/);
     expect(importErrorMessage('Fichier invalide ou corrompu')).toMatch(/pas un export PCR Manager valide/);
-    expect(importErrorMessage("Le fichier d'import est trop volumineux (300 Mo maximum).")).toMatch(/225 Mo/);
+    expect(importErrorMessage("Le fichier d'import est trop volumineux (225 Mo maximum pour une sauvegarde produite avant la version 1.8).")).toMatch(/225 Mo maximum pour une sauvegarde produite avant la version 1\.8/);
     expect(importErrorMessage('Version non supportée: 9')).toMatch(/version plus récente/);
     expect(importErrorMessage('Erreur décompression: x')).toMatch(/illisible/);
   });

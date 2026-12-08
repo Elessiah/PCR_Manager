@@ -33,6 +33,9 @@ pub fn run() {
                 app.path().app_local_data_dir().ok(),
                 Box::new(db::key_opens_db),
             ));
+            // Sauvegardes en cours d'une exécution précédente : supprimées (dossier seul, sans
+            // trousseau ni base).
+            commands::sauvegarde_flux::purger_au_demarrage(app.path().app_local_data_dir().ok().as_deref());
 
             Ok(())
         })
@@ -114,6 +117,10 @@ pub fn run() {
             commands::import_etablissement::data_import_analyser,
             commands::export_import::choose_save_path,
             commands::export_import::save_export_file,
+            commands::export_import::data_export_abandonner,
+            commands::export_import::data_import_fichier_debut,
+            commands::export_import::data_import_fichier_ajouter,
+            commands::export_import::data_import_fichier_abandonner,
             commands::evaluation::evaluation_create,
             commands::evaluation::evaluation_update,
             commands::evaluation::evaluation_delete,

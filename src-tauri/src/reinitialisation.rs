@@ -14,7 +14,8 @@
 //! 1. marqueur `reinitialisation_en_cours` (si impossible : rien n'est effacé) ; tant qu'il
 //!    existe, aucune base n'est ouverte et le démarrage affiche « réinitialisation inachevée » ;
 //! 2. base fermée, secrets effacés de la mémoire, session fermée (fait par la commande) ;
-//! 3. documents joints (en clair : en premier) ;
+//! 3. documents joints (en clair : en premier), puis sauvegardes en cours de préparation ou de
+//!    transmission (`sauvegardes-en-cours`, chiffrées : effacées au mieux, sans échec signalé) ;
 //! 4. base `pcr.db` (+ `-wal`, `-shm`, `-journal`) et copies `pcr.db.illisible-*` ;
 //! 5. éléments du trousseau (`secrets_v2`, anciens `db_encryption_key` et `totp_secret`) ;
 //! 6. clé Secure Enclave du mode Mac ;
@@ -204,6 +205,9 @@ pub fn effacer_tout(
     if supprimer(&dir.join("documents")).is_err() {
         echecs.push(ECHEC_DOCUMENTS);
     }
+    // Sauvegardes chiffrées en cours (lot S) : jamais lisibles sans leur code ; aussi purgées au
+    // démarrage suivant de l'application.
+    let _ = supprimer(&dir.join(crate::commands::sauvegarde_flux::DOSSIER_EN_COURS));
     if supprimer_base(dir).is_err() {
         echecs.push(ECHEC_BASE);
     }
@@ -319,6 +323,8 @@ mod tests {
         std::fs::create_dir_all(dir.join("documents")).unwrap();
         std::fs::write(dir.join("documents/rapport.pdf"), b"%PDF- en clair").unwrap();
         std::fs::write(dir.join("documents/.ecritures-en-cours-1"), b"documents/a.pdf").unwrap();
+        std::fs::create_dir_all(dir.join("sauvegardes-en-cours")).unwrap();
+        std::fs::write(dir.join("sauvegardes-en-cours/export-0123456789abcdef0123456789abcdef.pcrexp"), b"PCREXP03").unwrap();
         for f in FICHIERS_ETAT {
             std::fs::write(dir.join(f), b"1").unwrap();
         }

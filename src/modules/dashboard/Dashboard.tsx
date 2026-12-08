@@ -21,7 +21,6 @@ import { statutAppareil, urlFicheAppareil, useAppareilsEcheances, type AppareilG
 import { FieldError, FieldHint, FormError } from '../../components/ui/FormField';
 import {
   IMPORT_CODE_EXAMPLE,
-  IMPORT_MAX_LABEL,
   cleanImportCode,
   exportErrorMessage,
   formatExportCode,
@@ -38,6 +37,7 @@ import {
 import type { Habilitation, HabilitationStatus, ImportResultExtended, ChoixEtablissement, ConflitEtablissement, ChoixDelais, ChoixEvaluations, ChoixFormations, ChoixMaintenances, ConflitDelai, ConflitEvaluation, ConflitFormation, ConflitMaintenance } from '../../types/domain';
 import { competenceActions, formationActions } from '../../lib/evaluationActions';
 import { ImportConflitsEtablissement } from './ImportConflitsEtablissement';
+import { LectureFichierImpossible, transmettreFichier } from './importUpload';
 import { RefreshCw, FileCheck, CheckCircle, ShieldCheck, Activity, Zap, Database, ChevronDown, GraduationCap, X, Building2, FileWarning } from 'lucide-react';
 
 // Mêmes catégories / libellés / seuils que la page Actions (src/modules/actions/Actions.tsx) :
@@ -108,12 +108,17 @@ export default function Dashboard() {
   // Export modal
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [exportCode, setExportCode] = useState<string>('');
-  const [exportFileB64, setExportFileB64] = useState<string>('');
+  // Sauvegarde chiffrée préparée côté Rust (identifiant), supprimée à la fermeture de la fenêtre.
+  const exportFichier = useRef<string | null>(null);
   // Documents joints dont le fichier est introuvable : non exportés (lot H).
   const [exportDocumentsManquants, setExportDocumentsManquants] = useState(0);
   const [exportDocumentsVolumineux, setExportDocumentsVolumineux] = useState(0);
   const [exportDocumentsExclus, setExportDocumentsExclus] = useState<string[]>([]);
   const [exportLoading, setExportLoading] = useState(false);
+  // Copie de la sauvegarde à l'emplacement choisi (peut durer pour une grosse sauvegarde).
+  const [exportEnregistrement, setExportEnregistrement] = useState(false);
+  // Dernier emplacement où le fichier a réellement été enregistré (vide : pas encore enregistré).
+  const [exportEnregistreDans, setExportEnregistreDans] = useState('');
   const [exportError, setExportError] = useState<string>('');
 
   // Import modal
@@ -125,6 +130,10 @@ export default function Dashboard() {
   const retourFormulaire = useRef(false);
   const [importCode, setImportCode] = useState('');
   const [importLoading, setImportLoading] = useState(false);
+  // Étape en cours pendant l'import (lecture du fichier par morceaux, vérification, import).
+  const [importProgression, setImportProgression] = useState('');
+  // Fichier transmis côté Rust (identifiant), supprimé à la fermeture ou au prochain import.
+  const importFichier = useRef<string | null>(null);
   const [importError, setImportError] = useState<string>('');
   const [importSuccess, setImportSuccess] = useState<ImportResultExtended | null>(null);
   const [importFileError, setImportFileError] = useState<string | null>(null);
@@ -133,7 +142,7 @@ export default function Dashboard() {
   const [importCodeAvis, setImportCodeAvis] = useState<string | null>(null);
   // Étape « conflits » : fichier déjà lu et analysé, en attente des choix de l'utilisateur.
   const [importConflits, setImportConflits] = useState<{
-    fileB64: string;
+    fichier: string;
     code: string;
     conflits: ConflitEtablissement[];
     delais: ConflitDelai[];
@@ -145,6 +154,40 @@ export default function Dashboard() {
     jourAnalyse?: string;
   } | null>(null);
   const [importAnnule, setImportAnnule] = useState(false);
+
+  /** Sauvegarde préparée supprimée côté Rust (fenêtre d'export fermée). */
+  const abandonnerExport = () => {
+    const f = exportFichier.current;
+    exportFichier.current = null;
+    if (f) api.data.abandonnerExport(f).catch(() => undefined);
+  };
+
+  /** Fichier transmis supprimé côté Rust (fenêtre d'import fermée, nouvel import). */
+  const abandonnerFichierImport = () => {
+    const f = importFichier.current;
+    importFichier.current = null;
+    if (f) api.data.importFichierAbandonner(f).catch(() => undefined);
+  };
+
+  const fermerExport = () => {
+    abandonnerExport();
+    setExportModalOpen(false);
+    setExportCode('');
+    setExportError('');
+    setExportEnregistreDans('');
+  };
+
+  // Page quittée : rien ne reste dans le dossier de l'application (y compris un export ou une
+  // transmission encore en cours, abandonnés dès leur retour).
+  const monte = useRef(true);
+  useEffect(() => {
+    monte.current = true;
+    return () => {
+      monte.current = false;
+      abandonnerExport();
+      abandonnerFichierImport();
+    };
+  }, []);
 
   // Close menu on outside click
   useEffect(() => {
@@ -162,13 +205,12 @@ export default function Dashboard() {
     if (!exportModalOpen && !importModalOpen) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (exportModalOpen && !exportLoading) {
-        setExportModalOpen(false);
-        setExportCode('');
-        setExportFileB64('');
-        setExportError('');
+      // Pas pendant l'enregistrement : la sauvegarde préparée est en cours de copie.
+      if (exportModalOpen && !exportLoading && !exportEnregistrement) {
+        fermerExport();
       }
       if (importModalOpen && !importLoading) {
+        abandonnerFichierImport();
         setImportModalOpen(false);
         setImportSuccess(null);
         setImportFile(null);
@@ -182,7 +224,8 @@ export default function Dashboard() {
     };
     document.addEventListener('keydown', handleKey);
     return () => document.removeEventListener('keydown', handleKey);
-  }, [exportModalOpen, importModalOpen, exportLoading, importLoading]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [exportModalOpen, importModalOpen, exportLoading, exportEnregistrement, importLoading]);
 
   const { data: travailleurs = [], isLoading: loadingTrav, isError: errorTrav } = useQuery({
     queryKey: ['travailleurs'],
@@ -453,9 +496,16 @@ export default function Dashboard() {
     setExportLoading(true);
     setExportError('');
     try {
+      abandonnerExport();
       const result = await api.data.exportEncrypted();
+      exportFichier.current = result.fichier;
+      // Page quittée pendant l'export : la sauvegarde préparée est supprimée aussitôt.
+      if (!monte.current) {
+        abandonnerExport();
+        return;
+      }
+      setExportEnregistreDans('');
       setExportCode(result.code);
-      setExportFileB64(result.file_b64);
       setExportDocumentsManquants(result.documents_manquants ?? 0);
       setExportDocumentsVolumineux(result.documents_trop_volumineux ?? 0);
       setExportDocumentsExclus(result.documents_exclus ?? []);
@@ -482,20 +532,28 @@ export default function Dashboard() {
       const defaultName = `pcr-export-${today}.pcrexp`;
       const destPath = await invoke<string | null>('choose_save_path', { defaultName });
       if (!destPath) return;
-      await invoke<string>('save_export_file', { fileB64: exportFileB64, destPath });
+      const fichier = exportFichier.current;
+      if (!fichier) throw new Error('La sauvegarde à enregistrer est introuvable. Relancez l\'export.');
+      setExportEnregistrement(true);
+      await api.data.saveExportFile({ fichier, destPath });
       setExportError('');
+      setExportEnregistreDans(destPath);
       toast.success(`Fichier enregistré : ${destPath}`);
     } catch (err) {
       setExportError(exportErrorMessage(err, 'save'));
+    } finally {
+      setExportEnregistrement(false);
     }
   };
 
   const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0] ?? null;
+    // Un fichier déjà transmis pour le choix précédent n'a plus d'usage.
+    abandonnerFichierImport();
     setImportFile(file);
     setImportFichierConserve(false);
     setImportError('');
-    // Vérification immédiate (extension, taille) dès la sélection du fichier.
+    // Vérification immédiate (extension, fichier vide) dès la sélection du fichier.
     setImportFileError(file ? validateImportFile(file) : null);
   };
 
@@ -510,6 +568,7 @@ export default function Dashboard() {
   };
 
   const resetImportForm = () => {
+    abandonnerFichierImport();
     setImportFile(null);
     setImportCode('');
     setImportError('');
@@ -522,7 +581,7 @@ export default function Dashboard() {
 
   /** Seconde étape : import effectif (une seule transaction côté Rust), avec les choix de l'utilisateur. */
   const appliquerImport = async (
-    fileB64: string,
+    fichier: string,
     code: string,
     choixEtablissement: ChoixEtablissement[],
     appariementVu: string[],
@@ -532,7 +591,10 @@ export default function Dashboard() {
     jourAnalyse?: string,
     choixMaintenances?: ChoixMaintenances,
   ) => {
-    const result = await api.data.importEncrypted({ fileB64, code, choixEtablissement, appariementVu, choixDelais, choixEvaluations, choixFormations, choixMaintenances, jourAnalyse });
+    setImportProgression('Import en cours…');
+    const result = await api.data.importEncrypted({ fichier, code, choixEtablissement, appariementVu, choixDelais, choixEvaluations, choixFormations, choixMaintenances, jourAnalyse });
+    // Fichier transmis supprimé par l'import validé.
+    if (importFichier.current === fichier) importFichier.current = null;
     setImportSuccess(result);
     resetImportForm();
 
@@ -572,7 +634,7 @@ export default function Dashboard() {
     setImportLoading(true);
     setImportError('');
     try {
-      await appliquerImport(importConflits.fileB64, importConflits.code, choix, importConflits.appariement, choixDelais, choixEvaluations, choixFormations, importConflits.jourAnalyse, choixMaintenances);
+      await appliquerImport(importConflits.fichier, importConflits.code, choix, importConflits.appariement, choixDelais, choixEvaluations, choixFormations, importConflits.jourAnalyse, choixMaintenances);
     } catch (err) {
       // L'étape reste affichée : l'utilisateur peut corriger ses choix (rien n'a été écrit).
       // Établissement, délais ou évaluations modifiés depuis l'analyse : les différences
@@ -588,6 +650,7 @@ export default function Dashboard() {
       }
     } finally {
       setImportLoading(false);
+      setImportProgression('');
     }
   };
 
@@ -616,49 +679,55 @@ export default function Dashboard() {
     setImportSuccess(null);
     setImportAnnule(false);
 
+    // Fichier transmis par morceaux (jamais lu en entier en mémoire), avec la progression.
+    let fichier: string;
     try {
-      const reader = new FileReader();
-      reader.onload = async () => {
-        try {
-          const arrayBuffer = reader.result as ArrayBuffer;
-          const bytes = new Uint8Array(arrayBuffer);
-          let binaryString = '';
-          for (let i = 0; i < bytes.length; i++) {
-            binaryString += String.fromCharCode(bytes[i]);
-          }
-          const fileB64 = btoa(binaryString);
-
-          const code = cleanImportCode(importCode);
-          // Analyse d'abord (rien n'est écrit) : si l'établissement du fichier diffère de
-          // celui de ce poste, l'utilisateur choisit champ par champ avant tout import.
-          const analyse = await api.data.analyseImport({ fileB64, code });
-          const delais = analyse.conflits_delais ?? [];
-          const evaluations = analyse.conflits_evaluations ?? [];
-          const formations = analyse.conflits_formations ?? [];
-          const maintenances = analyse.conflits_maintenances ?? [];
-          if (analyse.conflits_etablissement.length > 0 || delais.length > 0 || evaluations.length > 0 || formations.length > 0 || maintenances.length > 0) {
-            setImportConflits({ fileB64, code, conflits: analyse.conflits_etablissement, delais, evaluations, formations, maintenances, appariement: analyse.appariement_etablissements, jourAnalyse: analyse.jour_analyse });
-            return;
-          }
-          await appliquerImport(fileB64, code, [], analyse.appariement_etablissements, undefined, undefined, undefined, analyse.jour_analyse);
-        } catch (err) {
-          // Refus « modifié depuis l'analyse » sans étape de différences : aucune différence n'a
-          // été affichée, message sans « différences ».
-          const msg = estEtablissementModifie(err) ? ETABLISSEMENTS_MODIFIES_PENDANT_IMPORT : importErrorMessage(err);
-          setImportError(msg);
-          if (/code incorrect/i.test(msg)) document.getElementById('import-code')?.focus();
-        } finally {
-          setImportLoading(false);
-        }
-      };
-      reader.onerror = () => {
-        setImportError('Impossible de lire ce fichier. Vérifiez qu\'il n\'est pas ouvert dans une autre application ou stocké sur un disque déconnecté, puis réessayez.');
-        setImportLoading(false);
-      };
-      reader.readAsArrayBuffer(importFile);
-    } catch {
-      setImportError('Impossible de lire ce fichier. Vérifiez qu\'il n\'est pas ouvert dans une autre application, puis réessayez.');
+      abandonnerFichierImport();
+      setImportProgression('Lecture du fichier… 0 %');
+      fichier = await transmettreFichier(
+        importFile,
+        pourcent => setImportProgression(`Lecture du fichier… ${pourcent} %`),
+        () => monte.current,
+      );
+      importFichier.current = fichier;
+      // Page quittée pendant la transmission : le fichier transmis est supprimé aussitôt.
+      if (!monte.current) {
+        abandonnerFichierImport();
+        return;
+      }
+    } catch (err) {
+      setImportError(err instanceof LectureFichierImpossible
+        ? 'Impossible de lire ce fichier. Vérifiez qu\'il n\'est pas ouvert dans une autre application ou stocké sur un disque déconnecté, puis réessayez.'
+        : importErrorMessage(err));
       setImportLoading(false);
+      setImportProgression('');
+      return;
+    }
+
+    try {
+      const code = cleanImportCode(importCode);
+      // Analyse d'abord (rien n'est écrit) : si l'établissement du fichier diffère de
+      // celui de ce poste, l'utilisateur choisit champ par champ avant tout import.
+      setImportProgression('Vérification du fichier (code et intégrité)…');
+      const analyse = await api.data.analyseImport({ fichier, code });
+      const delais = analyse.conflits_delais ?? [];
+      const evaluations = analyse.conflits_evaluations ?? [];
+      const formations = analyse.conflits_formations ?? [];
+      const maintenances = analyse.conflits_maintenances ?? [];
+      if (analyse.conflits_etablissement.length > 0 || delais.length > 0 || evaluations.length > 0 || formations.length > 0 || maintenances.length > 0) {
+        setImportConflits({ fichier, code, conflits: analyse.conflits_etablissement, delais, evaluations, formations, maintenances, appariement: analyse.appariement_etablissements, jourAnalyse: analyse.jour_analyse });
+        return;
+      }
+      await appliquerImport(fichier, code, [], analyse.appariement_etablissements, undefined, undefined, undefined, analyse.jour_analyse);
+    } catch (err) {
+      // Refus « modifié depuis l'analyse » sans étape de différences : aucune différence n'a
+      // été affichée, message sans « différences ».
+      const msg = estEtablissementModifie(err) ? ETABLISSEMENTS_MODIFIES_PENDANT_IMPORT : importErrorMessage(err);
+      setImportError(msg);
+      if (/code incorrect/i.test(msg)) document.getElementById('import-code')?.focus();
+    } finally {
+      setImportLoading(false);
+      setImportProgression('');
     }
   };
 
@@ -729,9 +798,9 @@ export default function Dashboard() {
                 <div className="absolute top-full right-0 mt-1 bg-surface border border-border rounded-md shadow-lg z-50 min-w-48">
                   <button
                     onClick={() => {
+                      abandonnerExport();
                       setExportModalOpen(true);
                       setExportCode('');
-                      setExportFileB64('');
                       setExportError('');
                       setDataMenuOpen(false);
                     }}
@@ -997,20 +1066,17 @@ export default function Dashboard() {
 
       {/* Export Modal */}
       {exportModalOpen && (
-        <div style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+        <div role="dialog" aria-modal="true" aria-labelledby="export-titre" style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           <div className="bg-surface rounded-lg shadow-lg max-w-md w-full p-6 max-h-[90vh] overflow-y-auto">
             {!exportCode && (
               <div>
                 <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-lg font-semibold">Exporter les données</h2>
+                  <h2 id="export-titre" className="text-lg font-semibold">Exporter les données</h2>
                   <button
-                    onClick={() => {
-                      setExportModalOpen(false);
-                      setExportCode('');
-                      setExportFileB64('');
-                      setExportError('');
-                    }}
-                    className="text-textMuted hover:text-text"
+                    onClick={fermerExport}
+                    disabled={exportLoading || exportEnregistrement}
+                    aria-label="Fermer"
+                    className="text-textMuted hover:text-text disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <X className="w-5 h-5" />
                   </button>
@@ -1019,7 +1085,7 @@ export default function Dashboard() {
                   Générez un code d'export chiffré avec les données de votre établissement. Vous pourrez utiliser ce code et le fichier généré pour restaurer vos données ailleurs.
                 </p>
                 <p className="text-xs text-textSoft mb-4" data-testid="export-documents-inclus">
-                  Les documents joints (K-bis, rapports de contrôle, bons d'intervention…) sont inclus dans la sauvegarde chiffrée, jusqu'à 50 Mo par document et 150 Mo au total : un document au-delà n'est pas inclus et vous est signalé.
+                  Les documents joints (K-bis, rapports de contrôle, bons d'intervention…) sont inclus dans la sauvegarde chiffrée, sans limite de taille totale. Seul un document de plus de 50 Mo (la limite d'un document joint) n'est pas inclus et vous est signalé.
                 </p>
                 <FormError className="mb-4">{exportError || null}</FormError>
                 <button
@@ -1027,23 +1093,24 @@ export default function Dashboard() {
                   disabled={exportLoading}
                   className="w-full px-4 py-2.5 bg-accent hover:bg-accentHover text-white text-xs font-semibold rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  {exportLoading ? 'Génération...' : 'Générer l\'export'}
+                  {exportLoading ? 'Préparation de la sauvegarde chiffrée…' : 'Générer l\'export'}
                 </button>
+                {/* Conteneur permanent : le texte ajouté après coup est annoncé par les lecteurs d'écran. */}
+                <p role="status" className={exportLoading ? 'mt-2 text-xs text-textMuted' : 'sr-only'} data-testid="export-en-cours">
+                  {exportLoading ? 'Les données et les documents joints sont chiffrés morceau par morceau : avec beaucoup de documents, cela peut prendre quelques minutes. Gardez cette fenêtre ouverte, elle ne peut pas être fermée avant la fin.' : ''}
+                </p>
               </div>
             )}
 
             {exportCode && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-lg font-semibold">Exporter les données</h2>
+                  <h2 id="export-titre" className="text-lg font-semibold">Exporter les données</h2>
                   <button
-                    onClick={() => {
-                      setExportModalOpen(false);
-                      setExportCode('');
-                      setExportFileB64('');
-                      setExportError('');
-                    }}
-                    className="text-textMuted hover:text-text"
+                    onClick={fermerExport}
+                    disabled={exportLoading || exportEnregistrement}
+                    aria-label="Fermer"
+                    className="text-textMuted hover:text-text disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <X className="w-5 h-5" />
                   </button>
@@ -1058,10 +1125,10 @@ export default function Dashboard() {
                 )}
                 {exportDocumentsVolumineux > 0 && (
                   <div role="status" className="p-3 bg-orange-50 border border-orange-200 rounded-md text-xs text-orange-800" data-testid="export-documents-volumineux">
-                    {exportDocumentsVolumineux} document(s) joint(s) trop volumineux (plus de 50 Mo, ou au-delà de 150 Mo de documents au total) n'ont pas été inclus dans la sauvegarde.
+                    {exportDocumentsVolumineux} document(s) joint(s) trop volumineux (plus de 50 Mo, la limite d'un document joint) n'ont pas été inclus dans la sauvegarde.
                     Les autres données et documents sont bien exportés. Compressez ces documents puis joignez-les de nouveau depuis les fiches concernées.
                     {exportDocumentsExclus.length > 0 && (
-                      <ul className="mt-2 list-disc pl-5 space-y-0.5" data-testid="export-documents-exclus">
+                      <ul className="mt-2 list-disc pl-5 space-y-0.5 max-h-40 overflow-y-auto" data-testid="export-documents-exclus">
                         {exportDocumentsExclus.map((d, i) => <li key={i}>{d}</li>)}
                       </ul>
                     )}
@@ -1086,25 +1153,29 @@ export default function Dashboard() {
                 </div>
 
                 <p className="text-xs text-textMuted" data-testid="export-version-requise">
-                  Le poste qui importera cette sauvegarde doit avoir une version à jour de PCR Manager : une version plus ancienne la refuse comme « pas un export valide ».
+                  Le poste qui importera cette sauvegarde doit avoir PCR Manager 1.8 ou plus récent. Une version plus ancienne la refuse sans rien modifier : mettez PCR Manager à jour sur les deux postes avant d'importer.
+                </p>
+
+                <p role="status" className={exportEnregistreDans ? 'p-3 bg-green-50 border border-green-200 rounded-md text-xs text-green-800' : 'text-xs text-orange-800'} data-testid="export-etat-fichier">
+                  {exportEnregistreDans
+                    ? `✓ Fichier enregistré : ${exportEnregistreDans}`
+                    : "Le fichier n'est pas encore enregistré : cliquez sur « Télécharger le fichier ». Si vous fermez cette fenêtre avant, la sauvegarde préparée est supprimée et son code ne sert plus à rien."}
                 </p>
 
                 <div>
                   <button
                     onClick={handleDownloadExportFile}
-                    className="w-full px-4 py-2.5 bg-accent hover:bg-accentHover text-white text-xs font-semibold rounded-md"
+                    disabled={exportEnregistrement}
+                    className="w-full px-4 py-2.5 bg-accent hover:bg-accentHover text-white text-xs font-semibold rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    Télécharger le fichier
+                    {exportEnregistrement ? 'Enregistrement du fichier…' : 'Télécharger le fichier'}
                   </button>
                 </div>
 
                 <button
-                  onClick={() => {
-                    setExportModalOpen(false);
-                    setExportCode('');
-                    setExportFileB64('');
-                  }}
-                  className="w-full px-4 py-2 text-xs font-semibold border border-border rounded-md hover:bg-surface2"
+                  onClick={fermerExport}
+                  disabled={exportEnregistrement}
+                  className="w-full px-4 py-2 text-xs font-semibold border border-border rounded-md hover:bg-surface2 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   Fermer
                 </button>
@@ -1167,7 +1238,7 @@ export default function Dashboard() {
                     <FieldHint id="import-file-hint">
                       {importFile
                         ? `Fichier sélectionné : ${importFile.name}${importFichierConserve ? ' (conservé : inutile de le choisir à nouveau)' : ''}`
-                        : `Fichier créé via « Données › Exporter (chiffré) », ex. pcr-export-20250315.pcrexp (${IMPORT_MAX_LABEL} max).`}
+                        : 'Fichier créé via « Données › Exporter (chiffré) », ex. pcr-export-20250315.pcrexp (sans limite de taille).'}
                     </FieldHint>
                   )}
                 </div>
@@ -1212,16 +1283,21 @@ export default function Dashboard() {
                   disabled={importLoading}
                   className="w-full px-4 py-2.5 bg-accent hover:bg-accentHover text-white text-xs font-semibold rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  {importLoading ? 'Import en cours…' : 'Importer'}
+                  {importLoading ? (importProgression || 'Import en cours…') : 'Importer'}
                 </button>
+                {/* Conteneur permanent : le texte ajouté après coup est annoncé par les lecteurs d'écran. */}
+                <p aria-live="polite" className={importLoading && importProgression ? 'text-xs text-textMuted' : 'sr-only'} data-testid="import-progression">
+                  {importLoading && importProgression ? `${importProgression} Gardez cette fenêtre ouverte : une grosse sauvegarde peut prendre quelques minutes. En cas d'échec, aucune donnée n'est modifiée.` : ''}
+                </p>
 
                 <button
                   type="button"
+                  disabled={importLoading}
                   onClick={() => {
                     setImportModalOpen(false);
                     resetImportForm();
                   }}
-                  className="w-full px-4 py-2 text-xs font-semibold border border-border rounded-md hover:bg-surface2"
+                  className="w-full px-4 py-2 text-xs font-semibold border border-border rounded-md hover:bg-surface2 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   Fermer
                 </button>

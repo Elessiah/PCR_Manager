@@ -396,16 +396,30 @@ export const api = {
   },
 
   data: {
+    /** Prépare la sauvegarde chiffrée (dossier de l'application) : code et identifiant du fichier. */
     exportEncrypted: () =>
       invoke<ExportEncryptedResult>('data_export_encrypted'),
+    /** Enregistre la sauvegarde préparée à l'emplacement choisi (`choose_save_path`). */
+    saveExportFile: (input: { fichier: string; destPath: string }) =>
+      invoke<string>('save_export_file', { fichier: input.fichier, destPath: input.destPath }),
+    /** Fenêtre d'export fermée : sauvegarde préparée supprimée. */
+    abandonnerExport: (fichier: string) => invoke<void>('data_export_abandonner', { fichier }),
+    /** Début de la transmission du fichier à importer (par morceaux) : identifiant du fichier. */
+    importFichierDebut: () => invoke<string>('data_import_fichier_debut'),
+    /** Morceau suivant du fichier à importer (base64, 4 Mo au plus avant encodage). */
+    importFichierAjouter: (input: { fichier: string; morceau: string }) =>
+      invoke<void>('data_import_fichier_ajouter', { fichier: input.fichier, morceau: input.morceau }),
+    /** Fichier transmis supprimé (fenêtre fermée, autre fichier choisi). */
+    importFichierAbandonner: (fichier: string) => invoke<void>('data_import_fichier_abandonner', { fichier }),
     /** Première étape de l'import : conflits avec l'établissement existant (rien n'est écrit). */
-    analyseImport: (input: { fileB64: string; code: string }) =>
+    analyseImport: (input: { fichier: string; code: string }) =>
       invoke<AnalyseImport>('data_import_analyser', {
-        fileB64: input.fileB64,
+        fichier: input.fichier,
         code: input.code,
       }),
     importEncrypted: (input: {
-      fileB64: string;
+      /** Fichier transmis (`importFichierDebut`). */
+      fichier: string;
       code: string;
       choixEtablissement?: ChoixEtablissement[];
       /** `AnalyseImport.appariement_etablissements` (obligatoire) : refus si l'appariement a changé depuis. */
@@ -422,7 +436,7 @@ export const api = {
       jourAnalyse?: string;
     }) =>
       invoke<ImportResultExtended>('data_import_encrypted', {
-        fileB64: input.fileB64,
+        fichier: input.fichier,
         code: input.code,
         choixEtablissement: input.choixEtablissement ?? [],
         appariementVu: input.appariementVu,

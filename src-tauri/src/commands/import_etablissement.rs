@@ -24,7 +24,7 @@
 
 use crate::auth_totp;
 use crate::commands::etablissement::{valider_echeances, NUMERO_ENREGISTREMENT_MAX};
-use crate::commands::export_import::{lire_fichier_import_hors_verrou, reprendre_base_apres_lecture, verifier_bornes, IMPORT_FAIL, IMPORT_FAIL_DETAIL};
+use crate::commands::export_import::{lire_sauvegarde_hors_verrou, reprendre_base_apres_lecture, verifier_bornes, IMPORT_FAIL, IMPORT_FAIL_DETAIL};
 use crate::db::DbState;
 use serde::{Deserialize, Serialize};
 
@@ -674,16 +674,20 @@ pub fn importer_etablissements(
 /// établissements existants. N'écrit rien.
 #[tauri::command]
 pub async fn data_import_analyser(
+    app_handle: tauri::AppHandle,
     state: tauri::State<'_, DbState>,
     session: tauri::State<'_, auth_totp::SessionState>,
-    file_b64: String,
+    // Sauvegarde transmise par la fenêtre (`data_import_fichier_debut`), jamais un chemin.
+    fichier: String,
     code: String,
 ) -> Result<AnalyseImport, String> {
     auth_totp::ensure_authenticated(&session)?;
+    let dossier = crate::commands::document::dossier_application(&app_handle)?;
     // Base ouverte avant de lire le fichier (déchiffrement, décompression) ; verrou de la base
-    // rendu pendant la lecture (Argon2id), repris pour l'analyse.
+    // rendu pendant la lecture (Argon2id, flux entier authentifié), repris pour l'analyse. Les
+    // documents sont vérifiés puis oubliés : rien n'est écrit.
     drop(state.get()?);
-    let payload = lire_fichier_import_hors_verrou(file_b64, zeroize::Zeroizing::new(code)).await?;
+    let (payload, _) = lire_sauvegarde_hors_verrou(app_handle, dossier, fichier, zeroize::Zeroizing::new(code), false).await?;
     let conn = reprendre_base_apres_lecture(&state, &session)?;
     // Mêmes bornes que l'import : un fichier qui serait refusé l'est dès l'analyse.
     verifier_bornes(&payload)?;

@@ -31,7 +31,9 @@ base64 = "0.23"
 keyring = "2"
 zeroize = "1"
 rfd = "0.15"
-aes-gcm = "0.10"
+# `stream` : construction STREAM (sauvegardes par morceaux `PCREXP03`, lot S), module de la
+# crate `aead` déjà utilisée par `aes-gcm` (aucune nouvelle crate).
+aes-gcm = { version = "0.10", features = ["stream"] }
 argon2 = { version = "0.5", features = ["std"] }
 flate2 = "1"
 rand = "0.9"
@@ -61,4 +63,20 @@ too_many_arguments = "allow"
 opt-level = 3
 
 [profile.dev.package.blake2]
+opt-level = 3
+
+# Tests des sauvegardes par morceaux (plus de 300 Mo chiffrés et déchiffrés) en temps raisonnable.
+[profile.dev.package.aes]
+opt-level = 3
+
+[profile.dev.package.aes-gcm]
+opt-level = 3
+
+[profile.dev.package.ghash]
+opt-level = 3
+
+[profile.dev.package.polyval]
+opt-level = 3
+
+[profile.dev.package.ctr]
 opt-level = 3

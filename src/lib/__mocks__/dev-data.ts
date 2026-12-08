@@ -82,6 +82,16 @@ const formations = new Map<string, FormationMock>();
 // Évaluations des compétences (lot F) et logos des établissements (dans la base chiffrée côté Rust).
 const evaluations: Evaluation[] = [];
 const logos = new Map<number, LogoEtablissement>();
+/** Fichiers d'import transmis par morceaux (lot S) : identifiant → octets (chaîne binaire). */
+const fichiersImport = new Map<string, string>();
+let prochainFichierImport = 1;
+
+/** Fichier transmis `fichier`, rendu en base64 comme l'ancien paramètre `fileB64`. */
+function fichierImportB64(fichier: unknown): string {
+  const contenu = fichiersImport.get(String(fichier ?? ''));
+  if (contenu === undefined) fail('Fichier de sauvegarde introuvable : relancez l\'opération.');
+  return btoa(contenu as string);
+}
 // Lot H : pannes, maintenances préventives et grilles de VT interne.
 const pannes: Panne[] = [];
 const preventives: MaintenancePreventive[] = [];
@@ -2071,9 +2081,29 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     // aux appareils comprises) sont couvertes par les tests Rust ; en mode navigateur, l'import
     // n'ajoute que les établissements.
     case 'data_export_encrypted':
-      return { code: 'DEVM-XXXX-XXXX-XXXX', file_b64: btoa('{}'), documents_manquants: 0, documents_trop_volumineux: 0, documents_exclus: [] } as T;
+      return { code: 'DEVM-XXXX-XXXX-XXXX', fichier: '0123456789abcdef0123456789abcdef', taille: 2, documents_manquants: 0, documents_trop_volumineux: 0, documents_exclus: [] } as T;
+    case 'data_export_abandonner':
+      return undefined as T;
+    case 'save_export_file':
+      return String(a?.destPath ?? '') as T;
+    // Transmission par morceaux du fichier à importer (lot S).
+    case 'data_import_fichier_debut': {
+      fichiersImport.clear();
+      const jeton = String(prochainFichierImport++).padStart(32, '0');
+      fichiersImport.set(jeton, '');
+      return jeton as T;
+    }
+    case 'data_import_fichier_ajouter': {
+      const jeton = String(a?.fichier ?? '');
+      if (!fichiersImport.has(jeton)) fail('Fichier de sauvegarde introuvable : relancez l\'opération.');
+      fichiersImport.set(jeton, (fichiersImport.get(jeton) ?? '') + atob(String(a?.morceau ?? '')));
+      return undefined as T;
+    }
+    case 'data_import_fichier_abandonner':
+      fichiersImport.delete(String(a?.fichier ?? ''));
+      return undefined as T;
     case 'data_import_analyser': {
-      const fichier = lireFichierImportMock(a?.fileB64);
+      const fichier = lireFichierImportMock(fichierImportB64(a?.fichier));
       return {
         conflits_etablissement: fichier ? analyserImportEtablissements(fichier) : [],
         appariement_etablissements: fichier ? appariementVuMock(fichier) : [],
@@ -2086,17 +2116,20 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       } as T;
     }
     case 'data_import_encrypted': {
-      const fichier = lireFichierImportMock(a?.fileB64);
+      const fileB64 = fichierImportB64(a?.fichier);
+      const fichier = lireFichierImportMock(fileB64);
       const choix = (a?.choixEtablissement as ChoixImportMock[] | undefined) ?? [];
       // Obligatoire, comme le paramètre de la commande Rust.
       const appariementVu = a?.appariementVu;
       if (!Array.isArray(appariementVu)) fail('invalid args `appariementVu` for command `data_import_encrypted`: missing required key appariementVu');
       const bilan = fichier ? importerEtablissementsMock(fichier, choix, appariementVu as string[]) : { ajoutes: 0, champsModifies: 0 };
+      // Comme le Rust : le fichier transmis est supprimé par l'import validé.
+      fichiersImport.delete(String(a?.fichier ?? ''));
       return {
         travailleurs_added: 0, appareils_added: 0, habilitations_added: 0,
         etablissements_added: bilan.ajoutes, etablissement_champs_modifies: bilan.champsModifies,
         verifications_added: 0, controles_added: 0,
-        habilitations_mises_a_jour: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [], evaluations_added: 0, evaluations_remplacees: 0, evaluations_non_importees: 0, delais_modifies: 0, formations_added: 0, formations_remplacees: 0, formations_non_importees: 0, pannes_added: 0, preventives_added: 0, grilles_vt_interne_added: 0, maintenances_remplacees: 0, maintenances_non_importees: 0, grilles_non_rattachees: [], documents_added: 0, documents_non_importes: 0, numeros_dosimetrie_non_repris: numerosDosimetrieNonReprisMock(a?.fileB64), mises_en_service_non_reprises: [],
+        habilitations_mises_a_jour: 0, appareils_non_rattaches: [], lignes_non_importees: 0, externes_planifies_en_double: [], controles_a_verifier: [], verifications_a_verifier: [], travailleurs_non_rattaches: [], lignes_travailleurs_non_importees: 0, lignes_orphelines: 0, appareils_hors_limites: [], dates_non_reprises: [], evaluations_added: 0, evaluations_remplacees: 0, evaluations_non_importees: 0, delais_modifies: 0, formations_added: 0, formations_remplacees: 0, formations_non_importees: 0, pannes_added: 0, preventives_added: 0, grilles_vt_interne_added: 0, maintenances_remplacees: 0, maintenances_non_importees: 0, grilles_non_rattachees: [], documents_added: 0, documents_non_importes: 0, numeros_dosimetrie_non_repris: numerosDosimetrieNonReprisMock(fileB64), mises_en_service_non_reprises: [],
       } as T;
     }
 

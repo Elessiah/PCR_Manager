@@ -15,6 +15,8 @@ use rand::{RngCore, TryRngCore};
 use rand::rngs::OsRng;
 use std::fs;
 use std::io::{Read, Write};
+use tauri::Manager;
+use crate::commands::sauvegarde_flux::{self, RecepteurDocuments, Sens};
 use zeroize::Zeroizing;
 
 /// Désignation de l'appareil `a` dans les libellés « à vérifier », suivie de son n° de série
@@ -71,6 +73,12 @@ pub struct ExportPayload {
     /// sauvegarde chiffrée (`import_maintenance`).
     #[serde(default)]
     pub documents: Vec<serde_json::Value>,
+    /// Sauvegarde par morceaux (`PCREXP03`, lot S) : documents du fichier déjà écrits dans
+    /// `documents/` pendant la lecture du flux authentifié, un par élément de `documents`
+    /// (`None` : non préparé, donc non importé). Absent pour un ancien format (contenu en base64
+    /// dans `documents`). Jamais sérialisé.
+    #[serde(skip)]
+    pub(crate) documents_prepares: Option<Vec<Option<sauvegarde_flux::DocumentPrepare>>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -172,10 +180,16 @@ pub struct ExportEncryptedResult {
     /// Code de la sauvegarde : effacé de la mémoire après l'envoi à la fenêtre (`Drop`), jamais
     /// affiché par `Debug`.
     pub code: String,
-    pub file_b64: String,
-    /// Documents dont le fichier est introuvable dans l'application : non exportés (lot H).
+    /// Sauvegarde chiffrée prête, dans le dossier de l'application (`sauvegarde_flux`) :
+    /// identifiant aléatoire, jamais un chemin ; enregistrée par `save_export_file`.
+    pub fichier: String,
+    /// Taille du fichier chiffré, en octets.
+    pub taille: u64,
+    /// Documents dont le fichier est introuvable ou illisible dans l'application : non exportés
+    /// (lot H).
     pub documents_manquants: usize,
-    /// Documents trop volumineux (plus de 50 Mo, ou au-delà de 150 Mo au total) : non exportés.
+    /// Documents trop volumineux (plus de 50 Mo, la limite d'un document) : non exportés. Aucune
+    /// limite de taille totale (lot S).
     pub documents_trop_volumineux: usize,
     /// Ces documents, un par ligne : « nom du fichier — élément (taille, raison) » (affichés, jamais écrits).
     pub documents_exclus: Vec<String>,
@@ -192,7 +206,7 @@ impl std::fmt::Debug for ExportEncryptedResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ExportEncryptedResult")
             .field("code", &"<masqué>")
-            .field("file_b64_len", &self.file_b64.len())
+            .field("taille", &self.taille)
             .field("documents_manquants", &self.documents_manquants)
             .field("documents_trop_volumineux", &self.documents_trop_volumineux)
             .field("documents_exclus", &self.documents_exclus)
@@ -246,7 +260,7 @@ fn format_short_code(code: &str) -> String {
 }
 
 /// Code saisi normalisé (majuscules, tirets et espaces retirés), tel que passé à la dérivation.
-fn code_normalise(code: &str) -> Zeroizing<String> {
+pub(crate) fn code_normalise(code: &str) -> Zeroizing<String> {
     let code_upper = Zeroizing::new(code.to_uppercase());
     Zeroizing::new(code_upper.chars().filter(|c| c.is_alphanumeric()).collect())
 }
@@ -263,9 +277,13 @@ fn code_normalise(code: &str) -> Zeroizing<String> {
 // - `PCREXP02` (lot Q, 07/12/2026) : Argon2id v1.3, m = 64 Mio, t = 3, p = 4 (second jeu
 //   recommandé par la RFC 9106 § 4 quand la mémoire est limitée) ; l'en-tête complet est
 //   authentifié (données associées AES-GCM).
+// - `PCREXP03` (lot S, 07/12/2026) : sauvegarde par morceaux, sans limite de taille totale,
+//   écrite et lue au fil de l'eau (`sauvegarde_flux`) ; mêmes paramètres Argon2id que
+//   `PCREXP02`. Seul format écrit par l'export depuis le lot S.
 // Une sauvegarde `PCREXP02` n'est pas lisible par une version antérieure au lot Q (refus
-// « pas un export valide », aucune donnée modifiée). Toute nouvelle version garde la lecture
-// des précédentes.
+// « pas un export valide », aucune donnée modifiée) ; une sauvegarde `PCREXP03` est refusée
+// par la 1.7 (« version plus récente ») et par les versions antérieures. Toute nouvelle
+// version garde la lecture des précédentes.
 
 /// Longueur de la version en tête de fichier.
 const LONGUEUR_VERSION: usize = 8;
@@ -282,10 +300,8 @@ enum FormatChiffrement {
     V2,
 }
 
-/// Format écrit par l'export.
-const FORMAT_CHIFFREMENT_ECRIT: FormatChiffrement = FormatChiffrement::V2;
-/// Numéro de la dernière version connue (`PCREXP02`).
-const VERSION_CHIFFREMENT_MAX: u32 = 2;
+/// Numéro de la dernière version connue (`PCREXP03`, lue par `sauvegarde_flux`).
+const VERSION_CHIFFREMENT_MAX: u32 = 3;
 
 impl FormatChiffrement {
     fn version(self) -> &'static [u8; LONGUEUR_VERSION] {
@@ -318,15 +334,19 @@ impl FormatChiffrement {
     }
 }
 
-const ERREUR_DERIVATION: &str = "Erreur interne lors de la préparation du chiffrement. Réessayez ; si le problème persiste, redémarrez l'application.";
-const ERREUR_PAS_UN_EXPORT: &str = "Ce fichier n'est pas un export PCR Manager valide. Choisissez le fichier .pcrexp produit par « Exporter les données » (sans l'ouvrir ni le modifier).";
-const ERREUR_VERSION_RECENTE: &str = "Ce fichier d'export a été chiffré par une version plus récente de PCR Manager. Mettez à jour PCR Manager sur ce poste puis réessayez.";
-const ERREUR_TRONQUE: &str = "Le fichier d'export est incomplet (tronqué). Refaites l'export sur le poste d'origine et transférez-le à nouveau.";
-const ERREUR_CODE: &str = "Code incorrect ou fichier modifié. Vérifiez le code affiché lors de l'export (16 caractères, format XXXX-XXXX-XXXX-XXXX ; 10 caractères, format XXXXX-XXXXX, pour une sauvegarde plus ancienne ; les tirets, les espaces et la casse sont ignorés) et que le fichier .pcrexp est bien celui correspondant à ce code.";
+pub(crate) const ERREUR_DERIVATION: &str = "Erreur interne lors de la préparation du chiffrement. Réessayez ; si le problème persiste, redémarrez l'application.";
+pub(crate) const ERREUR_PAS_UN_EXPORT: &str = "Ce fichier n'est pas un export PCR Manager valide. Choisissez le fichier .pcrexp produit par « Exporter les données » (sans l'ouvrir ni le modifier).";
+pub(crate) const ERREUR_VERSION_RECENTE: &str = "Ce fichier d'export a été chiffré par une version plus récente de PCR Manager. Mettez à jour PCR Manager sur ce poste puis réessayez.";
+pub(crate) const ERREUR_TRONQUE: &str = "Le fichier d'export est incomplet (tronqué). Refaites l'export sur le poste d'origine et transférez-le à nouveau.";
+pub(crate) const ERREUR_CODE: &str = "Code incorrect ou fichier modifié. Vérifiez le code affiché lors de l'export (16 caractères, format XXXX-XXXX-XXXX-XXXX ; 10 caractères, format XXXXX-XXXXX, pour une sauvegarde plus ancienne ; les tirets, les espaces et la casse sont ignorés) et que le fichier .pcrexp est bien celui correspondant à ce code.";
 
 /// Clé AES-256 dérivée du code normalisé et du sel, selon le format.
 fn deriver_cle(format: FormatChiffrement, code: &str, sel: &[u8]) -> Result<Zeroizing<[u8; 32]>, String> {
-    let (m, t, p) = format.parametres_argon2();
+    deriver_cle_argon2(format.parametres_argon2(), code, sel)
+}
+
+/// Clé AES-256 : Argon2id v1.3 (mémoire en Kio, passes, parallélisme) du code déjà normalisé.
+pub(crate) fn deriver_cle_argon2((m, t, p): (u32, u32, u32), code: &str, sel: &[u8]) -> Result<Zeroizing<[u8; 32]>, String> {
     let params = argon2::Params::new(m, t, p, Some(32)).map_err(|e| {
         eprintln!("[export/import] argon2: {}", e);
         ERREUR_DERIVATION.to_string()
@@ -341,7 +361,9 @@ fn deriver_cle(format: FormatChiffrement, code: &str, sel: &[u8]) -> Result<Zero
     Ok(cle)
 }
 
-/// Chiffre `clair` (JSON compressé) avec `code` dans le format `format` : octets du fichier.
+/// Chiffre `clair` (JSON compressé) avec `code` dans le format `format` : octets du fichier
+/// (anciens formats, écrits seulement par les tests depuis le lot S).
+#[cfg(test)]
 fn chiffrer_sauvegarde_format(format: FormatChiffrement, clair: &[u8], code: &str) -> Result<Vec<u8>, String> {
     let code = code_normalise(code);
     let mut en_tete = Vec::with_capacity(LONGUEUR_EN_TETE);
@@ -370,9 +392,10 @@ fn chiffrer_sauvegarde_format(format: FormatChiffrement, clair: &[u8], code: &st
     Ok(fichier)
 }
 
-/// Chiffre une sauvegarde dans le format actuel (`FORMAT_CHIFFREMENT_ECRIT`).
+/// Chiffre une sauvegarde au format `PCREXP02` (lot Q), comme une 1.7 (tests).
+#[cfg(test)]
 fn chiffrer_sauvegarde(clair: &[u8], code: &str) -> Result<Vec<u8>, String> {
-    chiffrer_sauvegarde_format(FORMAT_CHIFFREMENT_ECRIT, clair, code)
+    chiffrer_sauvegarde_format(FormatChiffrement::V2, clair, code)
 }
 
 /// Vrai si `version` est `PCREXP` suivi de deux chiffres au-delà de la dernière version connue
@@ -479,9 +502,10 @@ pub async fn data_export_encrypted(
 ) -> Result<ExportEncryptedResult, String> {
     auth_totp::ensure_authenticated(&session)?;
     let dossier = crate::commands::document::dossier_application(&app_handle)?;
-    // Lecture de la base sous son verrou, rendu avant la compression et le chiffrement
-    // (Argon2id : une fraction de seconde sur un Mac ancien, fait sur un fil bloquant).
-    let (payload, documents_manquants, documents_trop_volumineux) = {
+    // Lecture de la base sous son verrou (données et liste des documents), rendu avant la
+    // compression, la dérivation Argon2id et l'écriture des documents (fil bloquant). Un document
+    // supprimé ou remplacé entre-temps est signalé comme manquant, jamais exporté à moitié.
+    let (payload, documents, documents_manquants, documents_trop_volumineux) = {
         let conn = state.get()?;
 
         // Établissements
@@ -701,7 +725,14 @@ pub async fn data_export_encrypted(
         let pannes = crate::commands::import_maintenance::exporter_pannes(&conn).map_err(|e| e.to_string())?;
         let maintenances_preventives = crate::commands::import_maintenance::exporter_preventives(&conn).map_err(|e| e.to_string())?;
         let grilles_vt_interne = crate::commands::import_maintenance::exporter_grilles(&conn).map_err(|e| e.to_string())?;
+        // Documents : liste seule sous le verrou ; chaque fichier est lu pendant l'écriture.
         let documents = crate::commands::import_maintenance::exporter_documents(&conn, &dossier)?;
+        if documents.documents.len() > crate::commands::import_maintenance::MAX_DOCUMENTS {
+            return Err(EXPORT_HORS_BORNES.to_string());
+        }
+        if !sauvegarde_flux::descriptions_dans_les_bornes(&documents.documents) {
+            return Err(EXPORT_DESCRIPTIONS_HORS_BORNES.to_string());
+        }
         // Lecture de tous les documents : tracée sans donnée.
         crate::db::log_acces(&conn, "LECTURE", "document", None, false);
 
@@ -721,41 +752,59 @@ pub async fn data_export_encrypted(
             pannes,
             maintenances_preventives,
             grilles_vt_interne,
-            documents: documents.documents,
+            documents: Vec::new(),
+            documents_prepares: None,
         };
 
         // Bornes de l'import (nombre de lignes, de documents…) : une sauvegarde que l'import
         // refuserait n'est jamais présentée comme réussie.
         verifier_exportable(&payload)?;
 
-        (payload, documents.manquants, documents.trop_volumineux)
+        (payload, documents.documents, documents.manquants, documents.trop_volumineux)
     };
 
-    // Sérialiser et compresser (contenu en clair effacé de la mémoire après usage).
+    // Données sérialisées et compressées (contenu en clair effacé de la mémoire après usage) ;
+    // les documents sont lus ensuite au fil de l'eau, directement dans la sauvegarde chiffrée.
     let json_str = Zeroizing::new(serde_json::to_string(&payload).map_err(|e| e.to_string())?);
     drop(payload);
-    if json_str.len() as u64 > MAX_JSON_DEC {
+    if json_str.len() as u64 > MAX_JSON_DEC || verifier_valeurs_json(&json_str).is_err() {
         return Err(EXPORT_TROP_VOLUMINEUX.to_string());
     }
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(json_str.as_bytes()).map_err(|e| e.to_string())?;
     drop(json_str);
-    let plaintext = Zeroizing::new(encoder.finish().map_err(|e| e.to_string())?);
+    let json_gz = Zeroizing::new(encoder.finish().map_err(|e| e.to_string())?);
 
-    // Générer le code, dériver la clé et chiffrer (format `FORMAT_CHIFFREMENT_ECRIT`).
+    // Code, dérivation Argon2id et écriture chiffrée par morceaux sur un fil bloquant, sans le
+    // verrou de la base ; session revérifiée après la dérivation et pendant l'écriture.
     let code = generate_short_code();
-    let code_chiffrement = code.clone();
-    let file_bytes = chiffrer_sauvegarde_hors_verrou(plaintext, code_chiffrement, &session).await?;
-
-    let file_b64 = general_purpose::STANDARD.encode(&file_bytes);
-    if file_b64.len() > MAX_B64 {
-        return Err(EXPORT_TROP_VOLUMINEUX.to_string());
+    let jeton = sauvegarde_flux::nouveau_jeton();
+    let (app, base, jeton_tache, code_tache) = (app_handle.clone(), dossier.clone(), jeton.clone(), code.clone());
+    let ecrit = tauri::async_runtime::spawn_blocking(move || {
+        let controle = || auth_totp::ensure_authenticated(&app.state::<auth_totp::SessionState>());
+        sauvegarde_flux::ecrire_export_en_cours(&base, &jeton_tache, &code_tache, &json_gz, &documents, &controle)
+    })
+    .await
+    .map_err(|e| {
+        eprintln!("[export] chiffrement: {}", e);
+        // Fil interrompu (panique) : le fichier partiel ne reste pas dans le dossier.
+        sauvegarde_flux::supprimer_en_cours(&dossier, Sens::Export, &jeton);
+        "Erreur interne lors du chiffrement de l'export. Réessayez.".to_string()
+    })?;
+    let (taille, bilan) = ecrit?;
+    let mut documents_trop_volumineux = documents_trop_volumineux;
+    documents_trop_volumineux.extend(bilan.trop_volumineux);
+    // Déconnexion pendant l'écriture : ni le fichier ni son code ne sont rendus.
+    if let Err(e) = auth_totp::ensure_authenticated(&session) {
+        sauvegarde_flux::supprimer_en_cours(&dossier, Sens::Export, &jeton);
+        return Err(e);
     }
 
     Ok(ExportEncryptedResult {
         code: format_short_code(&code),
-        file_b64,
-        documents_manquants,
+        fichier: jeton,
+        taille,
+        documents_manquants: documents_manquants + bilan.abandonnes,
         documents_trop_volumineux: documents_trop_volumineux.len(),
         documents_exclus: documents_trop_volumineux,
     })
@@ -765,13 +814,57 @@ pub async fn data_export_encrypted(
 // Import chiffré v2 uniquement
 // ────────────────────────────────────────────────────────────────────────────
 
-/// Taille maximale d'un fichier importé, encodé en base64. Lot H : la sauvegarde contient les
-/// documents joints (150 Mo au plus à l'export).
-pub(crate) const MAX_B64: usize = 300 * 1024 * 1024;
-/// Taille maximale du contenu décompressé d'un fichier importé (anti-zip-bomb).
+/// Taille maximale d'un fichier d'ancien format (`PCREXP01`/`PCREXP02`, lu en entier) : celle
+/// qu'acceptait la fenêtre avant le lot S (225 Mo, 300 Mo en base64 ; 150 Mo de documents au
+/// plus à l'export). Une sauvegarde `PCREXP03` n'a pas de limite de taille totale.
+pub(crate) const TAILLE_ANCIEN_FORMAT_MAX: u64 = 225 * 1024 * 1024;
+/// Taille maximale des données d'un fichier importé une fois décompressées, documents non
+/// compris (anti-zip-bomb).
 pub(crate) const MAX_JSON_DEC: u64 = 260 * 1024 * 1024;
+/// Nombre maximal de valeurs JSON (clés comprises) des données d'un fichier importé : borne la
+/// mémoire de leur lecture (`serde_json::Value`) ; 260 Mo de `[0,0,…]` occuperaient sinon
+/// plus de 4 Gio (revue sécurité 2, lot S), 32 Mi valeurs environ 1 Gio. Des données réelles
+/// en comptent environ une pour 10 octets ou plus : 260 Mo de données réelles restent sous la
+/// borne (et l'export vérifie la même borne, avec un message clair).
+pub(crate) const MAX_VALEURS_JSON: u64 = 32 * 1024 * 1024;
+/// Données dont la lecture compterait trop de valeurs JSON.
+pub(crate) const ERREUR_TROP_DE_VALEURS: &str = "Le contenu du fichier d'export est trop volumineux (trop d'éléments de données une fois décompressé, documents non compris). Import refusé par sécurité.";
+
+/// Compte, sans les lire, les valeurs JSON (clés comprises) d'un texte JSON : au plus une par
+/// `[`, `{`, `,` ou `:` hors chaîne, plus une. Refus au-delà de `MAX_VALEURS_JSON`, avant
+/// toute lecture (`serde_json::from_str`).
+pub(crate) fn verifier_valeurs_json(json: &str) -> Result<(), String> {
+    verifier_valeurs_json_bornees(json, MAX_VALEURS_JSON)
+}
+
+fn verifier_valeurs_json_bornees(json: &str, max: u64) -> Result<(), String> {
+    let (mut n, mut chaine, mut echappe) = (1u64, false, false);
+    for &b in json.as_bytes() {
+        if chaine {
+            if echappe {
+                echappe = false;
+            } else if b == b'\\' {
+                echappe = true;
+            } else if b == b'"' {
+                chaine = false;
+            }
+        } else if b == b'"' {
+            chaine = true;
+        } else if matches!(b, b'[' | b'{' | b',' | b':') {
+            n += 1;
+            if n > max {
+                return Err(ERREUR_TROP_DE_VALEURS.to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Export dont l'import serait refusé (mêmes bornes) : jamais présenté comme réussi.
-pub(crate) const EXPORT_TROP_VOLUMINEUX: &str = "Export impossible : la sauvegarde dépasserait la taille maximale acceptée à l'import. Retirez des documents joints volumineux puis recommencez.";
+pub(crate) const EXPORT_TROP_VOLUMINEUX: &str = "Export impossible : les données (documents joints non compris) dépasseraient la taille maximale acceptée à l'import (260 Mo). Retirez des données anciennes puis recommencez.";
+/// Export dont les descriptions des documents joints (nom de fichier anormalement long, ou
+/// trop de documents) dépasseraient la borne de l'import : jamais présenté comme réussi.
+pub(crate) const EXPORT_DESCRIPTIONS_HORS_BORNES: &str = "Export impossible : les informations des documents joints (noms de fichiers) dépasseraient la taille acceptée à l'import. Un nom de fichier est peut-être anormalement long. Retirez des documents joints puis recommencez.";
 
 /// Export dont l'import serait refusé par ses bornes (nombre de lignes, de documents…).
 pub(crate) const EXPORT_HORS_BORNES: &str = "Export impossible : la sauvegarde dépasserait le nombre de lignes ou de documents accepté à l'import. Retirez des documents joints ou des données anciennes puis recommencez.";
@@ -785,19 +878,52 @@ pub(crate) fn verifier_exportable(payload: &ExportPayload) -> Result<(), String>
 pub(crate) const IMPORT_FAIL: &str = "Import interrompu, aucune donnée n'a été modifiée";
 pub(crate) const IMPORT_FAIL_DETAIL: &str = "le fichier contient des données incohérentes avec la base actuelle (doublon ou élément lié manquant). Vérifiez que le fichier provient bien d'un export PCR Manager v2 non modifié.";
 
-/// Déchiffre et lit un fichier d'export (sans rien écrire) : utilisé par l'analyse
-/// (`data_import_analyser`) puis par l'import lui-même.
-pub(crate) fn lire_fichier_import(file_b64: &str, code: &str) -> Result<ExportPayload, String> {
-    if file_b64.len() > MAX_B64 {
-        return Err("Le fichier d'import est trop volumineux (300 Mo maximum). Vérifiez que vous avez choisi le bon fichier .pcrexp.".to_string());
-    }
-    // Décoder base64
-    let file_bytes = general_purpose::STANDARD
-        .decode(file_b64)
-        .map_err(|e| { eprintln!("[import] base64: {}", e); "Ce fichier n'est pas un export PCR Manager valide (encodage incorrect). Choisissez le fichier .pcrexp produit par « Exporter les données ».".to_string() })?;
+/// Fichier d'ancien format plus gros que `TAILLE_ANCIEN_FORMAT_MAX`.
+const ERREUR_ANCIEN_TROP_GROS: &str = "Le fichier d'import est trop volumineux (225 Mo maximum pour une sauvegarde produite avant la version 1.8). Vérifiez que vous avez choisi le bon fichier .pcrexp.";
 
+/// Lit une sauvegarde de n'importe quelle version connue (sans rien écrire en base), depuis son
+/// premier octet : `PCREXP03` au fil de l'eau (documents passés à `recepteur`), anciens formats
+/// en entier (bornés). `controle` revérifie la session après la dérivation et pendant la
+/// lecture. Utilisé par l'analyse (`data_import_analyser`) puis par l'import.
+pub(crate) fn lire_sauvegarde<R: Read>(
+    mut source: R,
+    code: &str,
+    recepteur: &mut dyn RecepteurDocuments,
+    controle: &dyn Fn() -> Result<(), String>,
+) -> Result<ExportPayload, String> {
+    let mut version = [0u8; LONGUEUR_VERSION];
+    let mut lu = 0;
+    while lu < LONGUEUR_VERSION {
+        match source.read(&mut version[lu..]) {
+            Ok(0) => break,
+            Ok(n) => lu += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(sauvegarde_flux::ERREUR_LECTURE.to_string()),
+        }
+    }
+    let mut payload = if version[..lu] == sauvegarde_flux::VERSION_V3[..] {
+        sauvegarde_flux::lire_sauvegarde_v3(std::io::Cursor::new(version).chain(source), code, recepteur, controle)?
+    } else {
+        let mut fichier = Zeroizing::new(version[..lu].to_vec());
+        source
+            .take(TAILLE_ANCIEN_FORMAT_MAX + 1 - lu as u64)
+            .read_to_end(&mut fichier)
+            .map_err(|_| sauvegarde_flux::ERREUR_LECTURE.to_string())?;
+        if fichier.len() as u64 > TAILLE_ANCIEN_FORMAT_MAX {
+            return Err(ERREUR_ANCIEN_TROP_GROS.to_string());
+        }
+        let payload = lire_octets_ancien(&fichier, code)?;
+        controle()?;
+        payload
+    };
+    normaliser_dates_fichier(&mut payload);
+    Ok(payload)
+}
+
+/// Déchiffre et lit les octets d'une sauvegarde d'ancien format (`PCREXP01`, `PCREXP02`).
+fn lire_octets_ancien(file_bytes: &[u8], code: &str) -> Result<ExportPayload, String> {
     // Déchiffrer (toute version connue du format chiffré)
-    let plaintext = dechiffrer_sauvegarde(&file_bytes, code)?;
+    let plaintext = dechiffrer_sauvegarde(file_bytes, code)?;
 
     // Décompresser (borne anti-zip-bomb: on ne lit jamais plus que la limite + 1 octet)
     let mut decoder = GzDecoder::new(&plaintext[..]).take(MAX_JSON_DEC + 1);
@@ -809,18 +935,49 @@ pub(crate) fn lire_fichier_import(file_b64: &str, code: &str) -> Result<ExportPa
     if json_str.len() as u64 > MAX_JSON_DEC {
         return Err("Le contenu du fichier d'export est trop volumineux (plus de 260 Mo une fois décompressé). Import refusé par sécurité.".to_string());
     }
+    verifier_valeurs_json(&json_str)?;
 
     // Parser JSON
     let payload: ExportPayload = serde_json::from_str(&json_str)
         .map_err(|e| { eprintln!("[import] JSON: {:?} ligne {} colonne {}", e.classify(), e.line(), e.column()); "Le contenu du fichier d'export est illisible (données mal formées). Refaites l'export sur le poste d'origine avec la même version de PCR Manager.".to_string() })?;
 
     verifier_format(payload.version)?;
-    let mut payload = payload;
-    normaliser_dates_fichier(&mut payload);
     Ok(payload)
 }
 
-/// Reprend la base après `lire_fichier_import_hors_verrou` : verrou pris d'abord, puis session
+/// Fichier d'import encodé en base64 (tests) : `lire_sauvegarde`, documents d'une sauvegarde
+/// par morceaux vérifiés puis oubliés.
+#[cfg(test)]
+pub(crate) fn lire_fichier_import(file_b64: &str, code: &str) -> Result<ExportPayload, String> {
+    let file_bytes = general_purpose::STANDARD
+        .decode(file_b64)
+        .map_err(|_| "Ce fichier n'est pas un export PCR Manager valide (encodage incorrect).".to_string())?;
+    lire_sauvegarde(std::io::Cursor::new(file_bytes), code, &mut sauvegarde_flux::IgnorerDocuments, &|| Ok(()))
+}
+
+/// Lit la sauvegarde transmise par la fenêtre (`fichier`, dossier des sauvegardes en cours).
+/// `preparer` : documents écrits dans `documents/` pendant la lecture (import), sinon vérifiés
+/// puis oubliés (analyse). Les documents préparés sont supprimés quand le résultat disparaît,
+/// sauf ceux gardés par l'import validé.
+pub(crate) fn lire_sauvegarde_en_cours(
+    base: &std::path::Path,
+    fichier: &str,
+    code: &str,
+    preparer: bool,
+    controle: &dyn Fn() -> Result<(), String>,
+) -> Result<(ExportPayload, Option<sauvegarde_flux::DocumentsPrepares>), String> {
+    let f = sauvegarde_flux::ouvrir_en_cours(base, Sens::Import, fichier, false).map_err(|_| sauvegarde_flux::JETON_INVALIDE.to_string())?;
+    let source = std::io::BufReader::with_capacity(sauvegarde_flux::TAILLE_MORCEAU + 16, f);
+    if preparer {
+        let mut prep = sauvegarde_flux::DocumentsPrepares::nouveau(base);
+        let payload = lire_sauvegarde(source, code, &mut prep, controle)?;
+        Ok((payload, Some(prep)))
+    } else {
+        Ok((lire_sauvegarde(source, code, &mut sauvegarde_flux::IgnorerDocuments, controle)?, None))
+    }
+}
+
+/// Reprend la base après `lire_sauvegarde_hors_verrou` : verrou pris d'abord, puis session
 /// revérifiée sous ce verrou. Une déconnexion ou une réinitialisation survenue pendant la
 /// dérivation Argon2id (verrou rendu) annule l'opération : rien n'est écrit dans une base fermée,
 /// rouverte sans session ou recréée entre-temps.
@@ -833,34 +990,26 @@ pub(crate) fn reprendre_base_apres_lecture<'a>(
     Ok(conn)
 }
 
-/// `chiffrer_sauvegarde` sur un fil bloquant, sans tenir le verrou de la base. La session est
-/// revérifiée après la dérivation Argon2id : après une déconnexion pendant ce temps, ni le
-/// fichier chiffré ni son code ne sont rendus à la fenêtre (le code permettrait de le lire).
-pub(crate) async fn chiffrer_sauvegarde_hors_verrou(
-    plaintext: Zeroizing<Vec<u8>>,
+/// `lire_sauvegarde_en_cours` sur un fil bloquant, sans tenir le verrou de la base : la
+/// dérivation Argon2id (64 Mio, 3 passes) prend une fraction de seconde sur un Mac ancien, et la
+/// lecture d'une grosse sauvegarde plusieurs secondes ; ni les autres commandes ni
+/// l'environnement asynchrone ne sont bloqués. Session revérifiée pendant la lecture.
+pub(crate) async fn lire_sauvegarde_hors_verrou(
+    app: tauri::AppHandle,
+    base: std::path::PathBuf,
+    fichier: String,
     code: Zeroizing<String>,
-    session: &auth_totp::SessionState,
-) -> Result<Vec<u8>, String> {
-    let file_bytes = tauri::async_runtime::spawn_blocking(move || chiffrer_sauvegarde(&plaintext, &code))
-        .await
-        .map_err(|e| {
-            eprintln!("[export] chiffrement: {}", e);
-            "Erreur interne lors du chiffrement de l'export. Réessayez.".to_string()
-        })??;
-    auth_totp::ensure_authenticated(session)?;
-    Ok(file_bytes)
-}
-
-/// `lire_fichier_import` sur un fil bloquant, sans tenir le verrou de la base : la dérivation
-/// Argon2id (64 Mio, 3 passes) prend une fraction de seconde sur un Mac ancien et ne doit
-/// bloquer ni les autres commandes ni l'environnement asynchrone.
-pub(crate) async fn lire_fichier_import_hors_verrou(file_b64: String, code: Zeroizing<String>) -> Result<ExportPayload, String> {
-    tauri::async_runtime::spawn_blocking(move || lire_fichier_import(&file_b64, &code))
-        .await
-        .map_err(|e| {
-            eprintln!("[import] lecture du fichier: {}", e);
-            "Erreur interne pendant la lecture du fichier d'export. Réessayez.".to_string()
-        })?
+    preparer: bool,
+) -> Result<(ExportPayload, Option<sauvegarde_flux::DocumentsPrepares>), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let controle = || auth_totp::ensure_authenticated(&app.state::<auth_totp::SessionState>());
+        lire_sauvegarde_en_cours(&base, &fichier, &code, preparer, &controle)
+    })
+    .await
+    .map_err(|e| {
+        eprintln!("[import] lecture du fichier: {}", e);
+        "Erreur interne pendant la lecture du fichier d'export. Réessayez.".to_string()
+    })?
 }
 
 /// Dates d'un fichier d'import écrites dans un ancien format (sauvegarde d'une ancienne
@@ -910,7 +1059,8 @@ pub async fn data_import_encrypted(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, DbState>,
     session: tauri::State<'_, auth_totp::SessionState>,
-    file_b64: String,
+    // Sauvegarde transmise par la fenêtre (`data_import_fichier_debut`), jamais un chemin.
+    fichier: String,
     code: String,
     choix_etablissement: Option<Vec<crate::commands::import_etablissement::ChoixEtablissement>>,
     // Obligatoire : l'import passe toujours par `data_import_analyser`.
@@ -930,9 +1080,12 @@ pub async fn data_import_encrypted(
     auth_totp::ensure_authenticated(&session)?;
     let dossier = crate::commands::document::dossier_application(&app_handle)?;
     // Base ouverte avant de lire le fichier (déchiffrement, décompression) ; verrou de la base
-    // rendu pendant la lecture (Argon2id), repris pour l'import.
+    // rendu pendant la lecture (Argon2id, flux entier authentifié, documents préparés), repris
+    // pour l'import. Documents préparés (`prepares`) supprimés à la sortie de cette fonction,
+    // erreur ou panique comprises, sauf ceux gardés après la validation.
     drop(state.get()?);
-    let payload = lire_fichier_import_hors_verrou(file_b64, Zeroizing::new(code)).await?;
+    let (payload, mut prepares) =
+        lire_sauvegarde_hors_verrou(app_handle.clone(), dossier.clone(), fichier.clone(), Zeroizing::new(code), true).await?;
     let mut conn = reprendre_base_apres_lecture(&state, &session)?;
 
     let tx = conn.transaction().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
@@ -971,9 +1124,14 @@ pub async fn data_import_encrypted(
     let validation = tx.commit();
     if validation.is_err() {
         crate::commands::document::supprimer_fichiers_dans(&dossier, &ecrits);
+    } else if let Some(p) = prepares.as_mut() {
+        p.garder(&ecrits);
     }
     ecritures.into_iter().for_each(|m| m.terminer());
     validation.map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
+    drop(prepares);
+    // Import validé : la sauvegarde transmise par la fenêtre n'a plus d'usage.
+    sauvegarde_flux::supprimer_en_cours(&dossier, Sens::Import, &fichier);
     Ok(resultat)
 }
 
@@ -3830,13 +3988,27 @@ pub async fn choose_save_path(
 /// refusé (jamais remplacé), un lien symbolique est suivi (son fichier cible est remplacé, pas
 /// le lien), et un dossier où l'on peut modifier le fichier sans pouvoir y créer d'entrée
 /// (dossier partagé) est encore accepté par une écriture directe.
+#[cfg(test)]
 fn ecrire_fichier_atomique(dest: &std::path::Path, contenu: &[u8]) -> std::io::Result<()> {
+    ecrire_fichier_atomique_depuis(dest, &mut std::io::Cursor::new(contenu))
+}
+
+/// Écriture directe (sans temporaire), comme `fs::write`, depuis `source`.
+fn ecrire_direct(dest: &std::path::Path, source: &mut dyn Read) -> std::io::Result<()> {
+    let mut f = fs::File::create(dest)?;
+    std::io::copy(source, &mut f)?;
+    f.flush()
+}
+
+/// `ecrire_fichier_atomique` dont le contenu est lu au fil de l'eau dans `source` (sauvegarde
+/// par morceaux, sans limite de taille : jamais en mémoire en entier).
+fn ecrire_fichier_atomique_depuis(dest: &std::path::Path, source: &mut dyn Read) -> std::io::Result<()> {
     // Lien symbolique : écrire à côté du fichier qu'il désigne. Lien cassé : écriture directe,
     // comme `fs::write` (qui crée la cible).
     let dest_reel = match fs::symlink_metadata(dest) {
         Ok(m) if m.file_type().is_symlink() => match fs::canonicalize(dest) {
             Ok(cible) => cible,
-            Err(_) => return fs::write(dest, contenu),
+            Err(_) => return ecrire_direct(dest, source),
         },
         _ => dest.to_path_buf(),
     };
@@ -3871,12 +4043,11 @@ fn ecrire_fichier_atomique(dest: &std::path::Path, contenu: &[u8]) -> std::io::R
         Ok(f) => f,
         // Aucune entrée ne peut être créée dans ce dossier : écriture directe, comme avant
         // (refusée à son tour si le fichier lui-même n'est pas modifiable).
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return fs::write(dest, contenu),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return ecrire_direct(dest, source),
         Err(e) => return Err(e),
     };
     // Fichier remplacé : ses droits sont gardés, comme avec `fs::write` ; nouveau fichier : 0600.
-    let resultat = f
-        .write_all(contenu)
+    let resultat = std::io::copy(source, &mut f)
         .and_then(|_| match &existant {
             Some(m) => f.set_permissions(m.permissions()),
             None => Ok(()),
@@ -3933,10 +4104,15 @@ fn synchroniser_avec(
     complet.or_else(|e| repli().map_err(|_| e))
 }
 
+/// Enregistre la sauvegarde chiffrée préparée par `data_export_encrypted` (`fichier`) à
+/// l'emplacement choisi dans la fenêtre d'enregistrement : copie au fil de l'eau, écriture
+/// atomique. La sauvegarde préparée est gardée (nouvel enregistrement possible) jusqu'à
+/// `data_export_abandonner`, au prochain export ou au prochain démarrage.
 #[tauri::command]
 pub async fn save_export_file(
+    app_handle: tauri::AppHandle,
     session: tauri::State<'_, auth_totp::SessionState>,
-    file_b64: String,
+    fichier: String,
     dest_path: String,
 ) -> Result<String, String> {
     auth_totp::ensure_authenticated(&session)?;
@@ -3949,15 +4125,97 @@ pub async fn save_export_file(
         return Err("Emplacement d'enregistrement invalide. Choisissez un dossier et un nom de fichier dans la fenêtre d'enregistrement.".to_string());
     }
 
-    let bytes = general_purpose::STANDARD.decode(&file_b64).map_err(|e| {
-        eprintln!("[export] base64: {}", e);
-        "Le contenu de l'export est invalide. Relancez l'export.".to_string()
-    })?;
-    ecrire_fichier_atomique(std::path::Path::new(&dest_path), &bytes).map_err(|e| {
-        eprintln!("[export] écriture {}: {}", dest_path, e);
-        "Impossible d'enregistrer le fichier à cet emplacement. Vérifiez que vous avez les droits d'écriture sur ce dossier (ex. Documents ou Bureau) et qu'il reste de l'espace disque.".to_string()
-    })?;
+    let dossier = crate::commands::document::dossier_application(&app_handle)?;
+    sauvegarde_flux::chemin_en_cours(&dossier, Sens::Export, &fichier)?;
+    let mut f = sauvegarde_flux::ouvrir_en_cours(&dossier, Sens::Export, &fichier, false).map_err(|_| "La sauvegarde à enregistrer est introuvable (fenêtre fermée ou application redémarrée). Relancez l'export.".to_string())?;
+    let dest = dest_path.clone();
+    tauri::async_runtime::spawn_blocking(move || ecrire_fichier_atomique_depuis(std::path::Path::new(&dest), &mut f))
+        .await
+        .map_err(|e| {
+            eprintln!("[export] enregistrement: {}", e);
+            "Erreur interne pendant l'enregistrement de la sauvegarde. Réessayez.".to_string()
+        })?
+        .map_err(|e| {
+            eprintln!("[export] écriture {}: {}", dest_path, e);
+            "Impossible d'enregistrer le fichier à cet emplacement. Vérifiez que vous avez les droits d'écriture sur ce dossier (ex. Documents ou Bureau) et qu'il reste de l'espace disque.".to_string()
+        })?;
     Ok(dest_path)
+}
+
+/// Fenêtre d'export fermée : la sauvegarde chiffrée préparée est supprimée.
+#[tauri::command]
+pub async fn data_export_abandonner(
+    app_handle: tauri::AppHandle,
+    session: tauri::State<'_, auth_totp::SessionState>,
+    fichier: String,
+) -> Result<(), String> {
+    auth_totp::ensure_authenticated(&session)?;
+    let dossier = crate::commands::document::dossier_application(&app_handle)?;
+    sauvegarde_flux::supprimer_en_cours(&dossier, Sens::Export, &fichier);
+    Ok(())
+}
+
+/// Morceau transmis par la fenêtre : 16 Mio au plus une fois décodé (la fenêtre envoie 4 Mio).
+const MORCEAU_IMPORT_MAX_B64: usize = 16 * 1024 * 1024 / 3 * 4 + 4;
+
+/// Début de la transmission d'une sauvegarde à importer (fichier choisi dans la fenêtre, lu par
+/// morceaux) : fichier vide créé dans le dossier de l'application, identifiant rendu. Une
+/// transmission précédente non terminée est supprimée.
+#[tauri::command]
+pub async fn data_import_fichier_debut(
+    app_handle: tauri::AppHandle,
+    session: tauri::State<'_, auth_totp::SessionState>,
+) -> Result<String, String> {
+    auth_totp::ensure_authenticated(&session)?;
+    let dossier = crate::commands::document::dossier_application(&app_handle)?;
+    sauvegarde_flux::purger(&dossier, Sens::Import);
+    let jeton = sauvegarde_flux::nouveau_jeton();
+    sauvegarde_flux::creer_en_cours(&dossier, Sens::Import, &jeton).map_err(|e| {
+        eprintln!("[import] fichier en cours: {:?}", e.kind());
+        ERREUR_TRANSMISSION.to_string()
+    })?;
+    Ok(jeton)
+}
+
+const ERREUR_TRANSMISSION: &str = "Impossible de lire le fichier choisi dans l'application. Vérifiez l'espace disque disponible puis réessayez.";
+
+/// Morceau suivant de la sauvegarde à importer (base64), ajouté à la fin du fichier en cours.
+/// Le fichier reçu est celui choisi par l'utilisateur, tel quel (sauvegarde chiffrée).
+#[tauri::command]
+pub async fn data_import_fichier_ajouter(
+    app_handle: tauri::AppHandle,
+    session: tauri::State<'_, auth_totp::SessionState>,
+    fichier: String,
+    morceau: String,
+) -> Result<(), String> {
+    auth_totp::ensure_authenticated(&session)?;
+    if morceau.len() > MORCEAU_IMPORT_MAX_B64 {
+        return Err(ERREUR_TRANSMISSION.to_string());
+    }
+    let octets = general_purpose::STANDARD
+        .decode(morceau.as_bytes())
+        .map_err(|_| ERREUR_TRANSMISSION.to_string())?;
+    let dossier = crate::commands::document::dossier_application(&app_handle)?;
+    // Jamais créé ici : seul un fichier commencé par `data_import_fichier_debut` est complété.
+    let mut f = sauvegarde_flux::ouvrir_en_cours(&dossier, Sens::Import, &fichier, true)
+        .map_err(|_| sauvegarde_flux::JETON_INVALIDE.to_string())?;
+    f.write_all(&octets).map_err(|e| {
+        eprintln!("[import] fichier en cours: {:?}", e.kind());
+        ERREUR_TRANSMISSION.to_string()
+    })
+}
+
+/// Fenêtre d'import fermée ou nouveau fichier choisi : la sauvegarde transmise est supprimée.
+#[tauri::command]
+pub async fn data_import_fichier_abandonner(
+    app_handle: tauri::AppHandle,
+    session: tauri::State<'_, auth_totp::SessionState>,
+    fichier: String,
+) -> Result<(), String> {
+    auth_totp::ensure_authenticated(&session)?;
+    let dossier = crate::commands::document::dossier_application(&app_handle)?;
+    sauvegarde_flux::supprimer_en_cours(&dossier, Sens::Import, &fichier);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -4083,6 +4341,12 @@ mod tests {
     const FIXTURE_PCREXP01: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/sauvegarde_pcrexp01.pcrexp"));
     /// Sauvegarde `PCREXP02` produite par le lot Q, même contenu, code `FIXTR-V2CD3`.
     const FIXTURE_PCREXP02: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/sauvegarde_pcrexp02.pcrexp"));
+    /// Sauvegarde `PCREXP03` produite par le lot S (base64 du fichier), même contenu et un
+    /// document joint, code `FXTR-V3EF-GH4J-K5MN`.
+    const FIXTURE_PCREXP03: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/sauvegarde_pcrexp03.pcrexp"));
+    const CODE_FIXTURE_V3: &str = "FXTR-V3EF-GH4J-K5MN";
+    /// Contenu du document joint de la fixture `PCREXP03`.
+    const DOCUMENT_FIXTURE_V3: &[u8] = b"%PDF-1.7 document fictif de la fixture PCREXP03";
 
     fn octets(b64: &str) -> Vec<u8> {
         general_purpose::STANDARD.decode(b64.trim()).unwrap()
@@ -4113,30 +4377,109 @@ mod tests {
         assert_eq!(lire_fichier_import(FIXTURE_PCREXP02.trim(), "FIXTR-V1AB2").unwrap_err(), ERREUR_CODE);
     }
 
-    #[test]
-    fn lecture_hors_verrou_lit_les_deux_formats() {
-        let p = tauri::async_runtime::block_on(lire_fichier_import_hors_verrou(
-            FIXTURE_PCREXP01.trim().to_string(),
-            Zeroizing::new("FIXTR-V1AB2".to_string()),
-        ))
-        .unwrap();
-        verifier_contenu_fixture(&p);
-        let p = tauri::async_runtime::block_on(lire_fichier_import_hors_verrou(
-            FIXTURE_PCREXP02.trim().to_string(),
-            Zeroizing::new("FIXTR-V2CD3".to_string()),
-        ))
-        .unwrap();
-        verifier_contenu_fixture(&p);
-        let err = tauri::async_runtime::block_on(lire_fichier_import_hors_verrou(
-            FIXTURE_PCREXP02.trim().to_string(),
-            Zeroizing::new("FIXTR-V2CD4".to_string()),
-        ))
-        .unwrap_err();
-        assert_eq!(err, ERREUR_CODE);
+    /// Récepteur de test : contenus des documents reçus.
+    struct Recu<'a>(&'a mut Vec<Vec<u8>>);
+    impl RecepteurDocuments for Recu<'_> {
+        fn commencer(&mut self, meta: &serde_json::Value) -> Result<(), String> {
+            assert_eq!(meta["nom_fichier"], "rapport.pdf");
+            self.0.push(Vec::new());
+            Ok(())
+        }
+        fn ecrire(&mut self, o: &[u8]) -> Result<(), String> {
+            self.0.last_mut().unwrap().extend_from_slice(o);
+            Ok(())
+        }
+        fn terminer(&mut self, _t: u64, _d: &[u8]) -> Result<Option<sauvegarde_flux::DocumentPrepare>, String> {
+            Ok(None)
+        }
+        fn abandonner(&mut self) {}
     }
 
     #[test]
-    fn export_ecrit_le_format_pcrexp02() {
+    fn sauvegarde_pcrexp03_fixture_lue_document_compris() {
+        let f = octets(FIXTURE_PCREXP03);
+        assert!(f.starts_with(b"PCREXP03"));
+        let mut recus = Vec::new();
+        let p = lire_sauvegarde(std::io::Cursor::new(&f), "fxtr v3ef gh4j k5mn", &mut Recu(&mut recus), &|| Ok(())).unwrap();
+        verifier_contenu_fixture(&p);
+        assert_eq!(recus, vec![DOCUMENT_FIXTURE_V3.to_vec()]);
+        assert_eq!(lire_fichier_import(FIXTURE_PCREXP03.trim(), "FXTR-V3EF-GH4J-K5MP").unwrap_err(), ERREUR_CODE);
+    }
+
+    /// Dépose `octets` comme fichier d'import transmis par la fenêtre : rend son identifiant.
+    fn deposer_import(base: &std::path::Path, octets: &[u8]) -> String {
+        let jeton = sauvegarde_flux::nouveau_jeton();
+        let mut f = sauvegarde_flux::creer_en_cours(base, Sens::Import, &jeton).unwrap();
+        f.write_all(octets).unwrap();
+        jeton
+    }
+
+    #[test]
+    fn lecture_du_fichier_transmis_lit_les_trois_formats() {
+        let dir = tempfile::tempdir().unwrap();
+        for (fixture, code) in [(FIXTURE_PCREXP01, "FIXTR-V1AB2"), (FIXTURE_PCREXP02, "FIXTR-V2CD3"), (FIXTURE_PCREXP03, CODE_FIXTURE_V3)] {
+            let jeton = deposer_import(dir.path(), &octets(fixture));
+            let (p, prep) = lire_sauvegarde_en_cours(dir.path(), &jeton, code, false, &|| Ok(())).unwrap();
+            verifier_contenu_fixture(&p);
+            assert!(prep.is_none());
+            assert_eq!(lire_sauvegarde_en_cours(dir.path(), &jeton, "FIXTR-V2CD4", false, &|| Ok(())).err().unwrap(), ERREUR_CODE);
+        }
+        // Identifiant inconnu ou forgé : jamais un chemin suivi.
+        for jeton in ["0".repeat(32), "../../etc/passwd".to_string(), "ABCDEF0123456789ABCDEF0123456789".to_string()] {
+            assert_eq!(lire_sauvegarde_en_cours(dir.path(), &jeton, "x", false, &|| Ok(())).err().unwrap(), sauvegarde_flux::JETON_INVALIDE);
+        }
+    }
+
+    /// Import du fichier transmis : documents écrits dans `documents/` pendant la lecture,
+    /// supprimés si le résultat est abandonné (import refusé ensuite), gardés seulement par
+    /// `garder`.
+    #[test]
+    fn lecture_pour_import_prepare_les_documents_puis_les_supprime_si_abandonne() {
+        let dir = tempfile::tempdir().unwrap();
+        let jeton = deposer_import(dir.path(), &octets(FIXTURE_PCREXP03));
+        let (p, prep) = lire_sauvegarde_en_cours(dir.path(), &jeton, CODE_FIXTURE_V3, true, &|| Ok(())).unwrap();
+        let chemin = p.documents_prepares.as_ref().unwrap()[0].as_ref().unwrap().chemin_relatif.clone();
+        let abs = dir.path().join(&chemin);
+        assert_eq!(fs::read(&abs).unwrap(), DOCUMENT_FIXTURE_V3);
+        drop(prep);
+        assert!(!abs.exists());
+        // Gardé : reste après la fin de la lecture.
+        let (p, mut prep) = lire_sauvegarde_en_cours(dir.path(), &jeton, CODE_FIXTURE_V3, true, &|| Ok(())).unwrap();
+        let chemin = p.documents_prepares.as_ref().unwrap()[0].as_ref().unwrap().chemin_relatif.clone();
+        prep.as_mut().unwrap().garder(std::slice::from_ref(&chemin));
+        drop(prep);
+        assert_eq!(fs::read(dir.path().join(&chemin)).unwrap(), DOCUMENT_FIXTURE_V3);
+        // Session fermée pendant la lecture : rien rendu, rien laissé.
+        let err = lire_sauvegarde_en_cours(dir.path(), &jeton, CODE_FIXTURE_V3, true, &|| Err("Non authentifié".to_string())).err().unwrap();
+        assert_eq!(err, "Non authentifié");
+        assert_eq!(fs::read_dir(dir.path().join("documents")).unwrap().filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "pdf")).count(), 1);
+    }
+
+    #[test]
+    fn ancien_format_trop_gros_refuse_sans_tout_lire() {
+        // Fichier `PCREXP02` plus gros que 225 Mo : refusé avant toute dérivation.
+        struct Infini(u64);
+        impl Read for Infini {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = buf.len().min(1 << 20);
+                for (i, b) in buf[..n].iter_mut().enumerate() {
+                    let pos = self.0 + i as u64;
+                    *b = if pos < 8 { b"PCREXP02"[pos as usize] } else { 0 };
+                }
+                self.0 += n as u64;
+                Ok(n)
+            }
+        }
+        let err = lire_sauvegarde(Infini(0), "x", &mut sauvegarde_flux::IgnorerDocuments, &|| Ok(())).unwrap_err();
+        assert_eq!(err, ERREUR_ANCIEN_TROP_GROS);
+        // Fichier vide ou trop court : pas un export.
+        for f in [&b""[..], &b"PCR"[..]] {
+            assert_eq!(lire_sauvegarde(f, "x", &mut sauvegarde_flux::IgnorerDocuments, &|| Ok(())).unwrap_err(), ERREUR_PAS_UN_EXPORT);
+        }
+    }
+
+    #[test]
+    fn ancien_format_pcrexp02_toujours_ecrit_par_les_tests() {
         let (b64, code) = encrypt_payload(&payload_vide(), "ABCDE-FGHJK").unwrap();
         let f = octets(&b64);
         assert!(f.starts_with(b"PCREXP02"));
@@ -4155,7 +4498,8 @@ mod tests {
         );
         // v2 = RFC 9106 § 4, second jeu recommandé (64 Mio, 3 passes, 4 voies).
         assert_eq!(FormatChiffrement::V2.parametres_argon2(), (65536, 3, 4));
-        assert_eq!(FORMAT_CHIFFREMENT_ECRIT, FormatChiffrement::V2);
+        // v3 (lot S) : mêmes paramètres que la v2.
+        assert_eq!(sauvegarde_flux::ARGON2_V3, FormatChiffrement::V2.parametres_argon2());
     }
 
     #[test]
@@ -4196,8 +4540,9 @@ mod tests {
     fn version_inconnue_tronque_ou_autre_fichier_refuses() {
         let f = chiffrer_sauvegarde(b"x", "ABCDEFGHJK").unwrap();
         let mut recente = f.clone();
-        recente[..LONGUEUR_VERSION].copy_from_slice(b"PCREXP03");
+        recente[..LONGUEUR_VERSION].copy_from_slice(b"PCREXP04");
         assert_eq!(dechiffrer_sauvegarde(&recente, "ABCDEFGHJK").unwrap_err(), ERREUR_VERSION_RECENTE);
+        assert_eq!(lire_fichier_import(&general_purpose::STANDARD.encode(&recente), "ABCDEFGHJK").unwrap_err(), ERREUR_VERSION_RECENTE);
         recente[..LONGUEUR_VERSION].copy_from_slice(b"PCREXP99");
         assert_eq!(dechiffrer_sauvegarde(&recente, "ABCDEFGHJK").unwrap_err(), ERREUR_VERSION_RECENTE);
         // Version abîmée ou inférieure : pas « plus récente » (mettre à jour n'y changerait rien).
@@ -4281,6 +4626,7 @@ mod tests {
             maintenances_preventives: vec![json!({"id": 1, "appareil_id": 3, "date_realisation": "2026-06-06"})],
             grilles_vt_interne: vec![json!({"id": 1, "libelle": "Grille"})],
             documents: vec![json!({"id": 1, "nom": "rapport.pdf", "contenu": general_purpose::STANDARD.encode([0u8, 1, 2, 255, 254, 37, 80, 68, 70])})],
+            documents_prepares: None,
         }
     }
 
@@ -4315,6 +4661,132 @@ mod tests {
         assert_ne!(&octets(&b64)[..8], b"PCREXP01");
     }
 
+    /// Lot S (revue data-integrity 1) : les mêmes documents importés depuis une sauvegarde
+    /// `PCREXP02` (contenus en base64 dans le JSON, comme avant le lot S) et depuis une sauvegarde
+    /// `PCREXP03` (par morceaux) donnent les mêmes lignes et les mêmes fichiers : document
+    /// d'exactement 50 Mo, document vide, nom en unicode, noms en double ; le document de plus de
+    /// 50 Mo est signalé à l'export, jamais exclu en silence. Aucun fichier sans ligne ni ligne
+    /// sans fichier, aucun marqueur laissé.
+    #[test]
+    fn documents_importes_identiques_depuis_pcrexp02_et_pcrexp03() {
+        let src_dir = tempfile::tempdir().unwrap();
+        let src = db_vide();
+        src.execute_batch("INSERT INTO etablissement (id, denomination) VALUES (1, 'Etab');").unwrap();
+        let mut gros = b"%PDF-1.7 ".to_vec();
+        gros.resize(crate::commands::import_maintenance::DOCUMENT_MAX, b'a');
+        let mut trop_gros = gros.clone();
+        trop_gros.push(b'b');
+        let fichiers: Vec<(i64, &str, Vec<u8>)> = vec![
+            (10, "exact.pdf", gros),
+            (11, "vide.pdf", Vec::new()),
+            (12, "Rapport été ✓ №1 — Œuvre.pdf", b"%PDF-1.4 unicode".to_vec()),
+            (13, "doublon.pdf", b"%PDF-1.4 premier".to_vec()),
+            (14, "doublon.pdf", b"%PDF-1.4 second".to_vec()),
+            (15, "photo.png", b"\x89PNG\r\n\x1a\n image".to_vec()),
+            (16, "gros.pdf", trop_gros),
+        ];
+        fs::create_dir_all(src_dir.path().join("documents")).unwrap();
+        let mut appareils = Vec::new();
+        for (id, nom, contenu) in &fichiers {
+            src.execute("INSERT INTO appareil (id, etablissement_id, designation) VALUES (?1, 1, ?2)", rusqlite::params![id, format!("Appareil {id}")]).unwrap();
+            let chemin = format!("documents/src-{id}.bin");
+            fs::write(src_dir.path().join(&chemin), contenu).unwrap();
+            src.execute(
+                "INSERT INTO document (entity_type, entity_id, type_document, nom_fichier, chemin_relatif) VALUES ('appareil', ?1, 'notice', ?2, ?3)",
+                rusqlite::params![id, nom, chemin],
+            )
+            .unwrap();
+            appareils.push(json!({"id": id, "etablissement_id": 1, "designation": format!("Appareil {id}"), "utilisation_partagee": 0}));
+        }
+        let bilan = crate::commands::import_maintenance::exporter_documents(&src, src_dir.path()).unwrap();
+        assert_eq!(bilan.documents.len(), 6);
+        assert_eq!(bilan.manquants, 0);
+        assert_eq!(bilan.trop_volumineux.len(), 1);
+        assert!(bilan.trop_volumineux[0].starts_with("gros.pdf — "), "{:?}", bilan.trop_volumineux);
+        let donnees = ExportPayload {
+            version: FORMAT_EXPORT,
+            etablissements: vec![json!({"id": 1, "denomination": "Etab"})],
+            appareils,
+            ..payload_vide()
+        };
+
+        // PCREXP02 : contenus en base64 dans le JSON (même liste de documents).
+        let mut v2 = ExportPayload { ..donnees.clone() };
+        v2.documents = bilan
+            .documents
+            .iter()
+            .map(|d| {
+                let mut m = d.meta.clone();
+                m["contenu"] = json!(general_purpose::STANDARD.encode(fs::read(src_dir.path().join(&d.chemin_relatif)).unwrap()));
+                m
+            })
+            .collect();
+        let (b64, code_v2) = encrypt_payload(&v2, "ABCDE-FGHJK").unwrap();
+        drop(v2);
+        let fichier_v2 = octets(&b64);
+        drop(b64);
+        assert!(fichier_v2.starts_with(b"PCREXP02"));
+
+        // PCREXP03 : documents lus au fil de l'eau depuis leurs fichiers.
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(serde_json::to_string(&donnees).unwrap().as_bytes()).unwrap();
+        let gz = gz.finish().unwrap();
+        let jeton = sauvegarde_flux::nouveau_jeton();
+        let (_, bilan_ecriture) =
+            sauvegarde_flux::ecrire_export_en_cours(src_dir.path(), &jeton, "AB3KD7XQ2MPR9TW4", &gz, &bilan.documents, &|| Ok(())).unwrap();
+        assert_eq!((bilan_ecriture.documents, bilan_ecriture.abandonnes), (6, 0));
+        assert!(bilan_ecriture.trop_volumineux.is_empty());
+        let fichier_v3 = fs::read(sauvegarde_flux::chemin_en_cours(src_dir.path(), Sens::Export, &jeton).unwrap()).unwrap();
+        assert!(fichier_v3.starts_with(b"PCREXP03"));
+
+        type Ligne = (i64, String, String, Vec<u8>);
+        let importer_fichier = |fichier: &[u8], code: &str| -> (Vec<Ligne>, usize) {
+            let dir = tempfile::tempdir().unwrap();
+            let jeton = deposer_import(dir.path(), fichier);
+            let (payload, mut prep) = lire_sauvegarde_en_cours(dir.path(), &jeton, code, true, &|| Ok(())).unwrap();
+            let mut dst = db_vide();
+            let tx = dst.transaction().unwrap();
+            let r = super::importer_payload(&tx, &payload, &[], None, &Default::default(), &Default::default(), &Default::default(), "2026-12-08").unwrap();
+            let ecrits = crate::commands::import_maintenance::ecrire_documents(dir.path(), &payload, &r.documents_a_ecrire).unwrap();
+            tx.commit().unwrap();
+            if let Some(p) = prep.as_mut() {
+                p.garder(&ecrits);
+            }
+            drop(prep);
+            drop(payload);
+            let lignes: Vec<(i64, String, String, String)> = dst
+                .prepare("SELECT entity_id, type_document, nom_fichier, chemin_relatif FROM document ORDER BY entity_id")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            // Exactement un fichier par ligne : ni fichier sans ligne, ni marqueur laissé.
+            let mut sur_disque: Vec<String> = fs::read_dir(dir.path().join("documents"))
+                .unwrap()
+                .map(|e| format!("documents/{}", e.unwrap().file_name().to_string_lossy()))
+                .collect();
+            sur_disque.sort();
+            let mut references: Vec<String> = lignes.iter().map(|l| l.3.clone()).collect();
+            references.sort();
+            assert_eq!(sur_disque, references);
+            let lignes = lignes.into_iter().map(|(id, t, nom, chemin)| (id, t, nom, fs::read(dir.path().join(chemin)).unwrap())).collect();
+            (lignes, r.documents_non_importes)
+        };
+        let (lignes_v2, non_importes_v2) = importer_fichier(&fichier_v2, &code_v2);
+        drop(fichier_v2);
+        let (lignes_v3, non_importes_v3) = importer_fichier(&fichier_v3, "ab3k-d7xq-2mpr-9tw4");
+        assert_eq!(lignes_v2, lignes_v3);
+        // Document vide : non importé, dans les deux formats.
+        assert_eq!((non_importes_v2, non_importes_v3), (1, 1));
+        let attendus: Vec<(i64, &[u8])> =
+            fichiers.iter().filter(|(id, _, c)| !c.is_empty() && *id != 16).map(|(id, _, c)| (*id, c.as_slice())).collect();
+        assert_eq!(lignes_v3.iter().map(|l| (l.0, l.3.as_slice())).collect::<Vec<_>>(), attendus);
+        assert_eq!(lignes_v3[0].3.len(), crate::commands::import_maintenance::DOCUMENT_MAX);
+        assert_eq!(lignes_v3[1].2, crate::commands::document::nom_fichier_sur("Rapport été ✓ №1 — Œuvre.pdf", "document.pdf"));
+        assert_eq!((lignes_v3[2].2.as_str(), lignes_v3[3].2.as_str()), ("doublon.pdf", "doublon.pdf"));
+    }
+
     #[test]
     fn pcrexp02_tronque_jamais_lu_partiellement() {
         let (b64, code) = encrypt_payload(&payload_complet_avec_documents(), "ABCDE-FGHJK").unwrap();
@@ -4340,21 +4812,51 @@ mod tests {
     }
 
     #[test]
-    fn chiffrement_hors_verrou_rien_rendu_apres_deconnexion() {
+    fn export_en_cours_rien_laisse_apres_deconnexion_puis_relu_au_format_pcrexp03() {
+        let dir = tempfile::tempdir().unwrap();
         let session = auth_totp::SessionState::new();
-        let chiffrer = |s: &auth_totp::SessionState| {
-            tauri::async_runtime::block_on(chiffrer_sauvegarde_hors_verrou(
-                Zeroizing::new(b"contenu".to_vec()),
-                Zeroizing::new("AB3KD7XQ2MPR9TW4".to_string()),
-                s,
-            ))
+        let gz_de = |p: &ExportPayload| {
+            let mut e = GzEncoder::new(Vec::new(), Compression::default());
+            e.write_all(serde_json::to_string(p).unwrap().as_bytes()).unwrap();
+            e.finish().unwrap()
+        };
+        // Comme l'export : documents hors du JSON (cadres du flux, aucun ici).
+        let donnees = ExportPayload { documents: vec![], ..payload_complet_avec_documents() };
+        let gz = gz_de(&donnees);
+        let jeton = sauvegarde_flux::nouveau_jeton();
+        let ecrire = |s: &auth_totp::SessionState| {
+            sauvegarde_flux::ecrire_export_en_cours(dir.path(), &jeton, "AB3KD7XQ2MPR9TW4", &gz, &[], &|| auth_totp::ensure_authenticated(s))
         };
         // Session fermée pendant la dérivation : ni fichier ni code rendus.
-        assert_eq!(chiffrer(&session).unwrap_err(), "Non authentifié");
+        assert_eq!(ecrire(&session).unwrap_err(), "Non authentifié");
+        assert!(!sauvegarde_flux::chemin_en_cours(dir.path(), Sens::Export, &jeton).unwrap().exists());
         *session.authenticated.lock() = true;
-        let f = chiffrer(&session).unwrap();
-        assert!(f.starts_with(b"PCREXP02"));
-        assert_eq!(dechiffrer_sauvegarde(&f, "ab3k-d7xq-2mpr-9tw4").unwrap().as_slice(), b"contenu");
+        let (taille, _) = ecrire(&session).unwrap();
+        let chemin = sauvegarde_flux::chemin_en_cours(dir.path(), Sens::Export, &jeton).unwrap();
+        let f = fs::read(&chemin).unwrap();
+        assert_eq!(f.len() as u64, taille);
+        assert!(f.starts_with(b"PCREXP03"));
+        let lu = lire_sauvegarde(std::io::Cursor::new(f), "ab3k-d7xq-2mpr-9tw4", &mut sauvegarde_flux::IgnorerDocuments, &|| Ok(())).unwrap();
+        assert_eq!(serde_json::to_value(&lu).unwrap(), serde_json::to_value(&donnees).unwrap());
+        // Un JSON portant des documents n'est jamais accepté dans ce format.
+        let jeton2 = sauvegarde_flux::nouveau_jeton();
+        sauvegarde_flux::ecrire_export_en_cours(dir.path(), &jeton2, "AB3KD7XQ2MPR9TW4", &gz_de(&payload_complet_avec_documents()), &[], &|| Ok(())).unwrap();
+        let f = fs::read(sauvegarde_flux::chemin_en_cours(dir.path(), Sens::Export, &jeton2).unwrap()).unwrap();
+        let err = lire_sauvegarde(std::io::Cursor::new(f), "AB3KD7XQ2MPR9TW4", &mut sauvegarde_flux::IgnorerDocuments, &|| Ok(())).unwrap_err();
+        assert_eq!(err, sauvegarde_flux::ERREUR_ABIME);
+    }
+
+    /// Enregistrement à l'emplacement choisi : recopie au fil de l'eau, temporaire puis
+    /// renommage, ancien fichier remplacé.
+    #[test]
+    fn ecriture_atomique_depuis_un_flux_recopie_tout() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("sauvegarde.pcrexp");
+        fs::write(&dest, b"ancien").unwrap();
+        let contenu: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        ecrire_fichier_atomique_depuis(&dest, &mut std::io::Cursor::new(&contenu)).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), contenu);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -4422,7 +4924,8 @@ mod tests {
     fn resultat_export_masque_le_code_et_format_inchange() {
         let r = ExportEncryptedResult {
             code: "AB3K-D7XQ-2MPR-9TW4".to_string(),
-            file_b64: "eA==".to_string(),
+            fichier: "0123456789abcdef0123456789abcdef".to_string(),
+            taille: 1,
             documents_manquants: 0,
             documents_trop_volumineux: 0,
             documents_exclus: vec![],
@@ -4541,6 +5044,35 @@ mod tests {
         let (b64, code) = encrypt_json(json, "FIXTR-V2CD3").unwrap();
         assert_eq!(code, "FIXTR-V2CD3");
         std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/sauvegarde_pcrexp02.pcrexp"), b64).unwrap();
+    }
+
+    /// Génère `tests/fixtures/sauvegarde_pcrexp03.pcrexp` (base64 du fichier) avec
+    /// `PCR_REGENERER_FIXTURE=3` : même contenu que les précédentes, un document joint.
+    #[test]
+    #[ignore]
+    fn generer_fixture_pcrexp03() {
+        if std::env::var("PCR_REGENERER_FIXTURE").as_deref() != Ok("3") {
+            return;
+        }
+        let json = r#"{"version":4,"exported_at":"2026-12-07T10:00:00+00:00","etablissements":[{"id":1,"denomination":"Établissement fictif (fixture)"}],"travailleurs":[{"id":1,"etablissement_id":1,"nom":"Fictif","prenom":"Alice"}],"appareils":[],"habilitations":[],"verifications":[],"controles_qualite":[],"travailleurs_appareils":[]}"#;
+        let mut e = GzEncoder::new(Vec::new(), Compression::default());
+        e.write_all(json.as_bytes()).unwrap();
+        let gz = e.finish().unwrap();
+        let en_tete = sauvegarde_flux::EnTeteV3::nouveau();
+        let cle = sauvegarde_flux::deriver_cle_v3(CODE_FIXTURE_V3, en_tete.sel()).unwrap();
+        let doc = sauvegarde_flux::DocumentAExporter {
+            meta: json!({"id": 1, "entity_type": "appareil", "entity_id": 1, "type_document": "notice", "nom_fichier": "rapport.pdf", "uploaded_at": null}),
+            chemin_relatif: "documents/1.pdf".to_string(),
+        };
+        let ouvrir = |_: &sauvegarde_flux::DocumentAExporter| -> std::io::Result<(Box<dyn Read>, u64)> {
+            Ok((Box::new(DOCUMENT_FIXTURE_V3), DOCUMENT_FIXTURE_V3.len() as u64))
+        };
+        let (f, _) = sauvegarde_flux::ecrire_sauvegarde(Vec::new(), &cle, &en_tete, &gz, &[doc], &ouvrir, &|| Ok(())).unwrap();
+        std::fs::write(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/sauvegarde_pcrexp03.pcrexp"),
+            general_purpose::STANDARD.encode(f),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -10414,6 +10946,31 @@ au joint"));
         assert_eq!(r.lignes_non_importees, 1);
         let n: i64 = tx.query_row("SELECT COUNT(*) FROM verification_technique", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 1);
+    }
+
+    /// Revue sécurité 2 : valeurs JSON comptées sans lecture (chaînes et échappements ignorés),
+    /// refus au-delà de la borne ; des données réelles en sont loin.
+    #[test]
+    fn valeurs_json_comptees_et_bornees() {
+        // 1 + `{` + `:` + `[` + 2 `,` = 6 (pour 5 valeurs et une clé).
+        let json = r#"{"a":[0,1,2]}"#;
+        assert!(verifier_valeurs_json_bornees(json, 6).is_ok());
+        assert_eq!(verifier_valeurs_json_bornees(json, 5).err().as_deref(), Some(ERREUR_TROP_DE_VALEURS));
+        // Ponctuation dans une chaîne, guillemet et barre oblique échappés : non comptés.
+        let json = r#"{"a":"x,y:[{\"],\\"}"#;
+        assert!(verifier_valeurs_json_bornees(json, 3).is_ok());
+        assert!(verifier_valeurs_json_bornees(json, 2).is_err());
+        // Données réelles : bien moins d'une valeur pour 8 octets.
+        let p = ExportPayload {
+            travailleurs: (0..1000)
+                .map(|i| json!({"id": i, "etablissement_id": 1, "nom": "Fictif", "prenom": "Zoé", "date_naissance": "1980-01-01",
+                    "categorie": "A", "suivi_medical": "SIR", "dosimetrie": true, "notes": null}))
+                .collect(),
+            ..payload_vide()
+        };
+        let texte = serde_json::to_string(&p).unwrap();
+        assert!(verifier_valeurs_json_bornees(&texte, texte.len() as u64 / 8).is_ok());
+        assert!(verifier_valeurs_json(&texte).is_ok());
     }
 
     #[test]
