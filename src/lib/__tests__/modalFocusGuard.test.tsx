@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { renderWithProviders, screen, within } from '../../test/test-utils';
 import { installerGardeFocusModale, modaleOuverte } from '../modalFocusGuard';
 import TravailleursList from '../../modules/travailleurs/TravailleursList';
+import ReinitialisationApplication from '../../modules/auth/ReinitialisationApplication';
 
 // Revue UI/UX cycle 1 (hors lot), corrigé au cycle data-integrity 1 : Tab hors de la fenêtre
 // « Ajouter un travailleur » atteignait les liens de la barre latérale derrière le fond.
@@ -50,6 +51,65 @@ describe('installerGardeFocusModale', () => {
     premier.focus();
     expect(tab(true).defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(dernier);
+  });
+
+  // Revue sécurité cycle 1 (hors lot) : la garde, installée au démarrage, passait AVANT les pièges
+  // posés ensuite sur le document (useFocusTrap, fenêtre de réinitialisation) et déplaçait le focus
+  // une seconde fois. Elle écoute désormais la fenêtre et laisse faire un piège qui a déjà agi.
+  it('piegeDuDocumentDejaApplique_laGardeNeDeplacePasLeFocusUneSecondeFois', () => {
+    const { premier, dernier } = page();
+    const milieu = document.getElementById('milieu') as HTMLInputElement;
+    const piege = (e: KeyboardEvent) => {
+      if (e.key === 'Tab' && document.activeElement === dernier) {
+        e.preventDefault();
+        milieu.focus();
+      }
+    };
+    document.addEventListener('keydown', piege);
+    try {
+      dernier.focus();
+      expect(tab().defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(milieu);
+      expect(document.activeElement).not.toBe(premier);
+    } finally {
+      document.removeEventListener('keydown', piege);
+    }
+  });
+
+  it('retirer_neLaissePlusAucunEcouteur', () => {
+    const { dernier } = page();
+    retirer();
+    dernier.focus();
+    expect(tab().defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(dernier);
+    retirer = installerGardeFocusModale();
+  });
+
+  it('fenetreDeReinitialisation_TabResteDedansEtEffacerResteExige', async () => {
+    vi.mocked(invoke).mockResolvedValue(undefined);
+    const onTerminee = vi.fn();
+    const { unmount } = renderWithProviders(<ReinitialisationApplication onTerminee={onTerminee} />);
+    await userEvent.click(screen.getByRole('button', { name: "Code perdu ? Réinitialiser l'application" }));
+    const dialogue = screen.getByRole('alertdialog');
+    const champ = within(dialogue).getByRole('textbox');
+    const annuler = within(dialogue).getByRole('button', { name: 'Annuler' });
+    const effacer = within(dialogue).getByRole('button', { name: 'Tout effacer définitivement' });
+    // Sans le mot, le bouton reste inactif : la garde ne le rend jamais atteignable ni actif.
+    expect(effacer).toBeDisabled();
+    annuler.focus();
+    await userEvent.tab();
+    expect(dialogue.contains(document.activeElement)).toBe(true);
+    await userEvent.click(champ);
+    await userEvent.type(champ, 'EFFACER');
+    expect(champ).toHaveValue('EFFACER');
+    expect(effacer).toBeEnabled();
+    await userEvent.tab();
+    await userEvent.tab();
+    await userEvent.tab();
+    expect(dialogue.contains(document.activeElement)).toBe(true);
+    await userEvent.click(effacer);
+    expect(invoke).toHaveBeenCalledWith('reinitialiser_application', { confirmation: 'EFFACER' });
+    unmount();
   });
 
   it('tabAuMilieu_laisseLeNavigateurAvancer', () => {

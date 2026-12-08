@@ -77,10 +77,14 @@ export function installerGardeFocusModale(doc: Document = document): () => void 
     (arriere ? items[items.length - 1] : items[0]).focus();
   };
 
-  doc.addEventListener('keydown', surTouche);
+  // Tab écouté sur la fenêtre, donc APRÈS les pièges posés sur le document (useFocusTrap, fenêtre
+  // de réinitialisation), même installés plus tard : s'ils ont déjà déplacé le focus
+  // (`defaultPrevented`), la garde ne le déplace pas une seconde fois.
+  const cibleTouche: Document | Window = doc.defaultView ?? doc;
+  cibleTouche.addEventListener('keydown', surTouche as EventListener);
   doc.addEventListener('focusin', surFocus);
   return () => {
-    doc.removeEventListener('keydown', surTouche);
+    cibleTouche.removeEventListener('keydown', surTouche as EventListener);
     doc.removeEventListener('focusin', surFocus);
   };
 }
