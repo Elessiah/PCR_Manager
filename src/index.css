@@ -36,6 +36,11 @@
   --neutral-bg: #f3f4f7;
   --neutral-border: #d8dce6;
 
+  /* Pastilles de domaine de la page Actions (lot U), contraste ≥ 3:1 sur blanc */
+  --dom-travailleurs: #2f63c4;
+  --dom-appareils: #8a3fb8;
+  --dom-etablissement: #0f7a73;
+
   --radius: 6px;
   --radius-sm: 4px;
   --shadow-sm: 0 1px 0 rgba(226, 229, 238, 0.7);

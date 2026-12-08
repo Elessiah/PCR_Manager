@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery, useQueries } from '@tanstack/react-query';
-import { useNavigate } from 'react-router';
+import { useNavigate, useSearchParams } from 'react-router';
 import { ChevronRight } from 'lucide-react';
 import { api } from '../../lib/api';
 import { statusFromDate, statusToBadgeVariant } from '../../lib/status';
@@ -21,12 +21,23 @@ import { useTodayIso } from '../../hooks/useMidnightRefresh';
 import { Button } from '../../components/ui/Button';
 import { ArFaitModal } from '../appareils/ArFaitModal';
 import type { StatusColor } from '../../lib/status';
+import {
+  DOMAINE_DE,
+  adresseNormalisee,
+  FILTRES_PAR_DEFAUT,
+  LIBELLE_DOMAINE,
+  appliquerFiltres,
+  ecrireFiltres,
+  filtresActifs,
+  lireFiltres,
+  type ActionCategory,
+  type Filtres,
+} from './actionFilters';
+import { ActionFiltersBar, PastilleDomaine } from './ActionFiltersBar';
 
 /** Délai d'alerte « À prévoir » des items sans délai (non renseignés : sans effet). */
 const SANS_DELAI = 3;
 
-type FilterValue = 'tout' | 'en_retard' | 'a_venir' | 'non_renseigne' | 'verification' | 'formation' | 'controle' | 'visite_med' | 'dosimetrie' | 'formation_appareil' | 'evaluation' | 'etablissement' | 'rapport';
-type ActionCategory = 'verification' | 'controle' | 'formation' | 'visite_med' | 'dosimetrie' | 'formation_appareil' | 'evaluation' | 'etablissement' | 'rapport';
 
 interface Action {
   id: string;
@@ -48,7 +59,20 @@ interface Action {
 
 export default function Actions() {
   const navigate = useNavigate();
-  const [filter, setFilter] = useState<FilterValue>('tout');
+  // Filtres gardés dans l'adresse (`?statut=&categorie=`, lot U) : retour arrière / avant.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const filtres = lireFiltres(searchParams);
+  const changerFiltres = (f: Filtres) => {
+    const next = ecrireFiltres(searchParams, f);
+    // Bouton déjà actif : pas de nouvelle entrée d'historique (le retour arrière resterait sans effet).
+    if (next.toString() !== searchParams.toString()) setSearchParams(next);
+  };
+  // Adresse ancienne (`?statut=a_venir`) ou valeur inconnue : réécrite tout de suite, en
+  // remplaçant l'entrée d'historique (pas de nouvelle entrée, le retour arrière reste direct).
+  useEffect(() => {
+    const canonique = adresseNormalisee(searchParams);
+    if (canonique) setSearchParams(canonique, { replace: true });
+  }, [searchParams, setSearchParams]);
   const [arEnCours, setArEnCours] = useState<{ itemId: number; depuis: string; libelle: string } | null>(null);
   const jour = useTodayIso();
 
@@ -214,18 +238,6 @@ export default function Actions() {
     return s === 'en_retard' || s === 'a_prevoir' || s === 'non_applicable';
   });
 
-  const countByStatus = (status: string): number => {
-    return allActions.filter(a => actionStatus(a) === status).length;
-  };
-
-  const countByCategorie = (categorie: ActionCategory): number => {
-    return allActions.filter(a => a.categorie === categorie).length;
-  };
-
-  const countNonRenseigne = (): number => {
-    return allActions.filter(a => actionStatus(a) === 'non_applicable').length;
-  };
-
   const typeLabel = (categorie: ActionCategory): string => {
     const labels: Record<ActionCategory, string> = {
       verification: 'Vérification',
@@ -262,41 +274,9 @@ export default function Actions() {
 
   const relDay = (deadline: string | null): string => relativeDayLabel(deadline);
 
-  const filters = [
-    { value: 'tout' as FilterValue, label: 'Tout', count: allActions.length },
-    { value: 'en_retard' as FilterValue, label: 'En retard', count: countByStatus('en_retard') },
-    { value: 'a_venir' as FilterValue, label: 'À venir', count: countByStatus('a_prevoir') },
-    { value: 'non_renseigne' as FilterValue, label: 'Non renseigné', count: countNonRenseigne() },
-    { value: 'verification' as FilterValue, label: 'Vérifications', count: countByCategorie('verification') },
-    { value: 'formation' as FilterValue, label: 'Formation RP', count: countByCategorie('formation') },
-    { value: 'controle' as FilterValue, label: 'Contrôle', count: countByCategorie('controle') },
-    { value: 'visite_med' as FilterValue, label: 'Visite méd.', count: countByCategorie('visite_med') },
-    { value: 'dosimetrie' as FilterValue, label: 'Dosimétrie', count: countByCategorie('dosimetrie') },
-    { value: 'formation_appareil' as FilterValue, label: 'Formation appareils', count: countByCategorie('formation_appareil') },
-    { value: 'evaluation' as FilterValue, label: 'Évaluations', count: countByCategorie('evaluation') },
-    { value: 'etablissement' as FilterValue, label: 'Établissement', count: countByCategorie('etablissement') },
-    { value: 'rapport' as FilterValue, label: 'Rapports', count: countByCategorie('rapport') },
-  ];
-
-  const filtered = allActions.filter((action) => {
-    if (filter === 'tout') return true;
-
-    const status = actionStatus(action);
-    if (filter === 'en_retard') return status === 'en_retard';
-    if (filter === 'a_venir') return status === 'a_prevoir';
-    if (filter === 'non_renseigne') return status === 'non_applicable';
-    if (filter === 'controle') return action.categorie === 'controle';
-    if (filter === 'verification') return action.categorie === 'verification';
-    if (filter === 'rapport') return action.categorie === 'rapport';
-    if (filter === 'formation') return action.categorie === 'formation';
-    if (filter === 'visite_med') return action.categorie === 'visite_med';
-    if (filter === 'dosimetrie') return action.categorie === 'dosimetrie';
-    if (filter === 'formation_appareil') return action.categorie === 'formation_appareil';
-    if (filter === 'evaluation') return action.categorie === 'evaluation';
-    if (filter === 'etablissement') return action.categorie === 'etablissement';
-
-    return true;
-  });
+  const { resultat: filtered, compteStatut, compteCategorie } = appliquerFiltres(allActions, filtres, actionStatus);
+  const actifs = filtresActifs(filtres);
+  const reinitialiser = () => changerFiltres(FILTRES_PAR_DEFAUT);
 
   // Tri :
   // 1. En retard → À prévoir
@@ -341,19 +321,17 @@ export default function Actions() {
         sub="Toutes les échéances réglementaires à effectuer"
       />
 
-      <div className="inline-flex bg-surface2 border border-border rounded p-[3px] gap-[2px]">
-        {filters.map((f) => (
-          <button
-            key={f.value}
-            onClick={() => setFilter(f.value)}
-            className={`border-0 px-[11px] py-[5px] font-semibold text-[12.5px] rounded-sm ${
-              filter === f.value ? 'bg-surface text-text shadow-sm' : 'bg-transparent text-textMuted'
-            }`}
-          >
-            {f.label} <span className="font-mono text-[11.5px] opacity-60 ml-1.5">{f.count}</span>
-          </button>
-        ))}
-      </div>
+      <ActionFiltersBar
+        filtres={filtres}
+        compteStatut={compteStatut}
+        compteCategorie={compteCategorie}
+        nombreResultats={filtered.length}
+        actifs={actifs}
+        // Second clic sur un filtre actif : il se désactive (retour à « Tout » / « Toutes »).
+        onStatut={(statut) => changerFiltres({ ...filtres, statut: statut === filtres.statut ? 'tout' : statut })}
+        onCategorie={(categorie) => changerFiltres({ ...filtres, categorie: categorie === filtres.categorie ? 'toutes' : categorie })}
+        onReinitialiser={reinitialiser}
+      />
 
       <Card className="p-0 overflow-hidden">
         <Table>
@@ -372,7 +350,14 @@ export default function Actions() {
             {filtered.length === 0 ? (
               <TR>
                 <TD colSpan={7} className="text-center text-textSoft py-10">
-                  Aucune action
+                  {actifs ? (
+                    <div className="space-y-3">
+                      <p>Aucune action ne correspond aux filtres choisis.</p>
+                      <Button size="sm" onClick={reinitialiser}>Réinitialiser les filtres</Button>
+                    </div>
+                  ) : (
+                    'Aucune action'
+                  )}
                 </TD>
               </TR>
             ) : (
@@ -391,7 +376,7 @@ export default function Actions() {
                     <TD className="font-semibold">{action.cible.label}</TD>
                     <TD className="text-textMuted">{action.libelle}</TD>
                     <TD>
-                      <Badge variant="neutral" icon={null}>
+                      <Badge variant="neutral" icon={<PastilleDomaine domaine={DOMAINE_DE[action.categorie]} />} title={LIBELLE_DOMAINE[DOMAINE_DE[action.categorie]]}>
                         {typeLabel(action.categorie)}
                       </Badge>
                     </TD>

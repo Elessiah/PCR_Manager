@@ -260,7 +260,7 @@ describe('Actions', () => {
     // Total en retard = 3
     expect(enRetardButton?.textContent).toContain('3');
 
-    const aVenirButton = buttons.find((btn) => btn.textContent?.includes('À venir'));
+    const aVenirButton = buttons.find((btn) => btn.textContent?.includes('À prévoir'));
     // Vérification (2025-06-15 + 1yr = 2026-06-15) → a_prevoir
     // CQ 2 (2026-06-15) → a_prevoir
     // Visite Jean Dupont (peremption 2026-06-01) → a_prevoir
@@ -302,9 +302,9 @@ describe('Actions', () => {
     });
 
     // Check for filter buttons using role to avoid ambiguity with subtitle text
-    expect(screen.getByRole('button', { name: /Tout/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Tout [0-9]/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /En retard/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /À venir/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /À prévoir/ })).toBeInTheDocument();
   });
 
   it('should generate Formation action from habilitation date_formation + 1 year', async () => {

@@ -16,7 +16,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { renderWithProviders, screen, waitFor, fireEvent } from '../../../test/test-utils'
+import { renderWithProviders, screen, waitFor, fireEvent, within } from '../../../test/test-utils'
 import { invoke } from '@tauri-apps/api/core'
 import Actions from '../Actions'
 import type { Travailleur, Habilitation, Appareil, VerificationTechnique, ControleQualite } from '../../../types/domain'
@@ -190,15 +190,16 @@ describe('Actions — travailleurs avec items en retard/à prévoir', () => {
     it('le badge de statut est "À prévoir"', async () => {
       renderWithProviders(<Actions />, { route: '/actions' })
       await waitFor(() => {
-        const badge = screen.getByText('À prévoir')
+        // « À prévoir » est aussi le libellé du filtre : on cible le badge dans le tableau.
+        const badge = within(screen.getByRole('table')).getByText('À prévoir')
         expect(badge.closest('span')).toHaveClass('bg-warnBg')
       })
     })
 
-    it('le filtre "À venir" compte 1 action', async () => {
+    it('le filtre "À prévoir" compte 1 action', async () => {
       renderWithProviders(<Actions />, { route: '/actions' })
       await waitFor(() => {
-        const btn = screen.getByRole('button', { name: /À venir/ })
+        const btn = screen.getByRole('button', { name: /À prévoir/ })
         expect(btn.textContent).toContain('1')
       })
     })
@@ -235,7 +236,7 @@ describe('Actions — travailleurs avec items en retard/à prévoir', () => {
     it('le compteur "Tout" est à 5 (5 champs non renseignés)', async () => {
       renderWithProviders(<Actions />, { route: '/actions' })
       await waitFor(() => {
-        const btn = screen.getByRole('button', { name: /Tout/ })
+        const btn = screen.getByRole('button', { name: /^Tout [0-9]/ })
         expect(btn.textContent).toContain('5')
       })
     })
@@ -342,7 +343,7 @@ describe('Actions — ordre de tri : En retard → À prévoir, deadline croissa
   it('affiche 29 actions au total (4 en retard + 2 à prévoir + 23 Non renseigné, dont 2 CQ externes jamais saisis)', async () => {
     renderWithProviders(<Actions />, { route: '/actions' })
     await waitFor(() => {
-      const btn = screen.getByRole('button', { name: /Tout/ })
+      const btn = screen.getByRole('button', { name: /^Tout [0-9]/ })
       expect(btn.textContent).toContain('29')
     })
   })
@@ -355,10 +356,10 @@ describe('Actions — ordre de tri : En retard → À prévoir, deadline croissa
     })
   })
 
-  it('le filtre "À venir" compte 2 actions', async () => {
+  it('le filtre "À prévoir" compte 2 actions', async () => {
     renderWithProviders(<Actions />, { route: '/actions' })
     await waitFor(() => {
-      const btn = screen.getByRole('button', { name: /À venir/ })
+      const btn = screen.getByRole('button', { name: /À prévoir/ })
       expect(btn.textContent).toContain('2')
     })
   })
@@ -392,7 +393,7 @@ describe('Actions — ordre de tri : En retard → À prévoir, deadline croissa
   it('Alice Zebra (toutes dates null) apparaît avec des actions Non renseigné', async () => {
     renderWithProviders(<Actions />, { route: '/actions' })
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Tout/ }).textContent).toContain('29')
+      expect(screen.getByRole('button', { name: /^Tout [0-9]/ }).textContent).toContain('29')
     })
     // Alice Zebra apparaît sur 5 lignes (toutes non_renseigné)
     expect(screen.getAllByText('Alice Zebra')[0]).toBeInTheDocument()
@@ -403,7 +404,7 @@ describe('Actions — ordre de tri : En retard → À prévoir, deadline croissa
 
     // Attendre le chargement complet (27 = 6 actionables + 21 Non renseigné)
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Tout/ }).textContent).toContain('29')
+      expect(screen.getByRole('button', { name: /^Tout [0-9]/ }).textContent).toContain('29')
     })
 
     // Cliquer sur le filtre "En retard"
