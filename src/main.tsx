@@ -8,9 +8,13 @@ import { Toaster } from 'sonner'
 import './fonts.css'
 import './index.css'
 import { installerPolyfillGapFlex, navigateurGereGapFlex } from './lib/flexGapPolyfill'
+import { installerGardeFocusModale } from './lib/modalFocusGuard'
 
 // WebKit des Mac anciens (macOS Catalina, Safari 13.1) : `gap` ignoré sur les conteneurs flex.
 if (!navigateurGereGapFlex()) installerPolyfillGapFlex()
+
+// Tab reste dans la fenêtre modale ouverte (toutes les fenêtres `role="dialog"` + `aria-modal`).
+installerGardeFocusModale()
 
 const queryClient = new QueryClient({
   defaultOptions: {
