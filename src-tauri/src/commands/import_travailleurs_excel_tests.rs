@@ -225,7 +225,7 @@ fn ligne_complete_correspondance_de_chaque_colonne() {
             categorie: Some("A".into()),
             carte_suivi: Some("123456".into()),
             landauer: Some("987654321".into()),
-            // « MISE A JOUR FAITE LE » renseignée : elle remplace la date antérieure.
+            // « MISE A JOUR FAITE LE » plus récente : elle remplace la date antérieure.
             formation_patients: Some("2024-05-02".into()),
             // Sans mise à jour : la date antérieure (texte JJ/MM/AAAA).
             formation_travailleurs: Some("2023-06-05".into()),
@@ -451,6 +451,129 @@ fn doublons_dans_la_base_et_dans_le_fichier() {
     assert_eq!(importes, vec![7, 8, 10]);
 }
 
+/// Revue de code (correctness) : deux homonymes sans date de naissance, ou avec des n° de sécu
+/// différents, sont deux personnes ; un n° de sécu d'un seul côté ne les distingue pas.
+#[test]
+fn homonymes_sans_date_ou_avec_nss_differents_importes() {
+    let conn = base();
+    conn.execute_batch(
+        "INSERT INTO travailleur (id, etablissement_id, nom, prenom) VALUES (10, 1, 'Martin', 'Marie');
+         INSERT INTO travailleur (id, etablissement_id, nom, prenom, date_naissance) VALUES (11, 1, 'Petit', 'Jean', '1980-01-01');",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO travailleur (id, etablissement_id, nom, prenom, date_naissance, numero_securite_sociale) VALUES (12, 1, 'Roux', 'Anne', '1970-07-07', ?1)",
+        [nss("2700775000004")],
+    )
+    .unwrap();
+    let a = analyse(
+        &conn,
+        &classeur(vec![
+            // Homonyme sans date, en base et dans le fichier : importé (une fois chacun).
+            (3, vec![(0, p("Martin")), (1, p("Marie")), (4, p(&nss("2850375000005")))]),
+            (4, vec![(0, p("MARTIN")), (1, p("marie")), (4, p(&nss("2860375000006")))]),
+            // Même identité qu'en base, n° de sécu seulement dans le fichier : doublon.
+            (5, vec![(0, p("Petit")), (1, p("Jean")), (3, p("01/01/1980")), (4, p(&nss("1800175000007")))]),
+            // Même identité qu'en base, n° de sécu différents des deux côtés : deux personnes.
+            (6, vec![(0, p("Roux")), (1, p("Anne")), (3, p("07/07/1970")), (4, p(&nss("2700775000008")))]),
+            // Même identité qu'en base, sans n° de sécu dans le fichier : doublon.
+            (7, vec![(0, p("Roux")), (1, p("Anne")), (3, p("07/07/1970"))]),
+            // Dans le fichier : même identité, n° de sécu différents → deux personnes ; puis sans n° → doublon.
+            (8, vec![(0, p("Blanc")), (1, p("Luc")), (3, p("02/02/1982")), (4, p(&nss("1820275000009")))]),
+            (9, vec![(0, p("Blanc")), (1, p("Luc")), (3, p("02/02/1982")), (4, p(&nss("1820275000010")))]),
+            (10, vec![(0, p("Blanc")), (1, p("Luc")), (3, p("02/02/1982"))]),
+        ]),
+    );
+    let importes: Vec<u32> = a.a_importer.iter().map(|(n, _)| *n).collect();
+    assert_eq!(importes, vec![3, 4, 6, 8, 9], "{:?}", a.lignes);
+    for l in [5, 7] {
+        assert!(statut(&a, l).doublon.as_ref().unwrap().starts_with("Déjà présent"), "ligne {l}");
+    }
+    assert!(statut(&a, 10).doublon.as_ref().unwrap().contains("que la ligne 8"));
+}
+
+/// Revue de code (correctness) : une « MISE A JOUR FAITE LE » plus ancienne que la date
+/// antérieure ne fait pas reculer l'échéance : la plus récente des deux est gardée.
+#[test]
+fn date_la_plus_recente_des_deux_gardee() {
+    let conn = base();
+    let a = analyse(
+        &conn,
+        &classeur(vec![(
+            3,
+            vec![
+                (0, p("N")),
+                (1, p("P")),
+                (7, date(2025, 1, 10)),
+                (10, date(2021, 5, 1)),
+                (12, date(2020, 3, 3)),
+                (15, date(2024, 4, 4)),
+                (20, p("01/02/2025")),
+            ],
+        )]),
+    );
+    let (_, tr) = &a.a_importer[0];
+    assert_eq!(tr.formation_patients.as_deref(), Some("2025-01-10"));
+    assert_eq!(tr.formation_travailleurs.as_deref(), Some("2024-04-04"));
+    assert_eq!(tr.visite_medicale.as_deref(), Some("2025-02-01"), "mise à jour seule");
+}
+
+/// Classeur au calendrier 1904 (anciens Excel pour Mac) : `<workbookPr date1904="1"/>`.
+fn en_1904(octets: &[u8]) -> Vec<u8> {
+    let mut sortie = Vec::new();
+    {
+        let mut src = zip::ZipArchive::new(Cursor::new(octets)).unwrap();
+        let mut z = zip::ZipWriter::new(Cursor::new(&mut sortie));
+        let o = zip::write::SimpleFileOptions::default();
+        for i in 0..src.len() {
+            let mut f = src.by_index(i).unwrap();
+            let nom = f.name().unwrap().to_string();
+            let mut contenu = String::new();
+            std::io::Read::read_to_string(&mut f, &mut contenu).unwrap();
+            if nom == "xl/workbook.xml" {
+                contenu = contenu.replacen("<sheets>", "<workbookPr date1904=\"1\"/><sheets>", 1);
+            }
+            z.start_file(nom, o).unwrap();
+            z.write_all(contenu.as_bytes()).unwrap();
+        }
+        z.finish().unwrap();
+    }
+    sortie
+}
+
+/// Revue de code (correctness) : dans un classeur au calendrier 1904, un nombre d'une colonne de
+/// dates (format de date retiré) est lu avec ce calendrier, comme une cellule au format date.
+#[test]
+fn calendrier_1904_respecte_pour_les_nombres_et_les_dates() {
+    let base_1904 = NaiveDate::from_ymd_opt(1904, 1, 1).unwrap();
+    let serie_1904 = |a, m, j| (NaiveDate::from_ymd_opt(a, m, j).unwrap() - base_1904).num_days() as f64;
+    let octets = en_1904(&classeur(vec![(
+        3,
+        vec![
+            (0, p("N")),
+            (1, p("P")),
+            (3, nombre(serie_1904(1985, 3, 15))),
+            (7, X::Nombre(serie_1904(2024, 6, 20), STYLE_DATE)),
+            (12, nombre(serie_1904(2023, 2, 1) + 0.5)),
+            // Colonne qui n'est pas une date : le nombre reste un numéro.
+            (22, nombre(44000.0)),
+        ],
+    )]));
+    let conn = base();
+    let a = analyse(&conn, &octets);
+    let (_, tr) = &a.a_importer[0];
+    assert_eq!(tr.date_naissance.as_deref(), Some("1985-03-15"));
+    assert_eq!(tr.formation_patients.as_deref(), Some("2024-06-20"));
+    assert_eq!(tr.formation_travailleurs.as_deref(), Some("2023-02-01"));
+    assert_eq!(tr.carte_suivi.as_deref(), Some("44000"));
+
+    // Même nombre dans un classeur au calendrier 1900 : quatre ans et un jour plus tard.
+    let a = analyse(&conn, &classeur(vec![(3, vec![(0, p("N")), (1, p("P")), (7, nombre(serie(2024, 6, 20)))])]));
+    assert_eq!(a.a_importer[0].1.formation_patients.as_deref(), Some("2024-06-20"));
+    assert_eq!(date_numerique(Valeur::Entier(44000), true), Valeur::Date(base_1904 + chrono::Duration::days(44000)));
+    assert_eq!(date_numerique(Valeur::Entier(0), true), Valeur::Entier(0), "hors des jours représentables : inchangé");
+}
+
 #[test]
 fn travailleurs_d_un_autre_etablissement_jamais_rapproches_ni_modifies() {
     let mut conn = base();
@@ -526,12 +649,13 @@ fn appliquer_ecrit_fiches_et_habilitations_en_une_fois() {
 #[test]
 fn appliquer_refuse_un_autre_etablissement_ou_une_base_changee_sans_rien_ecrire() {
     let mut conn = base();
-    let octets = classeur(vec![ligne_complete(3), (4, vec![(0, p("Autre")), (1, p("Personne"))])]);
+    let octets = classeur(vec![ligne_complete(3), (4, vec![(0, p("Autre")), (1, p("Personne")), (3, p("01/01/1980"))])]);
     let (_, attente) = analyser_classeur(&conn, 1, lire(&octets), auj()).unwrap();
     assert_eq!(appliquer(&mut conn, &attente, 2, 2).unwrap_err(), MSG_ETAB_CHANGE);
     assert_eq!(appliquer(&mut conn, &attente, 1, 5).unwrap_err(), MSG_DONNEES_CHANGEES);
     // Un travailleur ajouté entre l'aperçu et la confirmation devient un doublon : refus.
     conn.execute("INSERT INTO travailleur (etablissement_id, nom, prenom) VALUES (1, 'autre', 'PERSONNE')", []).unwrap();
+    conn.execute("UPDATE travailleur SET date_naissance = '1980-01-01'", []).unwrap();
     assert_eq!(appliquer(&mut conn, &attente, 1, 2).unwrap_err(), MSG_DONNEES_CHANGEES);
     assert_eq!(compte(&conn, "SELECT COUNT(*) FROM travailleur"), 1);
     assert_eq!(compte(&conn, "SELECT COUNT(*) FROM habilitation"), 0);

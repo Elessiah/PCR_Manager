@@ -117,6 +117,9 @@ const C_LANDAUER: usize = 25;
 
 /// Colonnes importées : une ligne dont toutes ces colonnes sont vides est ignorée (lignes
 /// vides, ou seulement des formules des colonnes ignorées recopiées vers le bas).
+/// Colonnes de dates : un nombre y est lu comme une date Excel, selon le calendrier du classeur.
+const COLONNES_DATES: [usize; 7] = [C_NAISSANCE, C_PAT_DATE, C_PAT_MAJ, C_TRAV_DATE, C_TRAV_MAJ, C_VISITE_DATE, C_VISITE_MAJ];
+
 const COLONNES_IMPORTEES: [usize; 14] = [
     C_NOM, C_PRENOM, C_FONCTION, C_NAISSANCE, C_NSS, C_PAT_DATE, C_PAT_MAJ, C_TRAV_DATE, C_TRAV_MAJ, C_VISITE_DATE, C_VISITE_MAJ,
     C_CARTE, C_CATEGORIE, C_LANDAUER,
@@ -298,6 +301,17 @@ fn valeur_de(d: &DataRef<'_>) -> Valeur {
     }
 }
 
+/// Nombre d'une colonne de dates converti avec le calendrier du classeur (1900 ou 1904) ;
+/// les autres valeurs, et un nombre hors des jours représentables, sont rendus tels quels.
+fn date_numerique(v: Valeur, base_1904: bool) -> Valeur {
+    let serie = match v {
+        Valeur::Entier(n) => n as f64,
+        Valeur::Decimal(f) => f,
+        _ => return v,
+    };
+    date_de_serie(serie, base_1904).map_or(v, Valeur::Date)
+}
+
 /// Une ligne de données lue : n° de ligne Excel (à partir de 1) et les 26 cellules.
 #[derive(Debug, Clone)]
 pub(crate) struct LigneBrute {
@@ -398,6 +412,8 @@ fn lire_classeur_verifie(octets: &[u8]) -> Result<Vec<LigneBrute>, String> {
         calamine::XlsxError::Password => MSG_PROTEGE.to_string(),
         _ => MSG_ILLISIBLE.to_string(),
     })?;
+    // Calendrier 1904 (anciens classeurs Mac) : un n° de série y compte depuis le 01/01/1904.
+    let base_1904 = classeur.has_1904_epoch();
     let premiere = classeur.sheet_names().first().cloned().ok_or_else(|| MSG_ILLISIBLE.to_string())?;
     let mut lecteur = classeur.worksheet_cells_reader(&premiere).map_err(|_| MSG_ILLISIBLE.to_string())?;
 
@@ -432,7 +448,7 @@ fn lire_classeur_verifie(octets: &[u8]) -> Result<Vec<LigneBrute>, String> {
                     return Err(MSG_LIGNES.to_string());
                 }
                 let cellules = lignes.entry(ligne).or_insert_with(|| vec![Valeur::Vide; NB_COLONNES]);
-                cellules[col as usize] = valeur;
+                cellules[col as usize] = if COLONNES_DATES.contains(&(col as usize)) { date_numerique(valeur, base_1904) } else { valeur };
             }
             _ => {}
         }
@@ -671,12 +687,13 @@ pub(crate) fn categorie_reconnue(t: &str) -> Option<&'static str> {
     }
 }
 
-/// Date d'un item d'habilitation : « MISE A JOUR FAITE LE » si renseignée (plus récente), sinon
-/// la date antérieure. Les deux cellules sont contrôlées.
+/// Date d'un item d'habilitation : la plus récente de « MISE A JOUR FAITE LE » et de la date
+/// antérieure (une mise à jour plus ancienne, restée d'un cycle précédent, ne fait jamais reculer
+/// l'échéance). Les deux cellules sont contrôlées.
 fn date_item(c: &[Valeur], col_date: usize, col_maj: usize, aujourd_hui: NaiveDate, erreurs: &mut Vec<MotifLigne>) -> Option<String> {
     let anterieure = date_passee(&c[col_date], aujourd_hui).map_err(|e| erreurs.push(motif(col_date, e))).ok().flatten();
     let maj = date_passee(&c[col_maj], aujourd_hui).map_err(|e| erreurs.push(motif(col_maj, e))).ok().flatten();
-    maj.or(anterieure).map(iso)
+    maj.max(anterieure).map(iso)
 }
 
 /// Valeur d'un champ, ou erreur de la ligne pour cette colonne.
@@ -835,10 +852,25 @@ fn jour_enregistre(d: Option<&str>) -> Option<String> {
     date_de_texte(d).ok().map(iso)
 }
 
-type CleIdentite = (String, String, Option<String>);
+/// Nom, prénom (repliés) et date de naissance ISO. Sans date de naissance, pas de clé : deux
+/// homonymes ne sont jamais confondus sur le seul nom.
+type CleIdentite = (String, String, String);
 
-fn cle_identite(nom: &str, prenom: &str, date: Option<&str>) -> CleIdentite {
-    (cle_nom(nom), cle_nom(prenom), date.map(str::to_string))
+fn cle_identite(nom: &str, prenom: &str, date: Option<&str>) -> Option<CleIdentite> {
+    Some((cle_nom(nom), cle_nom(prenom), date?.to_string()))
+}
+
+/// Deux fiches de même identité désignent la même personne, sauf si elles portent toutes deux un
+/// n° de sécurité sociale, différents.
+fn meme_personne(a: Option<&str>, b: Option<&str>) -> bool {
+    !matches!((a, b), (Some(x), Some(y)) if x != y)
+}
+
+/// Fiches déjà vues pour une identité : n° de ligne (0 pour la base) et n° de sécurité sociale.
+type Vues = HashMap<CleIdentite, Vec<(u32, Option<String>)>>;
+
+fn homonyme<'a>(vues: &'a Vues, cle: Option<&CleIdentite>, nss: Option<&str>) -> Option<&'a (u32, Option<String>)> {
+    vues.get(cle?)?.iter().find(|(_, autre)| meme_personne(nss, autre.as_deref()))
 }
 
 /// Analyse toutes les lignes contre les travailleurs de l'établissement `etablissement_id`
@@ -851,7 +883,7 @@ pub(crate) fn analyser(
 ) -> Result<Analyse, String> {
     let erreur_db = crate::validators::db_err("Impossible d'analyser le fichier", "conflit de données.", "conflit de données.");
     let mut nss_base: HashSet<String> = HashSet::new();
-    let mut identites_base: HashSet<CleIdentite> = HashSet::new();
+    let mut identites_base: Vues = HashMap::new();
     {
         let mut stmt = conn
             .prepare("SELECT nom, prenom, date_naissance, numero_securite_sociale FROM travailleur WHERE etablissement_id = ?1")
@@ -862,14 +894,17 @@ pub(crate) fn analyser(
             let prenom: String = r.get(1).map_err(&erreur_db)?;
             let date: Option<String> = r.get(2).map_err(&erreur_db)?;
             let nss: Option<String> = r.get(3).map_err(&erreur_db)?;
-            if let Some(n) = nss.as_deref().map(crate::validators::normalize_nss).filter(|n| !n.is_empty()) {
-                nss_base.insert(n);
+            let nss = nss.as_deref().map(crate::validators::normalize_nss).filter(|n| !n.is_empty());
+            if let Some(n) = &nss {
+                nss_base.insert(n.clone());
             }
-            identites_base.insert(cle_identite(&nom, &prenom, jour_enregistre(date.as_deref()).as_deref()));
+            if let Some(cle) = cle_identite(&nom, &prenom, jour_enregistre(date.as_deref()).as_deref()) {
+                identites_base.entry(cle).or_default().push((0, nss));
+            }
         }
     }
     let mut nss_fichier: HashMap<String, u32> = HashMap::new();
-    let mut identites_fichier: HashMap<CleIdentite, u32> = HashMap::new();
+    let mut identites_fichier: Vues = HashMap::new();
     let mut apercu = Vec::with_capacity(lignes.len());
     let mut a_importer = Vec::new();
     for l in lignes {
@@ -887,14 +922,13 @@ pub(crate) fn analyser(
             let cle = cle_identite(&t.nom, &t.prenom, t.date_naissance.as_deref());
             let doublon = if t.nss.as_ref().is_some_and(|n| nss_base.contains(n)) {
                 Some("Déjà présent dans l'établissement (même n° de sécurité sociale) : la fiche existante n'est pas modifiée.".to_string())
-            } else if identites_base.contains(&cle) {
+            } else if homonyme(&identites_base, cle.as_ref(), t.nss.as_deref()).is_some() {
                 Some("Déjà présent dans l'établissement (même nom, prénom et date de naissance) : la fiche existante n'est pas modifiée.".to_string())
             } else if let Some(n) = t.nss.as_ref().and_then(|n| nss_fichier.get(n)) {
                 Some(format!("En double dans le fichier (même n° de sécurité sociale que la ligne {n}) : ignorée."))
             } else {
-                identites_fichier
-                    .get(&cle)
-                    .map(|n| format!("En double dans le fichier (même nom, prénom et date de naissance que la ligne {n}) : ignorée."))
+                homonyme(&identites_fichier, cle.as_ref(), t.nss.as_deref())
+                    .map(|(n, _)| format!("En double dans le fichier (même nom, prénom et date de naissance que la ligne {n}) : ignorée."))
             };
             if let Some(d) = doublon {
                 ligne.statut = STATUT_DEJA_PRESENT.to_string();
@@ -903,7 +937,9 @@ pub(crate) fn analyser(
                 if let Some(n) = &t.nss {
                     nss_fichier.insert(n.clone(), l.numero);
                 }
-                identites_fichier.insert(cle, l.numero);
+                if let Some(cle) = cle {
+                    identites_fichier.entry(cle).or_default().push((l.numero, t.nss.clone()));
+                }
                 ligne.statut = STATUT_A_IMPORTER.to_string();
                 a_importer.push((l.numero, t));
             }

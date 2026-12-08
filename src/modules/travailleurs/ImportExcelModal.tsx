@@ -66,20 +66,6 @@ export default function ImportExcelModal({ apercu, onClose }: { apercu: ApercuIm
   const termine = importes !== null;
   const etablissementChange = etablissementId !== apercu.etablissement_id;
 
-  const fermer = () => {
-    // Abandon de l'aperçu : l'analyse gardée par l'application est effacée (sans effet si déjà consommée).
-    if (!termine && !refuse) api.travailleur.importExcelAbandonner().catch(() => undefined);
-    onClose();
-  };
-  const fermerRef = useRef(fermer);
-  fermerRef.current = fermer;
-
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') fermerRef.current(); };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, []);
-
   const { mutate, isPending } = useMutation({
     mutationFn: () => api.travailleur.importExcelAppliquer({
       jeton: apercu.jeton,
@@ -97,7 +83,23 @@ export default function ImportExcelModal({ apercu, onClose }: { apercu: ApercuIm
     },
   });
 
-  const fond = useClicFond(() => { if (!isPending) fermer(); });
+  const fermer = () => {
+    // Pendant l'écriture, rien ne ferme la fenêtre (Échap compris) : le compte rendu doit s'afficher.
+    if (isPending) return;
+    // Abandon de l'aperçu : l'analyse gardée par l'application est effacée (sans effet si déjà consommée).
+    if (!termine && !refuse) api.travailleur.importExcelAbandonner().catch(() => undefined);
+    onClose();
+  };
+  const fermerRef = useRef(fermer);
+  fermerRef.current = fermer;
+
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') fermerRef.current(); };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, []);
+
+  const fond = useClicFond(fermer);
   const peutImporter = apercu.a_importer > 0 && !etablissementChange && !refuse && !isPending;
 
   return (

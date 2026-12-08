@@ -117,6 +117,21 @@ describe('Liste des travailleurs : import depuis Excel', () => {
     expect(appels('travailleur_import_excel_abandonner')).toHaveLength(1)
   })
 
+  // Revue de code : Échap pendant l'écriture ne ferme pas la fenêtre et n'abandonne pas l'analyse.
+  it('Échap pendant l\'import ne ferme rien, puis le compte rendu s\'affiche', async () => {
+    let terminer: (n: number) => void = () => undefined
+    reponses.travailleur_import_excel_appliquer = () => new Promise<number>(r => { terminer = r })
+    renderWithProviders(<TravailleursList />, { route: '/travailleurs' })
+    await userEvent.click(screen.getByRole('button', { name: /Importer depuis Excel/i }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Importer 2 travailleurs' }))
+    await screen.findByRole('button', { name: 'Import en cours…' })
+    await userEvent.keyboard('{Escape}')
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(appels('travailleur_import_excel_abandonner')).toHaveLength(0)
+    terminer(2)
+    expect(await screen.findByTestId('import-excel-rapport')).toHaveTextContent('2 travailleurs ajoutés')
+  })
+
   it('import refusé par l\'application : message affiché, bouton désactivé', async () => {
     reponses.travailleur_import_excel_appliquer = () => {
       throw 'Import interrompu, aucun travailleur n\'a été ajouté : l\'établissement actif a changé.'
