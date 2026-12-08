@@ -346,16 +346,23 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
     await lignes(2);
 
     // Second clic sur un filtre actif : il se désactive ; « Tout » / « Toutes » actifs : sans effet.
+    // L'adresse change avant le rendu (transition) : attendre l'état du bouton, pas seulement l'adresse.
+    const etat = (texte: string, valeur: string) =>
+      page.waitForFunction((t: string, v: string) => {
+        const norm = (x: string | null) => (x ?? '').replace(/\s+/g, ' ').trim();
+        const b = Array.from(document.querySelectorAll('button[aria-pressed]')).find(x => norm(x.textContent).startsWith(t));
+        return b?.getAttribute('aria-pressed') === v;
+      }, {}, texte, valeur);
     await clickButton(page, 'Appareils');
     await recherche('?statut=en_retard');
-    expect(await pressed('Appareils')).toBe('false');
-    expect(await pressed('Toutes')).toBe('true');
+    await etat('Appareils', 'false');
+    await etat('Toutes', 'true');
     await clickButton(page, 'En retard');
     await recherche('');
-    expect(await pressed('En retard')).toBe('false');
+    await etat('En retard', 'false');
     await clickButton(page, 'Toutes');
     await recherche('');
-    expect(await pressed('Toutes')).toBe('true');
+    await etat('Toutes', 'true');
 
     // Ancienne valeur « a_venir » (filtre « À venir » renommé « À prévoir ») et rechargement.
     await goto(page, '/actions?statut=a_venir&categorie=travailleurs');
