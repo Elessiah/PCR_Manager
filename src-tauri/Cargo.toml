@@ -2,8 +2,9 @@
 name = "pcr-manager"
 version = "1.8.0"
 edition = "2024"
-# Version minimale de Rust : plist 1.10 (tiré par Tauri) exige 1.88.
-rust-version = "1.88"
+# Version minimale de Rust exigée par les dépendances (parking_lot 0.13 : 1.95 ;
+# tauri 2.12 : 1.90 ; plist 1.10 : 1.88). À relever si une dépendance l'exige.
+rust-version = "1.95"
 description = "PCR Manager — suivi radioprotection"
 authors = ["PCR Manager"]
 
