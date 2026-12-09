@@ -666,13 +666,24 @@ fn chemin_comparable(chemin: &[u8]) -> Vec<u8> {
 /// Valeur de l'attribut dont le nom vérifie `cle` : brute, ou entités résolues si `resoudre`.
 /// Doublons non vérifiés (vérification quadratique dans le nombre d'attributs), comme l'analyseur.
 fn attribut(e: &quick_xml::events::BytesStart<'_>, cle: impl Fn(&str) -> bool, resoudre: bool) -> Result<Option<String>, String> {
+    attribut_vu(e, cle, resoudre, |v| v.to_string())
+}
+
+/// Comme `attribut`, mais la valeur est passée à `lire` sans être recopiée (revue sécurité,
+/// cycle 6 : un format de nombre de 60 Mo était recopié avant d'être classé).
+fn attribut_vu<T>(
+    e: &quick_xml::events::BytesStart<'_>,
+    cle: impl Fn(&str) -> bool,
+    resoudre: bool,
+    lire: impl FnOnce(&str) -> T,
+) -> Result<Option<T>, String> {
     for a in e.attributes().with_checks(false) {
         let a = a.map_err(|_| MSG_ILLISIBLE.to_string())?;
         if cle(a.key.as_ref()) {
             return if resoudre {
-                quick_xml::escape::unescape(&a.value).map(|v| Some(v.into_owned())).map_err(|_| MSG_ILLISIBLE.to_string())
+                quick_xml::escape::unescape(&a.value).map(|v| Some(lire(&v))).map_err(|_| MSG_ILLISIBLE.to_string())
             } else {
-                Ok(Some(a.value.into_owned()))
+                Ok(Some(lire(&a.value)))
             };
         }
     }
@@ -687,6 +698,10 @@ fn attribut_brut(e: &quick_xml::events::BytesStart<'_>, nom: &str) -> Result<Opt
 /// Repère les balises ouvrantes dans un flux d'octets, morceau par morceau, sans analyser le XML ni
 /// garder aucun texte (mémoire constante, même pour un texte de 64 Mo) : chaque nom local est
 /// compté. Un `<` d'un commentaire ou d'une section CDATA est compté aussi (majorant).
+/// Revue sécurité, cycle 6 : le nom local est celui qui suit le dernier `:`, quelle que soit la
+/// longueur du préfixe (un préfixe de 40 lettres cachait `<…:si/>` et `<…:c/>` au compte, alors que
+/// l'analyseur compare le nom local) ; un octet nul est refusé : jamais présent dans un XML en
+/// UTF-8, il signale un encodage UTF-16 ou UTF-32 que ce compteur ne lit pas, octet par octet.
 #[derive(Default)]
 struct CompteurBalises {
     /// 0 : hors balise ; 1 : juste après `<` ; 2 : dans le nom.
@@ -699,11 +714,9 @@ impl CompteurBalises {
     fn finir_nom(&mut self, mesures: &mut MesuresXlsx) -> Result<(), String> {
         self.etat = 0;
         if self.longueur > self.nom.len() {
-            return Ok(()); // nom plus long qu'aucun de ceux comptés
+            return Ok(()); // nom local plus long qu'aucun de ceux comptés
         }
-        let nom = &self.nom[..self.longueur];
-        let local = nom.iter().rposition(|&b| b == b':').map_or(nom, |p| &nom[p + 1..]);
-        match std::str::from_utf8(local) {
+        match std::str::from_utf8(&self.nom[..self.longueur]) {
             Ok(l) => mesures.compter(l, 0),
             Err(_) => Ok(()),
         }
@@ -711,10 +724,18 @@ impl CompteurBalises {
 
     fn avancer(&mut self, octets: &[u8], mesures: &mut MesuresXlsx) -> Result<(), String> {
         for &b in octets {
+            if b == 0 {
+                return Err(MSG_ILLISIBLE.to_string());
+            }
             match self.etat {
                 0 if b == b'<' => self.etat = 1,
                 0 => {}
                 1 if matches!(b, b'/' | b'?' | b'!') || b.is_ascii_whitespace() => self.etat = 0,
+                // Préfixe d'espace de noms : seul le nom local qui suit compte.
+                1 | 2 if b == b':' => {
+                    self.etat = 2;
+                    self.longueur = 0;
+                }
                 1 => {
                     self.etat = 2;
                     self.nom[0] = b;
@@ -930,20 +951,21 @@ pub(crate) fn paquet_xlsx_minimal(octets: &[u8]) -> Result<Vec<u8>, String> {
                     "numFmts" => etat.set((true, styles)),
                     "cellXfs" => etat.set((formats, true)),
                     "numFmt" if formats => {
-                        let id = attribut_brut(e, "numFmtId")?;
-                        let code = attribut(e, |k| k == "formatCode", true)?;
                         // Un n° de format a au plus 10 chiffres : une clé plus longue n'est jamais
-                        // citée par un style réel (et ne grossit pas la table).
-                        if let (Some(id), Some(code)) = (id, code)
-                            && id.len() <= 10
-                        {
-                            personnalises.insert(id, format_personnalise(&code));
+                        // citée par un style réel (et ne grossit pas la table). Format classé
+                        // sans être recopié.
+                        let id = attribut_vu(e, |k| k == "numFmtId", false, |v| (v.len() <= 10).then(|| v.to_string()))?.flatten();
+                        let nature = attribut_vu(e, |k| k == "formatCode", true, format_personnalise)?;
+                        if let (Some(id), Some(nature)) = (id, nature) {
+                            personnalises.insert(id, nature);
                         }
                     }
-                    "xf" if styles => natures.push(match attribut_brut(e, "numFmtId")? {
-                        None => FormatNombre::Autre,
-                        Some(id) => personnalises.get(&id).copied().unwrap_or_else(|| format_integre(&id)),
-                    }),
+                    "xf" if styles => natures.push(
+                        attribut_vu(e, |k| k == "numFmtId", false, |id| {
+                            personnalises.get(id).copied().unwrap_or_else(|| format_integre(id))
+                        })?
+                        .unwrap_or(FormatNombre::Autre),
+                    ),
                     _ => {}
                 }
                 Ok(())

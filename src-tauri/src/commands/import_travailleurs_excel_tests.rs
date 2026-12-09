@@ -1764,6 +1764,15 @@ fn verifier_apercu_sans_marqueur(apercu: &ApercuImportTravailleurs) {
     }
     let mut copie = apercu.clone();
     copie.lignes.clear();
+    // Le jeton est un identifiant aléatoire tiré par l'application (jamais du fichier) : ses
+    // chiffres peuvent contenir « 777 » ou « 2099 » par hasard (test instable en CI). Il est
+    // vérifié à part : uniquement des chiffres hexadécimaux et des tirets, aucun texte du fichier.
+    assert!(
+        !copie.jeton.is_empty() && copie.jeton.chars().all(|c| c.is_ascii_hexdigit() || c == '-'),
+        "jeton inattendu : {}",
+        copie.jeton
+    );
+    copie.jeton.clear();
     sans_marqueur(&serde_json::to_string(&copie).unwrap());
 }
 
@@ -2624,4 +2633,151 @@ fn xls_hors_globaux_et_premiere_feuille_tout_retire() {
     let lignes = lire_xls_verifie(&composite(&[("/Workbook", &avant)])).unwrap();
     assert_eq!(lignes.len(), 1);
     assert_eq!(lignes[0].cellules[0], Valeur::Texte("Dupont".into()));
+}
+
+// ── Compteur de balises des parties recopiées (revue sécurité, cycle 6) ──
+
+/// Balises comptées dans ce texte, envoyé en morceaux de `pas` octets.
+fn compter_balises(texte: &[u8], pas: usize) -> Result<MesuresXlsx, String> {
+    let mut mesures = MesuresXlsx::default();
+    let mut compteur = CompteurBalises::default();
+    for morceau in texte.chunks(pas) {
+        compteur.avancer(morceau, &mut mesures)?;
+    }
+    if compteur.etat == 2 {
+        compteur.finir_nom(&mut mesures)?;
+    }
+    Ok(mesures)
+}
+
+/// Revue sécurité, cycle 6 : le compteur compte le nom local, comme l'analyseur, quelle que soit
+/// la longueur du préfixe (un préfixe de plus de 31 lettres cachait l'élément) ; commentaires,
+/// CDATA, instructions et `<` dans un attribut ne cachent rien (au pire comptés en trop), et une
+/// balise coupée entre deux morceaux est comptée une fois.
+#[test]
+fn compteur_de_balises_nom_local_et_pieges() {
+    let long = "p".repeat(40);
+    let texte = format!(
+        "<?xml version=\"1.0\"?><!DOCTYPE sst [<!ENTITY e \"x\">]><sst><{long}:si/><a:b:si><x:si>\
+         <!-- <si> --><![CDATA[<si>]]><?pi <si>?><si a=\"<si>\" b='>'/><si\t/><si\n></si><sic/><s/><{long}:c r=\"A1\"/><c/>"
+    );
+    for pas in [1, 2, 3, 7, 4096] {
+        let m = compter_balises(texte.as_bytes(), pas).unwrap();
+        // Préfixe long, a:b:si, x:si, commentaire, CDATA, instruction, si, <si> de l'attribut,
+        // si + tabulation, si + saut de ligne : jamais moins que ce que l'analyseur lit.
+        assert_eq!(m.textes_partages, 10, "morceaux de {pas}");
+        assert_eq!(m.cellules, 2, "morceaux de {pas}");
+    }
+    // Balise en fin de flux, sans `>` : comptée.
+    assert_eq!(compter_balises(b"<sst><si", 1).unwrap().textes_partages, 1);
+    // Au-delà des bornes, même cachés derrière un long préfixe : refusé.
+    let trop = format!("<{long}:si/>").repeat(XLSX_TEXTES_PARTAGES_MAX + 1);
+    assert_eq!(compter_balises(trop.as_bytes(), 64 * 1024).unwrap_err(), MSG_DECOMPRESSE);
+    let trop = format!("<{long}:c/>").repeat(CELLULES_MAX + 1);
+    assert_eq!(compter_balises(trop.as_bytes(), 64 * 1024).unwrap_err(), MSG_DECOMPRESSE);
+}
+
+/// En UTF-16 (petit-boutiste, avec marque d'ordre), déclaration comprise.
+fn en_utf16(texte: &str) -> Vec<u8> {
+    let texte = texte.replacen("encoding=\"UTF-8\"", "encoding=\"UTF-16\"", 1);
+    let mut v = vec![0xFF, 0xFE];
+    for u in texte.encode_utf16() {
+        v.extend(u.to_le_bytes());
+    }
+    v
+}
+
+/// Revue sécurité, cycle 6 : une partie recopiée en UTF-16 (ou UTF-32) échappait au compteur, qui
+/// lit des octets ; un octet nul n'existe jamais dans un XML en UTF-8 : refusé, sans rien garder.
+#[test]
+fn xlsx_parties_recopiees_en_utf16_refusees() {
+    assert_eq!(compter_balises(b"<sst>\0<si/>", 4096).unwrap_err(), MSG_ILLISIBLE);
+    for partie in ["xl/worksheets/sheet1.xml", "xl/sharedStrings.xml"] {
+        let octets = avec_parties(&[(partie, en_utf16(&partie_du_modele(partie)))]);
+        assert_eq!(lire_classeur(&octets).unwrap_err(), MSG_ILLISIBLE, "{partie}");
+    }
+    // Bombe en UTF-16 : 5 000 000 textes partagés vides (au-delà de la borne) refusés vite.
+    let sst = partie_du_modele("xl/sharedStrings.xml");
+    let fin = sst.rfind("</sst>").unwrap();
+    let bombe = format!("{}{}{}", &sst[..fin], "<si/>".repeat(5_000_000), &sst[fin..]);
+    let octets = avec_parties(&[("xl/sharedStrings.xml", en_utf16(&bombe))]);
+    assert!((octets.len() as u64) < TAILLE_MAX);
+    let (r, pic, duree) = lecture_mesuree(&octets);
+    assert_eq!(r, Err(MSG_ILLISIBLE.to_string()));
+    assert!(pic < 64 * MO && duree < Duration::from_secs(30), "{} Mo, {duree:?}", pic / MO);
+}
+
+/// Préfixe sur chaque élément (comme l'écrivent l'Open XML SDK et d'autres outils), espace de
+/// noms par défaut nommé.
+fn avec_prefixe(xml: &str, prefixe: &str) -> String {
+    let mut sortie = String::with_capacity(xml.len() * 2);
+    let mut car = xml.chars().peekable();
+    while let Some(c) = car.next() {
+        sortie.push(c);
+        if c == '<' {
+            if car.peek() == Some(&'/') {
+                sortie.push(car.next().unwrap());
+            }
+            if car.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
+                sortie.push_str(prefixe);
+                sortie.push(':');
+            }
+        }
+    }
+    sortie.replace("xmlns=\"", &format!("xmlns:{prefixe}=\""))
+}
+
+/// Revue sécurité, cycle 6 : non-régression sur des classeurs écrits par d'autres logiciels
+/// (équivalents synthétiques) : éléments préfixés (`x:`), préfixe de liens autre que `r:`, chemins
+/// absolus dans les liens (LibreOffice, Numbers, bibliothèques) : mêmes valeurs et mêmes dates.
+#[test]
+fn xlsx_d_autres_logiciels_lus_comme_excel() {
+    let mut lignes = en_tete_modele();
+    lignes.push(ligne_complete(3));
+    let reference = lire(&classeur(lignes));
+    assert_eq!(reference.len(), 1);
+    let mut parties: Vec<(&str, Vec<u8>)> = ["xl/worksheets/sheet1.xml", "xl/workbook.xml", "xl/styles.xml"]
+        .into_iter()
+        .map(|p| {
+            let s = avec_prefixe(&partie_du_modele(p), "x").replace("xmlns:r=", "xmlns:rel=").replace(" r:id=", " rel:id=");
+            (p, s.into_bytes())
+        })
+        .collect();
+    let rels = partie_du_modele("xl/_rels/workbook.xml.rels").replace("Target=\"", "Target=\"/xl/");
+    let paquet = partie_du_modele("_rels/.rels").replace("Target=\"xl/", "Target=\"/xl/");
+    assert!(rels.contains("/xl/worksheets/sheet1.xml") && paquet.contains("/xl/workbook.xml"));
+    parties.push(("xl/_rels/workbook.xml.rels", rels.into_bytes()));
+    parties.push(("_rels/.rels", paquet.into_bytes()));
+    let octets = avec_parties(&parties);
+    let mut paquet = paquet_xlsx_minimal(&octets).unwrap();
+    assert!(String::from_utf8_lossy(&paquet).contains("<x:c "), "feuille recopiée telle quelle");
+    paquet.zeroize();
+    let lu = lire(&octets);
+    assert_eq!(lu.len(), 1);
+    assert_eq!(lu[0].cellules, reference[0].cellules);
+}
+
+/// Revue sécurité, cycle 6 : un attribut énorme (60 Mo) d'une petite partie lue (format de nombre,
+/// lien du paquet) n'est jamais recopié : mémoire de l'ordre du budget de décompression (le format
+/// de 60 Mo était recopié avant d'être classé : 124 Mo).
+#[test]
+fn xlsx_attribut_enorme_jamais_recopie() {
+    let gros = "0".repeat(60_000_000);
+    let st = partie_du_modele("xl/styles.xml");
+    let numfmt = format!("<numFmts><numFmt numFmtId=\"300\" formatCode=\"{gros}\"/></numFmts>");
+    let st = match st.find("<numFmts") {
+        Some(p) => format!("{}{numfmt}{}", &st[..p], &st[p..]),
+        None => st.replacen("<cellXfs", &format!("{numfmt}<cellXfs"), 1),
+    };
+    let rels = partie_du_modele("_rels/.rels").replacen("Target=\"xl/workbook.xml\"", &format!("Target=\"xl/workbook.xml\" Autre=\"{gros}\""), 1);
+    for (partie, contenu) in [("xl/styles.xml", st), ("_rels/.rels", rels)] {
+        let octets = avec_parties(&[(partie, contenu.into_bytes())]);
+        assert!((octets.len() as u64) < TAILLE_MAX);
+        let (r, pic, duree) = lecture_mesuree(&octets);
+        assert!(r.is_err(), "{partie}");
+        assert!(pic < 96 * MO && duree < Duration::from_secs(30), "{partie} : {} Mo, {duree:?}", pic / MO);
+    }
+    // Un format ordinaire est toujours classé comme par l'analyseur.
+    let octets = classeur_au_format("dd/mm/yyyy", "164");
+    assert_eq!(naissance_par_l_analyseur(&paquet_xlsx_minimal(&octets).unwrap()), naissance_par_l_analyseur(&octets));
 }
