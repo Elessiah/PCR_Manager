@@ -2,6 +2,8 @@
 name = "pcr-manager"
 version = "1.8.0"
 edition = "2024"
+# Version minimale de Rust : plist 1.10 (tiré par Tauri) exige 1.88.
+rust-version = "1.88"
 description = "PCR Manager — suivi radioprotection"
 authors = ["PCR Manager"]
 
