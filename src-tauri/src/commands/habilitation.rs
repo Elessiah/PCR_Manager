@@ -11,7 +11,11 @@ type HabilitationDates = (Option<String>, Option<String>, Option<String>, Option
 pub async fn habilitation_compute(travailleur_id: i64, session: tauri::State<'_, auth_totp::SessionState>, state: tauri::State<'_, DbState>) -> Result<HabilitationStatus, String> {
     auth_totp::ensure_authenticated(&session)?;
     let conn = state.get()?;
+    statut_travailleur(&conn, travailleur_id)
+}
 
+/// Statut d'habilitation d'un travailleur, calculé sur la base (`habilitation_compute`).
+pub(crate) fn statut_travailleur(conn: &rusqlite::Connection, travailleur_id: i64) -> Result<HabilitationStatus, String> {
     let habilitation_result: HabilitationDates = match conn
         .query_row(
             "SELECT dosimetrie_passive_date, dosimetrie_operationnelle_date, formation_rp_travailleurs_date, formation_rp_patients_date, visite_medicale_date, visite_medicale_date_peremption, visite_medicale_duree_mois FROM habilitation WHERE travailleur_id = ?1",
@@ -29,8 +33,8 @@ pub async fn habilitation_compute(travailleur_id: i64, session: tauri::State<'_,
                     dosimetries_ok: false,
                     competences_ok: false,
                     visite_med_ok: false,
-                    evaluation_ok: crate::commands::evaluation::evaluation_ok(&conn, travailleur_id).map_err(|e| e.to_string())?,
-                    formations_ok: crate::commands::formation::formations_ok(&conn, travailleur_id).map_err(|e| e.to_string())?,
+                    evaluation_ok: crate::commands::evaluation::evaluation_ok(conn, travailleur_id).map_err(|e| e.to_string())?,
+                    formations_ok: crate::commands::formation::formations_ok(conn, travailleur_id).map_err(|e| e.to_string())?,
                 },
             });
         }
@@ -75,9 +79,9 @@ pub async fn habilitation_compute(travailleur_id: i64, session: tauri::State<'_,
 
     // Évaluation des compétences (lot F) : exigée pour un travailleur affecté à un appareil
     // (dernière évaluation entièrement « A ») ; comptée dans competences_ok.
-    let evaluation_ok = crate::commands::evaluation::evaluation_ok(&conn, travailleur_id).map_err(|e| e.to_string())?;
+    let evaluation_ok = crate::commands::evaluation::evaluation_ok(conn, travailleur_id).map_err(|e| e.to_string())?;
     // Formation aux appareils (lot G) : chaque appareil assigné a une date de formation.
-    let formations_ok = crate::commands::formation::formations_ok(&conn, travailleur_id).map_err(|e| e.to_string())?;
+    let formations_ok = crate::commands::formation::formations_ok(conn, travailleur_id).map_err(|e| e.to_string())?;
     // competences_ok : évaluation des compétences ET formation à chaque appareil assigné.
     let competences_ok = evaluation_ok && formations_ok;
 
@@ -108,6 +112,10 @@ fn statut_habilitation(d: &HabilitationDetails) -> &'static str {
         "non_validee"
     }
 }
+
+/// Écriture de l'habilitation par l'écran (`habilitation_update`) : tous les champs saisissables
+/// sont réécrits. Partagée avec les tests qui comparent l'import Excel à une saisie à l'écran.
+pub(crate) const SQL_HABILITATION_UPDATE: &str = "INSERT INTO habilitation (travailleur_id, formation_rp_travailleurs_date, formation_rp_patients_date, visite_medicale_date, visite_medicale_duree_mois, visite_medicale_date_peremption, delai_alerte_formation_rp_trav, delai_alerte_formation_rp_pat, delai_alerte_visite_med) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT(travailleur_id) DO UPDATE SET formation_rp_travailleurs_date = excluded.formation_rp_travailleurs_date, formation_rp_patients_date = excluded.formation_rp_patients_date, visite_medicale_date = excluded.visite_medicale_date, visite_medicale_duree_mois = excluded.visite_medicale_duree_mois, visite_medicale_date_peremption = excluded.visite_medicale_date_peremption, delai_alerte_formation_rp_trav = excluded.delai_alerte_formation_rp_trav, delai_alerte_formation_rp_pat = excluded.delai_alerte_formation_rp_pat, delai_alerte_visite_med = excluded.delai_alerte_visite_med";
 
 #[tauri::command]
 pub async fn habilitation_update(
@@ -144,7 +152,7 @@ pub async fn habilitation_update(
     conn.execute(
         // Dosimétries (lot E) : enregistrées seulement par `habilitation_dosimetrie_set`, jamais
         // réécrites ici (une valeur en cache côté écran ne peut pas annuler une inscription).
-        "INSERT INTO habilitation (travailleur_id, formation_rp_travailleurs_date, formation_rp_patients_date, visite_medicale_date, visite_medicale_duree_mois, visite_medicale_date_peremption, delai_alerte_formation_rp_trav, delai_alerte_formation_rp_pat, delai_alerte_visite_med) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT(travailleur_id) DO UPDATE SET formation_rp_travailleurs_date = excluded.formation_rp_travailleurs_date, formation_rp_patients_date = excluded.formation_rp_patients_date, visite_medicale_date = excluded.visite_medicale_date, visite_medicale_duree_mois = excluded.visite_medicale_duree_mois, visite_medicale_date_peremption = excluded.visite_medicale_date_peremption, delai_alerte_formation_rp_trav = excluded.delai_alerte_formation_rp_trav, delai_alerte_formation_rp_pat = excluded.delai_alerte_formation_rp_pat, delai_alerte_visite_med = excluded.delai_alerte_visite_med",
+        SQL_HABILITATION_UPDATE,
         rusqlite::params![
             travailleur_id,
             formation_rp_travailleurs_date,
@@ -414,7 +422,7 @@ pub async fn habilitation_dosimetrie_set(
 
 /// Contrôles de cohérence d'une habilitation (après normalisation des dates ISO) :
 /// péremption de la visite ≥ date de visite, durée de visite et délais d'alerte entre 1 et 120 mois.
-fn check_habilitation_bornes(
+pub(crate) fn check_habilitation_bornes(
     visite_medicale_date: Option<&str>,
     visite_medicale_date_peremption: Option<&str>,
     visite_medicale_duree_mois: Option<i64>,

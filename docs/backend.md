@@ -156,6 +156,10 @@ Wrapper frontend : `api.reinitialisation.executer(confirmation)` ; composant
 | `travailleur_create` | `etablissement_id: i64, nom: String, prenom: String, ..., state: DbState` | `Result<i64, String>` |
 | `travailleur_update` | `id: i64, etablissement_id: i64, nom: String, prenom: String, ..., state: DbState` | `Result<(), String>` |
 | `travailleur_delete` | `id: i64, state: DbState` | `Result<(), String>` |
+| `travailleur_import_excel_analyser` | `etablissement_id: i64` (choix du `.xlsx` ou `.xls` par le dialogue natif) | `Result<Option<ApercuImportTravailleurs>, String>` (`None` si annulé ; rien n'est écrit) |
+| `travailleur_import_excel_appliquer` | `jeton: String, etablissement_id: i64, attendus: usize` | `Result<usize, String>` (analyse refaite, une transaction) |
+| `travailleur_import_excel_abandonner` | — | `Result<(), String>` |
+| `travailleur_import_excel_modele` | — (dialogue d'enregistrement natif) | `Result<bool, String>` (`false` si annulé) |
 
 ### Habilitation
 

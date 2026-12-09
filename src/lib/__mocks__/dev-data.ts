@@ -20,6 +20,8 @@ import type {
   VtInterneItem,
   CotationVt,
   HistoriqueControles,
+  ApercuImportTravailleurs,
+  LigneApercuImport,
 } from '../../types/domain';
 import { VT_ITEMS } from '../vtInterne';
 import { confirmationValide } from '../../modules/auth/reinitialisation';
@@ -1255,6 +1257,85 @@ export async function devMockInvoke<T>(cmd: string, args?: unknown): Promise<T> 
   }
 }
 
+// ── Import de travailleurs depuis Excel (lot V) ──────────────────────────────
+// Aucun fichier n'est lu dans le navigateur : « choisir un fichier » renvoie l'analyse d'un
+// classeur fictif (identités inventées), avec un doublon et une ligne en erreur, comme
+// commands::import_travailleurs_excel.
+
+interface LigneExcelFictive {
+  ligne: number;
+  nom: string;
+  prenom: string;
+  fonction: string | null;
+  categorie: string | null;
+  naissance: string | null;
+  formationPatients: string | null;
+  formationTravailleurs: string | null;
+  visite: string | null;
+  /** « ECHEANCE (en année) » du suivi médical convertie en mois (12 si vide). */
+  visiteDureeMois?: number;
+  erreurs?: LigneApercuImport['erreurs'];
+  avertissements?: LigneApercuImport['avertissements'];
+}
+
+const CLASSEUR_FICTIF: LigneExcelFictive[] = [
+  { ligne: 3, nom: 'Bernard', prenom: 'Camille', fonction: 'Infirmier', categorie: 'B', naissance: '1988-04-12', formationPatients: '2024-03-04', formationTravailleurs: '2023-11-20', visite: '2025-10-01' },
+  { ligne: 4, nom: 'Petit', prenom: 'Lucas', fonction: 'MERM', categorie: 'A', naissance: '1979-09-30', formationPatients: '2022-01-17', formationTravailleurs: '2025-02-03', visite: '2025-06-12', visiteDureeMois: 24 },
+  {
+    ligne: 5, nom: 'Roux', prenom: 'Inès', fonction: null, categorie: 'A', naissance: '1991-12-02', formationPatients: null, formationTravailleurs: '2024-09-09', visite: null,
+    avertissements: [{ colonne: 'FONCTION', message: 'fonction non reconnue (Cardiologue, Cardiologue libéral, MERM ou Infirmier) : laissée vide, à compléter sur la fiche.' }],
+  },
+  { ligne: 6, nom: 'BERNARD', prenom: 'camille', fonction: 'Infirmier', categorie: 'B', naissance: '1988-04-12', formationPatients: null, formationTravailleurs: null, visite: null },
+  {
+    ligne: 7, nom: 'Garnier', prenom: '', fonction: null, categorie: null, naissance: null, formationPatients: null, formationTravailleurs: null, visite: null,
+    erreurs: [
+      { colonne: 'PRENOM', message: 'le prénom est obligatoire.' },
+      { colonne: 'Date de naissance', message: 'date illisible : saisissez-la au format JJ/MM/AAAA, ex. 15/03/1985.' },
+    ],
+  },
+];
+
+let importExcelEnAttente: { jeton: string; etablissementId: number } | null = null;
+
+const cleIdentiteMock = (nom: string, prenom: string, naissance: string | null) =>
+  [nom, prenom]
+    .map(s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, '').toLowerCase())
+    .join('|') + '|' + (naissance ?? '');
+
+function analyserClasseurFictif(etablissementId: number): { apercu: LigneApercuImport[]; aImporter: LigneExcelFictive[] } {
+  const base = new Set(
+    travailleurs
+      .filter(t => t.etablissement_id === etablissementId)
+      .map(t => cleIdentiteMock(t.nom, t.prenom, t.date_naissance)),
+  );
+  const fichier = new Map<string, number>();
+  const apercu: LigneApercuImport[] = [];
+  const aImporter: LigneExcelFictive[] = [];
+  for (const l of CLASSEUR_FICTIF) {
+    const ligne: LigneApercuImport = {
+      ligne: l.ligne, nom: l.nom, prenom: l.prenom, statut: 'erreur',
+      erreurs: l.erreurs ?? [], avertissements: l.avertissements ?? [], doublon: null,
+    };
+    if (ligne.erreurs.length === 0) {
+      const cle = cleIdentiteMock(l.nom, l.prenom, l.naissance);
+      const premiere = fichier.get(cle);
+      if (base.has(cle)) {
+        ligne.statut = 'deja_present';
+        ligne.doublon = "déjà présent dans l'établissement (même nom, prénom et date de naissance) : la fiche existante n'est pas modifiée.";
+      } else if (premiere !== undefined) {
+        ligne.statut = 'deja_present';
+        ligne.doublon = `en double dans le fichier (même nom, prénom et date de naissance que la ligne ${premiere}).`;
+      } else {
+        fichier.set(cle, l.ligne);
+        ligne.statut = 'a_importer';
+        aImporter.push(l);
+      }
+    }
+    apercu.push(ligne);
+  }
+  return { apercu, aImporter };
+}
+
 async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
   const a = args as Record<string, unknown> | undefined;
   await new Promise(r => setTimeout(r, 20));
@@ -1438,6 +1519,72 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       }
       return undefined as T;
     }
+    case 'travailleur_import_excel_analyser': {
+      const etablissementId = a?.etablissementId as number;
+      if (!etablissements.some(e => e.id === etablissementId)) {
+        fail("L'établissement actif n'existe plus. Rechargez la page.");
+      }
+      const { apercu } = analyserClasseurFictif(etablissementId);
+      const jeton = `mock-${newId()}`;
+      importExcelEnAttente = { jeton, etablissementId };
+      const compter = (s: LigneApercuImport['statut']) => apercu.filter(l => l.statut === s).length;
+      const resultat: ApercuImportTravailleurs = {
+        jeton,
+        etablissement_id: etablissementId,
+        a_importer: compter('a_importer'),
+        deja_presents: compter('deja_present'),
+        erreurs: compter('erreur'),
+        lignes: apercu,
+      };
+      return resultat as T;
+    }
+    case 'travailleur_import_excel_appliquer': {
+      const attente = importExcelEnAttente;
+      importExcelEnAttente = null;
+      if (!attente || attente.jeton !== a?.jeton) {
+        fail("Import interrompu, aucun travailleur n'a été ajouté : l'analyse du fichier n'est plus disponible. Relancez « Importer depuis Excel ».");
+      }
+      const etablissementId = a?.etablissementId as number;
+      if (etablissementId !== attente.etablissementId) {
+        fail("Import interrompu, aucun travailleur n'a été ajouté : l'établissement actif a changé depuis l'analyse du fichier. Relancez « Importer depuis Excel ».");
+      }
+      const { aImporter } = analyserClasseurFictif(etablissementId);
+      if (aImporter.length !== a?.attendus) {
+        fail("Import interrompu, aucun travailleur n'a été ajouté : les travailleurs de l'établissement ont changé depuis l'analyse du fichier. Relancez « Importer depuis Excel ».");
+      }
+      const maintenant = new Date().toISOString();
+      for (const l of aImporter) {
+        const id = newId();
+        travailleurs.push({
+          id, etablissement_id: etablissementId, nom: l.nom, prenom: l.prenom, sexe: null,
+          date_naissance: l.naissance, lieu_naissance: null, pays_naissance: null, fonction: l.fonction,
+          date_debut_activite: null, categorie_reglementaire: l.categorie, numero_adeli_rpps: null,
+          email: null, telephone: null, numero_securite_sociale: null,
+          numero_porteur_dosimetrie_passive: null, numero_suivi_medical: null,
+          numero_dosimetrie_operationnelle: null, created_at: maintenant, updated_at: maintenant,
+        });
+        if (l.formationPatients || l.formationTravailleurs || l.visite) {
+          habilitationsMap.set(id, {
+            id: newId(), travailleur_id: id,
+            dosimetrie_passive_date: null, dosimetrie_operationnelle_date: null,
+            formation_rp_travailleurs_date: l.formationTravailleurs,
+            formation_rp_patients_date: l.formationPatients,
+            visite_medicale_date: l.visite, visite_medicale_date_peremption: null,
+            visite_medicale_duree_mois: l.visite ? (l.visiteDureeMois ?? 12) : null, updated_at: maintenant,
+            delai_alerte_dosimetrie_passive: null, delai_alerte_dosimetrie_op: null,
+            delai_alerte_formation_rp_trav: null, delai_alerte_formation_rp_pat: null,
+            delai_alerte_visite_med: null,
+          });
+        }
+      }
+      saveStore();
+      return aImporter.length as T;
+    }
+    case 'travailleur_import_excel_abandonner':
+      importExcelEnAttente = null;
+      return undefined as T;
+    case 'travailleur_import_excel_modele':
+      return true as T;
     case 'travailleur_delete': {
       const id = a?.id as number;
       const idx = travailleurs.findIndex(t => t.id === id);

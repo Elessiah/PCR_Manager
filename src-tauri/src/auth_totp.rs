@@ -61,6 +61,8 @@ pub async fn logout(
 ) -> Result<(), String> {
     *session.authenticated.lock() = false;
     *session.pending_totp.lock() = None;
+    // Analyse d'un import Excel non confirmée (lot V) : effacée avec la session.
+    crate::commands::import_travailleurs_excel::oublier_analyse(&app);
     let mac = crate::db::has_mac_wrapped_key(&app);
     // Vérification impossible (tâche interrompue) : on considère le mode protégé, la base est
     // fermée et la mémoire vidée (jamais une déconnexion qui laisse la base ouverte).

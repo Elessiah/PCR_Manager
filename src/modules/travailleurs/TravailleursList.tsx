@@ -13,8 +13,11 @@ import { getErrorMessage } from '../../lib/errors';
 import { useClicFond } from '../../hooks/useClicFond';
 import TravailleurFormFields from './TravailleurFormFields';
 import { CREATE_FIELDS, emptyTravailleurValues, normalizeTravailleur, useTravailleurForm } from './travailleurForm';
-import { Plus, Search, ChevronRight } from 'lucide-react';
+import { Plus, Search, ChevronRight, FileSpreadsheet, Download } from 'lucide-react';
+import { toast } from 'sonner';
 import { useEtablissementId } from '../../context/EtablissementActifContext';
+import ImportExcelModal from './ImportExcelModal';
+import type { ApercuImportTravailleurs } from '../../types/domain';
 
 type HabilitationFilter = 'tous' | 'validee' | 'partielle' | 'non_validee';
 
@@ -36,6 +39,22 @@ export default function TravailleursList() {
   const [q, setQ] = useState('');
   const [filter, setFilter] = useState<HabilitationFilter>('tous');
   const [showAdd, setShowAdd] = useState(false);
+  const [apercuImport, setApercuImport] = useState<ApercuImportTravailleurs | null>(null);
+  const [erreurImport, setErreurImport] = useState<string | null>(null);
+
+  // Import depuis Excel (lot V) : l'application lit et analyse le fichier, rien n'est écrit.
+  const analyse = useMutation({
+    mutationFn: () => api.travailleur.importExcelAnalyser(etablissementId),
+    onMutate: () => setErreurImport(null),
+    onSuccess: (apercu) => { if (apercu) setApercuImport(apercu); },
+    onError: (err: unknown) => setErreurImport(getErrorMessage(err, 'Impossible de lire le fichier Excel')),
+  });
+  const modele = useMutation({
+    mutationFn: () => api.travailleur.importExcelModele(),
+    onMutate: () => setErreurImport(null),
+    onSuccess: (enregistre) => { if (enregistre) toast.success('Modèle Excel enregistré.'); },
+    onError: (err: unknown) => setErreurImport(getErrorMessage(err, 'Impossible d\'enregistrer le modèle')),
+  });
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -89,8 +108,20 @@ export default function TravailleursList() {
       <PageHead
         title="Travailleurs"
         sub={`${travailleurs.length} personnes suivies`}
-        actions={<Button variant="primary" onClick={() => setShowAdd(true)} title="Ajouter un travailleur (CTRL+N)" className="inline-flex items-center gap-2"><Plus size={14}/> Ajouter un travailleur</Button>}
+        actions={<>
+          <Button variant="ghost" onClick={() => modele.mutate()} disabled={modele.isPending}
+            title="Enregistrer un classeur Excel vide au format attendu par l'import"
+            className="inline-flex items-center gap-2 whitespace-nowrap" data-testid="travailleurs-modele-excel">
+            <Download size={14}/> Télécharger le modèle
+          </Button>
+          <Button variant="default" onClick={() => analyse.mutate()} disabled={analyse.isPending}
+            className="inline-flex items-center gap-2 whitespace-nowrap" data-testid="travailleurs-import-excel">
+            <FileSpreadsheet size={14}/> {analyse.isPending ? 'Analyse du fichier…' : 'Importer depuis Excel'}
+          </Button>
+          <Button variant="primary" onClick={() => setShowAdd(true)} title="Ajouter un travailleur (CTRL+N)" className="inline-flex items-center gap-2 whitespace-nowrap"><Plus size={14}/> Ajouter un travailleur</Button>
+        </>}
       />
+      <FormError>{erreurImport}</FormError>
 
       <div className="flex items-center gap-2.5">
         <div className="flex items-center gap-2 bg-surface border border-border rounded px-2.5 py-1.5 w-[340px]">
@@ -148,6 +179,7 @@ export default function TravailleursList() {
       </Card>
 
       {showAdd && <AddTravailleurModal onClose={() => setShowAdd(false)} />}
+      {apercuImport && <ImportExcelModal apercu={apercuImport} onClose={() => setApercuImport(null)} />}
     </div>
   );
 }

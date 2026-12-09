@@ -519,6 +519,81 @@ pub(crate) fn verifier_format(version: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Travailleurs de toutes les entreprises, comme dans la sauvegarde (`data_export_encrypted`).
+pub(crate) fn exporter_travailleurs(conn: &rusqlite::Connection) -> Result<Vec<serde_json::Value>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, etablissement_id, nom, prenom, sexe, date_naissance, \
+             lieu_naissance, pays_naissance, fonction, date_debut_activite, \
+             categorie_reglementaire, numero_adeli_rpps, email, telephone, \
+             numero_securite_sociale, numero_porteur_dosimetrie_passive, \
+             numero_suivi_medical, created_at, numero_dosimetrie_operationnelle FROM travailleur",
+        )
+        .map_err(|e| e.to_string())?;
+
+    stmt
+        .query_map([], |row| {
+            Ok(json!({
+                "id": row.get::<_, i64>(0)?,
+                "etablissement_id": row.get::<_, i64>(1)?,
+                "nom": row.get::<_, String>(2)?,
+                "prenom": row.get::<_, String>(3)?,
+                "sexe": row.get::<_, Option<String>>(4)?,
+                "date_naissance": row.get::<_, Option<String>>(5)?,
+                "lieu_naissance": row.get::<_, Option<String>>(6)?,
+                "pays_naissance": row.get::<_, Option<String>>(7)?,
+                "fonction": row.get::<_, Option<String>>(8)?,
+                "date_debut_activite": row.get::<_, Option<String>>(9)?,
+                "categorie_reglementaire": row.get::<_, Option<String>>(10)?,
+                "numero_adeli_rpps": row.get::<_, Option<String>>(11)?,
+                "email": row.get::<_, Option<String>>(12)?,
+                "telephone": row.get::<_, Option<String>>(13)?,
+                "numero_securite_sociale": row.get::<_, Option<String>>(14)?,
+                "numero_porteur_dosimetrie_passive": row.get::<_, Option<String>>(15)?,
+                "numero_suivi_medical": row.get::<_, Option<String>>(16)?,
+                "created_at": row.get::<_, Option<String>>(17)?,
+                "numero_dosimetrie_operationnelle": row.get::<_, Option<String>>(18)?,
+            }))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
+}
+
+/// Habilitations, comme dans la sauvegarde (`data_export_encrypted`).
+pub(crate) fn exporter_habilitations(conn: &rusqlite::Connection) -> Result<Vec<serde_json::Value>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, travailleur_id, dosimetrie_passive_date, \
+             dosimetrie_operationnelle_date, formation_rp_travailleurs_date, \
+             formation_rp_patients_date, visite_medicale_date, \
+             visite_medicale_date_peremption, visite_medicale_duree_mois, \
+             delai_alerte_formation_rp_trav, delai_alerte_formation_rp_pat, delai_alerte_visite_med FROM habilitation",
+        )
+        .map_err(|e| e.to_string())?;
+
+    stmt
+        .query_map([], |row| {
+            Ok(json!({
+                "id": row.get::<_, i64>(0)?,
+                "travailleur_id": row.get::<_, i64>(1)?,
+                "dosimetrie_passive_date": row.get::<_, Option<String>>(2)?,
+                "dosimetrie_operationnelle_date": row.get::<_, Option<String>>(3)?,
+                "formation_rp_travailleurs_date": row.get::<_, Option<String>>(4)?,
+                "formation_rp_patients_date": row.get::<_, Option<String>>(5)?,
+                "visite_medicale_date": row.get::<_, Option<String>>(6)?,
+                "visite_medicale_date_peremption": row.get::<_, Option<String>>(7)?,
+                "visite_medicale_duree_mois": row.get::<_, Option<i64>>(8)?,
+                "delai_alerte_formation_rp_trav": row.get::<_, Option<i64>>(9)?,
+                "delai_alerte_formation_rp_pat": row.get::<_, Option<i64>>(10)?,
+                "delai_alerte_visite_med": row.get::<_, Option<i64>>(11)?,
+            }))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn data_export_encrypted(
     app_handle: tauri::AppHandle,
@@ -570,43 +645,7 @@ pub async fn data_export_encrypted(
             .map_err(|e| e.to_string())?;
 
         // Travailleurs
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, etablissement_id, nom, prenom, sexe, date_naissance, \
-                 lieu_naissance, pays_naissance, fonction, date_debut_activite, \
-                 categorie_reglementaire, numero_adeli_rpps, email, telephone, \
-                 numero_securite_sociale, numero_porteur_dosimetrie_passive, \
-                 numero_suivi_medical, created_at, numero_dosimetrie_operationnelle FROM travailleur",
-            )
-            .map_err(|e| e.to_string())?;
-
-        let travailleurs: Vec<serde_json::Value> = stmt
-            .query_map([], |row| {
-                Ok(json!({
-                    "id": row.get::<_, i64>(0)?,
-                    "etablissement_id": row.get::<_, i64>(1)?,
-                    "nom": row.get::<_, String>(2)?,
-                    "prenom": row.get::<_, String>(3)?,
-                    "sexe": row.get::<_, Option<String>>(4)?,
-                    "date_naissance": row.get::<_, Option<String>>(5)?,
-                    "lieu_naissance": row.get::<_, Option<String>>(6)?,
-                    "pays_naissance": row.get::<_, Option<String>>(7)?,
-                    "fonction": row.get::<_, Option<String>>(8)?,
-                    "date_debut_activite": row.get::<_, Option<String>>(9)?,
-                    "categorie_reglementaire": row.get::<_, Option<String>>(10)?,
-                    "numero_adeli_rpps": row.get::<_, Option<String>>(11)?,
-                    "email": row.get::<_, Option<String>>(12)?,
-                    "telephone": row.get::<_, Option<String>>(13)?,
-                    "numero_securite_sociale": row.get::<_, Option<String>>(14)?,
-                    "numero_porteur_dosimetrie_passive": row.get::<_, Option<String>>(15)?,
-                    "numero_suivi_medical": row.get::<_, Option<String>>(16)?,
-                    "created_at": row.get::<_, Option<String>>(17)?,
-                    "numero_dosimetrie_operationnelle": row.get::<_, Option<String>>(18)?,
-                }))
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
+        let travailleurs = exporter_travailleurs(&conn)?;
 
         // Appareils
         let mut stmt = conn
@@ -641,36 +680,7 @@ pub async fn data_export_encrypted(
             .map_err(|e| e.to_string())?;
 
         // Habilitations
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, travailleur_id, dosimetrie_passive_date, \
-                 dosimetrie_operationnelle_date, formation_rp_travailleurs_date, \
-                 formation_rp_patients_date, visite_medicale_date, \
-                 visite_medicale_date_peremption, visite_medicale_duree_mois, \
-                 delai_alerte_formation_rp_trav, delai_alerte_formation_rp_pat, delai_alerte_visite_med FROM habilitation",
-            )
-            .map_err(|e| e.to_string())?;
-
-        let habilitations: Vec<serde_json::Value> = stmt
-            .query_map([], |row| {
-                Ok(json!({
-                    "id": row.get::<_, i64>(0)?,
-                    "travailleur_id": row.get::<_, i64>(1)?,
-                    "dosimetrie_passive_date": row.get::<_, Option<String>>(2)?,
-                    "dosimetrie_operationnelle_date": row.get::<_, Option<String>>(3)?,
-                    "formation_rp_travailleurs_date": row.get::<_, Option<String>>(4)?,
-                    "formation_rp_patients_date": row.get::<_, Option<String>>(5)?,
-                    "visite_medicale_date": row.get::<_, Option<String>>(6)?,
-                    "visite_medicale_date_peremption": row.get::<_, Option<String>>(7)?,
-                    "visite_medicale_duree_mois": row.get::<_, Option<i64>>(8)?,
-                    "delai_alerte_formation_rp_trav": row.get::<_, Option<i64>>(9)?,
-                    "delai_alerte_formation_rp_pat": row.get::<_, Option<i64>>(10)?,
-                    "delai_alerte_visite_med": row.get::<_, Option<i64>>(11)?,
-                }))
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
+        let habilitations = exporter_habilitations(&conn)?;
 
         // Vérifications
         let mut stmt = conn
@@ -11854,5 +11864,76 @@ au joint"));
         assert!(!autre_etablissement(&json!({"etablissement": 1}), &json!({"etablissement": 1})));
         assert!(!autre_etablissement(&json!({"etablissement": null}), &json!({"etablissement": 2})));
         assert!(!autre_etablissement(&json!({}), &json!({"etablissement": 2})));
+    }
+
+    /// Lot V, revue données cycle 1 : des travailleurs importés depuis Excel (fiches et
+    /// habilitations) passent sans perte par une sauvegarde au format actuel, restaurée sur un
+    /// poste vide.
+    #[test]
+    fn travailleurs_importes_d_excel_sauvegardes_et_restaures_sans_perte() {
+        use crate::commands::import_travailleurs_excel::{analyser_classeur, appliquer, LigneBrute, Valeur, NB_COLONNES};
+        let mut poste_1 = db_vide();
+        poste_1.execute("INSERT INTO etablissement (id, denomination) VALUES (1, 'Actif')", []).unwrap();
+        let date = |a, m, j| Valeur::Date(chrono::NaiveDate::from_ymd_opt(a, m, j).unwrap());
+        let ligne = |numero: u32, cellules: Vec<(usize, Valeur)>| {
+            let mut c = vec![Valeur::Vide; NB_COLONNES];
+            for (i, v) in cellules {
+                c[i] = v;
+            }
+            LigneBrute { numero, cellules: c }
+        };
+        let lignes = vec![
+            ligne(
+                3,
+                vec![
+                    (0, Valeur::Texte("Dupont".into())),
+                    (1, Valeur::Texte("Marie".into())),
+                    (2, Valeur::Texte("MERM".into())),
+                    (3, date(1985, 3, 15)),
+                    (4, Valeur::Entier(285_037_512_345_688)),
+                    (7, date(2020, 1, 10)),
+                    (12, date(2024, 6, 5)),
+                    (17, date(2025, 9, 1)),
+                    (18, Valeur::Entier(2)),
+                    (22, Valeur::Texte("00123".into())),
+                    (23, Valeur::Texte("B".into())),
+                    (25, Valeur::Entier(987_654_321)),
+                ],
+            ),
+            ligne(4, vec![(0, Valeur::Texte("Sans".into())), (1, Valeur::Texte("Dates".into()))]),
+        ];
+        let jour = chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+        let (apercu, attente) = analyser_classeur(&poste_1, 1, lignes, jour).unwrap();
+        assert_eq!(apercu.a_importer, 2, "{:?}", apercu.lignes);
+        assert_eq!(appliquer(&mut poste_1, &attente, 1, 2).unwrap(), 2);
+
+        let payload = ExportPayload {
+            version: FORMAT_EXPORT,
+            exported_at: "2026-12-08T10:00:00Z".to_string(),
+            etablissements: vec![json!({"id": 1, "denomination": "Actif"})],
+            travailleurs: exporter_travailleurs(&poste_1).unwrap(),
+            habilitations: exporter_habilitations(&poste_1).unwrap(),
+            ..Default::default()
+        };
+        let relu: ExportPayload = serde_json::from_str(&serde_json::to_string(&payload).unwrap()).unwrap();
+        let mut poste_2 = db_vide();
+        poste_2.execute("INSERT INTO etablissement (id, denomination) VALUES (1, 'Actif')", []).unwrap();
+        let tx = poste_2.transaction().unwrap();
+        importer_payload(&tx, &relu).unwrap();
+        tx.commit().unwrap();
+
+        assert_eq!(exporter_travailleurs(&poste_2).unwrap(), payload.travailleurs);
+        let sans_id = |v: Vec<serde_json::Value>| -> Vec<serde_json::Value> {
+            v.into_iter()
+                .map(|mut h| {
+                    h.as_object_mut().unwrap().remove("id");
+                    h
+                })
+                .collect()
+        };
+        assert_eq!(sans_id(exporter_habilitations(&poste_2).unwrap()), sans_id(payload.habilitations.clone()));
+        assert_eq!(payload.habilitations.len(), 1);
+        assert_eq!(payload.habilitations[0]["visite_medicale_duree_mois"], json!(24));
+        assert_eq!(payload.travailleurs.iter().filter(|t| t["numero_suivi_medical"] == json!("00123")).count(), 1);
     }
 }

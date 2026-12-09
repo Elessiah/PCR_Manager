@@ -26,6 +26,7 @@ pub fn run() {
             });
             app.manage(db::StartupLock::default());
             app.manage(auth_totp::SessionState::new());
+            app.manage(commands::import_travailleurs_excel::ImportExcelState::default());
             // Construction sans lecture : le trousseau n'est lu qu'au premier besoin.
             // Dossier de données inconnu : jamais le dossier courant (trousseau ni lu ni écrit).
             app.manage(keychain::Keychain::pour_dossier(
@@ -68,6 +69,10 @@ pub fn run() {
             commands::travailleur::travailleur_create,
             commands::travailleur::travailleur_update,
             commands::travailleur::travailleur_delete,
+            commands::import_travailleurs_excel::travailleur_import_excel_analyser,
+            commands::import_travailleurs_excel::travailleur_import_excel_appliquer,
+            commands::import_travailleurs_excel::travailleur_import_excel_abandonner,
+            commands::import_travailleurs_excel::travailleur_import_excel_modele,
             commands::habilitation::habilitation_compute,
             commands::habilitation::habilitation_update,
             commands::habilitation::habilitation_dosimetrie_set,

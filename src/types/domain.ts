@@ -531,3 +531,36 @@ export interface ChampVuEtablissement {
   valeurActuelle: string | null;
   valeurImportee: string | null;
 }
+
+// ── Import de travailleurs depuis Excel (lot V) ──────────────────────────────
+
+/** Erreur ou avertissement d'une ligne du fichier : colonne et raison (jamais la valeur). */
+export interface MotifLigneImport {
+  colonne: string;
+  message: string;
+}
+
+export type StatutLigneImport = 'a_importer' | 'deja_present' | 'erreur';
+
+/** Ligne de l'aperçu : n° de ligne Excel, nom et prénom lus, statut et motifs. */
+export interface LigneApercuImport {
+  ligne: number;
+  nom: string;
+  prenom: string;
+  statut: StatutLigneImport;
+  erreurs: MotifLigneImport[];
+  avertissements: MotifLigneImport[];
+  /** Raison d'un travailleur ignoré (déjà présent ou en double dans le fichier). */
+  doublon: string | null;
+}
+
+/** Résultat de `travailleur_import_excel_analyser` (rien n'est écrit). */
+export interface ApercuImportTravailleurs {
+  /** Analyse gardée par l'application jusqu'à la confirmation (renvoyée telle quelle). */
+  jeton: string;
+  etablissement_id: number;
+  a_importer: number;
+  deja_presents: number;
+  erreurs: number;
+  lignes: LigneApercuImport[];
+}
