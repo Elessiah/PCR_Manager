@@ -795,10 +795,14 @@ fn zip_avec(parties: &[(&str, &[u8])]) -> Vec<u8> {
 
 #[test]
 fn bombe_zip_refusee_avant_lecture() {
+    // Dans une partie lue (la feuille) : la décompression s'arrête au budget.
     let enorme = vec![b' '; DECOMPRESSE_MAX as usize + 1];
-    let octets = zip_avec(&[("xl/worksheets/sheet1.xml", &enorme)]);
+    let octets = avec_parties(&[("xl/worksheets/sheet1.xml", enorme.clone())]);
     assert!((octets.len() as u64) < TAILLE_MAX, "fichier compressé petit");
-    assert_eq!(lire_classeur(&octets).unwrap_err(), MSG_DECOMPRESSE);
+    refuse_borne(&octets, "bombe dans la feuille");
+    // Dans une partie que le modèle n'utilise pas (revue sécurité, cycle 5) : jamais décompressée.
+    let octets = avec_parties(&[("xl/media/image1.bin", enorme)]);
+    lu_borne(&octets, 64, "bombe dans une partie inutile");
 
     let noms: Vec<String> = (0..=PARTIES_MAX).map(|i| format!("p{i}.xml")).collect();
     let parties: Vec<(&str, &[u8])> = noms.iter().map(|n| (n.as_str(), &b""[..])).collect();
@@ -1386,12 +1390,12 @@ fn xls_textes_partages_lus_et_mesures() {
     let mut suite = vec![1u8, b'c', 0, b'd', 0, b'e', 0];
     suite.extend([2, 0, 0x0C, 2, 0, 3, 0, 0, 0, b'x', b'y', 1, 1, 1, 1]);
     let suite2 = vec![2u8, 2, 2, 2, 9, 9, 9];
-    assert_eq!(LecteurSst::longueurs(vec![&sst1, &suite, &suite2]), Some(vec![5, 2]));
+    assert_eq!(LecteurSst::longueurs(vec![&sst1, &suite, &suite2], usize::MAX), Ok(vec![5, 2]));
     // Malformées : texte qui dépasse, longueur tronquée, table sans en-tête.
-    assert_eq!(LecteurSst::longueurs(vec![&[0u8, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, b'a'][..]]), None);
-    assert_eq!(LecteurSst::longueurs(vec![&[0u8, 0, 0, 0, 0, 0, 0, 0, 9][..]]), None);
-    assert_eq!(LecteurSst::longueurs(vec![&[0u8, 0][..]]), None);
-    assert_eq!(LecteurSst::longueurs(vec![&[0u8; 8][..]]), Some(vec![]));
+    assert_eq!(LecteurSst::longueurs(vec![&[0u8, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, b'a'][..]], usize::MAX), Err(MSG_ILLISIBLE.to_string()));
+    assert_eq!(LecteurSst::longueurs(vec![&[0u8, 0, 0, 0, 0, 0, 0, 0, 9][..]], usize::MAX), Err(MSG_ILLISIBLE.to_string()));
+    assert_eq!(LecteurSst::longueurs(vec![&[0u8, 0][..]], usize::MAX), Err(MSG_ILLISIBLE.to_string()));
+    assert_eq!(LecteurSst::longueurs(vec![&[0u8; 8][..]], usize::MAX), Ok(vec![]));
 
     // Classeur dont les en-têtes et les données viennent de la table.
     let mut textes: Vec<&str> = GROUPES.iter().map(|g| g.0).collect();
@@ -1674,7 +1678,11 @@ fn textes_gardes_bornes_au_total() {
             (n, c)
         })
         .collect();
-    assert_eq!(lire(&classeur(lignes)).len(), LIGNES_MAX);
+    let octets = classeur(lignes);
+    // Revue sécurité, cycle 5 : mémoire et durée bornées pour une liste ordinaire complète.
+    let (lu, pic, duree) = lecture_mesuree(&octets);
+    assert_eq!(lu, Ok(LIGNES_MAX));
+    assert!(pic < 128 * MO && duree < Duration::from_secs(20), "{} Mo, {duree:?}", pic / MO);
 }
 
 /// Revue sécurité, cycle 2 : une cellule des lignes 1 et 2 répétée à la même position remplace la
@@ -1911,9 +1919,11 @@ fn xlsx_styles_recopies_par_l_analyseur_bornes() {
     refuse_borne(&avec_parties(&[("xl/styles.xml", s)]), "styles vides");
     let s = styles_xml("", &"<font/>".repeat(XLSX_STYLES_MAX + 1), "<xf/>");
     refuse_borne(&avec_parties(&[("xl/styles.xml", s)]), "polices vides");
-    // Même cachés ailleurs (préfixe, autre partie) : comptés.
+    // Préfixe : compté. Dans une partie que le modèle n'utilise pas : jamais lue (revue sécurité,
+    // cycle 5, liste blanche ; les cycles 3 et 4 la mesuraient et la refusaient).
     let s = styles_xml("", "<font/>", &"<x:xf/>".repeat(XLSX_STYLES_MAX + 1));
-    refuse_borne(&avec_parties(&[("xl/autre.xml", s)]), "styles dans une autre partie");
+    refuse_borne(&avec_parties(&[("xl/styles.xml", s.clone())]), "styles préfixés");
+    lu_borne(&avec_parties(&[("xl/autre.xml", s)]), 64, "styles dans une partie inutile");
 
     // Au plafond : lu, mémoire bornée.
     let s = styles_xml("", "<font/>", &"<xf/>".repeat(XLSX_STYLES_MAX));
@@ -2263,3 +2273,355 @@ fn xls_format_de_nombre_longueur_bornee() {
     assert_eq!(u16::from_le_bytes([flux[26], flux[27]]), 2, "indicateur + 1 octet présent");
 }
 
+
+// ── Liste blanche de ce que reçoit l'analyseur (revue sécurité, cycle 5) ──
+
+const ESPACE: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const LIENS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+/// Cellule de texte partagé (indice dans `textes`, ajouté au besoin).
+fn cellule_partagee(textes: &mut Vec<String>, reference: &str, style: u32, texte: &str) -> String {
+    let i = textes.iter().position(|t| t == texte).unwrap_or_else(|| {
+        textes.push(texte.to_string());
+        textes.len() - 1
+    });
+    format!("<c r=\"{reference}\" s=\"{style}\" t=\"s\"><v>{i}</v></c>")
+}
+
+/// Classeur écrit comme Excel l'enregistre (deux feuilles, thème, propriétés, styles complets,
+/// formats de date personnalisés, commentaires, dessin, lien externe, macros, XML personnalisé,
+/// chaîne de calcul…), au modèle, avec deux travailleurs.
+fn classeur_reel() -> Vec<u8> {
+    let mut textes: Vec<String> = Vec::new();
+    let mut l1 = String::new();
+    for (g, _, _, de, _) in GROUPES {
+        let r = format!("{}1", crate::commands::xlsx_ecriture::lettres_colonne(de - 1));
+        l1.push_str(&cellule_partagee(&mut textes, &r, 2, g));
+    }
+    let mut l2 = String::new();
+    for (i, e) in EN_TETES.iter().enumerate() {
+        let r = format!("{}2", crate::commands::xlsx_ecriture::lettres_colonne(i as u32));
+        l2.push_str(&cellule_partagee(&mut textes, &r, 2, e));
+    }
+    let mut l3 = cellule_partagee(&mut textes, "A3", 0, "Dupont");
+    // Prénom en texte en ligne ; date de naissance au format « jj/mm/aaaa » (format 164).
+    l3.push_str(&format!(
+        "<c r=\"B3\" t=\"inlineStr\"><is><t>Marie</t></is></c>{}<c r=\"D3\" s=\"1\"><v>{}</v></c><c r=\"E3\" s=\"5\"><v>{}</v></c>",
+        cellule_partagee(&mut textes, "C3", 0, "Infirmière"),
+        serie(1985, 3, 15),
+        nss("2850375123456")
+    ));
+    // Formation patients au format date « [$-40C]j mmmm aaaa » (165) ; suivi médical au format
+    // intégré 14 ; échéance par formule (valeur calculée seule) ; catégorie, numéros.
+    l3.push_str(&format!(
+        "<c r=\"H3\" s=\"4\"><v>{}</v></c><c r=\"R3\" s=\"3\"><v>{}</v></c><c r=\"S3\"><f>1+1</f><v>2</v></c><c r=\"W3\"><v>123456</v></c>{}<c r=\"Z3\" s=\"5\"><v>987654321</v></c>",
+        serie(2019, 1, 10),
+        serie(2025, 9, 1),
+        cellule_partagee(&mut textes, "X3", 0, "A")
+    ));
+    let l4 = format!(
+        "{}{}<c r=\"D4\" s=\"1\"><v>{}</v></c>",
+        cellule_partagee(&mut textes, "A4", 0, "Martin"),
+        cellule_partagee(&mut textes, "B4", 0, "Paul"),
+        serie(1990, 7, 1)
+    );
+    let ligne = |n: u32, c: &str| format!("<row r=\"{n}\" spans=\"1:26\" x14ac:dyDescent=\"0.25\">{c}</row>");
+    let feuille1 = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<worksheet xmlns=\"{ESPACE}\" xmlns:r=\"{LIENS}\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" mc:Ignorable=\"x14ac xr\" xmlns:x14ac=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac\" xmlns:xr=\"http://schemas.microsoft.com/office/spreadsheetml/2014/revision\" xr:uid=\"{{00000000-0001-0000-0000-000000000000}}\"><sheetPr><pageSetUpPr fitToPage=\"1\"/></sheetPr><dimension ref=\"A1:Z4\"/><sheetViews><sheetView tabSelected=\"1\" workbookViewId=\"0\"><pane ySplit=\"2\" topLeftCell=\"A3\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight=\"15\" x14ac:dyDescent=\"0.25\"/><cols><col min=\"1\" max=\"26\" width=\"18.7109375\" customWidth=\"1\"/></cols><sheetData>{}{}{}{}</sheetData><mergeCells count=\"1\"><mergeCell ref=\"A1:G1\"/></mergeCells><conditionalFormatting sqref=\"L3:L4\"><cfRule type=\"cellIs\" dxfId=\"0\" priority=\"1\" operator=\"equal\"><formula>\"NON\"</formula></cfRule></conditionalFormatting><dataValidations count=\"1\"><dataValidation type=\"list\" sqref=\"X3:X4\"><formula1>\"A,B\"</formula1></dataValidation></dataValidations><hyperlinks><hyperlink ref=\"A4\" r:id=\"rId9\"/></hyperlinks><pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/><pageSetup paperSize=\"9\" orientation=\"landscape\" r:id=\"rId1\"/><drawing r:id=\"rId2\"/><legacyDrawing r:id=\"rId3\"/></worksheet>",
+        ligne(1, &l1),
+        ligne(2, &l2),
+        ligne(3, &l3),
+        ligne(4, &l4)
+    );
+    let mut sst = format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<sst xmlns=\"{ESPACE}\" count=\"60\" uniqueCount=\"{}\">", textes.len());
+    for t in &textes {
+        match t.as_str() {
+            // Texte riche (deux morceaux mis en forme) et lecture phonétique ignorée.
+            "IDENTITE" => sst.push_str("<si><r><rPr><b/><sz val=\"11\"/><rFont val=\"Calibri\"/></rPr><t>IDENT</t></r><r><t>ITE</t></r></si>"),
+            "Dupont" => sst.push_str("<si><t>Dupont</t><rPh sb=\"0\" eb=\"1\"><t>ZYXWPHONETIQUE</t></rPh><phoneticPr fontId=\"1\"/></si>"),
+            _ => sst.push_str(&format!("<si><t xml:space=\"preserve\">{}</t></si>", t.replace('&', "&amp;").replace('\'', "&apos;"))),
+        }
+    }
+    sst.push_str("</sst>");
+    let styles = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<styleSheet xmlns=\"{ESPACE}\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" mc:Ignorable=\"x14ac x16r2 xr\" xmlns:x14ac=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac\"><numFmts count=\"3\"><numFmt numFmtId=\"164\" formatCode=\"dd/mm/yyyy\"/><numFmt numFmtId=\"165\" formatCode=\"[$-40C]d\\ mmmm\\ yyyy;@\"/><numFmt numFmtId=\"166\" formatCode=\"0\"/></numFmts><fonts count=\"3\" x14ac:knownFonts=\"1\"><font><sz val=\"11\"/><color theme=\"1\"/><name val=\"Calibri\"/><family val=\"2\"/><scheme val=\"minor\"/></font><font><b/><sz val=\"11\"/><color rgb=\"FFFFFFFF\"/><name val=\"Calibri\"/><family val=\"2\"/></font><font><sz val=\"8\"/><name val=\"Tahoma\"/></font></fonts><fills count=\"3\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill><fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF1F4E78\"/><bgColor indexed=\"64\"/></patternFill></fill></fills><borders count=\"2\"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style=\"thin\"><color indexed=\"64\"/></left><right style=\"thin\"><color indexed=\"64\"/></right><top/><bottom/><diagonal/></border></borders><cellStyleXfs count=\"2\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/><xf numFmtId=\"14\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"6\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/><xf numFmtId=\"164\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyBorder=\"1\"/><xf numFmtId=\"0\" fontId=\"1\" fillId=\"2\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></xf><xf numFmtId=\"14\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/><xf numFmtId=\"165\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"><protection locked=\"0\"/></xf><xf numFmtId=\"166\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/></cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles><dxfs count=\"1\"><dxf><font><color rgb=\"FF9C0006\"/></font><fill><patternFill><bgColor rgb=\"FFFFC7CE\"/></patternFill></fill></dxf></dxfs><tableStyles count=\"0\" defaultTableStyle=\"TableStyleMedium2\" defaultPivotStyle=\"PivotStyleLight16\"/><extLst><ext uri=\"{{EB79DEF2-80B8-43e5-95BD-54CBDDF9020C}}\" xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\"><x14:slicerStyles defaultSlicerStyle=\"SlicerStyleLight1\"/></ext></extLst></styleSheet>"
+    );
+    let classeur = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<workbook xmlns=\"{ESPACE}\" xmlns:r=\"{LIENS}\"><fileVersion appName=\"xl\" lastEdited=\"7\" lowestEdited=\"7\" rupBuild=\"27328\"/><workbookPr defaultThemeVersion=\"166925\"/><bookViews><workbookView xWindow=\"-120\" yWindow=\"-120\" windowWidth=\"29040\" windowHeight=\"15840\"/></bookViews><sheets><sheet name=\"Travailleurs ICV\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"Notes\" sheetId=\"2\" state=\"hidden\" r:id=\"rId2\"/></sheets><externalReferences><externalReference r:id=\"rId6\"/></externalReferences><definedNames><definedName name=\"_xlnm._FilterDatabase\" localSheetId=\"0\" hidden=\"1\">'Travailleurs ICV'!$A$2:$Z$4</definedName><definedName name=\"_xlnm.Print_Area\" localSheetId=\"0\">'Travailleurs ICV'!$A$1:$Z$4</definedName><definedName name=\"Lien\">[1]Feuil1!$A$1</definedName></definedNames><calcPr calcId=\"191029\"/><extLst><ext uri=\"{{140A7094-0E35-4892-8432-C4D2E57EDEB5}}\" xmlns:x15=\"http://schemas.microsoft.com/office/spreadsheetml/2010/11/main\"><x15:workbookPr chartTrackingRefBase=\"1\"/></ext></extLst></workbook>"
+    );
+    let rel = |id: &str, genre: &str, cible: &str| format!("<Relationship Id=\"{id}\" Type=\"{LIENS}/{genre}\" Target=\"{cible}\"/>");
+    let rels_classeur = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{}{}{}{}{}{}{}</Relationships>",
+        rel("rId3", "theme", "theme/theme1.xml"),
+        rel("rId2", "worksheet", "worksheets/sheet2.xml"),
+        rel("rId1", "worksheet", "worksheets/sheet1.xml"),
+        rel("rId6", "externalLink", "externalLinks/externalLink1.xml"),
+        rel("rId5", "sharedStrings", "sharedStrings.xml"),
+        rel("rId4", "styles", "styles.xml"),
+        rel("rId7", "calcChain", "calcChain.xml"),
+    );
+    let rels_feuille = format!(
+        "<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{}{}{}<Relationship Id=\"rId9\" Type=\"{LIENS}/hyperlink\" Target=\"http://exemple.invalid/zyxw\" TargetMode=\"External\"/><Relationship Id=\"rId4\" Type=\"{LIENS}/comments\" Target=\"../comments1.xml\"/></Relationships>",
+        rel("rId1", "printerSettings", "../printerSettings/printerSettings1.bin"),
+        rel("rId2", "drawing", "../drawings/drawing1.xml"),
+        rel("rId3", "vmlDrawing", "../drawings/vmlDrawing1.vml"),
+    );
+    let paquet = format!(
+        "<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId3\" Type=\"{LIENS}/extended-properties\" Target=\"docProps/app.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/><Relationship Id=\"rId1\" Type=\"{LIENS}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
+    );
+    let parties: Vec<(&str, Vec<u8>)> = vec![
+        ("[Content_Types].xml", b"<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/></Types>".to_vec()),
+        ("_rels/.rels", paquet.into_bytes()),
+        ("docProps/app.xml", b"<Properties><Application>Microsoft Excel</Application><Company>ZYXW</Company></Properties>".to_vec()),
+        ("docProps/core.xml", b"<cp:coreProperties xmlns:cp=\"x\"><dc:creator xmlns:dc=\"y\">ZYXW</dc:creator></cp:coreProperties>".to_vec()),
+        ("xl/workbook.xml", classeur.into_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels_classeur.into_bytes()),
+        ("xl/theme/theme1.xml", format!("<a:theme xmlns:a=\"x\" name=\"Office\">{}</a:theme>", "<a:font script=\"Jpan\" typeface=\"x\"/>".repeat(200)).into_bytes()),
+        ("xl/styles.xml", styles.into_bytes()),
+        ("xl/sharedStrings.xml", sst.into_bytes()),
+        ("xl/worksheets/sheet1.xml", feuille1.into_bytes()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", rels_feuille.into_bytes()),
+        ("xl/worksheets/sheet2.xml", format!("<worksheet xmlns=\"{ESPACE}\"><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>ZYXW autre feuille</t></is></c></row></sheetData></worksheet>").into_bytes()),
+        ("xl/comments1.xml", b"<comments><authors><author>ZYXW</author></authors></comments>".to_vec()),
+        ("xl/drawings/drawing1.xml", b"<xdr:wsDr xmlns:xdr=\"x\"/>".to_vec()),
+        ("xl/drawings/vmlDrawing1.vml", b"<xml><v:shape/></xml>".to_vec()),
+        ("xl/printerSettings/printerSettings1.bin", vec![0xAB; 4000]),
+        ("xl/externalLinks/externalLink1.xml", b"<externalLink><externalBook r:id=\"rId1\"/></externalLink>".to_vec()),
+        ("xl/externalLinks/_rels/externalLink1.xml.rels", b"<Relationships><Relationship Id=\"rId1\" Target=\"file:///C:/zyxw.xlsx\" TargetMode=\"External\"/></Relationships>".to_vec()),
+        ("xl/calcChain.xml", b"<calcChain><c r=\"S3\" i=\"1\"/></calcChain>".to_vec()),
+        ("xl/vbaProject.bin", vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 1, 2, 3]),
+        ("customXml/item1.xml", b"<?xml version=\"1.0\"?><!DOCTYPE x [<!ENTITY e SYSTEM \"file:///etc/passwd\">]><x>&e;</x>".to_vec()),
+    ];
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (nom, contenu) in &parties {
+        z.start_file(*nom, o).unwrap();
+        z.write_all(contenu).unwrap();
+    }
+    z.finish().unwrap().into_inner()
+}
+
+/// Noms des parties d'un paquet.
+fn noms_des_parties(paquet: &[u8]) -> Vec<String> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(paquet)).unwrap();
+    let mut noms: Vec<String> = (0..archive.len()).map(|i| archive.by_index(i).unwrap().name().unwrap().to_string()).collect();
+    noms.sort();
+    noms
+}
+
+/// Revue sécurité, cycle 5 : l'analyseur ne reçoit qu'un classeur neuf (liste blanche) ; un
+/// classeur réel (enregistré par Excel : deux feuilles, thème, styles complets, formats de date
+/// personnalisés, commentaires, dessin, lien externe, macros…) est lu comme avant.
+#[test]
+fn xlsx_seules_les_parties_utiles_vont_a_l_analyseur() {
+    let octets = classeur_reel();
+    let mut paquet = paquet_xlsx_minimal(&octets).unwrap();
+    assert_eq!(
+        noms_des_parties(&paquet),
+        [
+            "[Content_Types].xml",
+            "_rels/.rels",
+            "xl/_rels/workbook.xml.rels",
+            "xl/sharedStrings.xml",
+            "xl/styles.xml",
+            "xl/workbook.xml",
+            "xl/worksheets/sheet1.xml",
+        ]
+    );
+    // Rien des autres parties ; styles réduits aux formats intégrés, sans police ni texte de format.
+    let texte = String::from_utf8_lossy(&paquet).into_owned();
+    assert!(!texte.contains("ZYXW autre") && !texte.contains("Office") && !texte.contains("passwd"), "parties retirées");
+    assert!(!texte.contains("Tahoma") && !texte.contains("mmmm") && !texte.contains("definedName") && !texte.contains("exemple.invalid"));
+    assert!(texte.contains("<cellXfs count=\"6\"><xf numFmtId=\"0\"/><xf numFmtId=\"14\"/><xf numFmtId=\"0\"/><xf numFmtId=\"14\"/><xf numFmtId=\"14\"/><xf numFmtId=\"0\"/></cellXfs>"), "{texte}");
+    paquet.zeroize();
+
+    let (lu, pic, duree) = lecture_mesuree(&octets);
+    assert_eq!(lu, Ok(2));
+    assert!(pic < 16 * MO && duree < Duration::from_secs(5), "{} Mo, {duree:?}", pic / MO);
+    let lignes = lire(&octets);
+    let c = &lignes[0].cellules;
+    assert_eq!(lignes[0].numero, 3);
+    assert_eq!(c[C_NOM], Valeur::Texte("Dupont".into()), "lecture phonétique ignorée");
+    assert_eq!(c[C_PRENOM], Valeur::Texte("Marie".into()));
+    assert_eq!(c[C_FONCTION], Valeur::Texte("Infirmière".into()));
+    assert_eq!(c[C_NAISSANCE], Valeur::Date(NaiveDate::from_ymd_opt(1985, 3, 15).unwrap()));
+    assert_eq!(c[C_NSS], Valeur::Entier(nss("2850375123456").parse().unwrap()), "format « 0 » : nombre");
+    assert_eq!(c[C_PAT_DATE], Valeur::Date(NaiveDate::from_ymd_opt(2019, 1, 10).unwrap()));
+    assert_eq!(c[C_VISITE_DATE], Valeur::Date(NaiveDate::from_ymd_opt(2025, 9, 1).unwrap()));
+    assert_eq!(c[C_VISITE_ECHEANCE], Valeur::Entier(2), "valeur calculée de la formule");
+    assert_eq!(c[C_CARTE], Valeur::Entier(123456));
+    assert_eq!(c[C_CATEGORIE], Valeur::Texte("A".into()));
+    assert_eq!(c[C_LANDAUER], Valeur::Entier(987654321));
+    assert_eq!(lignes[1].cellules[C_NAISSANCE], Valeur::Date(NaiveDate::from_ymd_opt(1990, 7, 1).unwrap()));
+    // Analyse complète : deux travailleurs à importer.
+    let conn = base();
+    let a = analyse(&conn, &octets);
+    assert_eq!(a.lignes.len(), 2);
+}
+
+/// Classeur au modèle (une ligne : date de naissance au style 1) dont le style 1 a ce format.
+fn classeur_au_format(format: &str, id: &str) -> Vec<u8> {
+    let styles = format!(
+        "<?xml version=\"1.0\"?><styleSheet xmlns=\"{ESPACE}\"><numFmts><numFmt numFmtId=\"164\" formatCode=\"{}\"/></numFmts><cellXfs><xf numFmtId=\"0\"/><xf numFmtId=\"{id}\"/><xf/><xf numFmtId=\"49\"/></cellXfs></styleSheet>",
+        format.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;")
+    );
+    avec_parties(&[("xl/styles.xml", styles.into_bytes())])
+}
+
+/// Valeur de la date de naissance (D3) telle que l'analyseur la lit dans ce paquet.
+fn naissance_par_l_analyseur(paquet: &[u8]) -> String {
+    let mut x: calamine::Xlsx<_> = calamine::Xlsx::new(Cursor::new(paquet)).unwrap();
+    let premiere = x.sheet_names()[0].clone();
+    let mut r = x.worksheet_cells_reader(&premiere).unwrap();
+    while let Some(c) = r.next_cell().unwrap() {
+        if c.get_position() == (2, 3) {
+            return format!("{:?}", c.get_value());
+        }
+    }
+    panic!("D3 absente")
+}
+
+/// Revue sécurité, cycle 5 : les styles reconstruits gardent la nature (date, durée, autre) que
+/// l'analyseur donnait à chaque format du fichier d'origine : même valeur lue, format par format.
+#[test]
+fn xlsx_formats_de_nombre_classes_comme_l_analyseur() {
+    let formats = [
+        "dd/mm/yyyy", "[$-40C]d\\ mmmm\\ yyyy;@", "d/m/yy", "yyyy\\-mm\\-dd", "General", "0", "0.00", "#,##0.00\\ \"€\"",
+        "0.00E+00", "[h]:mm:ss", "[mm]:ss", "[ss]", "h:mm AM/PM", "\"Date\" 0", "[Red]0", "@", "aaa", "aaaa", "e", "ge.m.d",
+        "[$€-40C] #,##0.00", "mmss.0", "B2yyyy", "\\d0", "_d0", "*d0", "0;[Red]-0;\"d\"", "[[[[d", "]]]]d", "ddd", "0 \"jours\"",
+        "[$-F800]dddd\\,\\ mmmm\\ dd\\,\\ yyyy", "[DBNum1]General", "#,##0 ;(#,##0)", "", "\"\"\"d\"",
+    ];
+    for f in formats {
+        let octets = classeur_au_format(f, "164");
+        let mut paquet = paquet_xlsx_minimal(&octets).unwrap();
+        assert_eq!(naissance_par_l_analyseur(&paquet), naissance_par_l_analyseur(&octets), "format « {f} »");
+        paquet.zeroize();
+    }
+    for id in ["0", "1", "14", "15", "22", "27", "36", "45", "46", "47", "49", "50", "58", "59", "164x", "014", ""] {
+        let octets = classeur_au_format("0", id);
+        let paquet = paquet_xlsx_minimal(&octets).unwrap();
+        assert_eq!(naissance_par_l_analyseur(&paquet), naissance_par_l_analyseur(&octets), "format intégré {id}");
+    }
+    assert_eq!(format_personnalise("dd/mm/yyyy"), FormatNombre::Date);
+    assert_eq!(format_personnalise("[h]:mm"), FormatNombre::Duree);
+    assert_eq!(format_personnalise("0.00"), FormatNombre::Autre);
+    // 300 crochets ouverts : pas de dépassement (l'analyseur, lui, ajoute sans borne).
+    assert_eq!(format_personnalise(&"[".repeat(300)), FormatNombre::Autre);
+}
+
+/// Revue sécurité, cycle 5 : chaque partie est décompressée une seule fois. Deux chemins vers la
+/// même entrée (feuille = styles, feuille = textes partagés, classeur = liens) : refusé.
+#[test]
+fn xlsx_partie_lue_deux_fois_refusee() {
+    let rels = partie_du_modele("xl/_rels/workbook.xml.rels");
+    for cible in ["styles.xml", "sharedStrings.xml", "../_rels/.rels", "/xl/workbook.xml", "_rels/workbook.xml.rels"] {
+        let r = rels.replacen("worksheets/sheet1.xml", cible, 1).into_bytes();
+        assert_eq!(lire_classeur(&avec_parties(&[("xl/_rels/workbook.xml.rels", r)])).unwrap_err(), MSG_ILLISIBLE, "{cible}");
+    }
+    // Feuille d'un autre genre (graphique) : illisible.
+    let r = rels.replacen("/worksheet\"", "/chartsheet\"", 1).into_bytes();
+    assert_eq!(lire_classeur(&avec_parties(&[("xl/_rels/workbook.xml.rels", r)])).unwrap_err(), MSG_ILLISIBLE);
+    // Chemins comparés comme l'analyseur : casse et « \ » ignorés.
+    let r = rels.replacen("worksheets/sheet1.xml", "WorkSheets\\Sheet1.XML", 1).into_bytes();
+    assert_eq!(lire_classeur(&avec_parties(&[("xl/_rels/workbook.xml.rels", r)])).map(|l| l.len()), Ok(1));
+}
+
+/// Revue sécurité, cycle 5 : les parties que le modèle n'utilise pas ne sont jamais décompressées,
+/// même nombreuses et énormes une fois décompressées (60 × 32 Mo).
+#[test]
+fn xlsx_parties_inutiles_jamais_decompressees() {
+    let bombe = zip_avec(&[("b", &vec![0u8; 32_000_000])]);
+    let mut lignes = en_tete_modele();
+    lignes.push(ligne_complete(3));
+    let modele = classeur(lignes);
+    let mut sortie = Vec::new();
+    {
+        let mut src = zip::ZipArchive::new(Cursor::new(&modele)).unwrap();
+        let mut b = zip::ZipArchive::new(Cursor::new(&bombe)).unwrap();
+        let mut z = zip::ZipWriter::new(Cursor::new(&mut sortie));
+        for i in 0..src.len() {
+            z.raw_copy_file(src.by_index(i).unwrap()).unwrap();
+        }
+        for i in 0..60 {
+            z.raw_copy_file_rename(b.by_index(0).unwrap(), format!("xl/media/image{i}.png")).unwrap();
+        }
+        z.finish().unwrap();
+    }
+    assert!((sortie.len() as u64) < TAILLE_MAX);
+    let debut = Instant::now();
+    assert_eq!(lire_classeur(&sortie).map(|l| l.len()), Ok(1));
+    assert!(debut.elapsed() < Duration::from_secs(3), "{:?}", debut.elapsed());
+}
+
+/// Revue sécurité, cycle 5 : une balise aux centaines de milliers d'attributs est lue en temps
+/// linéaire (doublons non vérifiés : la vérification est quadratique).
+#[test]
+fn xlsx_attributs_nombreux_lus_en_temps_lineaire() {
+    let attributs: String = (0..200_000).map(|i| format!(" a{i}=\"1\"")).collect();
+    let st = partie_du_modele("xl/styles.xml").replacen("<xf ", &format!("<xf{attributs} "), 1).into_bytes();
+    let rels = partie_du_modele("xl/_rels/workbook.xml.rels").replacen("<Relationship ", &format!("<Relationship{attributs} "), 1).into_bytes();
+    let debut = Instant::now();
+    lu_borne(&avec_parties(&[("xl/styles.xml", st), ("xl/_rels/workbook.xml.rels", rels)]), 64, "attributs nombreux");
+    assert!(debut.elapsed() < Duration::from_secs(10), "{:?}", debut.elapsed());
+}
+
+/// Revue sécurité, cycle 5 : bornes du .xls alignées sur le .xlsx : 2 000 000 textes partagés et
+/// 100 000 styles au plus (l'analyseur garde une chaîne par texte, même vide, et un style par XF).
+#[test]
+fn xls_textes_partages_et_styles_bornes() {
+    // Table de textes vides (3 octets chacun), répartie en morceaux de 8 223 octets.
+    let table = |n: usize| {
+        let donnees = vec![0u8; 3 * n];
+        let mut morceaux = donnees.chunks(8223);
+        let mut premier = vec![0u8; 8];
+        premier.extend(morceaux.next().unwrap_or(&[]));
+        let mut t = enr(0x00FC, &premier);
+        for m in morceaux {
+            t.extend(enr(0x003C, m));
+        }
+        t
+    };
+    let flux = flux_xls(&[("Travailleurs", feuille_xls(vec![ligne_xls(3)]))], false, &[table(XLSX_TEXTES_PARTAGES_MAX + 1)]);
+    let mut assaini = flux.clone();
+    assert_eq!(assainir_flux_xls(&mut assaini).unwrap_err(), MSG_DECOMPRESSE);
+    refuse_borne(&composite(&[("/Workbook", &flux)]), "textes partagés .xls");
+    let flux = flux_xls(&[("Travailleurs", feuille_xls(vec![ligne_xls(3)]))], false, &[table(1000)]);
+    assert_eq!(lire_xls_verifie(&composite(&[("/Workbook", &flux)])).map(|l| l.len()), Ok(1));
+
+    let styles: Vec<u8> = (0..XLSX_STYLES_MAX).flat_map(|_| enr(0x00E0, &[0u8; 20])).collect();
+    let flux = flux_xls(&[("Travailleurs", feuille_xls(vec![ligne_xls(3)]))], false, std::slice::from_ref(&styles));
+    refuse_borne(&composite(&[("/Workbook", &flux)]), "styles .xls");
+    let styles = styles[..(XLSX_STYLES_MAX - 10) * 24].to_vec();
+    let flux = flux_xls(&[("Travailleurs", feuille_xls(vec![ligne_xls(3)]))], false, &[styles]);
+    lu_borne(&composite(&[("/Workbook", &flux)]), 64, "styles .xls au plafond");
+}
+
+/// Revue sécurité, cycle 5 : en .xls aussi, liste blanche jusqu'au bout : hors de la partie
+/// globale et de la première feuille, tout enregistrement est retiré (autres feuilles, ajouts
+/// après la fin) ; la première feuille reste lue.
+#[test]
+fn xls_hors_globaux_et_premiere_feuille_tout_retire() {
+    let autre: FeuilleXls = vec![(0, 0, tx("Zyxw autre feuille")), (1, 1, Xc::Nombre(5.0, 0))];
+    let mut flux = flux_xls(&[("Travailleurs", feuille_xls(vec![ligne_xls(3)])), ("Notes", autre)], false, &[]);
+    flux.extend(enr(0x0204, &[0u8; 9]));
+    flux.extend(enr(0x0809, &[0u8; 16]));
+    let avant = flux.clone();
+    assainir_flux_xls(&mut flux).unwrap();
+    assert_eq!(flux.len(), avant.len(), "positions inchangées");
+    let recs = enregistrements(&avant);
+    let fin_globale = recs.iter().find(|(_, t)| *t == 0x000A).map(|(p, _)| p + 4).unwrap();
+    let premiere = u32::from_le_bytes(avant[recs.iter().find(|(_, t)| *t == 0x0085).unwrap().0 + 4..][..4].try_into().unwrap()) as usize;
+    let fin_premiere = recs.iter().find(|(p, t)| *p > premiere && *t == 0x000A).map(|(p, _)| p + 4).unwrap();
+    let mut retires = 0;
+    for (pos, _) in recs {
+        let apres = u16::from_le_bytes([flux[pos], flux[pos + 1]]);
+        if pos >= fin_globale && !(premiere..fin_premiere).contains(&pos) {
+            assert_eq!(apres, 0, "retiré à {pos}");
+            retires += 1;
+        }
+    }
+    assert!(retires >= 6, "autre feuille et ajouts retirés : {retires}");
+    let lignes = lire_xls_verifie(&composite(&[("/Workbook", &avant)])).unwrap();
+    assert_eq!(lignes.len(), 1);
+    assert_eq!(lignes[0].cellules[0], Valeur::Texte("Dupont".into()));
+}

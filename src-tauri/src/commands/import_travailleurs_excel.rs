@@ -426,17 +426,16 @@ pub(crate) fn lire_fichier(chemin: &std::path::Path) -> Result<Vec<LigneBrute>, 
     resultat
 }
 
-/// Contrôle du conteneur zip avant toute lecture par l'analyseur Excel : nombre de parties
-/// borné, taille réellement décompressée bornée (jamais la taille annoncée, qui peut mentir).
+/// Contrôle du conteneur zip avant toute décompression : nombre de parties borné, et données
+/// compressées de toutes les parties jamais plus grandes que le fichier (revue sécurité, cycle 4 :
+/// des milliers d'entrées du répertoire central peuvent citer les mêmes 10 Mo de données).
+/// Entrées lues sans décompresser ; seules les parties utiles le sont ensuite, une fois chacune et
+/// bornées (`paquet_xlsx_minimal`, cycle 5).
 fn verifier_zip(octets: &[u8]) -> Result<(), String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(octets)).map_err(|_| MSG_ILLISIBLE.to_string())?;
     if archive.len() > PARTIES_MAX {
         return Err(MSG_DECOMPRESSE.to_string());
     }
-    // Données compressées de toutes les parties : jamais plus que le fichier (revue sécurité,
-    // cycle 4). Des milliers d'entrées du répertoire central peuvent citer les mêmes 10 Mo de
-    // données (des blocs vides qui ne décompressent rien) : chaque lecture du classeur les
-    // décompressait toutes (2000 × 10 Mo, des minutes de calcul). Entrées lues sans décompresser.
     let mut compresse: u64 = 0;
     for i in 0..archive.len() {
         let partie = archive.by_index_raw(i).map_err(|_| MSG_ILLISIBLE.to_string())?;
@@ -445,26 +444,10 @@ fn verifier_zip(octets: &[u8]) -> Result<(), String> {
             return Err(MSG_ILLISIBLE.to_string());
         }
     }
-    let mut total: u64 = 0;
-    let mut tampon = vec![0u8; 64 * 1024];
-    for i in 0..archive.len() {
-        let mut partie = archive.by_index(i).map_err(|_| MSG_ILLISIBLE.to_string())?;
-        loop {
-            let n = partie.read(&mut tampon).map_err(|_| MSG_ILLISIBLE.to_string())?;
-            if n == 0 {
-                break;
-            }
-            total += n as u64;
-            if total > DECOMPRESSE_MAX {
-                return Err(MSG_DECOMPRESSE.to_string());
-            }
-        }
-    }
-    tampon.zeroize();
     Ok(())
 }
 
-/// Mesures des parties XML d'un .xlsx (voir `verifier_parties_xlsx`).
+/// Mesures des parties XML lues d'un .xlsx (voir `paquet_xlsx_minimal`).
 #[derive(Default, Debug)]
 struct MesuresXlsx {
     xf: usize,
@@ -476,6 +459,7 @@ struct MesuresXlsx {
     formats: usize,
     noms: usize,
     liens: usize,
+    cellules: usize,
     /// Plus longues balises (octets) : `name` (nom de police), `numFmt` (format de nombre),
     /// `Relationship` (chemin d'une partie).
     nom_max: usize,
@@ -484,7 +468,8 @@ struct MesuresXlsx {
 }
 
 impl MesuresXlsx {
-    fn compter(&mut self, nom: &str, longueur: usize) {
+    /// Compte un élément ; refuse dès qu'un compte dépasse sa borne (aucune table bâtie au-delà).
+    fn compter(&mut self, nom: &str, longueur: usize) -> Result<(), String> {
         match nom {
             "xf" => self.xf += 1,
             "font" => self.polices += 1,
@@ -492,6 +477,7 @@ impl MesuresXlsx {
             "border" => self.bordures += 1,
             "sheet" => self.feuilles += 1,
             "si" => self.textes_partages += 1,
+            "c" => self.cellules += 1,
             "name" => self.nom_max = self.nom_max.max(longueur),
             "numFmt" => {
                 self.formats += 1;
@@ -502,65 +488,566 @@ impl MesuresXlsx {
                 self.liens += 1;
                 self.lien_max = self.lien_max.max(longueur);
             }
-            _ => {}
+            _ => return Ok(()),
         }
-    }
-
-    /// Mémoire et calcul de l'analyseur à l'ouverture bornés ; sinon, classeur anormal.
-    fn verifier(&self) -> Result<(), String> {
         let styles = self.xf.max(self.polices).max(self.remplissages).max(self.bordures).max(self.formats);
-        // Pour chaque `xf` : nom de police et format recopiés, format parcouru. Pour chaque
-        // feuille : chemin du classeur (lien du paquet) suivi de celui de la feuille.
-        let recopies_styles = self.xf.saturating_mul(self.nom_max.saturating_add(self.format_max));
-        let recopies_feuilles = self.feuilles.saturating_mul(self.lien_max.saturating_mul(2));
         if styles > XLSX_STYLES_MAX
             || self.textes_partages > XLSX_TEXTES_PARTAGES_MAX
             || self.noms > XLSX_NOMS_LIENS_MAX
             || self.liens > XLSX_NOMS_LIENS_MAX
             || self.feuilles > XLS_FEUILLES_MAX
-            || recopies_styles > XLSX_RECOPIES_MAX
-            || recopies_feuilles > XLSX_RECOPIES_MAX
+            || self.cellules > CELLULES_MAX
         {
+            return Err(MSG_DECOMPRESSE.to_string());
+        }
+        Ok(())
+    }
+
+    /// Classeur anormal (bornes des cycles 3 et 4, gardées) : un style cité des milliers de fois
+    /// avec un nom de police ou un format énorme, une feuille citée avec un chemin énorme.
+    fn verifier(&self) -> Result<(), String> {
+        let recopies_styles = self.xf.saturating_mul(self.nom_max.saturating_add(self.format_max));
+        let recopies_feuilles = self.feuilles.saturating_mul(self.lien_max.saturating_mul(2));
+        if recopies_styles > XLSX_RECOPIES_MAX || recopies_feuilles > XLSX_RECOPIES_MAX {
             return Err(MSG_DECOMPRESSE.to_string());
         }
         Ok(())
     }
 }
 
-/// Mesure les parties XML d'un .xlsx avant l'analyseur (revue sécurité, cycle 3), après le
-/// contrôle du conteneur (64 Mo décompressés au plus). À l'ouverture, l'analyseur recopie pour
-/// chaque style (`xf`) le nom de police et le format de nombre qu'il cite, et pour chaque feuille
-/// le chemin du classeur et celui de la feuille : un nom ou un chemin d'1 Mo cité par des
-/// milliers d'éléments de quelques octets ferait allouer des centaines de Go à partir d'un
-/// fichier de quelques Ko. Chaque partie (toutes, quel que soit son nom : l'analyseur choisit les
-/// siennes d'après les liens du fichier) est lue avec la même bibliothèque et les mêmes réglages
-/// que l'analyseur ; le compte est un majorant de ce qu'il alloue (toute balise comptée, quelle que
-/// soit sa place ; longueur de la balise entière, jamais moins que la valeur recopiée).
-fn verifier_parties_xlsx(octets: &[u8]) -> Result<(), String> {
-    use quick_xml::events::Event;
-    let mut archive = zip::ZipArchive::new(Cursor::new(octets)).map_err(|_| MSG_ILLISIBLE.to_string())?;
-    let mut mesures = MesuresXlsx::default();
-    let mut tampon = Vec::new();
-    for i in 0..archive.len() {
-        let partie = archive.by_index(i).map_err(|_| MSG_ILLISIBLE.to_string())?;
-        let mut xml = quick_xml::Reader::from_reader(std::io::BufReader::new(partie));
+// ── .xlsx : paquet minimal reconstruit avant l'analyseur (revue sécurité, cycle 5) ──
+//
+// Les cycles 2 à 4 ont trouvé, un par un, des fichiers forgés qui faisaient allouer ou calculer
+// sans fin l'analyseur à l'ouverture (styles, chemins, noms, liens, entrées zip partagées). Au lieu
+// d'interdire les pièges un à un, l'analyseur ne reçoit plus le fichier : il reçoit un classeur
+// neuf, construit ici, qui ne contient que ce dont le modèle a besoin (liste blanche) :
+// - écrits ici, sans rien du fichier : `[Content_Types].xml`, les liens du paquet et du classeur
+//   (une seule feuille, aucun lien externe), le classeur (une feuille, calendrier 1900 ou 1904)
+//   et les styles réduits à la seule nature du format de nombre de chaque style (date, durée ou
+//   autre, sous un format intégré : aucun texte de format, aucune police) ;
+// - recopiées octet pour octet, mesurées au passage : la table des textes partagés et la première
+//   feuille (l'analyseur les lit en flux : une chaîne par texte partagé, une cellule à la fois) ;
+// - tout le reste (autres feuilles, thèmes, dessins, commentaires, liens externes, macros, XML
+//   personnalisé, calcChain…) n'est jamais décompressé.
+// Chaque partie lue est décompressée une seule fois, sous un budget commun (`DECOMPRESSE_MAX`).
+// Lire la feuille entièrement ici, sans l'analyseur, a été écarté : il faudrait refaire la lecture
+// des cellules, des textes riches et des dates, déjà éprouvée ; l'analyseur ne voit plus que deux
+// parties du fichier, lues en flux, bornées en taille et en éléments.
+
+/// Nom de la seule feuille du paquet reconstruit.
+const XLSX_FEUILLE: &str = "Feuille1";
+const XLSX_ESPACE_LIENS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const XLSX_ESPACE_FEUILLE: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+
+/// Format de nombre d'un style, tel que l'analyseur le classe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FormatNombre {
+    Autre,
+    Date,
+    Duree,
+}
+
+impl FormatNombre {
+    /// Format intégré de même nature, écrit dans les styles reconstruits.
+    fn id_integre(self) -> u8 {
+        match self {
+            FormatNombre::Autre => 0,
+            FormatNombre::Date => 14,
+            FormatNombre::Duree => 46,
+        }
+    }
+}
+
+/// Format intégré (`numFmtId`, texte brut comme l'analyseur) : date, durée ou autre.
+pub(crate) fn format_integre(id: &str) -> FormatNombre {
+    match id {
+        "14" | "15" | "16" | "17" | "18" | "19" | "20" | "21" | "22" | "45" | "47" | "27" | "28" | "29" | "30" | "31"
+        | "32" | "33" | "34" | "35" | "36" | "50" | "51" | "52" | "53" | "54" | "55" | "56" | "57" | "58" => {
+            FormatNombre::Date
+        }
+        "46" => FormatNombre::Duree,
+        _ => FormatNombre::Autre,
+    }
+}
+
+/// Format personnalisé : date, durée ou autre. Reprise exacte de `detect_custom_number_format` de
+/// l'analyseur (calamine 0.40, licence MIT, © Johann Tuffe), qui n'est pas public : le classement
+/// reste celui que l'analyseur faisait sur le fichier d'origine.
+pub(crate) fn format_personnalise(format: &str) -> FormatNombre {
+    let mut escaped = false;
+    let mut is_quote = false;
+    let mut brackets = 0u8;
+    let mut prev = ' ';
+    let mut hms = false;
+    let mut ap = false;
+    let mut a_run = 0u8;
+    let mut skip = 0u8;
+    for (i, s) in format.char_indices() {
+        if skip > 0 {
+            skip -= 1;
+            continue;
+        }
+        if !escaped && !is_quote && brackets == 0 && s.eq_ignore_ascii_case(&'a') {
+            a_run += 1;
+            if a_run == 3 {
+                return FormatNombre::Date;
+            }
+        } else {
+            a_run = 0;
+        }
+        match (s, escaped, is_quote, ap, brackets) {
+            (_, true, ..) => escaped = false,
+            ('"', _, true, _, _) => is_quote = false,
+            (_, _, true, _, _) => (),
+            ('_' | '\\' | '*', ..) => escaped = true,
+            ('"', _, _, _, _) => is_quote = true,
+            (';', ..) => return FormatNombre::Autre,
+            // L'analyseur ajoute sans borne (u8) : 256 crochets ouverts le feraient paniquer en
+            // mode débogage ; ici saturé (même classement pour tout format réel).
+            ('[', ..) => brackets = brackets.saturating_add(1),
+            (']', .., 1) if hms => return FormatNombre::Duree,
+            (']', ..) => brackets = brackets.saturating_sub(1),
+            ('a' | 'A', _, _, false, 0) => ap = true,
+            ('p' | 'm' | '/' | 'P' | 'M', _, _, true, 0) => return FormatNombre::Date,
+            ('d' | 'm' | 'h' | 'y' | 's' | 'b' | 'D' | 'M' | 'H' | 'Y' | 'S' | 'B', _, _, false, 0) => {
+                return FormatNombre::Date
+            }
+            ('g' | 'G', _, _, _, 0) if format.get(i..i + 7).is_some_and(|w| w.eq_ignore_ascii_case("general")) => {
+                skip = 6;
+            }
+            ('e' | 'E', _, _, false, 0) if !format[i + 1..].starts_with(['+', '-']) => return FormatNombre::Date,
+            ('g' | 'G', _, _, false, 0) => return FormatNombre::Date,
+            _ => {
+                if !(hms && s.eq_ignore_ascii_case(&prev)) {
+                    hms = prev == '[' && matches!(s, 'm' | 'h' | 's' | 'M' | 'H' | 'S');
+                }
+            }
+        }
+        prev = s;
+    }
+    FormatNombre::Autre
+}
+
+/// Budget de décompression commun aux parties lues.
+struct Budget {
+    reste: u64,
+    depasse: bool,
+}
+
+/// Lecture d'une partie décompressée, bornée par le budget, recopiée au passage si demandé.
+struct PartieBornee<'b, 'c, R: Read> {
+    source: R,
+    budget: &'b mut Budget,
+    copie: Option<&'c mut dyn std::io::Write>,
+}
+
+impl<R: Read> Read for PartieBornee<'_, '_, R> {
+    fn read(&mut self, tampon: &mut [u8]) -> std::io::Result<usize> {
+        // Jamais plus que le budget restant (plus un octet, pour voir le dépassement).
+        let max = usize::try_from(self.budget.reste.saturating_add(1)).unwrap_or(usize::MAX).min(tampon.len());
+        let n = self.source.read(&mut tampon[..max])?;
+        if n as u64 > self.budget.reste {
+            self.budget.depasse = true;
+            return Err(std::io::Error::other("partie trop grande"));
+        }
+        self.budget.reste -= n as u64;
+        if let Some(copie) = self.copie.as_mut() {
+            copie.write_all(&tampon[..n])?;
+        }
+        Ok(n)
+    }
+}
+
+/// Chemin d'une partie comparable comme l'analyseur : casse ASCII ignorée, `\` lu `/`.
+fn chemin_comparable(chemin: &[u8]) -> Vec<u8> {
+    chemin.iter().map(|&b| if b == b'\\' { b'/' } else { b.to_ascii_lowercase() }).collect()
+}
+
+/// Valeur de l'attribut dont le nom vérifie `cle` : brute, ou entités résolues si `resoudre`.
+/// Doublons non vérifiés (vérification quadratique dans le nombre d'attributs), comme l'analyseur.
+fn attribut(e: &quick_xml::events::BytesStart<'_>, cle: impl Fn(&str) -> bool, resoudre: bool) -> Result<Option<String>, String> {
+    for a in e.attributes().with_checks(false) {
+        let a = a.map_err(|_| MSG_ILLISIBLE.to_string())?;
+        if cle(a.key.as_ref()) {
+            return if resoudre {
+                quick_xml::escape::unescape(&a.value).map(|v| Some(v.into_owned())).map_err(|_| MSG_ILLISIBLE.to_string())
+            } else {
+                Ok(Some(a.value.into_owned()))
+            };
+        }
+    }
+    Ok(None)
+}
+
+/// Valeur brute de l'attribut `nom`.
+fn attribut_brut(e: &quick_xml::events::BytesStart<'_>, nom: &str) -> Result<Option<String>, String> {
+    attribut(e, |k| k == nom, false)
+}
+
+/// Repère les balises ouvrantes dans un flux d'octets, morceau par morceau, sans analyser le XML ni
+/// garder aucun texte (mémoire constante, même pour un texte de 64 Mo) : chaque nom local est
+/// compté. Un `<` d'un commentaire ou d'une section CDATA est compté aussi (majorant).
+#[derive(Default)]
+struct CompteurBalises {
+    /// 0 : hors balise ; 1 : juste après `<` ; 2 : dans le nom.
+    etat: u8,
+    nom: [u8; 32],
+    longueur: usize,
+}
+
+impl CompteurBalises {
+    fn finir_nom(&mut self, mesures: &mut MesuresXlsx) -> Result<(), String> {
+        self.etat = 0;
+        if self.longueur > self.nom.len() {
+            return Ok(()); // nom plus long qu'aucun de ceux comptés
+        }
+        let nom = &self.nom[..self.longueur];
+        let local = nom.iter().rposition(|&b| b == b':').map_or(nom, |p| &nom[p + 1..]);
+        match std::str::from_utf8(local) {
+            Ok(l) => mesures.compter(l, 0),
+            Err(_) => Ok(()),
+        }
+    }
+
+    fn avancer(&mut self, octets: &[u8], mesures: &mut MesuresXlsx) -> Result<(), String> {
+        for &b in octets {
+            match self.etat {
+                0 if b == b'<' => self.etat = 1,
+                0 => {}
+                1 if matches!(b, b'/' | b'?' | b'!') || b.is_ascii_whitespace() => self.etat = 0,
+                1 => {
+                    self.etat = 2;
+                    self.nom[0] = b;
+                    self.longueur = 1;
+                }
+                _ if b.is_ascii_whitespace() || b == b'>' || b == b'/' => self.finir_nom(mesures)?,
+                _ => {
+                    if self.longueur < self.nom.len() {
+                        self.nom[self.longueur] = b;
+                    }
+                    self.longueur = self.longueur.saturating_add(1);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Archive source et suivi des parties déjà lues (chacune une seule fois).
+struct SourceXlsx<'o> {
+    archive: zip::ZipArchive<Cursor<&'o [u8]>>,
+    index: HashMap<Vec<u8>, usize>,
+    lues: HashSet<usize>,
+    budget: Budget,
+    mesures: MesuresXlsx,
+}
+
+impl SourceXlsx<'_> {
+    /// N° de l'entrée de cette partie, si le fichier l'a.
+    fn entree(&self, chemin: &str) -> Option<usize> {
+        self.index.get(&chemin_comparable(chemin.as_bytes())).copied()
+    }
+
+    /// Lit une fois la partie `i` (petites parties : liens, classeur, styles) : chaque élément ouvert
+    /// est mesuré puis passé à `ouvert`, chaque élément fermé à `ferme`. Une partie déjà lue (deux
+    /// chemins vers la même entrée) : fichier forgé, refusé.
+    fn parcourir(
+        &mut self,
+        i: usize,
+        mut ouvert: impl FnMut(&quick_xml::events::BytesStart<'_>) -> Result<(), String>,
+        mut ferme: impl FnMut(&str),
+    ) -> Result<(), String> {
+        use quick_xml::events::Event;
+        if !self.lues.insert(i) {
+            return Err(MSG_ILLISIBLE.to_string());
+        }
+        let options = zip::read::ZipReadOptions::new().enforce_header_consistency(true);
+        let partie = self.archive.by_index_with_options(i, options).map_err(|_| MSG_ILLISIBLE.to_string())?;
+        let lecteur = PartieBornee { source: partie, budget: &mut self.budget, copie: None };
+        let mut xml = quick_xml::Reader::from_reader(std::io::BufReader::new(lecteur));
+        // Mêmes réglages que l'analyseur.
         let reglages = xml.config_mut();
         reglages.check_end_names = false;
         reglages.trim_text(false);
         reglages.check_comments = false;
         reglages.expand_empty_elements = true;
-        loop {
+        let mesures = &mut self.mesures;
+        let mut tampon = Vec::new();
+        let resultat = loop {
             tampon.clear();
             match xml.read_event_into(&mut tampon) {
-                Ok(Event::Start(e) | Event::Empty(e)) => mesures.compter(e.local_name().as_ref(), e.len()),
-                // L'analyseur s'arrête lui aussi à la première erreur d'une partie.
-                Ok(Event::Eof) | Err(_) => break,
+                Ok(Event::Eof) => break Ok(()),
+                Ok(Event::Start(e)) => {
+                    if let Err(m) = mesures.compter(e.local_name().as_ref(), e.len()).and_then(|_| ouvert(&e)) {
+                        break Err(m);
+                    }
+                }
+                Ok(Event::End(e)) => ferme(e.local_name().as_ref()),
                 Ok(_) => {}
+                Err(_) => break Err(MSG_ILLISIBLE.to_string()),
             }
+        };
+        drop(xml);
+        tampon.zeroize();
+        match resultat {
+            Err(_) if self.budget.depasse => Err(MSG_DECOMPRESSE.to_string()),
+            r => r,
         }
     }
-    tampon.zeroize();
-    mesures.verifier()
+
+    /// Recopie une fois la partie `i` dans `copie`, octet pour octet, en comptant ses balises
+    /// (`CompteurBalises`) : mémoire constante quel que soit le contenu.
+    fn recopier(&mut self, i: usize, copie: &mut dyn std::io::Write) -> Result<(), String> {
+        if !self.lues.insert(i) {
+            return Err(MSG_ILLISIBLE.to_string());
+        }
+        let options = zip::read::ZipReadOptions::new().enforce_header_consistency(true);
+        let partie = self.archive.by_index_with_options(i, options).map_err(|_| MSG_ILLISIBLE.to_string())?;
+        let mut lecteur = PartieBornee { source: partie, budget: &mut self.budget, copie: Some(copie) };
+        let mut compteur = CompteurBalises::default();
+        let mut tampon = vec![0u8; 64 * 1024];
+        let resultat = loop {
+            match lecteur.read(&mut tampon) {
+                Ok(0) if compteur.etat == 2 => break compteur.finir_nom(&mut self.mesures),
+                Ok(0) => break Ok(()),
+                Ok(n) => {
+                    if let Err(m) = compteur.avancer(&tampon[..n], &mut self.mesures) {
+                        break Err(m);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break Err(MSG_ILLISIBLE.to_string()),
+            }
+        };
+        drop(lecteur);
+        tampon.zeroize();
+        match resultat {
+            Err(_) if self.budget.depasse => Err(MSG_DECOMPRESSE.to_string()),
+            r => r,
+        }
+    }
+}
+
+/// Classeur minimal reconstruit à partir d'un .xlsx (voir plus haut) : c'est lui, jamais le fichier,
+/// que reçoit l'analyseur. Le résultat contient les données du fichier : à effacer après usage.
+pub(crate) fn paquet_xlsx_minimal(octets: &[u8]) -> Result<Vec<u8>, String> {
+    verifier_zip(octets)?;
+    let archive = zip::ZipArchive::new(Cursor::new(octets)).map_err(|_| MSG_ILLISIBLE.to_string())?;
+    let index = archive.file_names_raw().enumerate().map(|(i, n)| (chemin_comparable(n), i)).collect();
+    let mut source = SourceXlsx {
+        archive,
+        index,
+        lues: HashSet::new(),
+        budget: Budget { reste: DECOMPRESSE_MAX, depasse: false },
+        mesures: MesuresXlsx::default(),
+    };
+    let illisible = || MSG_ILLISIBLE.to_string();
+
+    // 1. Liens du paquet : où est le classeur (dernier lien « officeDocument », comme l'analyseur).
+    let i = source.entree("_rels/.rels").ok_or_else(illisible)?;
+    let mut document: Option<String> = None;
+    source.parcourir(
+        i,
+        |e| {
+            if e.local_name().as_ref() == "Relationship"
+                && attribut_brut(e, "Type")?.is_some_and(|t| t.ends_with("/relationships/officeDocument"))
+                && let Some(cible) = attribut(e, |k| k == "Target", true)?
+            {
+                document = Some(cible);
+            }
+            Ok(())
+        },
+        |_| {},
+    )?;
+    let document = document.ok_or_else(illisible)?;
+    let (dossier, nom) = match document.rfind('/') {
+        Some(p) => document.split_at(p + 1),
+        None => ("", document.as_str()),
+    };
+    let dossier = dossier.strip_prefix('/').unwrap_or(dossier).to_string();
+    let nom = if nom.is_empty() { "workbook.xml" } else { nom }.to_string();
+
+    // 2. Classeur : lien de la première feuille, calendrier.
+    let i = source.entree(&format!("{dossier}{nom}")).ok_or_else(illisible)?;
+    let mut lien_feuille: Option<String> = None;
+    let mut base_1904 = false;
+    source.parcourir(
+        i,
+        |e| {
+            match e.local_name().as_ref() {
+                // « r:id » : nom local « id », seul ou sous un préfixe (jamais « sheetId »).
+                "sheet" if lien_feuille.is_none() => {
+                    let id = attribut(e, |k| k == "id" || k.strip_suffix("id").is_some_and(|p| p.ends_with(':')), false)?;
+                    lien_feuille = Some(id.unwrap_or_default());
+                }
+                "workbookPr" => {
+                    if let Some(v) = attribut_brut(e, "date1904")? {
+                        base_1904 = v == "1" || v == "true";
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        },
+        |_| {},
+    )?;
+    let lien_feuille = lien_feuille.ok_or_else(illisible)?;
+
+    // 3. Liens du classeur : chemin de la première feuille (une feuille de calcul seulement).
+    let i = source.entree(&format!("{dossier}_rels/{nom}.rels")).ok_or_else(illisible)?;
+    let mut feuille: Option<(String, String)> = None;
+    source.parcourir(
+        i,
+        |e| {
+            if e.local_name().as_ref() == "Relationship" && attribut_brut(e, "Id")?.is_some_and(|id| id == lien_feuille) {
+                feuille = Some((attribut_brut(e, "Target")?.unwrap_or_default(), attribut_brut(e, "Type")?.unwrap_or_default()));
+            }
+            Ok(())
+        },
+        |_| {},
+    )?;
+    let (cible, genre) = feuille.ok_or_else(illisible)?;
+    if genre.rsplit('/').next() != Some("worksheet") {
+        return Err(illisible());
+    }
+    let chemin_feuille = match cible.strip_prefix('/') {
+        Some(absolu) => absolu.to_string(),
+        None => format!("{dossier}{cible}"),
+    };
+    let i_feuille = source.entree(&chemin_feuille).ok_or_else(illisible)?;
+
+    // 4. Styles : nature du format de nombre de chaque style de cellule (`cellXfs`), rien d'autre.
+    let mut natures: Vec<FormatNombre> = Vec::new();
+    if let Some(i) = source.entree(&format!("{dossier}styles.xml")) {
+        let mut personnalises: HashMap<String, FormatNombre> = HashMap::new();
+        // Dans `numFmts`, dans `cellXfs` (partagé par les deux fonctions de visite).
+        let etat = std::cell::Cell::new((false, false));
+        source.parcourir(
+            i,
+            |e| {
+                let (formats, styles) = etat.get();
+                match e.local_name().as_ref() {
+                    "numFmts" => etat.set((true, styles)),
+                    "cellXfs" => etat.set((formats, true)),
+                    "numFmt" if formats => {
+                        let id = attribut_brut(e, "numFmtId")?;
+                        let code = attribut(e, |k| k == "formatCode", true)?;
+                        // Un n° de format a au plus 10 chiffres : une clé plus longue n'est jamais
+                        // citée par un style réel (et ne grossit pas la table).
+                        if let (Some(id), Some(code)) = (id, code)
+                            && id.len() <= 10
+                        {
+                            personnalises.insert(id, format_personnalise(&code));
+                        }
+                    }
+                    "xf" if styles => natures.push(match attribut_brut(e, "numFmtId")? {
+                        None => FormatNombre::Autre,
+                        Some(id) => personnalises.get(&id).copied().unwrap_or_else(|| format_integre(&id)),
+                    }),
+                    _ => {}
+                }
+                Ok(())
+            },
+            |nom| {
+                let (formats, styles) = etat.get();
+                match nom {
+                    "numFmts" => etat.set((false, styles)),
+                    "cellXfs" => etat.set((formats, false)),
+                    _ => {}
+                }
+            },
+        )?;
+    }
+    source.mesures.verifier()?;
+
+    // 5. Paquet neuf : parties écrites ici, textes partagés et première feuille recopiés en flux.
+    let textes = source.entree(&format!("{dossier}sharedStrings.xml"));
+    // Tailles annoncées au-delà du budget restant : refusé sans rien décompresser. Sinon, tampon
+    // prévu assez grand : pas de réallocation qui laisserait une copie non effacée (sauf taille
+    // annoncée mensongère, alors bornée par le budget).
+    let mut prevu: u64 = 0;
+    for i in [textes, Some(i_feuille)].into_iter().flatten() {
+        prevu = prevu.saturating_add(source.archive.by_index_raw(i).map_err(|_| illisible())?.size());
+    }
+    if prevu > source.budget.reste {
+        return Err(MSG_DECOMPRESSE.to_string());
+    }
+    let mut sortie: Vec<u8> = Vec::with_capacity(prevu as usize + natures.len() * 24 + 64 * 1024);
+    match ecrire_paquet_xlsx(&mut sortie, &mut source, textes, i_feuille, base_1904, &natures) {
+        Ok(()) => Ok(sortie),
+        Err(m) => {
+            sortie.zeroize();
+            Err(m)
+        }
+    }
+}
+
+/// Écrit le paquet minimal dans `sortie` (sans compression : il ne quitte jamais la mémoire).
+fn ecrire_paquet_xlsx(
+    sortie: &mut Vec<u8>,
+    source: &mut SourceXlsx<'_>,
+    textes: Option<usize>,
+    feuille: usize,
+    base_1904: bool,
+    natures: &[FormatNombre],
+) -> Result<(), String> {
+    use std::io::Write;
+    fn illisible<E>(_: E) -> String {
+        MSG_ILLISIBLE.to_string()
+    }
+    let types = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>{}</Types>",
+        if textes.is_some() {
+            "<Override PartName=\"/xl/sharedStrings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml\"/>"
+        } else {
+            ""
+        }
+    );
+    let paquet = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{XLSX_ESPACE_LIENS}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
+    );
+    let classeur = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><workbook xmlns=\"{XLSX_ESPACE_FEUILLE}\" xmlns:r=\"{XLSX_ESPACE_LIENS}\">{}<sheets><sheet name=\"{XLSX_FEUILLE}\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>",
+        if base_1904 { "<workbookPr date1904=\"1\"/>" } else { "" }
+    );
+    let liens = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{XLSX_ESPACE_LIENS}/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"{XLSX_ESPACE_LIENS}/styles\" Target=\"styles.xml\"/>{}</Relationships>",
+        if textes.is_some() {
+            format!("<Relationship Id=\"rId3\" Type=\"{XLSX_ESPACE_LIENS}/sharedStrings\" Target=\"sharedStrings.xml\"/>")
+        } else {
+            String::new()
+        }
+    );
+    let mut styles = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><styleSheet xmlns=\"{XLSX_ESPACE_FEUILLE}\">");
+    if !natures.is_empty() {
+        styles.push_str(&format!("<cellXfs count=\"{}\">", natures.len()));
+        for n in natures {
+            styles.push_str(&format!("<xf numFmtId=\"{}\"/>", n.id_integre()));
+        }
+        styles.push_str("</cellXfs>");
+    }
+    styles.push_str("</styleSheet>");
+
+    let mut z = zip::ZipWriter::new(Cursor::new(sortie));
+    let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (nom, contenu) in [
+        ("[Content_Types].xml", &types),
+        ("_rels/.rels", &paquet),
+        ("xl/workbook.xml", &classeur),
+        ("xl/_rels/workbook.xml.rels", &liens),
+        ("xl/styles.xml", &styles),
+    ] {
+        z.start_file(nom, o).map_err(illisible)?;
+        z.write_all(contenu.as_bytes()).map_err(illisible)?;
+    }
+    if let Some(i) = textes {
+        z.start_file("xl/sharedStrings.xml", o).map_err(illisible)?;
+        source.recopier(i, &mut z)?;
+    }
+    z.start_file("xl/worksheets/sheet1.xml", o).map_err(illisible)?;
+    source.recopier(feuille, &mut z)?;
+    z.finish().map_err(illisible)?;
+    Ok(())
 }
 
 /// Signature d'un fichier composé OLE (CFB) : classeur .xls, ou .xlsx chiffré par mot de passe.
@@ -576,8 +1063,14 @@ pub(crate) fn lire_classeur(octets: &[u8]) -> Result<Vec<LigneBrute>, String> {
     let lecture: fn(&[u8]) -> Result<Vec<LigneBrute>, String> = if octets.starts_with(&SIGNATURE_CFB) {
         lire_xls_verifie
     } else if octets.starts_with(b"PK\x03\x04") {
-        // Contrôle du conteneur sous le même filet que l'analyseur (revue sécurité, cycle 1).
-        |o| verifier_zip(o).and_then(|_| verifier_parties_xlsx(o)).and_then(|_| lire_xlsx_verifie(o))
+        // Contrôle du conteneur sous le même filet que l'analyseur (revue sécurité, cycle 1) ;
+        // l'analyseur ne lit que le paquet minimal reconstruit (cycle 5).
+        |o| {
+            let mut paquet = paquet_xlsx_minimal(o)?;
+            let lu = lire_xlsx_verifie(&paquet);
+            paquet.zeroize();
+            lu
+        }
     } else {
         return Err(MSG_ILLISIBLE.to_string());
     };
@@ -803,6 +1296,7 @@ const BIFF_ETIQUETTE_RICHE: u16 = 0x00D6;
 const BIFF_CHAINE: u16 = 0x0207;
 const BIFF_FORMAT: u16 = 0x041E;
 const BIFF_NOMBRES_RK: u16 = 0x00BD;
+const BIFF_STYLE: u16 = 0x00E0;
 /// Enregistrements CONTINUE au plus après les tables de textes partagés (toutes ensemble) :
 /// l'analyseur retire chaque morceau du début de sa liste, en temps quadratique (revue sécurité,
 /// cycle 4 : 100 000 CONTINUE vides, 2 s ; 2 500 000 dans un fichier de 10 Mo, une vingtaine de
@@ -820,7 +1314,7 @@ const BIFF_GARDES: [u16; 20] = [
     0x0042, // CodePage
     0x0022, // DateMode
     BIFF_FORMAT,
-    0x00E0, // XF
+    BIFF_STYLE,
     BIFF_FEUILLE,
     BIFF_TEXTES,
     0x0200, // Dimensions
@@ -927,14 +1421,20 @@ impl<'a> LecteurSst<'a> {
         Some(cch as u32)
     }
 
-    fn longueurs(morceaux: Vec<&'a [u8]>) -> Option<Vec<u32>> {
-        let premier = morceaux.first()?.get(8..)?;
+    /// Longueurs des textes de la table ; malformée : illisible ; plus de `max` textes : classeur
+    /// anormal (revue sécurité, cycle 5 : l'analyseur garde une chaîne par texte, même vide).
+    fn longueurs(morceaux: Vec<&'a [u8]>, max: usize) -> Result<Vec<u32>, String> {
+        let illisible = || MSG_ILLISIBLE.to_string();
+        let premier = morceaux.first().and_then(|m| m.get(8..)).ok_or_else(illisible)?;
         let mut lecteur = LecteurSst { morceaux, suivant: 1, donnees: premier };
         let mut longueurs = Vec::new();
         while !lecteur.donnees.is_empty() || lecteur.morceau_suivant() {
-            longueurs.push(lecteur.texte()?);
+            if longueurs.len() >= max {
+                return Err(MSG_DECOMPRESSE.to_string());
+            }
+            longueurs.push(lecteur.texte().ok_or_else(illisible)?);
         }
-        Some(longueurs)
+        Ok(longueurs)
     }
 }
 
@@ -964,7 +1464,8 @@ fn borner_longueur_texte(flux: &mut [u8], pos: usize, fin: usize) {
 ///   lirait chacune, même à une position déjà lue) ; elle doit commencer sur une limite
 ///   d'enregistrement, et ses cellules qui citent la table des textes partagés ne peuvent pas
 ///   recopier plus de `XLS_TEXTES_MAX` caractères au total ;
-/// - 100 feuilles déclarées au plus.
+/// - 100 feuilles déclarées au plus, 2 000 000 textes partagés et 100 000 styles (XF) au plus ;
+/// - hors de la partie globale et de la première feuille, tout est retiré (cycle 5).
 pub(crate) fn assainir_flux_xls(flux: &mut [u8]) -> Result<(), String> {
     let mut premiere: Option<usize> = None;
     let mut feuilles = 0usize;
@@ -973,10 +1474,23 @@ pub(crate) fn assainir_flux_xls(flux: &mut [u8]) -> Result<(), String> {
     // CONTINUE qui suivent une table de textes partagés (voir `XLS_SUITES_TEXTES_MAX`).
     let mut apres_textes = false;
     let mut suites_textes = 0usize;
+    // Styles (XF) : l'analyseur en garde un par enregistrement ; une cellule n'en cite que 65 536.
+    let mut styles = 0usize;
+    // Fin de la partie globale (premier EOF) : l'analyseur n'en lit pas plus.
+    let mut fin_globale: Option<usize> = None;
     let mut pos = 0usize;
     while pos < flux.len() {
         let (typ, debut, fin) = enregistrement_biff(flux, pos)?;
         let lon = fin - debut;
+        if typ == BIFF_FIN && fin_globale.is_none() {
+            fin_globale = Some(fin);
+        }
+        if typ == BIFF_STYLE {
+            styles += 1;
+            if styles > XLSX_STYLES_MAX {
+                return Err(MSG_DECOMPRESSE.to_string());
+            }
+        }
         if typ == BIFF_SUITE {
             if apres_textes {
                 suites_textes += 1;
@@ -1041,7 +1555,7 @@ pub(crate) fn assainir_flux_xls(flux: &mut [u8]) -> Result<(), String> {
                     morceaux.push(&flux[d..f]);
                     p = f;
                 }
-                let table = LecteurSst::longueurs(morceaux).ok_or_else(|| MSG_ILLISIBLE.to_string())?;
+                let table = LecteurSst::longueurs(morceaux, XLSX_TEXTES_PARTAGES_MAX)?;
                 if longueurs.len() < table.len() {
                     longueurs.resize(table.len(), 0);
                 }
@@ -1069,6 +1583,8 @@ pub(crate) fn assainir_flux_xls(flux: &mut [u8]) -> Result<(), String> {
     }
     // Parcours de la première feuille comme l'analyseur : sous-flux imbriqués (graphiques)
     // sautés, arrêt à sa fin.
+    let premiere_feuille = pos;
+    let mut fin_feuille = flux.len();
     let mut textes: u64 = 0;
     let mut debut_vu = false;
     let mut profondeur = 0usize;
@@ -1086,7 +1602,10 @@ pub(crate) fn assainir_flux_xls(flux: &mut [u8]) -> Result<(), String> {
         match typ {
             BIFF_DEBUT if debut_vu => profondeur += 1,
             BIFF_DEBUT => debut_vu = true,
-            BIFF_FIN => break,
+            BIFF_FIN => {
+                fin_feuille = pos;
+                break;
+            }
             BIFF_CELLULE_TEXTE if fin - debut >= 10 => {
                 let d = &flux[debut + 6..debut + 10];
                 let indice = u32::from_le_bytes([d[0], d[1], d[2], d[3]]) as usize;
@@ -1097,6 +1616,18 @@ pub(crate) fn assainir_flux_xls(flux: &mut [u8]) -> Result<(), String> {
             }
             _ => {}
         }
+    }
+    // Liste blanche jusqu'au bout (revue sécurité, cycle 5) : seuls la partie globale et la première
+    // feuille gardent leurs enregistrements ; tout le reste du flux (autres feuilles, données après
+    // la fin) est retiré, positions inchangées.
+    let fin_globale = fin_globale.unwrap_or(flux.len());
+    let mut pos = 0usize;
+    while pos < flux.len() {
+        let (_, _, fin) = enregistrement_biff(flux, pos)?;
+        if pos >= fin_globale && !(premiere_feuille..fin_feuille).contains(&pos) {
+            flux[pos..pos + 2].copy_from_slice(&BIFF_NEUTRE.to_le_bytes());
+        }
+        pos = fin;
     }
     Ok(())
 }
