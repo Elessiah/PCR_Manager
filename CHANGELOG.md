@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.9.0](https://github.com/Elessiah/PCR_Manager/compare/v1.8.0...v1.9.0) (2026-12-09)
+
+
+### Nouveautés
+
+* **travailleurs:** import d'une liste de travailleurs depuis Excel (lot V) ([#152](https://github.com/Elessiah/PCR_Manager/issues/152)) ([cb41412](https://github.com/Elessiah/PCR_Manager/commit/cb4141227f7b5ef6741aecede13c244f56fc39f2))
+
+
+### Corrections
+
+* **deps:** plist 1.10.5 pour retirer quick-xml 0.39 (RUSTSEC-2026-0194, -0195) ([#154](https://github.com/Elessiah/PCR_Manager/issues/154)) ([ecfe29e](https://github.com/Elessiah/PCR_Manager/commit/ecfe29eed5774c005411cb512339e0192ced354d))
+
 ## [1.8.0](https://github.com/Elessiah/PCR_Manager/compare/v1.7.0...v1.8.0) (2026-12-08)
 
 
