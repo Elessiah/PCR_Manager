@@ -266,6 +266,7 @@ Les données utilisateur (dont numéros de sécurité sociale, données dosimét
 - **Sauvegardes** : effectuer régulièrement des sauvegardes manuelles du répertoire `%APPDATA%/PCR Manager/` (ou équivalent macOS) sur un support externe chiffré. Les sauvegardes doivent être stockées de manière sécurisée et chiffrée.
 - **Mise à jour du système** : maintenir le système d'exploitation à jour pour bénéficier des derniers patches de sécurité et des mises à jour de l'authenticateur biométrique.
 - **Perte de la Passkey** : en l'absence de mécanisme de récupération, la perte de la clé biométrique ou de l'authenticateur matériel rend la base inaccessible. Planifier une gestion des authenticateurs de secours au déploiement.
+- **Audit des dépendances Rust** : `cargo audit` (lu depuis `src-tauri/`, exceptions dans `src-tauri/.cargo/audit.toml`, chacune justifiée). Depuis le 09/12/2026, aucune exception : les avis RUSTSEC-2026-0194 / -0195 sur `quick-xml` 0.39 (déni de service sur un XML malveillant), autrefois ignorés, sont corrigés en passant `plist` à 1.10.5 (utilisé par Tauri, `quick-xml` 0.42) et `wayland-scanner` à 0.31.11 (Linux seulement, `quick-xml` 0.41) ; `quick-xml` 0.39 n'est plus dans `Cargo.lock`.
 - **Clé de chiffrement DB** : en production, la clé de chiffrement doit être dérivée d'un secret utilisateur robuste (par ex. via PBKDF2 ou Argon2 à partir d'un mot de passe maître ou de la Passkey elle-même) et jamais en dur dans le code.
 
 ## Limitation et considérations futures
