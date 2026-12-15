@@ -199,6 +199,10 @@ mod tests {
 - Chiffrement : `PRAGMA key = 'test-key'` (clé fixe pour tests, pas de SQLCipher complet)
 - `Cargo.toml` : dépend de `rusqlite` avec feature `bundled-sqlcipher-vendored-openssl`, `tempfile` et `serial_test` en dev-dependencies
 
+### Fixtures de sauvegarde (lot W6)
+
+`src-tauri/tests/fixtures/` contient des sauvegardes chiffrées de chaque format (`PCREXP01` à `PCREXP03`) et `sauvegarde_v1_9_0_demo.pcrexp`, écrite par le code du tag `v1.9.0` (dernière version macOS) à partir des seules données de démonstration. `export_import_fixture_v1_9_0_tests.rs` l'importe comme l'application sur un poste neuf et compare les nombres par table, les documents joints, les échéances (VT, CQ) et les statuts d'habilitation à des valeurs écrites depuis le seed, jamais recopiées de l'import ; ces tests tournent dans le job `windows-latest` de la CI. Une fixture publiée ne se régénère jamais ; procédure, patch du générateur et codes de test : `src-tauri/tests/fixtures/README.md`. Jamais de vraie sauvegarde dans le dépôt.
+
 ## Scripts utilitaires
 
 Les fichiers suivants sont listés en `git status` mais n'existent pas :

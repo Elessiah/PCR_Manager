@@ -119,7 +119,7 @@ Mettre à jour CLAUDE.md, `security.md`, `build-deploy.md` et `testing.md` (prot
 ## 5. Checklist sur le Dell
 - [ ] Installeur signé : SmartScreen ne bloque pas, rien n'est téléchargé à l'installation (capture réseau vide).
 - [ ] Premier lancement : clé de la base dans le TPM, Hello demandé, base illisible sans Hello. Vérifier aussi avec un autre compte Windows.
-- [ ] Import de la sauvegarde du Mac : nombres de travailleurs, visites, dosimétrie et échéances identiques.
+- [ ] Import de la **vraie** sauvegarde `PCREXP03` du Mac (1.9.0), faite à la main par l'utilisateur et jamais committée : nombres d'établissements, de travailleurs, de visites, de dosimétries, d'appareils et de documents joints, échéances et statuts identiques à ceux du Mac (la fixture de démonstration de la 1.9.0 est déjà vérifiée en CI Windows, lot W6).
 - [ ] Aucune donnée en clair dans `%LOCALAPPDATA%` (hors `documents/`), `%APPDATA%`, `%TEMP%`, les journaux, l'Observateur d'événements, le presse-papiers ou les vidages mémoire.
 - [ ] Documents joints (PDF, JPG, PNG, DOCX) : « Ouvrir » les affiche avec l'application par défaut (Photos, Word, lecteur PDF) malgré la DACL privée de `documents/` (lot W1).
 - [ ] Mise en veille puis retour : session verrouillée.

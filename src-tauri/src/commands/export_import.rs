@@ -11959,3 +11959,8 @@ au joint"));
         assert_eq!(payload.travailleurs.iter().filter(|t| t["numero_suivi_medical"] == json!("00123")).count(), 1);
     }
 }
+
+/// Lot W6 : import de la sauvegarde de démonstration écrite par la 1.9.0 (macOS).
+#[cfg(test)]
+#[path = "export_import_fixture_v1_9_0_tests.rs"]
+mod fixture_v1_9_0_tests;
