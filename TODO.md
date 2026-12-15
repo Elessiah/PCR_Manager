@@ -285,6 +285,25 @@ Demande (08/12/2026) : « Faire un bouton import dans la page de la liste des tr
   - Fait : boutons « Télécharger le modèle » et « Importer depuis Excel » (liste des travailleurs) ; lecture en Rust (`commands/import_travailleurs_excel.rs`, crates `calamine` 0.40 et `zip` 9, modèle écrit par `commands/xlsx_ecriture.rs`) : `.xlsx` et `.xls` (crate `cfb` 0.17 ; flux assaini avant l'analyseur : formules et noms neutralisés, première feuille seule et sur une limite d'enregistrement, textes partagés recopiés bornés, 2 000 000 cellules au plus, FilePass refusé), 10 Mo, 5000 lignes, taille décompressée bornée, aucune panique (tests de fichiers tronqués et altérés) ; analyse sans écriture → aperçu (`ImportExcelModal`) → application refaite en une transaction dans l'établissement actif (jeton à usage unique, 30 min) ; erreurs par ligne et colonne sans valeur ; doublons base et fichier ; durée de la visite tirée de l'échéance en années (12 mois si vide ou invalide) ; mock, tests Rust, Vitest et E2E ; doc `docs/business-logic.md`.
   - Décision à confirmer : délais d'alerte laissés à la valeur de l'établissement (non recopiés) ; échéance en texte acceptée sous la forme « 2 », « 2 an » ou « 2 ans » ; la plus récente de « MISE A JOUR FAITE LE » et de la date antérieure est gardée ; nom + prénom ne suffisent pas sans date de naissance des deux côtés, et deux n° de sécu différents désignent deux personnes (revue de code).
 
+## Lot W — Passage du client sur Windows 11 (Dell Vostro 16 5630) (feat)
+
+Demande (14/12/2026) : faire tourner le client PCR Manager sur un Dell Vostro 16 5630 sous Windows 11, avec un moteur d'affichage récent (WebView2) au lieu du WebKit de Safari 13, et une sécurité retravaillée. Plan complet : [`docs/plan-migration-windows.md`](docs/plan-migration-windows.md).
+
+- Décisions confirmées (décision utilisateur du 14/12/2026) :
+  1. Client macOS abandonné, pas de version Mac en parallèle. La règle « macOS + iOS uniquement » de CLAUDE.md devient « Windows 11 » au lot W7.
+  2. App téléphone (lot P) toujours mise de côté.
+  3. Connexion : Windows Hello et code TOTP proposés tous les deux, au choix dans les Paramètres.
+  4. Installeur signé avec un certificat auto-signé, réservé à la signature de code (pas de certificat payant).
+  5. Les sauvegardes de l'ancienne version macOS (PCREXP01 à 03) doivent s'importer sans perte.
+- [ ] **W0 · Préparer le Dell** (fait par l'utilisateur) : mises à jour, TPM 2.0, Secure Boot, BitLocker (clé non envoyée chez Microsoft), compte standard, pas de OneDrive sur les dossiers de l'application, presse-papiers cloud désactivé.
+- [ ] **W1 · Socle Rust multiplateforme** : `cfg(target_os)`, module de secrets à deux implémentations, `FlushFileBuffers`, chemins `%APPDATA%` avec ACL, CI `windows-latest`.
+- [ ] **W2 · Clé de la base sous Windows** : clé SQLCipher enveloppée par une clé TPM non exportable, déverrouillage Windows Hello ou TOTP au choix, format versionné, réinitialisation complète.
+- [ ] **W3 · Post-quantique sans les limites de Catalina** : hybride X25519 + ML-KEM-768 pour tout échange de clés, `docs/security.md` à jour.
+- [ ] **W4 · Frontend WebView2** : retirer la cible Safari 13 et ses contournements, garder une cible minimale WebView2, CSP stricte, installateur WebView2 hors ligne.
+- [ ] **W5 · Durcissement Windows et signature** : pas de vidage mémoire, pas de fichier temporaire en clair, exclusion de l'indexation, installeur NSIS auto-signé, horodatage DigiCert retiré.
+- [ ] **W6 · Reprise des données du Mac** : uniquement par sauvegarde chiffrée, tests d'import Mac → Windows sans perte.
+- [ ] **W7 · Retrait du code macOS et documentation** (après W6) : lecteurs des anciens formats conservés, CLAUDE.md et guides mis à jour.
+
 ## Hors lot
 
 <!-- Problèmes trouvés en dehors du périmètre d'un lot. -->
