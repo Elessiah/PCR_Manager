@@ -14,6 +14,10 @@
   'use strict';
 
   var SLOW_MS = 10000;
+  // Version minimale de WebView2 : cible de compilation du bundle (build-target.ts, chrome130).
+  // L'installeur n'embarque WebView2 que si aucune n'est installée : une WebView2 plus ancienne
+  // (poste jamais mis à jour) reste en place, et le bundle échouerait sans raison claire.
+  var MIN_CHROMIUM = 130;
   var MAX_ERROR_LENGTH = 300;
   var STEPS = [
     { id: 'html', label: 'Ouverture de la fenêtre' },
@@ -143,6 +147,13 @@
     return 'inconnu';
   }
 
+  // Version majeure de Chromium (WebView2 aussi : « Chrome/x » dans l'agent utilisateur), ou null.
+  function chromiumMajor() {
+    var ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+    var chrome = /\bChrome\/(\d+)\./.exec(ua);
+    return chrome ? parseInt(chrome[1], 10) : null;
+  }
+
   function fail(message) {
     if (finished || failed) return;
     failed = true;
@@ -251,4 +262,12 @@
   goTo('script');
   timer = setInterval(render, 500);
   render();
+
+  var major = chromiumMajor();
+  if (major !== null && major < MIN_CHROMIUM) {
+    fail(
+      'WebView2 trop ancienne : PCR Manager demande la version ' + MIN_CHROMIUM + ' ou plus récente. ' +
+        'Mettez Windows à jour (Windows Update), puis relancez PCR Manager.',
+    );
+  }
 })();

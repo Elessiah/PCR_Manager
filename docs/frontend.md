@@ -23,7 +23,7 @@ Sous Windows 11, Tauri affiche l'interface dans **WebView2** (Chromium Edge, mis
 - cible de compilation `['es2024', 'chrome130']` (`build-target.ts`, utilisée par `vite.config.ts`), gardée par `src/test/build-target.test.ts` : cible exacte, syntaxe plus récente transformée, aucune API plus récente que Chrome 130 dans le bundle produit (esbuild transforme la syntaxe, pas les API) ;
 - les anciens contournements de Safari 13 (repli `gap` flex, plugin PostCSS, garde `safari13-compat`) sont retirés ; `browserslist` = `chrome >= 130` (autoprefixer) ;
 - CSP stricte et ressources embarquées, gardées par `src/test/offline-assets.test.ts` ;
-- l'installeur embarque WebView2 (`webviewInstallMode: offlineInstaller`), sans téléchargement à l'installation ;
+- l'installeur embarque WebView2 (`webviewInstallMode: offlineInstaller`), sans téléchargement à l'installation ; il ne l'installe que si aucune WebView2 n'est présente : une WebView2 déjà installée mais plus ancienne que Chrome 130 (poste jamais mis à jour) reste en place. Pas de `minimumWebview2Version` (sa mise à jour passe par EdgeUpdate, donc par le réseau) : l'écran de démarrage refuse de continuer et demande de mettre Windows à jour ;
 - en cas d'échec de chargement, l'écran de démarrage (`public/splash.js`) affiche la raison exacte et la version de WebView2.
 
 ## Routage

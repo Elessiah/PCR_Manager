@@ -3,9 +3,12 @@
 // Cible minimale Chrome 130 / ES2024 (décision utilisateur du 15/12/2026). Ces tests gardent :
 // - la cible elle-même (ni abaissée, ni relevée sans décision) ;
 // - qu'une syntaxe plus récente que Chrome 130 est transformée ;
-// - que le bundle produit n'appelle aucune API plus récente que Chrome 130 (une WebView2 restée
-//   hors ligne longtemps garde la version de l'installeur : écran blanc sinon).
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+// - que le bundle produit et l'écran de démarrage (`public/splash.js`, copié sans transformation)
+//   n'appellent aucune API plus récente que Chrome 130. L'installeur n'embarque WebView2 que si
+//   aucune n'est installée : un poste jamais mis à jour garde une WebView2 plus ancienne, que
+//   l'écran de démarrage signale (version minimale = cette cible).
+// Les listes ci-dessous sont des listes noires au mieux (MDN), pas une preuve d'absence.
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -13,6 +16,27 @@ import { transform } from 'esbuild';
 import { build, resolveConfig } from 'vite';
 
 const ROOT = resolve(__dirname, '../..');
+
+/** Fichiers .ts/.tsx de src/ (hors tests), lus récursivement. */
+function sourcesApplication(dir = join(ROOT, 'src')): Array<[string, string]> {
+  const fichiers: Array<[string, string]> = [];
+  for (const nom of readdirSync(dir)) {
+    const chemin = join(dir, nom);
+    if (statSync(chemin).isDirectory()) {
+      if (nom !== 'test' && nom !== '__mocks__') fichiers.push(...sourcesApplication(chemin));
+    } else if (/\.tsx?$/.test(nom) && !/\.test\.tsx?$/.test(nom)) {
+      fichiers.push([chemin, readFileSync(chemin, 'utf-8')]);
+    }
+  }
+  return fichiers;
+}
+
+/**
+ * Méthodes d'instance de Uint8Array (Chrome 140) : trop de bibliothèques ont une méthode
+ * `toBase64`/`toHex` pour les chercher dans le bundle ; elles sont donc cherchées dans le code
+ * source de l'application seulement.
+ */
+const METHODES_UINT8ARRAY_RECENTES = /\.(?:toBase64|toHex|setFromBase64|setFromHex)\(/;
 
 async function productionTarget(): Promise<string[]> {
   const config = await resolveConfig({ root: ROOT, mode: 'production' }, 'build', 'production');
@@ -53,6 +77,11 @@ const CSS_APRES_CHROME_130: Array<[string, RegExp]> = [
   ['if() (Chrome 137)', /[:\s,(]if\(/],
   ['sibling-index() / sibling-count() (Chrome 138)', /\bsibling-(?:index|count)\(/],
   ['@function (Chrome 139)', /@function\b/],
+  ['@container scroll-state() (Chrome 133)', /\bscroll-state\(/],
+  ['::scroll-marker / ::scroll-button (Chrome 135)', /::scroll-(?:marker|button)\b/],
+  ['reading-flow / reading-order (Chrome 137)', /[;{]reading-(?:flow|order):/],
+  ['corner-shape (Chrome 139)', /[;{]corner-(?:[a-z-]+-)?shape:/],
+  ['dimension stretch (Chrome 138)', /[;{](?:min-|max-)?(?:width|height|inline-size|block-size):stretch\b/],
 ];
 
 function cssRecent(css: string): string[] {
@@ -113,12 +142,42 @@ describe('détection des API plus récentes que Chrome 130', () => {
   it("ne signale rien dans du CSS ordinaire (gap, inset, oklch, :where)", () => {
     expect(cssRecent('.a{display:flex;gap:4px;inset:0;color:oklch(0.5 0.1 250)}:where(.b){margin:0}')).toEqual([]);
   });
+
+  it('signale les sélecteurs, requêtes et propriétés CSS ajoutés après Chrome 130', () => {
+    expect(cssRecent('@container scroll-state(stuck:top){.a{color:red}}')).toEqual([
+      '@container scroll-state() (Chrome 133)',
+    ]);
+    expect(cssRecent('.a::scroll-marker{content:""}')).toEqual(['::scroll-marker / ::scroll-button (Chrome 135)']);
+    expect(cssRecent('.a{reading-flow:grid-rows}')).toEqual(['reading-flow / reading-order (Chrome 137)']);
+    expect(cssRecent('.a{corner-shape:squircle}')).toEqual(['corner-shape (Chrome 139)']);
+    expect(cssRecent('.a{width:stretch}')).toEqual(['dimension stretch (Chrome 138)']);
+  });
+
+  it('ne confond pas `align-items: stretch` (ancien) avec la dimension stretch', () => {
+    expect(cssRecent('.a{align-items:stretch;justify-content:stretch}')).toEqual([]);
+  });
+
+  it('repère les méthodes récentes de Uint8Array dans du code source', () => {
+    expect(METHODES_UINT8ARRAY_RECENTES.test('const s = octets.toBase64();')).toBe(true);
+    expect(METHODES_UINT8ARRAY_RECENTES.test('octets.setFromHex(h)')).toBe(true);
+    expect(METHODES_UINT8ARRAY_RECENTES.test('base64(octets)')).toBe(false);
+  });
+});
+
+describe("code source de l'application", () => {
+  it("n'appelle aucune méthode de Uint8Array plus récente que Chrome 130 (toBase64, toHex…)", () => {
+    const fautifs = sourcesApplication()
+      .filter(([, code]) => METHODES_UINT8ARRAY_RECENTES.test(code))
+      .map(([chemin]) => chemin);
+    expect(fautifs).toEqual([]);
+  });
 });
 
 describe('bundle de production : aucune API plus récente que Chrome 130', () => {
   let sortie = '';
   let js = '';
   let css = '';
+  let splash = '';
 
   beforeAll(async () => {
     sortie = mkdtempSync(join(tmpdir(), 'pcr-cible-'));
@@ -144,6 +203,7 @@ describe('bundle de production : aucune API plus récente que Chrome 130', () =>
         .join('\n');
     js = lire('.js');
     css = lire('.css') + readFileSync(join(sortie, 'index.html'), 'utf-8');
+    splash = readFileSync(join(sortie, 'splash.js'), 'utf-8');
   }, 180_000);
 
   afterAll(() => {
@@ -156,6 +216,21 @@ describe('bundle de production : aucune API plus récente que Chrome 130', () =>
 
   it("le bundle n'appelle aucune API absente de Chrome 130", () => {
     expect(apiRecentes(js)).toEqual([]);
+  });
+
+  it("l'écran de démarrage (splash.js, copié tel quel) n'appelle aucune API absente de Chrome 130", () => {
+    expect(splash).toContain('PCRSplash');
+    expect(apiRecentes(splash)).toEqual([]);
+  });
+
+  it("l'écran de démarrage n'utilise aucune syntaxe à transformer pour Chrome 130", async () => {
+    // Copié sans esbuild : une syntaxe plus récente que la cible y casserait l'écran censé
+    // afficher la raison d'un échec. Transformé pour la cible, il doit rester identique.
+    const [cible, sansCible] = await Promise.all([
+      transform(splash, { target: await productionTarget(), loader: 'js' }),
+      transform(splash, { target: 'esnext', loader: 'js' }),
+    ]);
+    expect(cible.code).toBe(sansCible.code);
   });
 
   it('le bundle est construit en mode production (React sans avertissements de développement)', () => {

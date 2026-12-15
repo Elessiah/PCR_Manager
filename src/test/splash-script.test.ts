@@ -297,6 +297,55 @@ describe('écran de démarrage (public/splash.js)', () => {
     });
   });
 
+  describe('WebView2 plus ancienne que la cible de compilation (lot W4)', () => {
+    const UA_120 =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Edg/120.0.2210.91';
+    const UA_130 =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.2849.46';
+
+    function reloadWithUA(ua: string) {
+      for (const [type, fn, opts] of listeners) window.removeEventListener(type, fn, opts);
+      listeners = [];
+      const spy = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(ua);
+      load();
+      spy.mockRestore();
+    }
+
+    it('arrête le démarrage avec un message clair sous la version 130', () => {
+      reloadWithUA(UA_120);
+      expect($('[data-splash-error]').hidden).toBe(false);
+      expect(firstLine()).toBe(
+        'WebView2 trop ancienne : PCR Manager demande la version 130 ou plus récente. ' +
+          'Mettez Windows à jour (Windows Update), puis relancez PCR Manager.',
+      );
+      expect($('[data-splash-engine]').textContent).toBe("Moteur d'affichage : WebView2 120.0.2210.91");
+    });
+
+    it("laisse l'application masquée : la fin du démarrage n'efface pas l'erreur", () => {
+      reloadWithUA(UA_120);
+      splashApi().finish();
+      expect(document.getElementById('splash')).not.toBeNull();
+      expect($('[data-splash-error]').hidden).toBe(false);
+    });
+
+    it('démarre normalement à partir de la version 130', () => {
+      reloadWithUA(UA_130);
+      expect($('[data-splash-error]').hidden).toBe(true);
+      expect(states()).toEqual(['done', 'active', 'pending', 'pending']);
+    });
+
+    it('démarre normalement quand la version est inconnue', () => {
+      reloadWithUA('Mozilla/5.0 jsdom');
+      expect($('[data-splash-error]').hidden).toBe(true);
+    });
+
+    it('la version minimale suit la cible de compilation (build-target.ts)', () => {
+      const cible = readFileSync(resolve(ROOT, 'build-target.ts'), 'utf-8');
+      expect(cible).toContain("'chrome130'");
+      expect(SCRIPT).toMatch(/var MIN_CHROMIUM = 130;/);
+    });
+  });
+
   it("n'affiche plus d'erreur une fois le démarrage terminé", () => {
     splashApi().finish();
     window.dispatchEvent(new ErrorEvent('error', { message: 'plus tard' }));

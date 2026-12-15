@@ -101,7 +101,14 @@ Paramètres clés :
   ligne de WebView2 (environ 130 Mo de plus, téléchargé par Tauri **au moment du build**, sur le
   poste de développement ou en CI). Jamais `downloadBootstrapper` ni `embedBootstrapper`, qui
   téléchargeraient WebView2 à l'installation (règle réseau). Gardé par
-  `src/test/offline-assets.test.ts`.
+  `src/test/offline-assets.test.ts`. Pas de `minimumWebview2Version` non plus : pour une
+  WebView2 déjà installée mais trop ancienne, l'installeur lancerait EdgeUpdate (réseau) ;
+  l'écran de démarrage signale à la place une WebView2 plus ancienne que Chrome 130.
+- **Installeur WebView2 en cache** : Tauri le télécharge une fois puis le garde dans un dossier
+  de l'utilisateur (`%LOCALAPPDATA%\tauri\…`), sans vérifier de signature, et le réutilise à
+  chaque build. Avant un build signé (W5), vérifier sa signature Authenticode (éditeur
+  Microsoft) : un fichier remplacé serait embarqué dans un installeur signé lancé en
+  administrateur. Limite acceptée jusqu'à W5 (la CI ne produit qu'un installeur non signé).
 
 ## Configuration Vite
 

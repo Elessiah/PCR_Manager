@@ -165,6 +165,13 @@ describe('installeur Windows (tauri.conf.json, lot W4)', () => {
     expect(TAURI_RAW).not.toMatch(/downloadBootstrapper|embedBootstrapper/);
   });
 
+  it("ne fixe pas de version minimale de WebView2 (sa mise à jour passe par EdgeUpdate, en ligne)", () => {
+    // Avec minimumWebview2Version, l'installeur NSIS de Tauri lance EdgeUpdate (« /install
+    // appguid=… ») pour mettre à jour une WebView2 plus ancienne : un téléchargement à
+    // l'installation. L'écran de démarrage signale plutôt une WebView2 trop ancienne.
+    expect(TAURI_RAW).not.toMatch(/minimumWebview2Version/i);
+  });
+
   it('ne produit que l’installeur NSIS (plus de .dmg ni de configuration macOS)', () => {
     expect(bundle.targets).toEqual(['nsis']);
     expect(bundle.macOS).toBeUndefined();
