@@ -230,38 +230,70 @@ describe('écran de démarrage (public/splash.js)', () => {
   describe("version du moteur d'affichage sous l'erreur (lot W4)", () => {
     const UA_WEBVIEW2 =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.2903.70';
+    const engine = () => $('[data-splash-engine]').textContent ?? '';
+    const errorText = () => $('[data-splash-error-text]').textContent ?? '';
 
-    function failWithUA(ua: string) {
+    function failWithUA(ua: string, message = 'SyntaxError: Unexpected token') {
       const spy = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(ua);
-      window.dispatchEvent(new ErrorEvent('error', { message: 'SyntaxError: Unexpected token' }));
+      window.dispatchEvent(new ErrorEvent('error', { message }));
       spy.mockRestore();
-      return ($('[data-splash-error-text]').textContent ?? '').split('\n');
+      return engine();
     }
 
-    it('affiche la version de WebView2 (Edg/…) sur la deuxième ligne', () => {
-      expect(failWithUA(UA_WEBVIEW2)).toEqual([
-        'SyntaxError: Unexpected token',
-        "Moteur d'affichage : WebView2 131.0.2903.70",
-      ]);
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('est vide tant que rien n’a échoué', () => {
+      expect(engine()).toBe('');
+    });
+
+    it('affiche la version de WebView2 (Edg/…) dans une ligne à part, sous le message', () => {
+      expect(failWithUA(UA_WEBVIEW2)).toBe("Moteur d'affichage : WebView2 131.0.2903.70");
+      expect(errorText()).toBe('SyntaxError: Unexpected token');
+      // La ligne du moteur suit le texte de l'erreur dans le bloc affiché.
+      const bloc = $('[data-splash-error]').textContent ?? '';
+      expect(bloc.indexOf('SyntaxError')).toBeLessThan(bloc.indexOf("Moteur d'affichage"));
     });
 
     it('affiche la version de Chromium hors WebView2', () => {
-      const lignes = failWithUA(
-        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.6723.58 Safari/537.36',
-      );
-      expect(lignes[1]).toBe("Moteur d'affichage : Chromium 130.0.6723.58");
+      expect(
+        failWithUA(
+          'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.6723.58 Safari/537.36',
+        ),
+      ).toBe("Moteur d'affichage : Chromium 130.0.6723.58");
     });
 
     it('indique « inconnu » sans version reconnaissable', () => {
-      expect(failWithUA('')[1]).toBe("Moteur d'affichage : inconnu");
+      expect(failWithUA('')).toBe("Moteur d'affichage : inconnu");
     });
 
-    it("n'ajoute la version qu'une fois, même après plusieurs erreurs", () => {
+    it("n'affiche la version qu'une fois, même après plusieurs erreurs", () => {
       failWithUA(UA_WEBVIEW2);
-      window.dispatchEvent(new ErrorEvent('error', { message: 'deuxième' }));
-      const texte = $('[data-splash-error-text]').textContent ?? '';
-      expect(texte.split("Moteur d'affichage").length - 1).toBe(1);
-      expect(texte).not.toContain('deuxième');
+      failWithUA('', 'deuxième');
+      expect(engine()).toBe("Moteur d'affichage : WebView2 131.0.2903.70");
+      expect(errorText()).not.toContain('deuxième');
+    });
+
+    it("ne s'intercale pas entre l'erreur et le diagnostic asynchrone du fichier", async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(() => Promise.resolve({ ok: false, status: 404, headers: new Headers({ 'content-type': 'text/plain' }) })),
+      );
+      const spy = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(UA_WEBVIEW2);
+      const script = document.createElement('script');
+      script.type = 'module';
+      script.src = `${window.location.origin}/assets/index-abc123.js`;
+      document.body.appendChild(script);
+      script.dispatchEvent(new Event('error'));
+      spy.mockRestore();
+      await vi.waitFor(() => expect(errorText()).toContain('Fichier : HTTP 404'));
+      expect(errorText().split('\n')).toEqual([
+        "Impossible de charger un fichier de l'application (index-abc123.js).",
+        'Fichier : HTTP 404, type text/plain',
+      ]);
+      expect(errorText()).not.toContain("Moteur d'affichage");
+      expect(engine()).toBe("Moteur d'affichage : WebView2 131.0.2903.70");
     });
   });
 

@@ -38,6 +38,7 @@
   var statusEl = root.querySelector('[data-splash-status]');
   var slowEl = root.querySelector('[data-splash-slow]');
   var errorEl = root.querySelector('[data-splash-error]');
+  var engineEl = root.querySelector('[data-splash-engine]');
   var errorTextEl = root.querySelector('[data-splash-error-text]');
   var reloadEl = root.querySelector('[data-splash-reload]');
   var subtitleEl = root.querySelector('[data-splash-subtitle]');
@@ -149,7 +150,9 @@
     var text = String(message || 'Erreur inconnue.');
     if (text.length > MAX_ERROR_LENGTH) text = text.slice(0, MAX_ERROR_LENGTH) + '…';
     if (errorTextEl) errorTextEl.textContent = text;
-    addDetail("Moteur d'affichage : " + engineVersion());
+    // Ligne à part, après les détails de diagnostic (ajoutés plus tard, de façon asynchrone) :
+    // elle ne s'intercale pas entre l'erreur et sa cause.
+    if (engineEl) engineEl.textContent = "Moteur d'affichage : " + engineVersion();
     if (errorEl) errorEl.hidden = false;
     if (subtitleEl) subtitleEl.textContent = 'Démarrage interrompu';
     render();
