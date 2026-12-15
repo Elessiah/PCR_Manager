@@ -30,15 +30,40 @@ const DOCUMENTS_V1_9_0: [(&str, &[u8]); 5] = [
     ("kbis-demo.pdf", b"%PDF-1.7 kbis de demonstration (fixture W6)"),
 ];
 
-/// Poste Windows neuf, comme au premier lancement en production : schéma courant, un
-/// établissement n°1 sans nom et ses délais d'alerte.
+/// Poste Windows neuf, comme au premier lancement en production : `run_migrations` sur une
+/// base vide, avec l'établissement n°1 sans nom que crée la production (`creer_premier_etablissement`,
+/// posé avant les migrations : en debug, `run_migrations` insérerait sinon le seed de
+/// démonstration dans une base sans établissement).
 fn poste_neuf() -> rusqlite::Connection {
-    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.execute_batch(include_str!("../schema.sql")).unwrap();
     assert_eq!(crate::db::creer_premier_etablissement(&conn).unwrap(), 1);
-    crate::db::completer_delais_etablissements(&conn).unwrap();
+    crate::db::run_migrations(&mut conn).unwrap();
+    assert_eq!((compter(&conn, "etablissement"), compter(&conn, "travailleur")), (1, 0));
     conn
 }
+
+/// Tables remplies par un import (données, configuration et état de la génération des CQ).
+const TABLES_IMPORTEES: [&str; 18] = [
+    "etablissement",
+    "travailleur",
+    "habilitation",
+    "appareil",
+    "verification_technique",
+    "controle_qualite",
+    "travailleur_appareil",
+    "formation_appareil",
+    "evaluation",
+    "evaluation_item",
+    "panne",
+    "maintenance_preventive",
+    "vt_interne_grille",
+    "vt_interne_item",
+    "document",
+    "habilitation_config",
+    "cq_generation_suspendue",
+    "etablissement_delai_alerte",
+];
 
 fn compter(conn: &rusqlite::Connection, table: &str) -> i64 {
     conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap()
@@ -49,8 +74,9 @@ fn texte<P: rusqlite::Params>(conn: &rusqlite::Connection, sql: &str, p: P) -> O
 }
 
 /// Importe la fixture comme `data_import_encrypted` : fichier transmis par la fenêtre, lecture
-/// au fil de l'eau (documents préparés dans `documents/`), import dans une transaction avec le
-/// choix de l'utilisateur pour les deux établissements, écriture des documents, validation.
+/// au fil de l'eau (documents préparés dans `documents/`), analyse, puis la suite de la commande
+/// (`importer_sauvegarde_lue` : transaction, documents, validation) avec le choix de
+/// l'utilisateur pour les deux établissements.
 fn importer_fixture(base: &std::path::Path, conn: &mut rusqlite::Connection) -> ImportResultExtended {
     // « Cabinet Cardio Démo » fusionné dans l'établissement n°1 (sans nom) du poste neuf ;
     // « Centre Imagerie Démo » créé sous son nom.
@@ -88,22 +114,20 @@ fn importer_fixture_avec(base: &std::path::Path, conn: &mut rusqlite::Connection
     let ie = crate::commands::import_etablissement::analyser_etablissements(conn, &payload.etablissements, rattachements).unwrap();
     assert!(ie.iter().all(|c| c.champs.is_empty()), "aucun conflit d'établissement");
     let vu = crate::commands::import_etablissement::appariement_vu(conn, &payload.etablissements, rattachements).unwrap();
-    let tx = conn.transaction().unwrap();
-    let resultat = importer_payload_complet(
-        &tx,
+    let resultat = importer_sauvegarde_lue(
+        conn,
+        base,
         &payload,
+        &mut prepares,
         &[],
-        Some(&vu),
+        &vu,
         &Default::default(),
         &Default::default(),
         &Default::default(),
         &Default::default(),
-        JOUR_IMPORT,
+        &jour_reference(Some(JOUR_IMPORT), JOUR_IMPORT),
     )
     .unwrap();
-    let ecrits = crate::commands::import_maintenance::ecrire_documents(base, &payload, &resultat.documents_a_ecrire).unwrap();
-    tx.commit().unwrap();
-    prepares.as_mut().unwrap().garder(&ecrits);
     drop(prepares);
     sauvegarde_flux::supprimer_en_cours(base, Sens::Import, &jeton);
     resultat
@@ -132,7 +156,7 @@ fn fixture_v1_9_0_importee_sans_perte_sur_un_poste_neuf() {
 
     // Nombres par table : seed_demo.sql (1.9.0) + complément.
     let neuf = poste_neuf();
-    let attendus: [(&str, i64); 18] = [
+    let attendus: [(&str, i64); TABLES_IMPORTEES.len()] = [
         ("etablissement", 2),
         ("travailleur", 4 + 2),
         ("habilitation", 4 + 2),
@@ -154,7 +178,8 @@ fn fixture_v1_9_0_importee_sans_perte_sur_un_poste_neuf() {
         // Délais d'alerte : un jeu complet par établissement.
         ("etablissement_delai_alerte", 2 * compter(&neuf, "etablissement_delai_alerte")),
     ];
-    for (table, n) in attendus {
+    for ((table, n), nom) in attendus.into_iter().zip(TABLES_IMPORTEES) {
+        assert_eq!(table, nom);
         assert_eq!(compter(&conn, table), n, "{table}");
     }
 
@@ -244,8 +269,7 @@ fn fixture_v1_9_0_importee_deux_fois_aucun_doublon() {
     let base = tempfile::tempdir().unwrap();
     let mut conn = poste_neuf();
     importer_fixture(base.path(), &mut conn);
-    let tables = ["etablissement", "travailleur", "habilitation", "appareil", "verification_technique", "controle_qualite",
-        "travailleur_appareil", "formation_appareil", "evaluation", "panne", "maintenance_preventive", "vt_interne_grille", "document"];
+    let tables = TABLES_IMPORTEES;
     let avant: Vec<i64> = tables.iter().map(|t| compter(&conn, t)).collect();
     assert_eq!(fichiers_documents(base.path()), 5);
 
@@ -257,17 +281,16 @@ fn fixture_v1_9_0_importee_deux_fois_aucun_doublon() {
     assert_eq!(fichiers_documents(base.path()), 5, "aucun fichier de document en double");
 }
 
-/// Mauvais code : refus avant toute écriture ; ni la base ni `documents/` ne changent.
+/// Mauvais code : la lecture pour l'import échoue avant la base (la commande s'arrête là) et
+/// ne laisse aucun document préparé dans `documents/`.
 #[test]
-fn fixture_v1_9_0_mauvais_code_rien_n_est_ecrit() {
+fn fixture_v1_9_0_mauvais_code_aucun_document_prepare() {
     let base = tempfile::tempdir().unwrap();
-    let conn = poste_neuf();
     let jeton = deposer_fixture(base.path());
 
     let err = lire_sauvegarde_en_cours(base.path(), &jeton, "DEMV-9TST-W6FX-K7MQ", true, &|| Ok(())).err().unwrap();
 
     assert_eq!(err, ERREUR_CODE);
-    assert_eq!((compter(&conn, "etablissement"), compter(&conn, "travailleur")), (1, 0));
     assert_eq!(fichiers_documents(base.path()), 0);
 }
 
@@ -359,8 +382,32 @@ fn fixture_v1_9_0_statuts_d_habilitation_identiques_apres_import() {
 
     // Les statuts dépendent du jour (comme dans l'application) : chaque item est valide tant
     // que son échéance, écrite ici depuis le seed, n'est pas dépassée.
-    let aujourd_hui = chrono::Local::now().date_naive().format("%Y-%m-%d").to_string();
-    let valide = |echeance: Option<&str>| echeance.is_some_and(|e| aujourd_hui.as_str() <= e);
+    // Toutes les dates du seed sont passées : seule l'échéance compte. Le jour est relu après les
+    // calculs ; s'il a changé (minuit), le test recommence sur le nouveau jour.
+    loop {
+        let aujourd_hui = chrono::Local::now().date_naive().format("%Y-%m-%d").to_string();
+        let resultats = statuts(&conn);
+        if chrono::Local::now().date_naive().format("%Y-%m-%d").to_string() == aujourd_hui {
+            verifier_statuts(&aujourd_hui, &resultats);
+            return;
+        }
+    }
+}
+
+fn statuts(conn: &rusqlite::Connection) -> Vec<(String, crate::models::HabilitationStatus)> {
+    conn.prepare("SELECT id, nom FROM travailleur ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .unwrap()
+        .map(|l| {
+            let (id, nom) = l.unwrap();
+            (nom, crate::commands::habilitation::statut_travailleur(conn, id).unwrap())
+        })
+        .collect()
+}
+
+fn verifier_statuts(aujourd_hui: &str, statuts: &[(String, crate::models::HabilitationStatus)]) {
+    let valide = |echeance: Option<&str>| echeance.is_some_and(|e| aujourd_hui <= e);
     let attendus: [HabilitationAttendue; 6] = [
         // Affecté à l'appareil 1 (formé), aucune évaluation : compétences non acquises.
         ("Martin", true, Some("2027-02-10"), Some("2029-05-20"), Some("2027-03-10"), false, true),
@@ -375,9 +422,9 @@ fn fixture_v1_9_0_statuts_d_habilitation_identiques_apres_import() {
         // Visite à date de péremption ; aucune affectation.
         ("Moreau", false, Some("2024-05-17"), None, Some("2027-01-15"), true, true),
     ];
+    assert_eq!(statuts.len(), attendus.len());
     for (nom, dosimetries, rp_trav, rp_pat, visite, evaluation, formations) in attendus {
-        let id: i64 = conn.query_row("SELECT id FROM travailleur WHERE nom = ?1", [nom], |r| r.get(0)).unwrap();
-        let st = crate::commands::habilitation::statut_travailleur(&conn, id).unwrap();
+        let st = &statuts.iter().find(|(n, _)| n == nom).unwrap().1;
         let d = &st.details;
         assert_eq!(d.dosimetries_ok, dosimetries, "{nom} dosimétries");
         assert_eq!(d.formation_rp_ok, valide(rp_trav), "{nom} formation RP travailleurs");

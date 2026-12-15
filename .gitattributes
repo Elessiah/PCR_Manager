@@ -18,5 +18,5 @@
 *.exe binary
 *.dll binary
 
-# Sauvegardes chiffrées (fixtures) : octets conservés tels quels
-*.pcrexp binary
+# Sauvegarde chiffrée brute (fixture du lot W6) : octets conservés tels quels
+src-tauri/tests/fixtures/sauvegarde_v1_9_0_demo.pcrexp binary
