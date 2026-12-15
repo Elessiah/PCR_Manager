@@ -7,11 +7,10 @@ import App from '../../App';
 import { SLOW_HINT_DELAY_MS } from '../StartupScreen';
 
 const mockInvoke = vi.mocked(invoke);
-const KEYCHAIN_DENIED = "Accès au Gestionnaire d'identifiants Windows refusé : la base reste fermée et rien n'a été modifié.";
+const IDENTIFIANTS_REFUSES = "Accès au Gestionnaire d'identifiants Windows refusé : la base reste fermée et rien n'a été modifié.";
 
 function baseCommands(command: string): Promise<unknown> {
   if (command === 'session_check') return Promise.resolve({ authenticated: false });
-  if (command === 'totp_available') return Promise.resolve(false);
   if (command === 'methodes_connexion') {
     return Promise.resolve({ hello: false, totp: false, hello_disponible: true, tpm_disponible: true });
   }
@@ -69,7 +68,7 @@ describe('Écran de démarrage', () => {
       if (command === 'startup_open_db') {
         if (echecs > 0) {
           echecs -= 1;
-          return Promise.reject(KEYCHAIN_DENIED);
+          return Promise.reject(IDENTIFIANTS_REFUSES);
         }
         return Promise.resolve(undefined);
       }
@@ -77,7 +76,7 @@ describe('Écran de démarrage', () => {
     });
     renderWithProviders(<App />, { route: '/login' });
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(KEYCHAIN_DENIED);
+    expect(await screen.findByRole('alert')).toHaveTextContent(IDENTIFIANTS_REFUSES);
     expect(mockInvoke).not.toHaveBeenCalledWith('session_check');
 
     await userEvent.click(screen.getByRole('button', { name: 'Réessayer' }));
@@ -102,11 +101,23 @@ describe('Écran de démarrage', () => {
 
   it("erreur passagère (Gestionnaire d'identifiants refusé) : conseille de réessayer avant de réinitialiser", async () => {
     mockInvoke.mockImplementation((command: string) =>
-      command === 'startup_open_db' ? Promise.reject(KEYCHAIN_DENIED) : baseCommands(command));
+      command === 'startup_open_db' ? Promise.reject(IDENTIFIANTS_REFUSES) : baseCommands(command));
     renderWithProviders(<App />, { route: '/login' });
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(KEYCHAIN_DENIED);
+    expect(await screen.findByRole('alert')).toHaveTextContent(IDENTIFIANTS_REFUSES);
     expect(screen.getByText(/Essayez d'abord « Réessayer »/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: "Code perdu ? Réinitialiser l'application" })).toBeInTheDocument();
+  });
+
+  it("dossier copié d'un Mac : message en étapes, pas de « Réessayer » (échec certain), réinitialisation proposée", async () => {
+    const MAC = "Ce dossier de données vient de l'ancienne version macOS de PCR Manager : sa base ne peut pas être ouverte sous Windows. Rien n'a été modifié.\n1. Sur le Mac, faites une sauvegarde chiffrée (.pcrexp).";
+    mockInvoke.mockImplementation((command: string) =>
+      command === 'startup_open_db' ? Promise.reject(MAC) : baseCommands(command));
+    renderWithProviders(<App />, { route: '/login' });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/ancienne version macOS/);
+    expect(screen.queryByRole('button', { name: 'Réessayer' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Essayez d'abord « Réessayer »/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: "Code perdu ? Réinitialiser l'application" })).toBeInTheDocument();
   });
 
@@ -168,11 +179,11 @@ describe("Étapes signalées à l'écran de démarrage (index.html)", () => {
 
   it("retire l'écran si l'ouverture échoue, pour laisser voir l'erreur et « Réessayer »", async () => {
     mockInvoke.mockImplementation((command: string) =>
-      command === 'startup_open_db' ? Promise.reject(KEYCHAIN_DENIED) : baseCommands(command),
+      command === 'startup_open_db' ? Promise.reject(IDENTIFIANTS_REFUSES) : baseCommands(command),
     );
     renderWithProviders(<App />, { route: '/login' });
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(KEYCHAIN_DENIED);
+    expect(await screen.findByRole('alert')).toHaveTextContent(IDENTIFIANTS_REFUSES);
     expect(splash.finish).toHaveBeenCalledTimes(1);
     expect(splash.step).not.toHaveBeenCalledWith('session');
   });

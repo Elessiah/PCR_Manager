@@ -155,7 +155,7 @@ pub fn open_and_migrate(app: &tauri::AppHandle) -> Result<Connection> {
 pub const ANCIEN_FICHIER_MAC: &str = "mac_wrapped_db_key.bin";
 
 /// Message affiché quand le dossier de données vient de l'ancienne version macOS.
-pub const MESSAGE_DOSSIER_MAC: &str = "Ce dossier de données vient de l'ancienne version macOS de PCR Manager : sa base ne peut pas être ouverte sous Windows. Rien n'a été modifié. Pour reprendre les données du Mac, faites une sauvegarde chiffrée (.pcrexp) sur le Mac, puis cliquez « Code perdu ? Réinitialiser l'application » (cela efface ce dossier copié) et importez cette sauvegarde.";
+pub const MESSAGE_DOSSIER_MAC: &str = "Ce dossier de données vient de l'ancienne version macOS de PCR Manager : sa base ne peut pas être ouverte sous Windows. Rien n'a été modifié.\n1. Sur le Mac, faites une sauvegarde chiffrée (.pcrexp).\n2. Sur ce PC, cliquez « Code perdu ? Réinitialiser l'application » : cela efface définitivement le dossier copié, d'où l'étape 1.\n3. Importez la sauvegarde .pcrexp.\nSans le Mac ni sauvegarde .pcrexp, ne réinitialisez pas : gardez ce dossier.";
 
 /// `Ok` si `dir` ne contient pas de fichier de l'ancien mode Mac. Fichier présent (quel que soit
 /// son type) : `MESSAGE_DOSSIER_MAC`. Erreur autre que « absent » : fermé par défaut.
@@ -2297,6 +2297,9 @@ mod tests {
         assert!(MESSAGE_DOSSIER_MAC.contains("Rien n'a été modifié"));
         assert!(MESSAGE_DOSSIER_MAC.contains(".pcrexp"));
         assert!(MESSAGE_DOSSIER_MAC.contains("Réinitialiser l'application"));
+        assert!(MESSAGE_DOSSIER_MAC.contains("efface définitivement"));
+        assert!(MESSAGE_DOSSIER_MAC.contains("Sans le Mac ni sauvegarde"));
+        assert!(MESSAGE_DOSSIER_MAC.contains('\n'), "étapes sur des lignes séparées");
     }
 
     /// Garde de source : le refus passe avant toute lecture des secrets et avant la mise de côté

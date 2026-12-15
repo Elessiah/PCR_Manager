@@ -163,7 +163,7 @@ export function todayIso(): string {
 
 /**
  * Horodatage UTC stocké par SQLite (`datetime('now')` : « AAAA-MM-JJ HH:MM:SS ») → date
- * ISO dans le fuseau local (Europe/Paris sur le Mac). Ex. 2026-11-30 23:30:00 → 2026-12-01.
+ * ISO dans le fuseau local (Europe/Paris sur ce PC). Ex. 2026-11-30 23:30:00 → 2026-12-01.
  * Retourne null si la valeur est vide ou illisible.
  */
 export function utcTimestampToLocalIso(ts: string | null | undefined): string | null {

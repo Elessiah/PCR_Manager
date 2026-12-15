@@ -63,6 +63,7 @@ describe('retrait du code macOS (lot W7)', () => {
   it('une erreur de communication interne ne parle plus du Mac ni de l’iPhone', () => {
     const m = getErrorMessage('TypeError: Failed to fetch');
     expect(m).toMatch(/relancez/);
+    expect(m).toMatch(/même réseau/);
     expect(m).not.toMatch(/\bMac\b|iPhone|Wi-Fi/);
   });
 });

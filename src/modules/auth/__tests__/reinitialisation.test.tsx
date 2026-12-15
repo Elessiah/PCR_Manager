@@ -4,13 +4,21 @@ import { renderWithProviders, screen, waitFor } from '../../../test/test-utils';
 import { invoke } from '@tauri-apps/api/core';
 import ReinitialisationApplication from '../ReinitialisationApplication';
 import LoginPage from '../LoginPage';
-import { confirmationValide, estReinitialisationInachevee } from '../reinitialisation';
+import { confirmationValide, estDossierMac, estReinitialisationInachevee } from '../reinitialisation';
 
 const mockInvoke = vi.mocked(invoke);
 
 function ouvrir() {
   return userEvent.click(screen.getByRole('button', { name: "Code perdu ? Réinitialiser l'application" }));
 }
+
+describe('estDossierMac', () => {
+  it('reconnaît le message du backend (MESSAGE_DOSSIER_MAC) et lui seul', () => {
+    expect(estDossierMac("Ce dossier de données vient de l'ancienne version macOS de PCR Manager : …")).toBe(true);
+    expect(estDossierMac("Accès au Gestionnaire d'identifiants Windows refusé.")).toBe(false);
+    expect(estDossierMac('')).toBe(false);
+  });
+});
 
 describe('estReinitialisationInachevee', () => {
   it('reconnaît le message du backend (MESSAGE_INACHEVEE) et lui seul', () => {

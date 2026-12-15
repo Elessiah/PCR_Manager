@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import ReinitialisationApplication from '../modules/auth/ReinitialisationApplication';
-import { estReinitialisationInachevee } from '../modules/auth/reinitialisation';
+import { estDossierMac, estReinitialisationInachevee } from '../modules/auth/reinitialisation';
 
 /** Délai avant d'afficher l'aide sur une ouverture lente (ms). */
 export const SLOW_HINT_DELAY_MS = 3000;
@@ -15,6 +15,8 @@ export default function StartupScreen() {
   const { startupError, retryStartup } = useAuth();
   const [showHint, setShowHint] = useState(false);
   const [elapsedS, setElapsedS] = useState(0);
+  // Refus déterministe : « Réessayer » donnerait toujours la même erreur.
+  const refusDefinitif = startupError ? estDossierMac(startupError) : false;
 
   useEffect(() => {
     if (startupError) return;
@@ -36,19 +38,21 @@ export default function StartupScreen() {
           <>
             <h1 className="text-lg font-semibold text-text">Démarrage impossible</h1>
             <p role="alert" className="text-sm text-danger whitespace-pre-line">{startupError}</p>
-            <button
-              type="button"
-              onClick={retryStartup}
-              className="px-4 py-2 rounded-lg bg-accent text-white text-sm font-semibold hover:bg-accent/90 transition-colors"
-            >
-              Réessayer
-            </button>
+            {!refusDefinitif && (
+              <button
+                type="button"
+                onClick={retryStartup}
+                className="px-4 py-2 rounded-lg bg-accent text-white text-sm font-semibold hover:bg-accent/90 transition-colors"
+              >
+                Réessayer
+              </button>
+            )}
             {/* Démarrage bloqué (clé refusée, réinitialisation inachevée…) : seule issue pour
                 repartir d'une installation vide, sur décision explicite de l'utilisateur. */}
             <div className="pt-2 space-y-2">
               {/* Erreur souvent passagère (accès au Gestionnaire d'identifiants refusé, base
                   occupée) : réessayer d'abord, la réinitialisation efface tout. */}
-              {!estReinitialisationInachevee(startupError) && (
+              {!estReinitialisationInachevee(startupError) && !refusDefinitif && (
                 <p className="text-textSoft text-xs">
                   Essayez d'abord « Réessayer » (après avoir fermé les autres programmes) : la
                   réinitialisation efface définitivement toutes les données de ce PC.

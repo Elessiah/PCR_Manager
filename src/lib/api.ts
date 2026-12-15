@@ -524,7 +524,6 @@ export const api = {
   },
 
   totpAuth: {
-    available: () => invoke<boolean>('totp_available'),
     setupStart: () => invoke<string>('totp_setup_start'),
     setupConfirm: (code: string) => invoke<void>('totp_setup_confirm', { code }),
     login: (code: string) => invoke<void>('totp_login', { code }),
