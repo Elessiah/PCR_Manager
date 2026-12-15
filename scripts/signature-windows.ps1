@@ -62,6 +62,17 @@ function Stop-Erreur([string]$message) {
     exit 1
 }
 
+# Chemin complet (relatif au dossier courant de PowerShell), sans exiger qu'il existe.
+function Get-CheminComplet([string]$chemin) {
+    return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($chemin)
+}
+
+# Dossier des builds de cargo : CARGO_TARGET_DIR s'il est posé, sinon src-tauri\target.
+function Get-DossierCible {
+    if ($env:CARGO_TARGET_DIR) { return (Get-CheminComplet $env:CARGO_TARGET_DIR) }
+    return (Join-Path $Racine 'src-tauri\target')
+}
+
 function Get-EmpreinteLocale {
     $empreinte = [Environment]::GetEnvironmentVariable($VariableEmpreinte)
     if (-not $empreinte) {
@@ -99,7 +110,11 @@ function Invoke-Creer {
         return
     }
     if ($SansTpm -and -not $Pfx) { Stop-Erreur '-SansTpm exige -Pfx (chemin du .pfx chiffré, sur une clé USB gardée hors ligne).' }
-    if ($SansTpm -and $Pfx.StartsWith($Racine, [StringComparison]::OrdinalIgnoreCase)) { Stop-Erreur 'le .pfx ne doit jamais être écrit dans le dépôt.' }
+    if ($SansTpm) {
+        $Pfx = Get-CheminComplet $Pfx
+        $racineComplete = [IO.Path]::GetFullPath($Racine).TrimEnd('\') + '\'
+        if ($Pfx.StartsWith($racineComplete, [StringComparison]::OrdinalIgnoreCase)) { Stop-Erreur 'le .pfx ne doit jamais être écrit dans le dépôt.' }
+    }
     $fournisseur = if ($SansTpm) { $FournisseurLogiciel } else { $FournisseurTpm }
     $exportable = if ($SansTpm) { 'Exportable' } else { 'NonExportable' }
     $parametres = @{
@@ -117,7 +132,16 @@ function Invoke-Creer {
         TextExtension     = @("2.5.29.37={text}$OidSignatureCode", '2.5.29.19={text}false')
     }
     if (-not $PSCmdlet.ShouldProcess("Cert:\CurrentUser\My ($fournisseur, clé $exportable)", "Créer le certificat $Sujet RSA $TailleCle SHA-256, $DureeAnnees ans")) { return }
-    $certificat = New-SelfSignedCertificate @parametres
+    try {
+        $certificat = New-SelfSignedCertificate @parametres
+    } catch {
+        if ($SansTpm) { throw }
+        # Beaucoup de TPM 2.0 (firmware Intel PTT / AMD fTPM, puces anciennes) ne gèrent que
+        # RSA 2048 : RSA 3072 y échoue (NTE_NOT_SUPPORTED). Ne rien affaiblir ici.
+        Stop-Erreur ("le TPM de ce PC refuse de créer une clé RSA $TailleCle non exportable ($($_.Exception.Message)). " +
+            "Options (décision de l'utilisateur) : une clé matérielle (carte à puce, jeton PIV) qui gère RSA $TailleCle, " +
+            "ou -SansTpm (clé logicielle exportée dans un .pfx chiffré gardé hors ligne). Voir docs/build-deploy.md.")
+    }
     $problemes = Test-CertificatConforme $certificat
     if ($problemes.Count -gt 0) {
         Remove-Item -Path "Cert:\CurrentUser\My\$($certificat.Thumbprint)" -DeleteKey
@@ -193,16 +217,19 @@ function Invoke-VerifierWebView2 {
 function Invoke-Signer {
     $empreinte = Get-EmpreinteLocale
     Invoke-VerifierWebView2
-    $pfxImporte = $false
+    $importes = @()
     $chemin = "Cert:\CurrentUser\My\$empreinte"
     if ($Pfx) {
         if (-not $PSCmdlet.ShouldProcess($chemin, "Importer le .pfx le temps de la signature (clé non exportable)")) { return }
         Write-Host 'Mot de passe du .pfx :'
         $motDePasse = Read-Host -AsSecureString
-        Import-PfxCertificate -FilePath $Pfx -CertStoreLocation Cert:\CurrentUser\My -Password $motDePasse | Out-Null
-        $pfxImporte = $true
+        # Tout ce que le .pfx importe est retiré à la fin, quelle que soit son empreinte.
+        $importes = @(Import-PfxCertificate -FilePath (Get-CheminComplet $Pfx) -CertStoreLocation Cert:\CurrentUser\My -Password $motDePasse)
     }
     try {
+        if ($importes.Count -gt 0 -and -not ($importes | Where-Object { $_.Thumbprint -eq $empreinte })) {
+            Stop-Erreur "le .pfx ne contient pas le certificat $empreinte ($VariableEmpreinte)."
+        }
         if (-not (Test-Path $chemin)) { Stop-Erreur "certificat $empreinte absent du magasin de l'utilisateur." }
         $certificat = Get-Item $chemin
         if (-not $certificat.HasPrivateKey) { Stop-Erreur "clé privée du certificat $empreinte absente." }
@@ -211,6 +238,7 @@ function Invoke-Signer {
 
         # Empreinte passée par un fichier de configuration local hors du dépôt suivi
         # (src-tauri/target, ignoré par git), supprimé après le build. Sans horodatage.
+        $cible = Get-DossierCible
         $config = Join-Path $Racine 'src-tauri\target\signature.conf.json'
         $json = '{"bundle":{"windows":{"certificateThumbprint":"' + $empreinte + '","digestAlgorithm":"sha256"}}}'
         if (-not $PSCmdlet.ShouldProcess('installeur NSIS', "Build signé avec le certificat $empreinte")) { return }
@@ -227,11 +255,15 @@ function Invoke-Signer {
             Remove-Item $config -ErrorAction SilentlyContinue
         }
 
-        # Contrôle : installeur et exécutable signés par CE certificat. Sur ce PC la racine
-        # n'est pas forcément approuvée (UnknownError) ; « Valid » est exigé sur le Dell.
-        $installeurs = @(Get-ChildItem (Join-Path $Racine 'src-tauri\target\release\bundle\nsis') -Filter '*.exe')
-        $exe = Join-Path $Racine 'src-tauri\target\release\pcr-manager.exe'
-        foreach ($f in @($installeurs | ForEach-Object { $_.FullName }) + $exe) {
+        # Contrôle : installeur de CETTE version et exécutable signés par CE certificat. Sur ce
+        # PC la racine n'est pas forcément approuvée (UnknownError) ; « Valid » est exigé sur
+        # le Dell.
+        $version = (Get-Content -Raw -Encoding UTF8 (Join-Path $Racine 'src-tauri\tauri.conf.json') | ConvertFrom-Json).version
+        $installeurs = @(Get-ChildItem (Join-Path $cible 'release\bundle\nsis') -Filter "*_$($version)_*-setup.exe" -ErrorAction SilentlyContinue)
+        if ($installeurs.Count -ne 1) { Stop-Erreur "installeur de la version $version introuvable (ou en plusieurs exemplaires) sous $cible." }
+        $exe = Join-Path $cible 'release\pcr-manager.exe'
+        if (-not (Test-Path $exe)) { Stop-Erreur "pcr-manager.exe introuvable sous $cible." }
+        foreach ($f in @($installeurs[0].FullName, $exe)) {
             $signature = Get-AuthenticodeSignature -FilePath $f
             if (-not $signature.SignerCertificate -or $signature.SignerCertificate.Thumbprint -ne $empreinte) {
                 Stop-Erreur "$(Split-Path -Leaf $f) n'est pas signé par le certificat $empreinte."
@@ -240,10 +272,12 @@ function Invoke-Signer {
             Write-Host "$(Split-Path -Leaf $f) : signé ($($signature.Status) sur ce PC ; Valid attendu sur le Dell)." -ForegroundColor Green
         }
     } finally {
-        if ($pfxImporte -and (Test-Path $chemin)) {
-            Remove-Item -Path $chemin -DeleteKey
-            Write-Host 'Certificat du .pfx retiré de ce PC.' -ForegroundColor Green
+        foreach ($c in $importes) {
+            if (Test-Path "Cert:\CurrentUser\My\$($c.Thumbprint)") {
+                Remove-Item -Path "Cert:\CurrentUser\My\$($c.Thumbprint)" -DeleteKey
+            }
         }
+        if ($importes.Count -gt 0) { Write-Host 'Certificat(s) du .pfx retiré(s) de ce PC.' -ForegroundColor Green }
     }
 }
 

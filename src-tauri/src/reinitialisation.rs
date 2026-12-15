@@ -318,6 +318,8 @@ pub async fn reinitialiser_application(
     // Secrets effacés de la mémoire (zeroize) avant de toucher au trousseau.
     app.state::<Keychain>().forget();
 
+    // Aucun changement du réglage des captures pendant l'effacement (lot W5).
+    let _captures = crate::durcissement::VERROU_CAPTURES.lock().await;
     let handle = app.clone();
     let resultat = tauri::async_runtime::spawn_blocking(move || {
         let kc = handle.state::<Keychain>();
@@ -326,10 +328,9 @@ pub async fn reinitialiser_application(
     .await
     .map_err(|_| "La réinitialisation a été interrompue : relancez-la.".to_string())?;
     // Lot W5 : fenêtre de nouveau exclue des captures (réglage par défaut), sans attendre le
-    // redémarrage ; un échec ne change pas le résultat de l'effacement.
-    if resultat.is_ok() {
-        let _ = crate::durcissement::appliquer_exclusion_captures(&app, true).await;
-    }
+    // redémarrage, même si l'effacement est incomplet (le marqueur a pu être effacé : l'état
+    // relu est alors « exclue ») ; un échec ne change pas le résultat de l'effacement.
+    let _ = crate::durcissement::appliquer_exclusion_captures(&app, true).await;
     resultat
 }
 

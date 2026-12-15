@@ -64,6 +64,14 @@ describe('crochets NSIS (lot W5)', () => {
     );
   });
 
+  it('hooks_vidagesReduitsEtDirigesVersUnDossierNonInscriptible', () => {
+    const postInstall = HOOKS.slice(HOOKS.indexOf('!macro NSIS_HOOK_POSTINSTALL'), HOOKS.indexOf('!macro NSIS_HOOK_POSTUNINSTALL'));
+    expect(postInstall).toContain('LocalDumps\\pcr-manager.exe" "DumpType" 1');
+    expect(postInstall).toContain('LocalDumps\\pcr-manager.exe" "DumpFolder" "$INSTDIR\\vidages-desactives"');
+    // Le dossier n'est jamais créé par l'installeur.
+    expect(HOOKS).not.toMatch(/CreateDirectory/i);
+  });
+
   it('hooks_retireLaCleALaDesinstallationSaufMiseAJour', () => {
     expect(HOOKS).toMatch(
       /!macro NSIS_HOOK_POSTUNINSTALL[\s\S]*\$UpdateMode <> 1[\s\S]*DeleteRegKey HKLM "SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps\\pcr-manager\.exe"[\s\S]*!macroend/,
@@ -117,6 +125,25 @@ describe('scripts/signature-windows.ps1 (lot W5)', () => {
   it('script_importSurLeDellDansRacineEtEditeursApprouves', () => {
     expect(SCRIPT).toContain("'Cert:\\LocalMachine\\Root', 'Cert:\\LocalMachine\\TrustedPublisher'");
     expect(SCRIPT).toContain('$certificat.HasPrivateKey');
+  });
+
+  it('script_echecDuTpmSansRepliSilencieuxVersUneCleExportableOu2048', () => {
+    expect(SCRIPT).toContain('le TPM de ce PC refuse de créer une clé RSA $TailleCle non exportable');
+    expect(SCRIPT).not.toMatch(/KeyLength\s*=\s*2048/);
+  });
+
+  it('script_pfxImporteRetireParSesPropresEmpreintes', () => {
+    expect(SCRIPT).toContain('$importes = @(Import-PfxCertificate');
+    expect(SCRIPT).toContain('foreach ($c in $importes)');
+  });
+
+  it('script_pfxRelatifResoluAvantLeControleDuDepot', () => {
+    expect(SCRIPT).toContain('$Pfx = Get-CheminComplet $Pfx');
+  });
+
+  it('script_controleLesBinairesDuDossierCargoEtDeLaVersionCourante', () => {
+    expect(SCRIPT).toContain('if ($env:CARGO_TARGET_DIR)');
+    expect(SCRIPT).toContain('-Filter "*_$($version)_*-setup.exe"');
   });
 
   it('script_encodeEnUtf8AvecBomPourWindowsPowerShell', () => {

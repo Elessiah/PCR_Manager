@@ -21,6 +21,28 @@
 
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Un seul changement du réglage des captures à la fois (commande des Paramètres et
+/// réinitialisation) : fenêtre puis fichier.
+pub static VERROU_CAPTURES: std::sync::LazyLock<tauri::async_runtime::Mutex<()>> =
+    std::sync::LazyLock::new(|| tauri::async_runtime::Mutex::new(()));
+
+/// État voulu de la fenêtre (vrai : exclue des captures), lu par la closure **au moment où**
+/// elle s'exécute sur le fil de la fenêtre. Une closure restée en file après un délai dépassé
+/// applique donc le dernier état voulu (celui d'une annulation comprise), jamais un état
+/// abandonné.
+static EXCLUSION_VOULUE: AtomicBool = AtomicBool::new(true);
+
+/// Note l'état voulu de la fenêtre (avant de demander son application).
+pub fn noter_exclusion_voulue(exclure: bool) {
+    EXCLUSION_VOULUE.store(exclure, Ordering::SeqCst);
+}
+
+/// Dernier état voulu de la fenêtre.
+pub fn exclusion_voulue() -> bool {
+    EXCLUSION_VOULUE.load(Ordering::SeqCst)
+}
 
 /// Marqueur (fichier vide, sans donnée personnelle) : l'utilisateur autorise les captures
 /// d'écran de la fenêtre. Absent, illisible, lien ou dossier : captures exclues (par défaut).
@@ -74,9 +96,11 @@ pub const MESSAGE_CAPTURES_ECHEC: &str =
     "Le réglage des captures d'écran n'a pas pu être appliqué à la fenêtre. Réessayez ou relancez PCR Manager.";
 
 /// Applique le choix à la fenêtre principale et le vérifie par relecture (Windows). Ailleurs :
-/// protection du contenu de Tauri, sans relecture possible.
+/// protection du contenu de Tauri, sans relecture possible. Le choix devient l'état voulu
+/// (`noter_exclusion_voulue`) ; en cas d'erreur, l'appelant redemande l'état à garder.
 pub async fn appliquer_exclusion_captures(app: &tauri::AppHandle, exclure: bool) -> Result<(), String> {
     use tauri::Manager;
+    noter_exclusion_voulue(exclure);
     let fenetre = app.get_webview_window("main").ok_or_else(|| MESSAGE_CAPTURES_ECHEC.to_string())?;
     #[cfg(target_os = "windows")]
     {
@@ -84,7 +108,7 @@ pub async fn appliquer_exclusion_captures(app: &tauri::AppHandle, exclure: bool)
         let (tx, rx) = std::sync::mpsc::channel();
         fenetre
             .run_on_main_thread(move || {
-                let _ = tx.send(windows_impl::appliquer_affinite(hwnd, exclure));
+                let _ = tx.send(windows_impl::appliquer_affinite_voulue(hwnd, exclure));
             })
             .map_err(|_| MESSAGE_CAPTURES_ECHEC.to_string())?;
         let resultat = tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(std::time::Duration::from_secs(5)))
@@ -101,7 +125,7 @@ pub async fn appliquer_exclusion_captures(app: &tauri::AppHandle, exclure: bool)
     }
     #[cfg(not(target_os = "windows"))]
     {
-        fenetre.set_content_protected(exclure).map_err(|_| MESSAGE_CAPTURES_ECHEC.to_string())
+        fenetre.set_content_protected(exclusion_voulue()).map_err(|_| MESSAGE_CAPTURES_ECHEC.to_string())
     }
 }
 
@@ -110,6 +134,7 @@ pub async fn appliquer_exclusion_captures(app: &tauri::AppHandle, exclure: bool)
 pub fn appliquer_exclusion_au_demarrage(app: &tauri::App) {
     use tauri::Manager;
     let exclure = exclusion_captures_demandee(app.path().app_local_data_dir().ok().as_deref());
+    noter_exclusion_voulue(exclure);
     let Some(fenetre) = app.get_webview_window("main") else {
         eprintln!("[w5] fenêtre principale introuvable : captures non réglées");
         return;
@@ -212,8 +237,12 @@ pub fn au_demarrage(base: Option<&Path>) {
         eprintln!("[w5] {supprimes} rapport(s) de plantage de WebView2 supprimé(s)");
     }
     #[cfg(target_os = "windows")]
-    if let Err(e) = windows_impl::exclure_de_l_indexation(base) {
-        eprintln!("[w5] exclusion de l'indexation incomplète : {:?} (code {:?})", e.kind(), e.raw_os_error());
+    if let Err(echecs) = windows_impl::exclure_de_l_indexation(base) {
+        let (nature, code) = echecs.premier.as_ref().map_or((None, None), |e| (Some(e.kind()), e.raw_os_error()));
+        eprintln!(
+            "[w5] exclusion de l'indexation incomplète : {} échec(s), premier {:?} (code {:?})",
+            echecs.nombre, nature, code
+        );
     }
 }
 
@@ -291,6 +320,15 @@ pub(crate) mod windows_impl {
         }
     }
 
+    /// Closure du fil de la fenêtre : applique le **dernier** état voulu (pas forcément
+    /// `demande`, si un appel plus récent ou une annulation l'a changé entre-temps), puis rend
+    /// une erreur si ce n'est pas l'état demandé par l'appelant.
+    pub(crate) fn appliquer_affinite_voulue(hwnd: isize, demande: bool) -> Result<(), String> {
+        let voulue = super::exclusion_voulue();
+        appliquer_affinite(hwnd, voulue)?;
+        if voulue == demande { Ok(()) } else { Err("état voulu changé entre-temps".into()) }
+    }
+
     /// Désactive puis relit : remplissage automatique et enregistrement des mots de passe
     /// (`ICoreWebView2Settings4`), contrôle de réputation SmartScreen (`ICoreWebView2Settings8`,
     /// appel réseau). Interface absente (WebView2 trop ancienne) : erreur, journalisée.
@@ -366,43 +404,64 @@ pub(crate) mod windows_impl {
         Ok(())
     }
 
-    /// Marque `dossier` puis tout son contenu (profondeur bornée), sans traverser de lien ni de
-    /// jonction. Continue après une erreur (fichier verrouillé) ; rend la première.
-    pub(crate) fn exclure_de_l_indexation(dossier: &Path) -> io::Result<()> {
-        let mut premiere: Option<io::Error> = None;
-        parcourir(dossier, 0, &mut premiere);
-        match premiere {
-            Some(e) => Err(e),
-            None => Ok(()),
+    /// Échecs du marquage : le premier (nature et code, jamais de chemin) et leur nombre.
+    #[derive(Debug, Default)]
+    pub(crate) struct EchecsIndexation {
+        pub(crate) premier: Option<io::Error>,
+        pub(crate) nombre: usize,
+    }
+
+    impl EchecsIndexation {
+        fn noter(&mut self, e: io::Error) {
+            self.nombre += 1;
+            if self.premier.is_none() {
+                self.premier = Some(e);
+            }
         }
     }
 
-    fn parcourir(chemin: &Path, profondeur: usize, premiere: &mut Option<io::Error>) {
-        fn noter(premiere: &mut Option<io::Error>, e: io::Error) {
-            if premiere.is_none() {
-                *premiere = Some(e);
+    /// Marque `dossier` puis tout son contenu (profondeur bornée), sans traverser de lien ni de
+    /// jonction. Continue après une erreur ; rend le premier échec et leur nombre. Une entrée
+    /// déjà marquée (vu dans le listage du dossier, sans l'ouvrir) n'est pas rouverte : aux
+    /// lancements suivants, seules les entrées nouvelles coûtent une ouverture. L'ouverture
+    /// demande seulement les attributs, non soumis au partage : un fichier tenu ouvert par
+    /// WebView2 ou SQLite est marqué aussi.
+    pub(crate) fn exclure_de_l_indexation(dossier: &Path) -> Result<(), EchecsIndexation> {
+        let mut echecs = EchecsIndexation::default();
+        parcourir(dossier, 0, false, &mut echecs);
+        if echecs.nombre == 0 { Ok(()) } else { Err(echecs) }
+    }
+
+    /// `deja_marque` : attributs du listage (sans suivre de lien) avec l'attribut déjà posé.
+    fn parcourir(chemin: &Path, profondeur: usize, deja_marque: bool, echecs: &mut EchecsIndexation) {
+        let est_dossier = if deja_marque {
+            std::fs::symlink_metadata(chemin).is_ok_and(|m| m.is_dir() && !super::est_point_analyse(&m))
+        } else {
+            let f = match ouvrir_attributs(chemin) {
+                Ok(Some(f)) => f,
+                Ok(None) => return,
+                Err(e) => return echecs.noter(e),
+            };
+            if let Err(e) = marquer(&f) {
+                echecs.noter(e);
             }
-        }
-        let f = match ouvrir_attributs(chemin) {
-            Ok(Some(f)) => f,
-            Ok(None) => return,
-            Err(e) => return noter(premiere, e),
+            f.metadata().is_ok_and(|m| m.is_dir())
         };
-        if let Err(e) = marquer(&f) {
-            noter(premiere, e);
-        }
-        let est_dossier = f.metadata().is_ok_and(|m| m.is_dir());
-        drop(f);
         if !est_dossier || profondeur >= super::PROFONDEUR_MAX_INDEXATION {
             return;
         }
         match std::fs::read_dir(chemin) {
             Ok(entrees) => {
                 for entree in entrees.flatten() {
-                    parcourir(&entree.path(), profondeur + 1, premiere);
+                    let attributs = entree.metadata().map(|m| m.file_attributes()).unwrap_or(0);
+                    if attributs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+                        continue;
+                    }
+                    let marque = attributs & FILE_ATTRIBUTE_NOT_CONTENT_INDEXED.0 != 0;
+                    parcourir(&entree.path(), profondeur + 1, marque, echecs);
                 }
             }
-            Err(e) => noter(premiere, e),
+            Err(e) => echecs.noter(e),
         }
     }
 }
@@ -636,5 +695,89 @@ mod tests {
         fn affinite_fenetre_invalide_refusee() {
             assert!(appliquer_affinite(0x7FFF_0000, true).is_err());
         }
+
+        fn affinite_lue(hwnd: isize) -> u32 {
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity;
+            let mut lue = u32::MAX;
+            // SAFETY: fenêtre de test vivante, pointeur sur un u32 local.
+            unsafe { GetWindowDisplayAffinity(HWND(hwnd as *mut std::ffi::c_void), &mut lue) }.unwrap();
+            lue
+        }
+
+        #[test]
+        fn affinite_voulue_closure_en_retard_applique_l_annulation() {
+            let _g = super::VERROU_ETAT_VOULU.lock();
+            let hwnd = fenetre_de_test();
+            // Demande « autoriser » dont la closure s'exécute après l'annulation (état voulu
+            // remis à « exclure ») : elle pose l'exclusion et signale l'écart.
+            super::super::noter_exclusion_voulue(true);
+            let en_retard = appliquer_affinite_voulue(hwnd, false);
+            let affinite = affinite_lue(hwnd);
+            detruire(hwnd);
+            assert!(en_retard.is_err());
+            assert_eq!(affinite, 0x11);
+        }
+
+        #[test]
+        fn affinite_voulue_a_jour_appliquee_sans_erreur() {
+            let _g = super::VERROU_ETAT_VOULU.lock();
+            let hwnd = fenetre_de_test();
+            super::super::noter_exclusion_voulue(false);
+            let resultat = appliquer_affinite_voulue(hwnd, false);
+            let affinite = affinite_lue(hwnd);
+            super::super::noter_exclusion_voulue(true);
+            detruire(hwnd);
+            resultat.unwrap();
+            assert_eq!(affinite, 0);
+        }
+
+        fn retirer_attribut(chemin: &std::path::Path) {
+            use std::os::windows::ffi::OsStrExt;
+            use windows::Win32::Storage::FileSystem::{FILE_FLAGS_AND_ATTRIBUTES, SetFileAttributesW};
+            let actuels = std::fs::symlink_metadata(chemin).unwrap().file_attributes();
+            let large: Vec<u16> = chemin.as_os_str().encode_wide().chain([0]).collect();
+            // SAFETY: chaîne UTF-16 terminée par un zéro, vivante pendant l'appel.
+            unsafe { SetFileAttributesW(windows::core::PCWSTR(large.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(actuels & !NON_INDEXE)) }
+                .unwrap();
+            assert!(!non_indexe(chemin));
+        }
+
+        #[test]
+        fn exclusion_de_l_indexation_parcourt_un_dossier_deja_marque() {
+            let dir = tempfile::tempdir().unwrap();
+            let base = dir.path().join("PCRManager");
+            let sous = base.join("documents");
+            std::fs::create_dir_all(&sous).unwrap();
+            exclure_de_l_indexation(&base).unwrap();
+            // Fichier nouveau (attribut retiré, au cas où il serait hérité) dans un dossier
+            // déjà marqué : marqué au passage suivant.
+            let nouveau = sous.join("nouveau.pdf");
+            std::fs::write(&nouveau, b"%PDF").unwrap();
+            retirer_attribut(&nouveau);
+            exclure_de_l_indexation(&base).unwrap();
+            assert!(non_indexe(&nouveau));
+        }
+
+        #[test]
+        fn exclusion_de_l_indexation_compte_les_echecs() {
+            let dir = tempfile::tempdir().unwrap();
+            let echecs = exclure_de_l_indexation(&dir.path().join("absent")).unwrap_err();
+            assert_eq!(echecs.nombre, 1);
+            assert_eq!(echecs.premier.unwrap().kind(), std::io::ErrorKind::NotFound);
+        }
+    }
+
+    /// Les tests qui changent l'état voulu global (`EXCLUSION_VOULUE`) : un à la fois.
+    static VERROU_ETAT_VOULU: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+    #[test]
+    fn etat_voulu_note_puis_relu() {
+        let _g = VERROU_ETAT_VOULU.lock();
+        noter_exclusion_voulue(false);
+        let autorise = exclusion_voulue();
+        noter_exclusion_voulue(true);
+        assert!(!autorise);
+        assert!(exclusion_voulue());
     }
 }

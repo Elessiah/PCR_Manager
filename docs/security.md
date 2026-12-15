@@ -328,7 +328,11 @@ aucune donnée n'est journalisé ; un échec ne bloque jamais l'application.
   courant, HKCU) exclut `pcr-manager.exe` des rapports, et `WerSetFlags(NOHEAP)` retire le tas
   d'un éventuel vidage. L'installeur (par machine, donc administrateur) pose
   `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\pcr-manager.exe\DumpCount = 0`,
-  retirée à la désinstallation (sauf mise à jour). Effet à confirmer sur le Dell (plan §5).
+  retirée à la désinstallation (sauf mise à jour). Cette clé par application active les vidages
+  locaux de l'exécutable si Windows ne lit pas 0 comme « aucun » (revue W5) : par sécurité,
+  `DumpType = 1` (le plus petit format) et `DumpFolder = <Program Files>\PCR Manager\vidages-desactives`
+  (jamais créé, non inscriptible par le compte de l'utilisateur). Effet à confirmer sur le Dell
+  (plan §5) ; s'il reste un vidage, retirer la clé (décision requise).
 - **WebView2** : remplissage automatique (`generalAutofillEnabled: false` dans la configuration,
   puis `IsGeneralAutofillEnabled`), enregistrement des mots de passe (`IsPasswordAutosaveEnabled`)
   et contrôle de réputation SmartScreen (`IsReputationCheckingRequired`, appel réseau)
@@ -339,7 +343,9 @@ aucune donnée n'est journalisé ; un échec ne bloque jamais l'application.
 - **Captures d'écran** : la fenêtre est créée exclue des captures (`contentProtected`, soit
   `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`) ; le choix de l'utilisateur (Paramètres ›
   Écran, activé par défaut) est réappliqué au démarrage et à chaque changement, vérifié par
-  `GetWindowDisplayAffinity`. Seul l'état « captures autorisées » est enregistré, par un fichier
+  `GetWindowDisplayAffinity` ; l'application sur le fil de la fenêtre lit le **dernier** état
+  voulu, si bien qu'une demande restée en file après un délai dépassé (5 s) n'applique jamais
+  un état abandonné, et un échec remet l'état enregistré. Seul l'état « captures autorisées » est enregistré, par un fichier
   vide `captures_ecran_autorisees` (aucune donnée personnelle) : absent, illisible, dossier ou
   lien, la fenêtre reste exclue. « EFFACER » le supprime et réexclut la fenêtre. Commandes
   `captures_ecran_etat` / `captures_ecran_definir` (session exigée). Limite : un programme qui

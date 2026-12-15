@@ -118,7 +118,8 @@ Paramètres clés :
 - **Installeur NSIS** (lot W5) : `installMode: perMachine` (installé dans `Program Files`,
   droits d'administrateur à l'installation et à la désinstallation) ; crochets
   `src-tauri/windows/hooks.nsh` : clé `LocalDumps\pcr-manager.exe` `DumpCount = 0` (aucun vidage
-  mémoire local par Windows), retirée à la désinstallation. Désinstallation : la case
+  mémoire local par Windows), avec `DumpType = 1` et un `DumpFolder` jamais créé sous
+  `Program Files` par sécurité, retirée à la désinstallation. Désinstallation : la case
   « Supprimer les données de l'application » de Tauri est gardée, **décochée par défaut**
   (décision utilisateur) ; voir `docs/security.md` (ce qu'elle efface et n'efface pas).
 
@@ -272,7 +273,11 @@ créé, importé ni signé). Le certificat, sa clé, un éventuel `.pfx` et son 
 **TPM du PC de signature** (fournisseur « Microsoft Platform Crypto Provider ») ; une clé
 matérielle (carte à puce, jeton FIDO/PIV) convient aussi. Seulement si ce PC n'a pas de TPM :
 clé logicielle exportée dans un `.pfx` chiffré (AES-256) gardé hors ligne (clé USB rangée),
-puis retirée du PC. Quiconque utilise cette clé peut faire accepter n'importe quel programme sur
+puis retirée du PC. **Limite à vérifier** : beaucoup de TPM 2.0 (firmware Intel PTT, AMD
+fTPM, puces anciennes) ne gèrent que RSA 2048 ; la création s'arrête alors avec un message
+clair, sans rien créer. Choisir entre une clé matérielle RSA 3072, `-SansTpm`, ou RSA 2048
+dans le TPM est une **décision requise** de l'utilisateur (le script ne descend jamais seul à
+2048). Quiconque utilise cette clé peut faire accepter n'importe quel programme sur
 le Dell : session Windows verrouillée, BitLocker, compte non partagé.
 
 1. **Créer** (PC de signature, PowerShell de l'utilisateur, une fois tous les 3 ans) :
@@ -302,7 +307,8 @@ le Dell : session Windows verrouillée, BitLocker, compte non partagé.
    Microsoft, échec fermé), contrôle le certificat (RSA 3072, SHA-256, usage seul, validité),
    lance `npx tauri build --bundles nsis` avec `certificateThumbprint` passé par un fichier de
    configuration temporaire dans `src-tauri/target` (ignoré par git, supprimé ensuite), puis
-   vérifie que `pcr-manager.exe` et l'installeur portent bien ce certificat (statut
+   vérifie que `pcr-manager.exe` et l'installeur de la version de `tauri.conf.json` (dans
+   `CARGO_TARGET_DIR` s'il est posé) portent bien ce certificat (statut
    `UnknownError` normal sur le PC de signature si la racine n'y est pas approuvée).
    `tauri.conf.json` garde `certificateThumbprint: null` et **aucun `timestampUrl`** : pas
    d'horodatage en ligne (aucun appel réseau), d'où le renouvellement avant expiration.

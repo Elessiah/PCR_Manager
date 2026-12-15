@@ -181,10 +181,6 @@ pub async fn sauvegarde_etat(
     lire_etat(&conn).map_err(|e| e.to_string())
 }
 
-/// Un seul changement du réglage des captures à la fois (fenêtre puis fichier).
-static REGLAGE_CAPTURES: std::sync::LazyLock<tauri::async_runtime::Mutex<()>> =
-    std::sync::LazyLock::new(|| tauri::async_runtime::Mutex::new(()));
-
 pub const MESSAGE_CAPTURES_NON_ENREGISTRE: &str =
     "Le réglage des captures d'écran n'a pas pu être enregistré : il reste tel qu'il était.";
 
@@ -210,10 +206,16 @@ pub async fn captures_ecran_definir(
 ) -> Result<bool, String> {
     use tauri::Manager;
     ensure_authenticated(&session)?;
-    let _garde = REGLAGE_CAPTURES.lock().await;
+    let _garde = crate::durcissement::VERROU_CAPTURES.lock().await;
     let dossier = app.path().app_local_data_dir().map_err(|_| MESSAGE_CAPTURES_NON_ENREGISTRE.to_string())?;
     let avant = crate::durcissement::exclusion_captures_demandee(Some(&dossier));
-    crate::durcissement::appliquer_exclusion_captures(&app, exclure).await?;
+    if let Err(e) = crate::durcissement::appliquer_exclusion_captures(&app, exclure).await {
+        // Délai dépassé ou relecture différente : la fenêtre a pu changer (ou changera quand
+        // la closure en file s'exécutera). L'état enregistré redevient l'état voulu, que toute
+        // closure en file appliquera.
+        let _ = crate::durcissement::appliquer_exclusion_captures(&app, avant).await;
+        return Err(e);
+    }
     let d = dossier.clone();
     let enregistre = tauri::async_runtime::spawn_blocking(move || crate::durcissement::enregistrer_exclusion_captures(&d, exclure))
         .await
