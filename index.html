@@ -9,7 +9,6 @@
       html, body { margin: 0; padding: 0; background: #0f172a; }
       #splash {
         position: fixed;
-        /* top/right/bottom/left plutôt que `inset` (Safari 14.1+) : macOS Catalina (Safari 13). */
         top: 0;
         right: 0;
         bottom: 0;
@@ -74,7 +73,6 @@
         font-weight: 700;
         line-height: 1;
       }
-      /* Marge plutôt que `gap` : Safari 13 (macOS Catalina) ignore `gap` sur un conteneur flex. */
       .splash-step > * + * { margin-left: 0.625rem; }
       .splash-step-label { flex: 1; }
       .splash-step-time {

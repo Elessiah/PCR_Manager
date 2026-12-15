@@ -69,6 +69,14 @@ src/components/ui/
     Button.test.tsx
 ```
 
+### Gardes du build (src/test/)
+
+- `build-target.test.ts` : cible WebView2 `['es2024', 'chrome130']` exacte, syntaxe plus récente transformée, aucune API plus récente que Chrome 130 dans le bundle de production (construit dans un dossier temporaire).
+- `offline-assets.test.ts` : aucune ressource distante, CSP stricte, polices embarquées, installeur WebView2 hors ligne (`offlineInstaller`), installeur NSIS seul.
+- `splash-script.test.ts` : écran de démarrage, raison d'un échec de chargement et version de WebView2.
+
+Navigateur des tests E2E : Chrome de Puppeteer, même moteur que WebView2. Les règles Safari 13 (lot K) ne s'appliquent plus depuis le lot W4.
+
 ### Couverture actuelle
 
 24 fichiers test structurés par domaine :

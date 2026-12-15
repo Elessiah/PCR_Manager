@@ -154,3 +154,19 @@ describe('polices embarquées (src/fonts.css)', () => {
     expect(MAIN).toMatch(/^import '\.\/fonts\.css'$/m);
   });
 });
+
+describe('installeur Windows (tauri.conf.json, lot W4)', () => {
+  const bundle = (JSON.parse(TAURI_RAW) as {
+    bundle: { targets: string[]; macOS?: unknown; windows: Record<string, unknown> };
+  }).bundle;
+
+  it("embarque l'installeur hors ligne de WebView2 (jamais de bootstrapper qui télécharge)", () => {
+    expect(bundle.windows.webviewInstallMode).toEqual({ type: 'offlineInstaller' });
+    expect(TAURI_RAW).not.toMatch(/downloadBootstrapper|embedBootstrapper/);
+  });
+
+  it('ne produit que l’installeur NSIS (plus de .dmg ni de configuration macOS)', () => {
+    expect(bundle.targets).toEqual(['nsis']);
+    expect(bundle.macOS).toBeUndefined();
+  });
+});

@@ -1,6 +1,5 @@
 // Calcul du calendrier du sélecteur de date (DateInput) : dates ISO AAAA-MM-JJ, semaines
 // commençant le lundi, sans fuseau horaire (tout en UTC « calendaire »).
-// Code compatible Safari 13 (WebKit des Mac anciens) : aucune API récente.
 
 import { ANNEE_MAX, ANNEE_MIN } from './dates';
 

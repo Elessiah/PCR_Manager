@@ -10,7 +10,6 @@
  *   clavier n'est donc pas toujours le dernier de la liste, et le focus sortirait sans cette garde.
  *
  * Fenêtres superposées : seule la dernière du document (la plus récente) garde le focus.
- * Compatible Safari 13 (closest, querySelectorAll, focusin).
  */
 
 const FOCUSABLE =

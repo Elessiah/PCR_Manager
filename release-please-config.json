@@ -4,7 +4,7 @@
   "include-v-in-tag": true,
   "include-component-in-tag": false,
   "pull-request-title-pattern": "chore(release): version ${version}",
-  "pull-request-header": "Publication de PCR Manager. Fusionner cette PR crée le tag, la GitHub Release et attache l'installeur macOS (.dmg).",
+  "pull-request-header": "Publication de PCR Manager. Fusionner cette PR crée le tag et la GitHub Release (l'installeur Windows signé est construit en local, lot W5).",
   "packages": {
     ".": {
       "release-type": "node",

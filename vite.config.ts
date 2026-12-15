@@ -14,11 +14,8 @@ export default defineConfig(({ mode }) => ({
   plugins: [react(), appVersionPlugin(version)],
   clearScreen: false,
   build: {
-    // Tauri affiche l'interface dans le WebKit du système (WKWebView), donc avec la version de
-    // Safari installée sur le Mac, pas une version récente. La cible par défaut de Vite (Safari 16)
-    // laisse passer des syntaxes inconnues des Mac plus anciens (ex. champs privés `#x` de
-    // TanStack Query) : le bundle ne se chargeait pas (« SyntaxError: Invalid character: '#' »).
-    // Cible alignée sur le macOS minimal de Tauri (10.13, Safari 13) ; voir build-target.test.ts.
+    // Tauri affiche l'interface dans WebView2 (Windows 11) : cible minimale Chrome 130 / ES2024,
+    // gardée par build-target.test.ts (décision utilisateur du 15/12/2026, lot W4).
     target: BUILD_TARGET,
     // Les polices restent des fichiers (jamais intégrées en `data:`) : la CSP du webview
     // n'autorise que `font-src 'self'`, une police en `data:` serait bloquée.

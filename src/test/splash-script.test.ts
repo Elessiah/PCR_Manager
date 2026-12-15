@@ -26,6 +26,8 @@ function load() {
 const $ = (sel: string) => document.querySelector(sel) as HTMLElement;
 const states = () => [...document.querySelectorAll('.splash-step')].map(li => li.getAttribute('data-state'));
 const splashApi = () => window.PCRSplash!;
+/** Première ligne du message d'erreur (les suivantes sont des détails de diagnostic). */
+const firstLine = () => ($('[data-splash-error-text]').textContent ?? '').split('\n')[0];
 
 describe('écran de démarrage (public/splash.js)', () => {
   beforeEach(() => {
@@ -112,7 +114,7 @@ describe('écran de démarrage (public/splash.js)', () => {
   it('affiche une erreur JavaScript, marque l’étape en erreur et propose de recharger', () => {
     window.dispatchEvent(new ErrorEvent('error', { message: "SyntaxError: export 'NavLink' introuvable" }));
     expect($('[data-splash-error]').hidden).toBe(false);
-    expect($('[data-splash-error-text]').textContent).toBe("SyntaxError: export 'NavLink' introuvable");
+    expect(firstLine()).toBe("SyntaxError: export 'NavLink' introuvable");
     expect(states()).toEqual(['done', 'error', 'pending', 'pending']);
     expect($('[data-splash-subtitle]').textContent).toBe('Démarrage interrompu');
     expect(vi.getTimerCount()).toBe(0); // compteur figé : on n'attend plus
@@ -126,9 +128,7 @@ describe('écran de démarrage (public/splash.js)', () => {
     script.src = `${window.location.origin}/assets/index-abc123.js?v=1`;
     document.body.appendChild(script);
     script.dispatchEvent(new Event('error'));
-    expect($('[data-splash-error-text]').textContent).toBe(
-      "Impossible de charger un fichier de l'application (index-abc123.js).",
-    );
+    expect(firstLine()).toBe("Impossible de charger un fichier de l'application (index-abc123.js).");
   });
 
   describe("diagnostic d'un script de l'application qui ne se charge pas", () => {
@@ -224,7 +224,45 @@ describe('écran de démarrage (public/splash.js)', () => {
     const event = new Event('unhandledrejection') as Event & { reason: unknown };
     event.reason = new Error('x'.repeat(400));
     window.dispatchEvent(event);
-    expect($('[data-splash-error-text]').textContent).toBe(`${'x'.repeat(300)}…`);
+    expect(firstLine()).toBe(`${'x'.repeat(300)}…`);
+  });
+
+  describe("version du moteur d'affichage sous l'erreur (lot W4)", () => {
+    const UA_WEBVIEW2 =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.2903.70';
+
+    function failWithUA(ua: string) {
+      const spy = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(ua);
+      window.dispatchEvent(new ErrorEvent('error', { message: 'SyntaxError: Unexpected token' }));
+      spy.mockRestore();
+      return ($('[data-splash-error-text]').textContent ?? '').split('\n');
+    }
+
+    it('affiche la version de WebView2 (Edg/…) sur la deuxième ligne', () => {
+      expect(failWithUA(UA_WEBVIEW2)).toEqual([
+        'SyntaxError: Unexpected token',
+        "Moteur d'affichage : WebView2 131.0.2903.70",
+      ]);
+    });
+
+    it('affiche la version de Chromium hors WebView2', () => {
+      const lignes = failWithUA(
+        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.6723.58 Safari/537.36',
+      );
+      expect(lignes[1]).toBe("Moteur d'affichage : Chromium 130.0.6723.58");
+    });
+
+    it('indique « inconnu » sans version reconnaissable', () => {
+      expect(failWithUA('')[1]).toBe("Moteur d'affichage : inconnu");
+    });
+
+    it("n'ajoute la version qu'une fois, même après plusieurs erreurs", () => {
+      failWithUA(UA_WEBVIEW2);
+      window.dispatchEvent(new ErrorEvent('error', { message: 'deuxième' }));
+      const texte = $('[data-splash-error-text]').textContent ?? '';
+      expect(texte.split("Moteur d'affichage").length - 1).toBe(1);
+      expect(texte).not.toContain('deuxième');
+    });
   });
 
   it("n'affiche plus d'erreur une fois le démarrage terminé", () => {

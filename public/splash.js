@@ -131,6 +131,17 @@
     }, 300);
   }
 
+  // Version du moteur d'affichage (WebView2 = « Edg/x.y.z.w » dans l'agent utilisateur), pour
+  // savoir si un échec de chargement vient d'une WebView2 trop ancienne (cible : Chrome 130).
+  function engineVersion() {
+    var ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+    var edge = /\bEdg\/([\d.]+)/.exec(ua);
+    if (edge) return 'WebView2 ' + edge[1];
+    var chrome = /\bChrome\/([\d.]+)/.exec(ua);
+    if (chrome) return 'Chromium ' + chrome[1];
+    return 'inconnu';
+  }
+
   function fail(message) {
     if (finished || failed) return;
     failed = true;
@@ -138,6 +149,7 @@
     var text = String(message || 'Erreur inconnue.');
     if (text.length > MAX_ERROR_LENGTH) text = text.slice(0, MAX_ERROR_LENGTH) + '…';
     if (errorTextEl) errorTextEl.textContent = text;
+    addDetail("Moteur d'affichage : " + engineVersion());
     if (errorEl) errorEl.hidden = false;
     if (subtitleEl) subtitleEl.textContent = 'Démarrage interrompu';
     render();
@@ -184,7 +196,7 @@
         );
         if (!res.ok || !isModule) return;
         // Nouvel essai en module : l'échec donne le message exact (ex. syntaxe non reconnue
-        // par la version de macOS / WebKit).
+        // par une WebView2 trop ancienne).
         return import(url).then(
           function () {
             addDetail('Nouvel essai : fichier chargé. Cliquez sur « Recharger ».');

@@ -81,7 +81,8 @@ Pour obtenir la configuration exacte, l'utilisateur saisit lui-même le Service 
 ### W4. Frontend « neuf »
 - Cible WebView2 / Chromium récent : retirer la cible Safari 13, `postcss-safari13.js`, `flexGapPolyfill` et le test `safari13-compat`.
 - Les remplacer par un test qui garde une cible minimale WebView2.
-- Mettre à jour React, Vite et les dépendances.
+- Montées majeures des dépendances (React 19, Tailwind 4, react-router…) : lot séparé **W4b**, après W7 (décision utilisateur du 15/12/2026).
+- Retirer toute la CI macOS (`build-macos.yml`, job macOS de l'outil de diagnostic) et l'outillage de développement propre au Mac (décision utilisateur du 15/12/2026).
 - CSP stricte conservée.
 - WebView2 en mode `offlineInstaller`, **jamais de bootstrapper qui télécharge**, pour respecter la règle réseau.
 
@@ -112,8 +113,8 @@ Pour obtenir la configuration exacte, l'utilisateur saisit lui-même le Service 
 - Jamais de copie de la base ni d'un fichier de l'application en clair.
 
 ### W7. Retrait du code macOS et documentation
-Retirer `security-framework`, `keychain.rs` (partie macOS), la cible `dmg` et les règles Safari 13, **après** W6. Les lecteurs des anciens formats de sauvegarde sont conservés.
-Mettre à jour CLAUDE.md, `security.md`, `build-deploy.md` et `testing.md`, en retirant les règles Safari 13 si le Mac est abandonné.
+Retirer `security-framework`, `keychain.rs` (partie macOS) et le reste du code macOS, **après** W6 (la cible `dmg`, la CI macOS et les règles Safari 13 sont déjà retirées au lot W4). Les lecteurs des anciens formats de sauvegarde sont conservés.
+Mettre à jour CLAUDE.md, `security.md`, `build-deploy.md` et `testing.md` (protocole iPhone, trousseau, textes de plateforme).
 
 ## 5. Checklist sur le Dell
 - [ ] Installeur signé : SmartScreen ne bloque pas, rien n'est téléchargé à l'installation (capture réseau vide).

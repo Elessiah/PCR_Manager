@@ -10,7 +10,6 @@
 // - aucune charge utile ne part de données périmées (rechargement échoué après un
 //   enregistrement, ou cache invalidé par un import) ;
 // - le rechargement est attendu avant de refermer la section.
-// Compatible Safari 13 : indexOf / filter / compareDocumentPosition seulement.
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient, type QueryKey } from '@tanstack/react-query';
 import { toast } from 'sonner';

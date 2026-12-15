@@ -16,6 +16,16 @@ L'application utilise `BrowserRouter` de React Router v6. `App.tsx` constitue la
 </QueryClientProvider>
 ```
 
+## Moteur d'affichage : WebView2
+
+Sous Windows 11, Tauri affiche l'interface dans **WebView2** (Chromium Edge, mis à jour par Windows). Lot W4 (décision utilisateur du 15/12/2026) :
+
+- cible de compilation `['es2024', 'chrome130']` (`build-target.ts`, utilisée par `vite.config.ts`), gardée par `src/test/build-target.test.ts` : cible exacte, syntaxe plus récente transformée, aucune API plus récente que Chrome 130 dans le bundle produit (esbuild transforme la syntaxe, pas les API) ;
+- les anciens contournements de Safari 13 (repli `gap` flex, plugin PostCSS, garde `safari13-compat`) sont retirés ; `browserslist` = `chrome >= 130` (autoprefixer) ;
+- CSP stricte et ressources embarquées, gardées par `src/test/offline-assets.test.ts` ;
+- l'installeur embarque WebView2 (`webviewInstallMode: offlineInstaller`), sans téléchargement à l'installation ;
+- en cas d'échec de chargement, l'écran de démarrage (`public/splash.js`) affiche la raison exacte et la version de WebView2.
+
 ## Routage
 
 | Chemin | Composant | Module |

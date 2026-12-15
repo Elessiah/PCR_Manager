@@ -199,7 +199,7 @@ export function validateAppareil(v: AppareilFormValues, others: Appareil[] = [])
 
 /**
  * Champs de l'appareil, partagés entre la fenêtre de création et les sections de la fiche
- * (lot O2). Grille à deux colonnes (`gap` de grille, pris en charge par Safari 13) ;
+ * (lot O2). Grille à deux colonnes ;
  * `uneColonne` : chaque champ sur toute la largeur (bloc de corrections).
  */
 export function ChampsAppareil({ values, set, blur, erreur, champs = APPAREIL_CHAMPS, suffixe, uneColonne, autoFocus }: {
