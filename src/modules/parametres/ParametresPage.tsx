@@ -167,12 +167,19 @@ function CapturesEcran() {
   const qc = useQueryClient();
   const [enCours, setEnCours] = useState(false);
   const [erreur, setErreur] = useState<string | null>(null);
-  const { data: exclure, error: erreurLecture } = useQuery({
+  const { data: exclure, error: erreurLecture, isFetching, refetch } = useQuery({
     queryKey: ['captures-ecran'],
     queryFn: () => api.parametres.capturesEcranEtat(),
     staleTime: 0,
   });
 
+  // Une lecture réussie rend l'état réel : l'erreur d'une écriture précédente n'a plus lieu d'être.
+  useEffect(() => {
+    if (exclure !== undefined && !erreurLecture) setErreur(null);
+  }, [exclure, erreurLecture]);
+
+  // La case reste active pendant l'écriture (un `disabled` ferait perdre le focus clavier) :
+  // un second changement est simplement ignoré.
   const changer = async (valeur: boolean) => {
     if (enCours) return;
     setEnCours(true);
@@ -180,9 +187,8 @@ function CapturesEcran() {
     try {
       const applique = await api.parametres.capturesEcranDefinir(valeur);
       qc.setQueryData(['captures-ecran'], applique);
-      toast.success(applique
-        ? "PCR Manager est masqué dans les captures et le partage d'écran."
-        : "Les captures et le partage d'écran montrent maintenant PCR Manager.");
+      // Le retour « autorisé » est annoncé par l'avertissement persistant ci-dessous.
+      if (applique) toast.success("PCR Manager est masqué dans les captures et le partage d'écran.");
     } catch (e) {
       setErreur(typeof e === 'string' && e ? e : "Le réglage des captures d'écran n'a pas pu être enregistré : il reste tel qu'il était.");
       await qc.invalidateQueries({ queryKey: ['captures-ecran'] });
@@ -192,10 +198,23 @@ function CapturesEcran() {
   };
 
   return (
-    <section aria-labelledby="parametres-ecran" className="bg-surface border border-border rounded-lg p-5 space-y-3">
+    <section aria-labelledby="parametres-ecran" aria-busy={exclure === undefined && !erreurLecture} className="bg-surface border border-border rounded-lg p-5 space-y-3">
       <h2 id="parametres-ecran" className="text-base font-semibold">Écran</h2>
-      {erreurLecture && (
-        <p role="alert" className="text-danger text-sm">Impossible de lire le réglage des captures d'écran.</p>
+      {exclure === undefined && !erreurLecture && (
+        <p className="text-sm text-textSoft">Chargement du réglage…</p>
+      )}
+      {erreurLecture && exclure === undefined && (
+        <div className="flex items-center gap-3">
+          <p role="alert" className="text-danger text-sm">Impossible de lire le réglage des captures d'écran.</p>
+          <button
+            type="button"
+            onClick={() => { void refetch(); }}
+            disabled={isFetching}
+            className="px-3 py-1.5 text-sm border border-border rounded-md hover:bg-surface2 disabled:opacity-50"
+          >
+            Réessayer
+          </button>
+        </div>
       )}
       {exclure !== undefined && (
         <>
@@ -203,10 +222,10 @@ function CapturesEcran() {
             <input
               type="checkbox"
               checked={exclure}
-              disabled={enCours}
-              onChange={e => changer(e.target.checked)}
+              aria-busy={enCours}
+              onChange={e => { void changer(e.target.checked); }}
               aria-describedby="captures-ecran-aide"
-              className="mt-0.5 w-4 h-4"
+              className="mt-0.5 w-4 h-4 accent-accent cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             />
             <span className="font-medium">Masquer PCR Manager dans les captures et le partage d'écran (recommandé)</span>
           </label>
@@ -215,11 +234,13 @@ function CapturesEcran() {
             distance…) n'affichent pas le contenu de cette fenêtre. Désactivez seulement le temps d'une capture
             nécessaire, puis réactivez.
           </p>
-          {!exclure && (
-            <p role="status" className="text-sm text-warn bg-warnBg border border-warnBorder rounded-md px-3 py-2">
-              Les captures et le partage d'écran montrent les données affichées par PCR Manager.
-            </p>
-          )}
+          <div aria-live="polite">
+            {!exclure && (
+              <p className="text-sm text-warn bg-warnBg border border-warnBorder rounded-md px-3 py-2">
+                Les captures et le partage d'écran montrent les données affichées par PCR Manager.
+              </p>
+            )}
+          </div>
         </>
       )}
       {erreur && <p role="alert" className="text-danger text-sm">{erreur}</p>}

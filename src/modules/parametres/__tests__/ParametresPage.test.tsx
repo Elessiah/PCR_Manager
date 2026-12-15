@@ -1,9 +1,13 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { toast } from 'sonner';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders, screen, waitFor, fireEvent } from '../../../test/test-utils';
 import { invoke } from '@tauri-apps/api/core';
 import ParametresPage, { texteDerniereSauvegarde, texteModifications } from '../ParametresPage';
 import type { EtatSauvegarde, MethodesConnexion } from '../../../lib/api';
+
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() }, Toaster: () => null }));
+beforeEach(() => { vi.mocked(toast.success).mockClear(); });
 
 const SAUVEGARDE_RECENTE: EtatSauvegarde = { derniere_sauvegarde: '2026-12-10', jours: 5, modifications: 3, rappel: false };
 
@@ -228,5 +232,49 @@ describe('ParametresPage — captures d\'écran (lot W5)', () => {
     renderWithProviders(<ParametresPage />, { route: '/parametres' });
     expect(await screen.findByText("Impossible de lire le réglage des captures d'écran.")).toBeInTheDocument();
     expect(screen.queryByRole('checkbox', { name: CASE })).not.toBeInTheDocument();
+  });
+
+  it('CapturesEcran_lectureEnCours_afficheChargement', async () => {
+    preparerCaptures(() => new Promise<boolean>(() => {}));
+    renderWithProviders(<ParametresPage />, { route: '/parametres' });
+    expect(await screen.findByText('Chargement du réglage…')).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: CASE })).not.toBeInTheDocument();
+  });
+
+  it('CapturesEcran_lectureEchoue_reessayerRelitEtAfficheLaCase', async () => {
+    let n = 0;
+    preparerCaptures(async () => { if (++n <= 1) throw 'erreur'; return true; });
+    const user = userEvent.setup();
+    renderWithProviders(<ParametresPage />, { route: '/parametres' });
+    await user.click(await screen.findByRole('button', { name: 'Réessayer' }));
+    expect(await screen.findByRole('checkbox', { name: CASE })).toBeChecked();
+    expect(screen.queryByText("Impossible de lire le réglage des captures d'écran.")).not.toBeInTheDocument();
+  });
+
+  it('CapturesEcran_pendantEcriture_caseResteActiveEtGardeLeFocus', async () => {
+    let fin: (v: boolean) => void = () => {};
+    preparerCaptures(async () => true, () => new Promise<boolean>(r => { fin = r; }));
+    const user = userEvent.setup();
+    renderWithProviders(<ParametresPage />, { route: '/parametres' });
+    const case_ = await screen.findByRole('checkbox', { name: CASE });
+    case_.focus();
+    await user.keyboard(' ');
+    await waitFor(() => expect(appels('captures_ecran_definir')).toHaveLength(1));
+    expect(case_).not.toBeDisabled();
+    expect(case_).toHaveFocus();
+    await user.keyboard(' ');
+    expect(appels('captures_ecran_definir')).toHaveLength(1);
+    fin(false);
+    expect(await screen.findByText(/montrent les données affichées/)).toBeInTheDocument();
+    expect(case_).toHaveFocus();
+  });
+
+  it('CapturesEcran_decocher_aucunToastDeSucces_lAvertissementSuffit', async () => {
+    preparerCaptures(async () => true, async (exclure) => exclure);
+    const user = userEvent.setup();
+    renderWithProviders(<ParametresPage />, { route: '/parametres' });
+    await user.click(await screen.findByRole('checkbox', { name: CASE }));
+    expect(await screen.findByText(/montrent les données affichées/)).toBeInTheDocument();
+    expect(toast.success).not.toHaveBeenCalled();
   });
 });

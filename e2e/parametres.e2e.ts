@@ -73,16 +73,20 @@ describe('Paramètres (lot W2)', () => {
   });
 
   it('Écran : décoche puis recoche le masquage des captures, gardé après navigation', async () => {
-    const etat = () => page.$eval('input[aria-describedby="captures-ecran-aide"]', e => (e as HTMLInputElement).checked);
+    const SEL = 'input[type="checkbox"][aria-describedby="captures-ecran-aide"]';
+    const etat = () => page.$eval(SEL, e => (e as HTMLInputElement).checked);
     expect(await etat()).toBe(true);
-    await page.click('input[aria-describedby="captures-ecran-aide"]');
+    await page.focus(SEL);
+    await page.keyboard.press('Space');
     await waitForText(page, "Les captures et le partage d'écran montrent les données affichées par PCR Manager.");
     expect(await etat()).toBe(false);
+    // Le focus clavier reste sur la case après le changement.
+    expect(await page.$eval(SEL, e => e === document.activeElement)).toBe(true);
     await clickNav(page, 'Travailleurs');
     await clickNav(page, 'Paramètres');
     await waitForText(page, "Les captures et le partage d'écran montrent les données affichées par PCR Manager.");
     expect(await etat()).toBe(false);
-    await page.click('input[aria-describedby="captures-ecran-aide"]');
+    await page.click(SEL);
     await page.waitForFunction(() => !document.body.innerText.includes("Les captures et le partage d'écran montrent"));
     expect(await etat()).toBe(true);
   });
