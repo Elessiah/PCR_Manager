@@ -891,8 +891,6 @@ fn ecrire_grille_importee(tx: &rusqlite::Connection, id: i64, f: &GrilleFichier,
         )
         .map_err(fail())?;
     }
-    // Grille et items réécrits : une seule écriture pour le rappel de sauvegarde.
-    crate::db::compter_une_ecriture(tx, avant).map_err(fail())?;
     // « Réalisé par » de la vérification = intervenant de la grille (comme creer_grille /
     // modifier_grille). Grille ajoutée à une vérification de ce poste dont le « Réalisé par »
     // était autre : l'ancien nom est gardé à la suite des observations (rien n'est perdu).
@@ -915,6 +913,8 @@ fn ecrire_grille_importee(tx: &rusqlite::Connection, id: i64, f: &GrilleFichier,
     }
     tx.execute("UPDATE verification_technique SET realise_par = ?2 WHERE id = ?1", rusqlite::params![id, g.intervenant])
         .map_err(fail())?;
+    // Grille, items et vérification mise à jour : une seule écriture pour le rappel de sauvegarde.
+    crate::db::compter_une_ecriture(tx, avant).map_err(fail())?;
     Ok(complete)
 }
 

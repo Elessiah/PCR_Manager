@@ -110,6 +110,11 @@ static A_NOTER: parking_lot::Mutex<Option<Instantane>> = parking_lot::Mutex::new
 /// Base fermée au moment de l'enregistrement : la sauvegarde `jeton` sera notée à la connexion.
 pub fn noter_plus_tard(jeton: &str) {
     if let Some(inst) = preparation(jeton) {
+        // Instantané d'une base remplacée : jamais noté, il ne remplace pas celui de la base
+        // courante en attente.
+        if inst.generation != generation_courante() {
+            return;
+        }
         let mut a = A_NOTER.lock();
         let garder = match a.as_ref() {
             Some(prec) => prec.generation != inst.generation || prec.horodatage <= inst.horodatage,
@@ -144,6 +149,24 @@ fn noter_instantane(conn: &Connection, inst: &Instantane) -> rusqlite::Result<()
         "UPDATE sauvegarde_suivi SET derniere_sauvegarde = ?1, modifications_sauvegardees = ?2 \
          WHERE id = 1 AND (derniere_sauvegarde IS NULL OR derniere_sauvegarde < ?1)",
         rusqlite::params![inst.horodatage, inst.modifications],
+    )
+    .map(|_| ())
+}
+
+/// Sauvegarde importée (restauration) : ses lignes ne comptent pas comme des écritures à
+/// sauvegarder ; compteur remis à 0 et date de dernière sauvegarde = date du fichier importé
+/// (décision utilisateur du 15/12/2026, 16 h 30). Date illisible ou dans le futur : maintenant.
+/// À appeler dans la transaction d'import, après l'import.
+pub fn noter_import(conn: &Connection, exported_at: &str) -> rusqlite::Result<()> {
+    let maintenant = chrono::Utc::now();
+    let date = chrono::DateTime::parse_from_rfc3339(exported_at.trim())
+        .map(|d| d.with_timezone(&chrono::Utc))
+        .ok()
+        .filter(|d| *d <= maintenant)
+        .unwrap_or(maintenant);
+    conn.execute(
+        "UPDATE sauvegarde_suivi SET derniere_sauvegarde = ?1, modifications_sauvegardees = modifications WHERE id = 1",
+        [date.format("%Y-%m-%d %H:%M:%S").to_string()],
     )
     .map(|_| ())
 }
@@ -274,6 +297,50 @@ mod tests {
             ecrire(&c);
         }
         assert!(lire_etat(&c).unwrap().rappel);
+    }
+
+    #[test]
+    fn import_ne_compte_pas_et_prend_la_date_du_fichier() {
+        let _g = VERROU_TESTS.lock();
+        let c = base();
+        for _ in 0..60 {
+            ecrire(&c);
+        }
+        noter_import(&c, "2026-03-10T23:30:00+01:00").unwrap();
+        let e = lire_etat(&c).unwrap();
+        assert_eq!(e.modifications, 0);
+        let brut: String = c.query_row("SELECT derniere_sauvegarde FROM sauvegarde_suivi", [], |r| r.get(0)).unwrap();
+        assert_eq!(brut, "2026-03-10 22:30:00", "UTC, comme une sauvegarde");
+        ecrire(&c);
+        assert_eq!(lire_etat(&c).unwrap().modifications, 1, "écritures suivantes comptées");
+    }
+
+    #[test]
+    fn import_date_illisible_ou_future_vaut_maintenant() {
+        let _g = VERROU_TESTS.lock();
+        let c = base();
+        for date in ["pas une date", "", "2999-01-01T00:00:00Z"] {
+            c.execute("UPDATE sauvegarde_suivi SET derniere_sauvegarde = NULL", []).unwrap();
+            noter_import(&c, date).unwrap();
+            let e = lire_etat(&c).unwrap();
+            assert_eq!(e.jours, Some(0), "{date}");
+            assert_eq!(e.modifications, 0);
+        }
+    }
+
+    #[test]
+    fn instantane_d_une_base_remplacee_ne_chasse_pas_celui_de_la_base_courante() {
+        let _g = VERROU_TESTS.lock();
+        let c = base();
+        oublier_en_attente();
+        let ancienne = Instantane { horodatage: "2999-01-01 00:00:00".into(), modifications: 0, generation: generation_courante() };
+        noter_preparation("jeton-ancienne-base", ancienne);
+        oublier_en_attente(); // base remplacée
+        noter_preparation("jeton-base-courante", instantane(&c).unwrap());
+        noter_plus_tard("jeton-base-courante");
+        noter_plus_tard("jeton-ancienne-base"); // enregistrement lent terminé après
+        noter_en_attente(&c);
+        assert!(lire_etat(&c).unwrap().derniere_sauvegarde.is_some(), "sauvegarde de la base courante notée");
     }
 
     #[test]

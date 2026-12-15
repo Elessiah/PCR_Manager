@@ -25,6 +25,8 @@ pub struct EtatConnexion {
     pub totp: bool,
     pub hello_disponible: bool,
     pub tpm_disponible: bool,
+    /// Fichier du code TOTP illisible (connexion faite par Hello) : à reconfigurer.
+    pub totp_illisible: bool,
 }
 
 fn magasin(app: &tauri::AppHandle) -> Arc<MagasinProtege> {
@@ -43,6 +45,7 @@ pub async fn methodes_connexion(app: tauri::AppHandle) -> Result<EtatConnexion, 
             totp,
             hello_disponible: m.protecteur().hello_disponible(),
             tpm_disponible: m.protecteur().tpm_disponible(),
+            totp_illisible: totp && m.totp_illisible(),
         }
     })
     .await

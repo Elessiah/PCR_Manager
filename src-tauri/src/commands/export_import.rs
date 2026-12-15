@@ -1147,6 +1147,9 @@ pub async fn data_import_encrypted(
         &choix_maintenances.unwrap_or_default(),
         &jour_reference(jour_analyse.as_deref(), &crate::commands::controle_qualite::aujourd_hui()),
     )?;
+    // Lignes importées non comptées comme écritures à sauvegarder (décision du 15/12/2026).
+    crate::commands::parametres::noter_import(&tx, &payload.exported_at)
+        .map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
     // Fichiers des documents écrits avant la validation : en cas d'échec, rien n'est validé et
     // les fichiers déjà écrits sont supprimés (aucun fichier orphelin).
     // Arrêt brutal avant la validation : fichiers notés supprimés à l'ouverture suivante

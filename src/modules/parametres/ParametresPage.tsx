@@ -262,7 +262,9 @@ export default function ParametresPage() {
                 <div className="flex-1">
                   <div className="text-sm font-medium">Code TOTP (Google Authenticator / Authy)</div>
                   <div className="text-xs text-textSoft">
-                    {methodes.totp ? 'Active.' : methodes.tpm_disponible ? 'Inactive.' : 'Indisponible : aucun TPM utilisable.'}
+                    {methodes.totp && methodes.totp_illisible
+                      ? 'Inutilisable : fichier du code TOTP illisible. Reconfigurez le code TOTP.'
+                      : methodes.totp ? 'Active.' : methodes.tpm_disponible ? 'Inactive.' : 'Indisponible : aucun TPM utilisable.'}
                   </div>
                 </div>
                 {methodes.totp ? (

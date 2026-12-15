@@ -417,13 +417,29 @@ fn convertir_dates_heritees_sans_retour(conn: &Connection) -> Result<BilanDates>
     Ok(bilan)
 }
 
+/// Table `sauvegarde_suivi` présente (les déclencheurs du rappel y écrivent).
+fn suivi_present(conn: &Connection) -> bool {
+    conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sauvegarde_suivi'", [], |r| r.get::<_, i64>(0))
+        .map(|n| n > 0)
+        .unwrap_or(false)
+}
+
 pub fn run_migrations(conn: &mut Connection) -> Result<()> {
     let resultat = migrer(conn);
     // Rappel de sauvegarde (lot W2) : déclencheurs de comptage des écritures, recréés à chaque
     // ouverture d'après les colonnes actuelles des tables, APRÈS les écritures automatiques
     // (premier établissement, délais, démo), qui ne sont pas des écritures de l'utilisateur.
-    // Recréés aussi après un échec : la connexion peut rester ouverte (`init_db`).
-    let declencheurs = creer_declencheurs_suivi(conn).context("Déclencheurs du rappel de sauvegarde");
+    // Recréés aussi après un échec (la connexion peut rester ouverte, `init_db`), mais
+    // seulement si `sauvegarde_suivi` existe : sinon chaque écriture échouerait.
+    let declencheurs = if resultat.is_ok() || suivi_present(conn) {
+        creer_declencheurs_suivi(conn).context("Déclencheurs du rappel de sauvegarde")
+    } else {
+        Ok(())
+    };
+    if let (Err(_), Err(e)) = (&resultat, &declencheurs) {
+        // Échec de la migration renvoyé ; celui des déclencheurs signalé aussi (comptage arrêté).
+        eprintln!("[db] déclencheurs du rappel de sauvegarde non recréés : {e:#}");
+    }
     resultat?;
     declencheurs
 }
@@ -2216,4 +2232,14 @@ mod tests {
         );
         assert_eq!(compte_sql(&conn, "SELECT COUNT(*) FROM etablissement_delai_alerte"), 16);
     }
+
+    #[test]
+    fn suivi_present_seulement_si_la_table_existe() {
+        let vide = Connection::open_in_memory().unwrap();
+        assert!(!suivi_present(&vide), "migration échouée avant la table : pas de déclencheurs");
+        let mut c = Connection::open_in_memory().unwrap();
+        run_migrations(&mut c).unwrap();
+        assert!(suivi_present(&c));
+    }
+
 }

@@ -1364,7 +1364,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return undefined as T;
     // ── Connexion Windows (lot W2) ──────────────────────────────────────────
     case 'methodes_connexion':
-      return { ...connexionMock, hello_disponible: true, tpm_disponible: true } as T;
+      return { ...connexionMock, hello_disponible: true, tpm_disponible: true, totp_illisible: false } as T;
     case 'hello_login':         return undefined as T;
     case 'connexion_confirmer': {
       const methode = String(a?.methode ?? '');

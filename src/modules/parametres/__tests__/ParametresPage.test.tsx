@@ -49,6 +49,20 @@ describe('texteModifications', () => {
 });
 
 describe('ParametresPage', () => {
+  it('ParametresPage_fichierTotpIllisible_signaleEtProposeDeReconfigurer', async () => {
+    preparer({ hello: true, totp: true, totp_illisible: true });
+    renderWithProviders(<ParametresPage />, { route: '/parametres' });
+    expect(await screen.findByText('Inutilisable : fichier du code TOTP illisible. Reconfigurez le code TOTP.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reconfigurer le code TOTP' })).toBeInTheDocument();
+  });
+
+  it('ParametresPage_fichierTotpLisible_afficheActive', async () => {
+    preparer({ hello: true, totp: true, totp_illisible: false });
+    renderWithProviders(<ParametresPage />, { route: '/parametres' });
+    expect(await screen.findByRole('button', { name: 'Reconfigurer le code TOTP' })).toBeInTheDocument();
+    expect(screen.queryByText(/fichier du code TOTP illisible/)).not.toBeInTheDocument();
+  });
+
   it('ParametresPage_confirmation_focusInitialEchapAnnuleEtFocusRevient', async () => {
     preparer({ hello: true, totp: true });
     const user = userEvent.setup();

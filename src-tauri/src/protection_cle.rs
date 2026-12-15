@@ -283,6 +283,9 @@ struct Memoire {
     kek_hello: Option<Zeroizing<[u8; 32]>>,
     /// Contenu lu par `deverrouiller_hello`, rendu par la lecture suivante.
     lu_par_hello: Option<Zeroizing<String>>,
+    /// Fichier TOTP illisible à la dernière lecture, connexion faite par Hello : signalé dans
+    /// Paramètres (code TOTP à reconfigurer) au lieu d'être caché par la copie Hello.
+    totp_illisible: bool,
 }
 
 /// Méthodes de connexion actives (fichiers présents, non secrets).
@@ -337,6 +340,11 @@ impl MagasinProtege {
     /// Méthodes à proposer à l'écran de connexion : comme `methodes`, plus le code TOTP d'une
     /// installation du lot W1 pas encore migrée (marqueur `totp_actif`, secret encore dans
     /// l'ancien élément DPAPI : la connexion par code le lit et le migre).
+    /// Fichier TOTP trouvé illisible à la dernière lecture (connexion faite par Hello).
+    pub fn totp_illisible(&self) -> bool {
+        self.memoire.lock().totp_illisible
+    }
+
     pub fn methodes_effectives(&self) -> Methodes {
         let m = self.methodes();
         if m.hello || m.totp {
@@ -622,13 +630,23 @@ impl SecretStore for MagasinProtege {
         let m = self.methodes();
         if m.totp {
             return match self.lire_totp() {
-                Ok(v) => Ok(Some(v)),
+                Ok(v) => {
+                    self.memoire.lock().totp_illisible = false;
+                    Ok(Some(v))
+                }
                 // Chaque méthode suffit seule (W2-Q1) : un fichier TOTP illisible n'empêche
                 // jamais la connexion par Windows Hello, dont la copie vient d'être déchiffrée.
-                Err(e) => match self.memoire.lock().lu_par_hello.clone() {
-                    Some(v) if m.hello => Ok(Some(v)),
-                    _ => Err(e),
-                },
+                // Signalé (`totp_illisible`) pour que Paramètres propose de reconfigurer le code.
+                Err(e) => {
+                    let mut mem = self.memoire.lock();
+                    match mem.lu_par_hello.clone() {
+                        Some(v) if m.hello => {
+                            mem.totp_illisible = true;
+                            Ok(Some(v))
+                        }
+                        _ => Err(e),
+                    }
+                }
             };
         }
         if m.hello {
@@ -1183,9 +1201,15 @@ mod tests {
         // Fichier TOTP abîmé (disque, antivirus) : la connexion Hello suffit.
         std::fs::write(b.dir.path().join(FICHIER_TOTP), b"PCRW abime").unwrap();
         let (m2, kc2) = b.ouvrir();
+        assert!(!m2.totp_illisible());
         m2.deverrouiller_hello().unwrap();
         assert_eq!(cle(&kc2), k);
         assert!(b.existe(FICHIER_TOTP), "rien n'est supprimé");
+        assert!(m2.totp_illisible(), "signalé pour Paramètres, pas caché");
+        // Code TOTP reconfiguré : fichier réécrit, plus signalé à la lecture suivante.
+        kc2.update(|s| s.totp_secret = Some("T2".into())).unwrap();
+        m2.get(ACCOUNT_SECRETS).unwrap();
+        assert!(!m2.totp_illisible());
     }
 
     #[test]

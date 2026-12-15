@@ -42,6 +42,8 @@ export interface MethodesConnexion {
   totp: boolean;
   hello_disponible: boolean;
   tpm_disponible: boolean;
+  /** Fichier du code TOTP illisible (connexion faite par Windows Hello) : à reconfigurer. */
+  totp_illisible?: boolean;
 }
 
 /** Rappel de sauvegarde (lot W2). `derniere_sauvegarde` : AAAA-MM-JJ ou null. */
