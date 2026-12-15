@@ -118,6 +118,7 @@ fn proteger_dossier_avec(dossier: &Path, reprendre: bool) -> io::Result<()> {
 /// journalisé (sans chemin) : l'application continue avec les droits existants, jamais modifiés
 /// à moitié (décision utilisateur W1-Q2 ; limite écrite dans `docs/security.md`).
 pub(crate) fn proteger_dossier_ou_journaliser(dossier: &Path, quoi: &str) {
+    let _garde = PROTECTION.lock();
     journaliser_echec(proteger_dossier_avec(dossier, false), quoi);
 }
 
@@ -127,10 +128,22 @@ fn journaliser_echec(resultat: io::Result<()>, quoi: &str) {
     }
 }
 
+/// Tenu pendant toute protection d'un dossier : Windows y garde le dossier ouvert sans partage de
+/// suppression (ni renommé ni supprimé), parfois longtemps au démarrage (propagation, reprise).
+static PROTECTION: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+/// Attend la fin d'une protection de dossier en cours (thread du démarrage) et l'empêche d'en
+/// commencer une tant que le garde vit : une réinitialisation peut alors supprimer les dossiers
+/// sans échouer sur un dossier encore ouvert.
+pub(crate) fn sans_protection_en_cours() -> parking_lot::MutexGuard<'static, ()> {
+    PROTECTION.lock()
+}
+
 /// Démarrage : crée le dossier de l'application s'il manque et le rend privé, ainsi que
 /// `documents/` s'il existe. Dossier inconnu : rien (jamais le dossier courant).
 pub(crate) fn proteger_au_demarrage(base: Option<&Path>) {
     let Some(base) = base else { return };
+    let _garde = PROTECTION.lock();
     if std::fs::create_dir_all(base).is_err() {
         eprintln!("[acl] dossier de l'application impossible à créer");
         return;
@@ -790,6 +803,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join("PCRManager");
         proteger_au_demarrage(Some(&base));
+        assert!(base.is_dir());
+    }
+
+    #[test]
+    fn sans_protection_en_cours_retient_la_protection_du_demarrage() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("PCRManager");
+        let garde = sans_protection_en_cours();
+        let fil = {
+            let base = base.clone();
+            std::thread::spawn(move || proteger_au_demarrage(Some(&base)))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!base.exists(), "protection retenue tant que le garde vit");
+        drop(garde);
+        fil.join().unwrap();
         assert!(base.is_dir());
     }
 

@@ -55,6 +55,11 @@ pub trait SecretStore: Send + Sync {
     fn set(&self, account: &str, value: &str) -> Result<(), StoreError>;
     /// Supprimer un élément absent n'est pas une erreur.
     fn delete(&self, account: &str) -> Result<(), StoreError>;
+    /// Relecture de contrôle après une suppression (réinitialisation) : comme `get`, mais ne
+    /// modifie jamais l'élément relu (Windows : pas de passage en persistance locale).
+    fn relire_apres_suppression(&self, account: &str) -> Result<Option<Zeroizing<String>>, StoreError> {
+        self.get(account)
+    }
 }
 
 /// Magasin réel du système (crate `keyring`, service `PCRManager`) : Gestionnaire
@@ -83,6 +88,14 @@ impl SecretStore for KeyringStore {
         crate::secrets::entree_systeme(account)?
             .set_password(value)
             .map_err(keyring_error)
+    }
+
+    fn relire_apres_suppression(&self, account: &str) -> Result<Option<Zeroizing<String>>, StoreError> {
+        match crate::secrets::entree_systeme_sans_migration(account)?.get_password() {
+            Ok(v) => Ok(Some(Zeroizing::new(v))),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(keyring_error(e)),
+        }
     }
 
     fn delete(&self, account: &str) -> Result<(), StoreError> {
@@ -306,7 +319,7 @@ impl Keychain {
         // aucun secret (pas de demande macOS supplémentaire). Conservée (cycle data-2/data-3).
         let supprimer = |compte: &str| -> Result<(), StoreError> {
             self.store.delete(compte)?;
-            match self.store.get(compte)? {
+            match self.store.relire_apres_suppression(compte)? {
                 None => Ok(()),
                 Some(_) => Err(StoreError("élément encore présent".into())),
             }
@@ -1832,5 +1845,44 @@ pub(crate) mod tests {
         assert!(!store.has(ACCOUNT_SECRETS), "secrets_v2 jamais réécrit");
         assert!(!dir.path().join(MIGRATION_PENDING_FILE).exists());
         assert!(!kc.is_loaded(), "aucun secret gardé en mémoire");
+    }
+
+    /// Magasin dont la relecture de contrôle (réinitialisation) voit encore l'élément.
+    struct RelectureSurvivante(Arc<FakeStore>);
+
+    impl SecretStore for RelectureSurvivante {
+        fn get(&self, account: &str) -> Result<Option<Zeroizing<String>>, StoreError> {
+            self.0.get(account)
+        }
+        fn set(&self, account: &str, value: &str) -> Result<(), StoreError> {
+            self.0.set(account, value)
+        }
+        fn delete(&self, account: &str) -> Result<(), StoreError> {
+            self.0.delete(account)
+        }
+        fn relire_apres_suppression(&self, _account: &str) -> Result<Option<Zeroizing<String>>, StoreError> {
+            Ok(Some(Zeroizing::new("survivant".into())))
+        }
+    }
+
+    #[test]
+    fn effacer_elements_relecture_de_controle_par_relire_apres_suppression() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None))]);
+        let kc = Keychain::new(
+            Box::new(RelectureSurvivante(store.clone())),
+            dir.path().to_path_buf(),
+            Box::new(|_, _| Probe::Unknown),
+        );
+        let err = kc.effacer_elements().unwrap_err();
+        assert_eq!(err, StoreError("élément encore présent".into()));
+        assert_eq!(store.reads_of(ACCOUNT_SECRETS), 0, "jamais relu par `get` (qui peut migrer)");
+    }
+
+    #[test]
+    fn relire_apres_suppression_par_defaut_comme_get() {
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, "v")]);
+        let lu = SecretStore::relire_apres_suppression(&store, ACCOUNT_SECRETS).unwrap();
+        assert_eq!(lu.as_deref().map(String::as_str), Some("v"));
     }
 }

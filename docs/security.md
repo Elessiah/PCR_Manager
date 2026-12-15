@@ -281,14 +281,22 @@ l'utilisateur du 15/12/2026, « le plus moderne, le plus sécurisé »).
   renommée par `MoveFileExW` avec `MOVEFILE_WRITE_THROUGH` (rendu une fois le renommage écrit
   sur le disque) ; sous Unix, le dossier parent est synchronisé.
 - **Ouverture d'un document** : `<dossier Windows>\explorer.exe "<chemin>"` (application par
-  défaut ; chemin absolu de l'exécutable par `GetWindowsDirectoryW`, jamais un `explorer.exe`
+  défaut ; chemin absolu de l'exécutable par `GetSystemWindowsDirectoryW` (jamais le dossier Windows
+  privé d'une session Bureau à distance), chemin reconstruit avec des `\` ; jamais un `explorer.exe`
   posé à côté de l'application ; argument construit sans perte depuis le chemin), jamais
   `cmd /c start` (un `&`, `^` ou `%` du chemin serait interprété par `cmd.exe`).
 - **Secrets** (`secrets.rs`) : sous Windows, Gestionnaire d'identifiants (identifiant générique
   `secrets_v2.PCRManager`, DPAPI de la session), choisi explicitement, écrit en persistance
   **locale** (`CRED_PERSIST_LOCAL_MACHINE`) : jamais recopié par un profil itinérant ni vers un
   autre poste du domaine (`keyring` écrit en `CRED_PERSIST_ENTERPRISE`, itinérant) ; un
-  identifiant déjà écrit en itinérant est réécrit en local à sa première lecture. Ce n'est **pas** la
+  identifiant déjà écrit en itinérant passe en local à sa première lecture, **sans réécrire son
+  secret** (`CRED_PRESERVE_CREDENTIAL_BLOB` : une valeur plus récente écrite par une autre instance
+  n'est jamais remplacée ; un échec laisse l'identifiant intact) ; jamais pendant la relecture de
+  contrôle d'une réinitialisation (qui ne fait qu'effacer). Le secret lu est effacé de la mémoire
+  rendue par le système avant sa libération, et un contenu au-delà de 2 560 octets est refusé avec
+  une erreur claire. Limite acceptée : un profil itinérant partagé par deux postes n'a jamais été un
+  usage prévu (une seule base par poste, transfert par sauvegarde chiffrée) ; avec l'ancienne
+  persistance, chaque poste remplaçait déjà la clé de l'autre. Ce n'est **pas** la
   protection finale : le lot W2 enveloppe la clé de la base par le TPM avec Windows Hello ou le
   code TOTP, branché sur le même trait `SecretStore`.
 - **Limites acceptées (W1)** : le refus des liens et jonctions porte sur le dernier nom du

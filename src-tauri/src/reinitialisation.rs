@@ -205,6 +205,9 @@ pub fn effacer_tout(
     supprimer_cle_se: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     poser_marqueur(dir)?;
+    // Protection des dossiers du démarrage terminée (dossier tenu ouvert sans partage de
+    // suppression pendant celle-ci), et aucune autre pendant l'effacement.
+    let _protection = crate::fichiers_prives::sans_protection_en_cours();
 
     const ECHEC_DOCUMENTS: &str = "documents joints (dossier « documents », stockés en clair)";
     const ECHEC_BASE: &str = "base de données (fichiers « pcr.db »)";

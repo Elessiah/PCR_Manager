@@ -17,14 +17,18 @@ pub(crate) fn resolve_safe_document_path(base: &Path, chemin_relatif: &str) -> R
     let path = Path::new(chemin_relatif);
     let composants: Vec<std::path::Component> = path.components().collect();
     let nom_valide = |c: &std::path::Component| matches!(c, std::path::Component::Normal(n) if !n.to_string_lossy().starts_with('.'));
-    match composants.as_slice() {
-        [std::path::Component::Normal(dossier), fichier] if dossier.to_string_lossy() == "documents" && nom_valide(fichier) => {}
+    let fichier = match composants.as_slice() {
+        [std::path::Component::Normal(dossier), fichier] if dossier.to_string_lossy() == "documents" && nom_valide(fichier) => {
+            fichier.as_os_str()
+        }
         _ => return Err(INVALIDE.to_string()),
-    }
+    };
     if dossier_documents_lien(base) {
         return Err(INVALIDE.to_string());
     }
-    let abs = base.join(path);
+    // Reconstruit composant par composant : séparateurs natifs (`\\` sous Windows), jamais le
+    // `/` enregistré, que l'explorateur Windows pourrait mal interpréter.
+    let abs = base.join("documents").join(fichier);
     if std::fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(INVALIDE.to_string());
     }
@@ -782,14 +786,14 @@ fn open_with_system_default(path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `<dossier Windows>\explorer.exe` (`GetWindowsDirectoryW`, jamais une variable
-/// d'environnement ni la recherche du `PATH`).
+/// `<dossier Windows du système>\explorer.exe` (`GetSystemWindowsDirectoryW` : jamais le dossier
+/// Windows privé d'une session Bureau à distance, ni une variable d'environnement, ni le `PATH`).
 #[cfg(target_os = "windows")]
 fn explorateur_systeme() -> Option<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     let mut tampon = vec![0u16; 1024];
     // SAFETY: tampon de la taille annoncée.
-    let n = unsafe { windows::Win32::System::SystemInformation::GetWindowsDirectoryW(Some(&mut tampon)) } as usize;
+    let n = unsafe { windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW(Some(&mut tampon)) } as usize;
     if n == 0 || n >= tampon.len() {
         return None;
     }
@@ -850,6 +854,15 @@ mod tests {
         let a = argument_entre_guillemets(&chemin).unwrap();
         assert!(a.encode_wide().any(|c| c == 0xD800));
         assert!(argument_entre_guillemets(std::path::Path::new("C:\\a\"b")).is_err());
+    }
+
+    #[test]
+    fn resolve_safe_document_path_separateurs_natifs() {
+        let base = std::path::Path::new("base");
+        let abs = resolve_safe_document_path(base, "documents/a.pdf").unwrap();
+        assert_eq!(abs, base.join("documents").join("a.pdf"));
+        #[cfg(target_os = "windows")]
+        assert!(!abs.as_os_str().to_string_lossy().contains('/'), "{abs:?}");
     }
 
     fn db_documents() -> rusqlite::Connection {
@@ -1134,7 +1147,7 @@ mod tests {
         let result = resolve_safe_document_path(&base, "documents/abc.pdf");
         assert!(result.is_ok());
         let resolved = result.unwrap();
-        assert!(resolved.to_string_lossy().contains("documents/abc.pdf"));
+        assert_eq!(resolved, base.join("documents").join("abc.pdf"));
     }
 
     #[test]
