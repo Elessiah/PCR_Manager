@@ -1,8 +1,6 @@
 // Centre un élément dans sa zone défilante (champ en erreur, confirmation d'une section).
-// `scrollIntoView({ block: 'center' })` n'accepte un objet d'options qu'à partir de Safari 14 :
-// le WebKit de macOS Catalina (Safari 13) le traite comme `scrollIntoView(true)` et place
-// l'élément tout en haut, sous l'en-tête collant de la page. Calcul à la main, compatible
-// Safari 13 (getComputedStyle, getBoundingClientRect, document.scrollingElement).
+// `scrollIntoView({ block: 'center' })` placerait l'élément tout en haut (ancien WebKit), sous l'en-tête collant de la page :
+// calcul à la main (getComputedStyle, getBoundingClientRect, document.scrollingElement).
 
 function zoneDefilante(el: HTMLElement): HTMLElement | null {
   let parent = el.parentElement;

@@ -1,5 +1,5 @@
 // Lot M (M1) : le calendrier des champs date ne fonctionnait pas dans les fenêtres du module
-// appareils sur macOS Catalina (Safari 13.1). Cause : la fenêtre (ModalShell) était une boîte
+// appareils sur l'ancien WebKit (macOS Catalina). Cause : la fenêtre (ModalShell) était une boîte
 // arrondie qui défilait (`max-h-[90vh] overflow-y-auto`) ; ce WebKit rogne alors les descendants
 // `position: fixed` (le calendrier). Les fenêtres des fiches travailleur, où il fonctionne,
 // défilent par leur fond plein écran. jsdom n'applique pas Tailwind : on vérifie les classes.
@@ -101,7 +101,7 @@ describe('Lot M — calendrier des champs date dans les fenêtres appareils', ()
     expect(dialogue.className).not.toMatch(ROGNE);
     const fond = dialogue.closest('[data-modal-fond]') as HTMLElement;
     expect(fond.className).toMatch(/overflow-y-auto/);
-    // Marges portées par un cadre intérieur (Safari 13 ignore le padding bas d'un flex qui défile).
+    // Marges portées par un cadre intérieur (l'ancien WebKit ignorait le padding bas d'un flex qui défile).
     const cadre = dialogue.parentElement as HTMLElement;
     expect(cadre.parentElement).toBe(fond);
     expect(cadre.className).toMatch(/min-h-full/);
