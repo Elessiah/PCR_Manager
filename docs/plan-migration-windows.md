@@ -49,6 +49,7 @@ Pour obtenir la configuration exacte, l'utilisateur saisit lui-même le Service 
 - Mises à jour Windows 11 Pro et BIOS Dell à jour.
 - **TPM 2.0 actif**, Secure Boot actif.
 - **BitLocker** activé, clé de récupération imprimée et **non envoyée dans le compte Microsoft**.
+- **BitLocker en XTS-AES-256** recommandé (lot W3) : stratégie de groupe puis re-chiffrement par l'utilisateur (désactiver puis réactiver BitLocker), procédure dans `docs/build-deploy.md`.
 - Compte local standard, pas administrateur, pour l'usage courant.
 - **Aucune synchronisation OneDrive** du dossier Documents ni des dossiers de PCR Manager.
 - Historique du presse-papiers et presse-papiers cloud désactivés (Win+V).
@@ -123,6 +124,13 @@ Mettre à jour CLAUDE.md, `security.md`, `build-deploy.md` et `testing.md` (prot
 - [ ] Aucune donnée en clair dans `%LOCALAPPDATA%` (hors `documents/`), `%APPDATA%`, `%TEMP%`, les journaux, l'Observateur d'événements, le presse-papiers ou les vidages mémoire.
 - [ ] Documents joints (PDF, JPG, PNG, DOCX) : « Ouvrir » les affiche avec l'application par défaut (Photos, Word, lecteur PDF) malgré la DACL privée de `documents/` (lot W1).
 - [ ] Mise en veille puis retour : session verrouillée.
+- [ ] Windows Hello (lot W2) : au premier lancement, « Windows Hello (recommandé) » ouvre bien la demande Hello de Windows (code PIN, visage ou empreinte), au premier plan ; un deuxième lancement redemande Hello.
+- [ ] TPM (lot W2) : `cle_totp.bin` / `cle_hello.bin` présents dans `%LOCALAPPDATA%\PCRManager`, plus d'élément `secrets_v2` dans le Gestionnaire d'identifiants ; `certutil -csp "Microsoft Platform Crypto Provider" -key` liste `PCRManager-cle-totp` / `PCRManager-cle-hello`.
+- [ ] Un autre compte Windows du Dell ne peut ni lire le dossier ni ouvrir la base (même en copiant les fichiers).
+- [ ] Win+L puis retour : écran « Session verrouillée » ; reconnexion par Hello ou code TOTP.
+- [ ] Saisie en cours (fiche travailleur ouverte et modifiée, non enregistrée) puis Win+L : après reconnexion, la saisie est retrouvée ; après fermeture de l'application, elle est perdue.
+- [ ] Paramètres : ajout du code TOTP (confirmé par Hello), retrait de Hello (confirmé par le code), impossible de retirer la dernière méthode ; rappel de sauvegarde affiché, puis effacé après un export chiffré.
+- [ ] Réinitialisation « EFFACER » : fichiers `cle_*.bin`, clés TPM et clé Hello `PCRManager` effacés (vérifier avec `certutil` et dans les options de connexion de Windows).
 - [ ] Réinitialisation « EFFACER » : tout est effacé, rien n'est lisible.
 - [ ] CI verte sur Windows et sur macOS (si le Mac est gardé) : `cargo test`, `npm run test:run`, E2E, build.
 

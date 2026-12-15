@@ -318,6 +318,60 @@ l'utilisateur du 15/12/2026, « le plus moderne, le plus sécurisé »).
   (décision utilisateur W1-Q2 : rien n'est changé si la pose échoue) ; l'utilisateur n'est pas
   prévenu à l'écran.
 
+## Clé de la base sous Windows : Windows Hello et TPM (lot W2, 15/12/2026)
+
+Code : `src-tauri/src/protection_cle.rs` (logique, testée avec un faux protecteur en mémoire),
+`protection_windows.rs` (CNG et `KeyCredentialManager`), `auth_windows.rs` (commandes,
+verrouillage). Le module se branche en décorateur du point d'extension `SecretStore` du lot W1 :
+l'élément combiné `secrets_v2` (clé de la base + secret TOTP) n'est plus jamais écrit dans le
+Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par méthode active.
+
+- **Code TOTP** (`cle_totp.bin`) : une clé RSA 2048 **non exportable** du TPM (« Microsoft
+  Platform Crypto Provider », nom `PCRManager-cle-totp`) enveloppe en RSA-OAEP-SHA256 une clé
+  AES-256-GCM aléatoire, qui chiffre le contenu. Sans TPM, la méthode est refusée.
+- **Windows Hello** (`cle_hello.bin`) : un défi aléatoire de 32 octets (non secret, dans le
+  fichier) est signé par la clé Hello (`KeyCredentialManager`, nom `PCRManager`, vérification de
+  l'utilisateur : code PIN, visage ou empreinte). KEK = HKDF-SHA256(signature, sel de 32 octets,
+  `PCRManager-win-hello-v1`) chiffre le contenu en AES-256-GCM, et le résultat est enveloppé une
+  seconde fois par une autre clé TPM non exportable (`PCRManager-cle-hello`). Le lien est donc
+  cryptographique (sans la signature Hello, pas de clé), pas seulement une demande de
+  consentement. L'activation signe deux fois le même défi : une signature instable (RSA-PSS
+  aléatoire) est refusée, puis le fichier est relu et déchiffré avant d'être gardé.
+- **Attestation** : une clé Hello purement logicielle (« attestation non prise en charge ») est
+  refusée ; si l'attestation est momentanément indisponible, l'activation est acceptée avec un
+  avertissement (la couche TPM reste là).
+- **Format versionné** : `PCRW` | version `1` | algorithme (`1` TPM, `2` Hello) | … ; l'en-tête
+  entier est la donnée authentifiée (AAD) de chaque couche AES-GCM : tout octet modifié est refusé.
+- **Les deux méthodes peuvent être actives** : chacune suffit pour ouvrir la base, la
+  protection vaut alors celle de la plus faible. Il reste toujours au moins une méthode active
+  (refusé côté Rust). Ajouter, retirer ou reconfigurer une méthode exige d'être connecté et une
+  confirmation par une méthode active (valable 2 minutes, consommée par l'opération).
+- **Migration** : un ancien `secrets_v2` du Gestionnaire d'identifiants (W1, DPAPI seul) avec
+  TOTP est ré-enveloppé par le TPM au premier démarrage ; l'ancien élément n'est supprimé
+  qu'après écriture, relecture et ouverture réussie de la base (schéma du lot I). Au premier
+  lancement, tant qu'aucune méthode n'est choisie, la clé reste en mémoire seulement : si
+  l'application est fermée avant le choix, la base vide créée est mise de côté au démarrage
+  suivant.
+- **Pas de code de récupération** (décision W2) : si Hello ou le TPM change (carte mère, TPM
+  effacé, compte Windows recréé), la clé ne se déchiffre plus. Un message clair l'explique ; la
+  base reste sur le disque, jamais supprimée ; seule issue : réinitialiser (« EFFACER ») puis
+  importer la dernière sauvegarde chiffrée. D'où le rappel de sauvegarde des Paramètres (30 jours
+  ou 50 créations, modifications ou suppressions).
+- **Verrouillage** : immédiat à la mise en veille (`PBT_APMSUSPEND`) et au verrouillage de la
+  session Windows (Win+L, `WTS_SESSION_LOCK`), détectés par Rust ; après 15 min sans clavier ni
+  souris ; au retour après 30 min d'application réduite. La base est fermée, les secrets en
+  mémoire effacés (`zeroize`) et la clé Hello dérivée oubliée. Une saisie non enregistrée reste
+  **en mémoire seulement** (jamais `localStorage`, `sessionStorage`, IndexedDB ni disque), cachée
+  derrière l'écran de verrouillage et retrouvée après la reconnexion ; fermer l'application la
+  perd.
+- **Réinitialisation** : efface aussi les deux fichiers, les clés TPM et la clé Hello ; le mot
+  « EFFACER » reste exigé et rien n'est lu ni renvoyé.
+- **Fournisseur logiciel** : le fournisseur CNG logiciel (« Microsoft Software Key Storage
+  Provider ») n'est utilisé qu'en développement (`debug_assertions`, poste sans TPM) ; un test
+  vérifie qu'il ne peut pas servir en version publiée.
+- **Compteur d'échecs TOTP** : gardé en mémoire (pas persisté) ; un redémarrage le remet à zéro,
+  mais le blocage temporaire et la durée de vie de 30 s du code limitent les essais.
+
 ## Surface IPC
 
 L'application expose les commandes Tauri suivantes à la couche frontend :
@@ -597,6 +651,20 @@ inversement).
   profil `EBWebView`, hors SQLCipher), et Crashpad peut écrire un vidage mémoire de la page en
   cas de plantage. Leur désactivation est prévue au lot W5 (décisions du 15/12/2026) ; aucune
   version n'est publiée avant la fin du lot W.
+- **Enveloppes Windows Hello et TPM classiques** (lot W3, 15/12/2026) : RSA-OAEP du TPM et
+  signature Hello (RSA) ne sont pas post-quantiques, et le TPM 2.0 ne propose aucun algorithme
+  post-quantique. Raison de l'acceptation : ces enveloppes ne quittent jamais le poste ; pour les
+  attaquer il faut le disque **et** la clé non exportable du TPM de ce poste (qui ne sort pas de la
+  puce), et le disque entier est chiffré par BitLocker (XTS-AES-256 recommandé, `build-deploy.md`).
+  La couche symétrique (AES-256-GCM, HKDF-SHA256) est déjà de force post-quantique.
+- **Hybride X25519 + ML-KEM-768 reporté au lot P** (décision W3) : aucun échange de clés ne
+  passe par le réseau tant que la saisie depuis le téléphone est en pause ; aucune crate
+  post-quantique n'est ajoutée avant ce besoin.
+- **Code TOTP** : protège contre une personne au clavier (sans le téléphone, pas de connexion),
+  **pas** contre un programme malveillant qui tourne sous le compte de l'utilisateur (il peut
+  demander au TPM de déchiffrer `cle_totp.bin`, la clé TPM ne demandant pas de code). Windows
+  Hello demande au contraire une vérification de l'utilisateur à chaque déchiffrement. Avec les
+  deux méthodes actives, la protection est celle de la plus faible (TOTP).
 - **Signatures ECDSA** (certificats du lot P) : une signature ne se casse pas après coup pour lire
   des données ; ML-DSA en hybride seulement si iOS l'accepte (à vérifier en P2/P3).
 
