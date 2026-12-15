@@ -96,10 +96,46 @@ function Test-CertificatConforme([System.Security.Cryptography.X509Certificates.
     $usages = @()
     if ($eku) { $usages = @($eku.EnhancedKeyUsages | ForEach-Object { $_.Value }) }
     if ($usages.Count -ne 1 -or $usages[0] -ne $OidSignatureCode) { $problemes += 'usage étendu « signature de code » seul attendu' }
+    # Contraintes de base présentes et « pas une autorité de certification » : le certificat va
+    # dans les racines de confiance du Dell, il ne doit jamais pouvoir en émettre d'autres.
+    $contraintes = @($certificat.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' })
+    if ($contraintes.Count -ne 1 -or $contraintes[0].CertificateAuthority) { $problemes += 'contrainte de base « pas une autorité de certification » attendue' }
     $maintenant = Get-Date
     if ($certificat.NotBefore -gt $maintenant -or $certificat.NotAfter -lt $maintenant) { $problemes += 'certificat hors de sa période de validité' }
     if ($certificat.NotAfter -gt $certificat.NotBefore.AddYears($DureeAnnees).AddDays(1)) { $problemes += "durée de plus de $DureeAnnees ans" }
     return $problemes
+}
+
+# Vrai si l'erreur (ou une erreur interne) est NTE_NOT_SUPPORTED (0x80090029).
+function Test-ErreurNonPriseEnCharge([Exception]$erreur) {
+    for ($e = $erreur; $e; $e = $e.InnerException) {
+        if ($e.HResult -eq 0x80090029) { return $true }
+    }
+    return $false
+}
+
+# Mot de passe du .pfx : tapé deux fois, identique, au moins 16 caractères. Comparaison sur
+# des copies en mémoire non gérée effacées aussitôt (aucune chaîne .NET en clair).
+function Read-MotDePassePfx {
+    Write-Host 'Mot de passe du .pfx (16 caractères au moins, noté hors ligne, jamais dans le dépôt) :'
+    $premier = Read-Host -AsSecureString
+    Write-Host 'Confirmer le mot de passe :'
+    $second = Read-Host -AsSecureString
+    if ($premier.Length -lt 16) { Stop-Erreur 'mot de passe trop court (16 caractères au moins) : rien n''est exporté.' }
+    if ($premier.Length -ne $second.Length) { Stop-Erreur 'les deux mots de passe diffèrent : rien n''est exporté.' }
+    $a = [Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($premier)
+    $b = [Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($second)
+    $identiques = $true
+    try {
+        for ($i = 0; $i -lt $premier.Length; $i++) {
+            if ([Runtime.InteropServices.Marshal]::ReadInt16($a, 2 * $i) -ne [Runtime.InteropServices.Marshal]::ReadInt16($b, 2 * $i)) { $identiques = $false }
+        }
+    } finally {
+        [Runtime.InteropServices.Marshal]::ZeroFreeGlobalAllocUnicode($a)
+        [Runtime.InteropServices.Marshal]::ZeroFreeGlobalAllocUnicode($b)
+    }
+    if (-not $identiques) { Stop-Erreur 'les deux mots de passe diffèrent : rien n''est exporté.' }
+    return $premier
 }
 
 function Invoke-Creer {
@@ -129,15 +165,16 @@ function Invoke-Creer {
         NotAfter          = (Get-Date).AddYears($DureeAnnees)
         # Usage étendu « signature de code » SEUL (pas de -Type CodeSigningCert, qui en ajouterait
         # un second) ; pas une autorité de certification.
-        TextExtension     = @("2.5.29.37={text}$OidSignatureCode", '2.5.29.19={text}false')
+        TextExtension     = @("2.5.29.37={text}$OidSignatureCode", '2.5.29.19={critical}{text}ca=false')
     }
     if (-not $PSCmdlet.ShouldProcess("Cert:\CurrentUser\My ($fournisseur, clé $exportable)", "Créer le certificat $Sujet RSA $TailleCle SHA-256, $DureeAnnees ans")) { return }
     try {
         $certificat = New-SelfSignedCertificate @parametres
     } catch {
-        if ($SansTpm) { throw }
         # Beaucoup de TPM 2.0 (firmware Intel PTT / AMD fTPM, puces anciennes) ne gèrent que
-        # RSA 2048 : RSA 3072 y échoue (NTE_NOT_SUPPORTED). Ne rien affaiblir ici.
+        # RSA 2048 : RSA 3072 y échoue (NTE_NOT_SUPPORTED, 0x80090029). Toute autre erreur
+        # (paramètre, extension, fournisseur) est rendue telle quelle, sans conseil sur le TPM.
+        if ($SansTpm -or -not (Test-ErreurNonPriseEnCharge $_.Exception)) { throw }
         Stop-Erreur ("le TPM de ce PC refuse de créer une clé RSA $TailleCle non exportable ($($_.Exception.Message)). " +
             "Options (décision de l'utilisateur) : une clé matérielle (carte à puce, jeton PIV) qui gère RSA $TailleCle, " +
             "ou -SansTpm (clé logicielle exportée dans un .pfx chiffré gardé hors ligne). Voir docs/build-deploy.md.")
@@ -148,10 +185,17 @@ function Invoke-Creer {
         Stop-Erreur ("certificat créé non conforme, supprimé : " + ($problemes -join ' ; '))
     }
     if ($SansTpm) {
-        Write-Host 'Mot de passe du .pfx (long, noté hors ligne, jamais dans le dépôt) :'
-        $motDePasse = Read-Host -AsSecureString
-        Export-PfxCertificate -Cert "Cert:\CurrentUser\My\$($certificat.Thumbprint)" -FilePath $Pfx -Password $motDePasse -CryptoAlgorithmOption AES256_SHA256 | Out-Null
-        Remove-Item -Path "Cert:\CurrentUser\My\$($certificat.Thumbprint)" -DeleteKey
+        # La clé logicielle exportable est retirée de ce PC dans tous les cas (mot de passe
+        # refusé, export en échec, clé USB retirée…).
+        $exporte = $false
+        try {
+            $motDePasse = Read-MotDePassePfx
+            Export-PfxCertificate -Cert "Cert:\CurrentUser\My\$($certificat.Thumbprint)" -FilePath $Pfx -Password $motDePasse -CryptoAlgorithmOption AES256_SHA256 | Out-Null
+            $exporte = $true
+        } finally {
+            Remove-Item -Path "Cert:\CurrentUser\My\$($certificat.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue
+            if (-not $exporte) { Write-Host 'Export non fait : la clé a été retirée de ce PC, relancer Creer.' -ForegroundColor Yellow }
+        }
         Write-Host "Clé exportée dans le .pfx chiffré puis retirée de ce PC." -ForegroundColor Green
     }
     Write-Host "Certificat créé. Empreinte : $($certificat.Thumbprint)" -ForegroundColor Green

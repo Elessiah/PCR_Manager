@@ -10,7 +10,15 @@ const ROOT = resolve(__dirname, '../..');
 const lire = (chemin: string) => readFileSync(resolve(ROOT, chemin), 'utf-8');
 
 interface ConfigTauri {
-  app: { windows: Array<{ contentProtected?: boolean; generalAutofillEnabled?: boolean; additionalBrowserArgs?: string }> };
+  app: {
+    windows: Array<{
+      label?: string;
+      create?: boolean;
+      contentProtected?: boolean;
+      generalAutofillEnabled?: boolean;
+      additionalBrowserArgs?: string;
+    }>;
+  };
   bundle: {
     targets: string[];
     windows: {
@@ -31,6 +39,17 @@ describe('tauri.conf.json (lot W5)', () => {
   it('fenetre_exclueDesCapturesDesSaCreation', () => {
     expect(CONFIG.app.windows).toHaveLength(1);
     expect(CONFIG.app.windows[0].contentProtected).toBe(true);
+  });
+
+  it('fenetre_creeeParLeCodeAvecUnEnvironnementSansRapportsDePlantage', () => {
+    // Créée dans `setup` (durcissement::creer_fenetre_principale) avec
+    // IsCustomCrashReportingEnabled : aucun rapport de plantage envoyé à Microsoft.
+    expect(CONFIG.app.windows[0].label).toBe('main');
+    expect(CONFIG.app.windows[0].create).toBe(false);
+    const durcissement = lire('src-tauri/src/durcissement.rs');
+    expect(durcissement).toContain('options.set_is_custom_crash_reporting_enabled(true);');
+    expect(durcissement).toContain('.with_environment(windows_impl::environnement_webview2(&dossier)?)');
+    expect(lire('src-tauri/src/lib.rs')).toContain('durcissement::creer_fenetre_principale(app)?;');
   });
 
   it('fenetre_saisieAutomatiqueDeWebView2Desactivee', () => {
@@ -64,12 +83,34 @@ describe('crochets NSIS (lot W5)', () => {
     );
   });
 
-  it('hooks_vidagesReduitsEtDirigesVersUnDossierNonInscriptible', () => {
+  it('hooks_vidagesReduitsEtDirigesVersUnFichierALaPlaceDuDossier', () => {
     const postInstall = HOOKS.slice(HOOKS.indexOf('!macro NSIS_HOOK_POSTINSTALL'), HOOKS.indexOf('!macro NSIS_HOOK_POSTUNINSTALL'));
     expect(postInstall).toContain('LocalDumps\\pcr-manager.exe" "DumpType" 1');
     expect(postInstall).toContain('LocalDumps\\pcr-manager.exe" "DumpFolder" "$INSTDIR\\vidages-desactives"');
-    // Le dossier n'est jamais créé par l'installeur.
+    // Un FICHIER vide occupe le chemin, posé avant la clé : aucun dossier de vidages ne peut y
+    // être créé (pas même par le service WER).
+    expect(postInstall).toMatch(/FileOpen \$0 "\$INSTDIR\\vidages-desactives" w\s+FileClose \$0/);
+    expect(postInstall.indexOf('FileOpen')).toBeLessThan(postInstall.indexOf('"DumpFolder"'));
     expect(HOOKS).not.toMatch(/CreateDirectory/i);
+  });
+
+  it('hooks_exclusionWerDeTousLesComptesPoseeEtRetiree', () => {
+    const [postInstall, postUninstall] = HOOKS.split('!macro NSIS_HOOK_POSTUNINSTALL');
+    const cle = 'SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\ExcludedApplications" "pcr-manager.exe"';
+    expect(postInstall).toContain(`WriteRegDWORD HKLM "${cle} 1`);
+    expect(postUninstall).toMatch(/\$UpdateMode <> 1/);
+    expect(postUninstall).toContain(`DeleteRegValue HKLM "${cle}`);
+    // Exclusion posée au démarrage par l'application (WerAddExcludedApplication, HKCU).
+    expect(postUninstall).toContain(`DeleteRegValue HKCU "${cle}`);
+    expect(postUninstall).toContain('Delete "$INSTDIR\\vidages-desactives"');
+  });
+
+  it('hooks_ecrituresDuRegistreLimiteesAPcrManager', () => {
+    const ecritures = [...HOOKS.matchAll(/^\s*(?:WriteReg\w+|DeleteReg\w+)\s+(\w+)\s+"([^"]+)"(?:\s+"([^"]*)")?/gm)];
+    expect(ecritures.length).toBeGreaterThan(0);
+    for (const [, , cle, valeur] of ecritures) {
+      expect(`${cle}|${valeur ?? ''}`).toMatch(/pcr-manager\.exe/);
+    }
   });
 
   it('hooks_retireLaCleALaDesinstallationSaufMiseAJour', () => {
@@ -80,7 +121,11 @@ describe('crochets NSIS (lot W5)', () => {
 
   it('hooks_aucunTelechargementNiSuppressionDeDonnees', () => {
     expect(HOOKS).not.toMatch(/NSISdl|inetc|https?:\/\//i);
-    expect(HOOKS).not.toMatch(/RmDir|Delete\s+"\$LOCALAPPDATA/i);
+    // Jamais de suppression récursive ni de dossier de données (seulement le fichier posé
+    // par l'installeur et le dossier d'installation s'il est vide).
+    expect(HOOKS).not.toMatch(/RMDir\s+\/r|\$LOCALAPPDATA|\$APPDATA|\$PROFILE/i);
+    const suppressions = [...HOOKS.matchAll(/^\s*(Delete|RMDir)\s+(.+)$/gm)].map((m) => `${m[1]} ${m[2].trim()}`);
+    expect(suppressions).toEqual(['Delete "$INSTDIR\\vidages-desactives"', 'RMDir "$INSTDIR"']);
   });
 });
 
@@ -94,7 +139,10 @@ describe('scripts/signature-windows.ps1 (lot W5)', () => {
   it('script_usageSignatureDeCodeSeulEtPasUneAutorite', () => {
     expect(SCRIPT).toContain("$OidSignatureCode = '1.3.6.1.5.5.7.3.3'");
     expect(SCRIPT).toContain('"2.5.29.37={text}$OidSignatureCode"');
-    expect(SCRIPT).toContain("'2.5.29.19={text}false'");
+    expect(SCRIPT).toContain("'2.5.29.19={critical}{text}ca=false'");
+    // Contrôlé après création (et avant tout import) : un seul basicConstraints, CA=false.
+    expect(SCRIPT).toContain("$contraintes = @($certificat.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' })");
+    expect(SCRIPT).toContain('$contraintes.Count -ne 1 -or $contraintes[0].CertificateAuthority');
     expect(SCRIPT).not.toMatch(/^\s*Type\s*=\s*'CodeSigningCert'/m);
   });
 
@@ -129,7 +177,28 @@ describe('scripts/signature-windows.ps1 (lot W5)', () => {
 
   it('script_echecDuTpmSansRepliSilencieuxVersUneCleExportableOu2048', () => {
     expect(SCRIPT).toContain('le TPM de ce PC refuse de créer une clé RSA $TailleCle non exportable');
+    // Conseil « TPM » seulement pour NTE_NOT_SUPPORTED ; toute autre erreur est rendue telle quelle.
+    expect(SCRIPT).toContain('if ($e.HResult -eq 0x80090029) { return $true }');
+    expect(SCRIPT).toContain('if ($SansTpm -or -not (Test-ErreurNonPriseEnCharge $_.Exception)) { throw }');
     expect(SCRIPT).not.toMatch(/KeyLength\s*=\s*2048/);
+  });
+
+  it('script_pfxExporteAvecUnMotDePasseConfirmeEtCleToujoursRetiree', () => {
+    const creer = SCRIPT.slice(SCRIPT.indexOf('function Invoke-Creer'), SCRIPT.indexOf('function Invoke-ExporterPublic'));
+    expect(SCRIPT).toContain("if ($premier.Length -lt 16) { Stop-Erreur");
+    expect(SCRIPT).toContain("if (-not $identiques) { Stop-Erreur");
+    expect(SCRIPT).toContain('ZeroFreeGlobalAllocUnicode($a)');
+    // Export dans un try, clé logicielle retirée dans le finally quoi qu'il arrive.
+    expect(creer).toMatch(/try \{\s+\$motDePasse = Read-MotDePassePfx\s+Export-PfxCertificate[\s\S]*?\} finally \{\s+Remove-Item -Path "Cert:\\CurrentUser\\My\\\$\(\$certificat\.Thumbprint\)" -DeleteKey/);
+    expect(creer).not.toMatch(/Read-Host -AsSecureString/);
+  });
+
+  it('motDePassePfx_seuilSeizeCaracteres_controleAvantLaComparaison', () => {
+    const lecture = SCRIPT.slice(SCRIPT.indexOf('function Read-MotDePassePfx'), SCRIPT.indexOf('function Invoke-Creer'));
+    expect(lecture).toContain('if ($premier.Length -lt 16)');
+    expect(lecture).not.toMatch(/Length -lt (?!16\))\d+/);
+    expect(lecture.indexOf('$premier.Length -lt 16')).toBeLessThan(lecture.indexOf('SecureStringToGlobalAllocUnicode'));
+    expect(lecture.indexOf('$premier.Length -ne $second.Length')).toBeLessThan(lecture.indexOf('SecureStringToGlobalAllocUnicode'));
   });
 
   it('script_pfxImporteRetireParSesPropresEmpreintes', () => {

@@ -4,14 +4,18 @@
 //!   (`WerAddExcludedApplication`, utilisateur courant) et un éventuel vidage ne contient pas le
 //!   tas (`WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP)`). L'installeur pose en plus
 //!   `LocalDumps\pcr-manager.exe\DumpCount = 0` (`src-tauri/windows/hooks.nsh`).
-//! - **Vidages de WebView2** (`EBWebView\Crashpad\reports`) : WebView2 ne permet pas de les
-//!   désactiver depuis Tauri ; ceux d'une exécution précédente sont supprimés au démarrage
-//!   (limite acceptée dans `docs/security.md`).
+//! - **Vidages de WebView2** (`EBWebView\Crashpad\reports`) : la fenêtre principale est créée
+//!   ici (`create: false` dans `tauri.conf.json`) avec un environnement WebView2 en « rapports
+//!   de plantage personnalisés » (`IsCustomCrashReportingEnabled`) : aucun rapport n'est envoyé
+//!   à Microsoft, les vidages restent dans le profil. Ceux d'une exécution précédente sont
+//!   supprimés au démarrage (Windows).
 //! - **Saisie automatique de WebView2** : remplissage automatique, enregistrement des mots de
 //!   passe et contrôle de réputation SmartScreen (appel réseau) désactivés sur la vue.
 //! - **Captures d'écran** : fenêtre exclue des captures (`WDA_EXCLUDEFROMCAPTURE`), activée par
 //!   défaut ; l'utilisateur peut l'autoriser dans les Paramètres (fichier marqueur sans donnée
-//!   personnelle ; absent ou illisible : exclusion active).
+//!   personnelle ; absent ou illisible : exclusion active). L'état affiché est relu sur la
+//!   fenêtre. Un programme du même compte peut créer le marqueur : limite acceptée
+//!   (`docs/security.md`), un tel programme peut aussi s'injecter dans le processus.
 //! - **Indexation Windows Search** : `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED` sur le dossier de
 //!   l'application et tout son contenu (dont `documents/`), sans jamais suivre de lien ni de
 //!   jonction ; vérifié par relecture.
@@ -71,7 +75,11 @@ pub fn enregistrer_exclusion_captures(dossier: &Path, exclure: bool) -> io::Resu
             Err(e) => return Err(e),
         }
     } else {
-        std::fs::create_dir_all(dossier)?;
+        // Jamais de création du dossier de l'application ici (il perdrait la DACL privée du
+        // lot W1, par exemple juste après une réinitialisation) : absent, erreur.
+        if !std::fs::symlink_metadata(dossier).is_ok_and(|m| m.is_dir() && !est_point_analyse(&m)) {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "dossier de l'application absent"));
+        }
         match crate::fichiers_prives::ecrire_fichier_prive(&chemin, b"") {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists && !exclusion_captures_demandee(Some(dossier)) => {}
@@ -101,7 +109,7 @@ pub const MESSAGE_CAPTURES_ECHEC: &str =
 pub async fn appliquer_exclusion_captures(app: &tauri::AppHandle, exclure: bool) -> Result<(), String> {
     use tauri::Manager;
     noter_exclusion_voulue(exclure);
-    let fenetre = app.get_webview_window("main").ok_or_else(|| MESSAGE_CAPTURES_ECHEC.to_string())?;
+    let fenetre = app.get_webview_window(FENETRE_PRINCIPALE).ok_or_else(|| MESSAGE_CAPTURES_ECHEC.to_string())?;
     #[cfg(target_os = "windows")]
     {
         let hwnd = fenetre.hwnd().map_err(|_| MESSAGE_CAPTURES_ECHEC.to_string())?.0 as isize;
@@ -129,13 +137,49 @@ pub async fn appliquer_exclusion_captures(app: &tauri::AppHandle, exclure: bool)
     }
 }
 
+/// État réel de la fenêtre principale (vrai : exclue des captures), relu sur la fenêtre
+/// (Windows). Si la fenêtre ne correspond pas au dernier état voulu (échec au démarrage, par
+/// exemple), l'état voulu est appliqué de nouveau ; s'il ne peut toujours pas l'être : erreur.
+/// Ailleurs : l'état voulu (aucune relecture possible).
+pub async fn etat_exclusion_captures(app: &tauri::AppHandle) -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use tauri::Manager;
+        let fenetre = app.get_webview_window(FENETRE_PRINCIPALE).ok_or_else(|| MESSAGE_CAPTURES_ECHEC.to_string())?;
+        let hwnd = fenetre.hwnd().map_err(|_| MESSAGE_CAPTURES_ECHEC.to_string())?.0 as isize;
+        let (tx, rx) = std::sync::mpsc::channel();
+        fenetre
+            .run_on_main_thread(move || {
+                let _ = tx.send(windows_impl::affinite_lue(hwnd));
+            })
+            .map_err(|_| MESSAGE_CAPTURES_ECHEC.to_string())?;
+        let lue = tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(std::time::Duration::from_secs(5)))
+            .await
+            .map_err(|_| MESSAGE_CAPTURES_ECHEC.to_string())?
+            .map_err(|_| MESSAGE_CAPTURES_ECHEC.to_string())?
+            .map_err(|_| MESSAGE_CAPTURES_ECHEC.to_string())?;
+        let voulue = exclusion_voulue();
+        if lue == affinite_attendue(voulue) {
+            return Ok(voulue);
+        }
+        eprintln!("[w5] fenêtre différente du réglage des captures : réglage appliqué de nouveau");
+        appliquer_exclusion_captures(app, voulue).await?;
+        Ok(voulue)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        Ok(exclusion_voulue())
+    }
+}
+
 /// Démarrage (fil principal, dans `setup`) : la fenêtre est créée exclue des captures
 /// (`contentProtected` de `tauri.conf.json`) ; le choix enregistré est appliqué et vérifié.
 pub fn appliquer_exclusion_au_demarrage(app: &tauri::App) {
     use tauri::Manager;
     let exclure = exclusion_captures_demandee(app.path().app_local_data_dir().ok().as_deref());
     noter_exclusion_voulue(exclure);
-    let Some(fenetre) = app.get_webview_window("main") else {
+    let Some(fenetre) = app.get_webview_window(FENETRE_PRINCIPALE) else {
         eprintln!("[w5] fenêtre principale introuvable : captures non réglées");
         return;
     };
@@ -156,6 +200,41 @@ pub fn appliquer_exclusion_au_demarrage(app: &tauri::App) {
     }
 }
 
+/// Étiquette de la fenêtre principale (`tauri.conf.json`).
+pub const FENETRE_PRINCIPALE: &str = "main";
+
+/// Démarrage (fil principal, dans `setup`, avant tout autre réglage de la fenêtre) : crée la
+/// fenêtre principale décrite dans `tauri.conf.json` (`create: false`). Windows : avec un
+/// environnement WebView2 sans envoi de rapports de plantage à Microsoft
+/// (`environnement_webview2`). Échec : erreur (l'application ne démarre pas sans cet
+/// environnement, jamais de repli vers celui de wry, qui enverrait les rapports).
+pub fn creer_fenetre_principale(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    use tauri::Manager;
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == FENETRE_PRINCIPALE)
+        .ok_or("fenêtre principale absente de tauri.conf.json")?
+        .clone();
+    let constructeur = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
+    #[cfg(target_os = "windows")]
+    let constructeur = {
+        // Même dossier de profil que celui que Tauri impose sous Windows (dossier local de
+        // l'application), créé comme Tauri le fait avant la vue.
+        let dossier = app.path().app_local_data_dir()?;
+        std::fs::create_dir_all(&dossier)?;
+        constructeur.with_environment(windows_impl::environnement_webview2(&dossier)?)
+    };
+    constructeur.build()?;
+    Ok(())
+}
+
+/// Arguments de WebView2 : ceux que wry pose par défaut (mini-menu, menu PDF et SmartScreen
+/// désactivés), repris tels quels puisque l'environnement est créé ici.
+pub const ARGUMENTS_WEBVIEW2: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+
 /// Démarrage : application exclue des rapports d'erreurs Windows, vidages sans le tas.
 pub fn exclure_des_rapports_wer() {
     #[cfg(target_os = "windows")]
@@ -166,7 +245,7 @@ pub fn exclure_des_rapports_wer() {
 /// de la fenêtre principale, vérifiés par relecture (échec journalisé sans donnée).
 pub fn configurer_webview(app: &tauri::App) {
     use tauri::Manager;
-    let Some(fenetre) = app.get_webview_window("main") else { return };
+    let Some(fenetre) = app.get_webview_window(FENETRE_PRINCIPALE) else { return };
     #[cfg(target_os = "windows")]
     {
         let resultat = fenetre.with_webview(|vue| {
@@ -183,7 +262,7 @@ pub fn configurer_webview(app: &tauri::App) {
 }
 
 /// Dossier des rapports de plantage de WebView2 dans le profil (`EBWebView`).
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 pub fn dossier_vidages_webview2(base: &Path) -> std::path::PathBuf {
     base.join("EBWebView").join("Crashpad").join("reports")
 }
@@ -191,6 +270,7 @@ pub fn dossier_vidages_webview2(base: &Path) -> std::path::PathBuf {
 /// Supprime les vidages (`*.dmp`, fichiers ordinaires seulement, jamais à travers un lien) que
 /// WebView2 a laissés dans le profil lors d'une exécution précédente. Rend le nombre supprimé.
 /// Un fichier encore ouvert (plantage en cours de traitement) est laissé au lancement suivant.
+#[cfg(target_os = "windows")]
 pub fn purger_vidages_webview2(base: &Path) -> usize {
     // Aucun lien ni jonction sur le chemin, du profil jusqu'aux rapports.
     let mut courant = base.to_path_buf();
@@ -232,9 +312,12 @@ fn est_point_analyse(m: &std::fs::Metadata) -> bool {
 /// l'application et tout son contenu exclus de l'indexation Windows Search (Windows seulement).
 pub fn au_demarrage(base: Option<&Path>) {
     let Some(base) = base else { return };
-    let supprimes = purger_vidages_webview2(base);
-    if supprimes > 0 {
-        eprintln!("[w5] {supprimes} rapport(s) de plantage de WebView2 supprimé(s)");
+    #[cfg(target_os = "windows")]
+    {
+        let supprimes = purger_vidages_webview2(base);
+        if supprimes > 0 {
+            eprintln!("[w5] {supprimes} rapport(s) de plantage de WebView2 supprimé(s)");
+        }
     }
     #[cfg(target_os = "windows")]
     if let Err(echecs) = windows_impl::exclure_de_l_indexation(base) {
@@ -318,6 +401,62 @@ pub(crate) mod windows_impl {
         } else {
             Err(format!("affinité relue {lue:#x}"))
         }
+    }
+
+    /// Affinité d'affichage actuelle de `hwnd` (fil de la fenêtre).
+    pub(crate) fn affinite_lue(hwnd: isize) -> Result<u32, String> {
+        let hwnd = HWND(hwnd as *mut std::ffi::c_void);
+        let mut lue = u32::MAX;
+        // SAFETY: pointeur valide sur un u32 local ; un handle invalide fait échouer l'appel.
+        unsafe { GetWindowDisplayAffinity(hwnd, &mut lue) }.map_err(hresult)?;
+        Ok(lue)
+    }
+
+    /// Options de l'environnement WebView2 de la fenêtre principale : rapports de plantage
+    /// personnalisés (rien n'est envoyé à Microsoft ; vidages laissés dans le profil, purgés au
+    /// démarrage) et arguments par défaut de wry.
+    pub(crate) fn options_environnement() -> webview2_com::CoreWebView2EnvironmentOptions {
+        let options = webview2_com::CoreWebView2EnvironmentOptions::default();
+        // SAFETY: objet local, pas encore partagé avec WebView2.
+        unsafe {
+            options.set_additional_browser_arguments(super::ARGUMENTS_WEBVIEW2.to_string());
+            options.set_is_custom_crash_reporting_enabled(true);
+        }
+        options
+    }
+
+    /// Crée l'environnement WebView2 (profil dans `dossier`) avec `options_environnement`.
+    /// Fil principal (pompe de messages pendant la création, comme wry).
+    pub(crate) fn environnement_webview2(
+        dossier: &Path,
+    ) -> Result<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment, String> {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2EnvironmentOptions,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let options = ICoreWebView2EnvironmentOptions::from(options_environnement());
+        // SAFETY: chaînes et options vivantes pendant l'appel ; le gestionnaire ne fait
+        // qu'envoyer le résultat sur le canal.
+        unsafe {
+            CreateCoreWebView2EnvironmentWithOptions(
+                PCWSTR::null(),
+                &windows::core::HSTRING::from(dossier.as_os_str()),
+                &options,
+                &webview2_com::CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
+                    move |code, environnement| {
+                        let resultat = code.and_then(|()| {
+                            environnement.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))
+                        });
+                        let _ = tx.send(resultat);
+                        Ok(())
+                    },
+                )),
+            )
+        }
+        .map_err(|e| format!("environnement WebView2 non créé : {}", hresult(e)))?;
+        webview2_com::wait_with_pump(rx)
+            .map_err(|_| "environnement WebView2 non créé".to_string())?
+            .map_err(|e| format!("environnement WebView2 non créé : {}", hresult(e)))
     }
 
     /// Closure du fil de la fenêtre : applique le **dernier** état voulu (pas forcément
@@ -496,11 +635,35 @@ mod tests {
     }
 
     #[test]
-    fn autoriser_les_captures_cree_le_dossier_manquant() {
+    fn autoriser_les_captures_ne_cree_jamais_le_dossier_manquant() {
         let dir = tempfile::tempdir().unwrap();
         let sous = dir.path().join("PCRManager");
-        enregistrer_exclusion_captures(&sous, false).unwrap();
-        assert!(!exclusion_captures_demandee(Some(&sous)));
+        assert!(enregistrer_exclusion_captures(&sous, false).is_err());
+        assert!(!sous.exists(), "dossier jamais recréé (DACL du lot W1)");
+        assert!(exclusion_captures_demandee(Some(&sous)));
+        // Exclure sans dossier : rien à faire, aucune erreur.
+        enregistrer_exclusion_captures(&sous, true).unwrap();
+        assert!(!sous.exists());
+    }
+
+    #[test]
+    fn autoriser_les_captures_refuse_un_lien_a_la_place_du_dossier() {
+        let dir = tempfile::tempdir().unwrap();
+        let cible = dir.path().join("cible");
+        std::fs::create_dir(&cible).unwrap();
+        let lien = dir.path().join("PCRManager");
+        crate::fichiers_prives::lien_dossier_pour_test(&lien, &cible);
+        assert!(enregistrer_exclusion_captures(&lien, false).is_err());
+        assert!(!cible.join(FICHIER_CAPTURES_AUTORISEES).exists());
+    }
+
+    #[test]
+    fn fenetre_principale_et_arguments_webview2() {
+        assert_eq!(FENETRE_PRINCIPALE, "main");
+        // Arguments par défaut de wry gardés : SmartScreen (appel réseau) reste désactivé.
+        assert!(ARGUMENTS_WEBVIEW2.contains("msSmartScreenProtection"));
+        assert!(ARGUMENTS_WEBVIEW2.starts_with("--disable-features="));
+        assert!(!ARGUMENTS_WEBVIEW2.contains("proxy"));
     }
 
     #[test]
@@ -534,6 +697,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "windows")]
     fn purge_des_vidages_webview2_ne_supprime_que_les_dmp() {
         let dir = tempfile::tempdir().unwrap();
         let rapports = dossier_vidages_webview2(dir.path());
@@ -550,6 +714,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "windows")]
     fn purge_sans_profil_ne_fait_rien() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(purger_vidages_webview2(dir.path()), 0);
@@ -557,6 +722,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "windows")]
     fn purge_ne_suit_pas_un_lien_vers_d_autres_vidages() {
         let dir = tempfile::tempdir().unwrap();
         let dehors = dir.path().join("dehors");
@@ -575,6 +741,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "windows")]
     fn au_demarrage_purge_les_vidages() {
         let dir = tempfile::tempdir().unwrap();
         let rapports = dossier_vidages_webview2(dir.path());
@@ -593,6 +760,16 @@ mod tests {
 
         fn non_indexe(chemin: &std::path::Path) -> bool {
             std::fs::symlink_metadata(chemin).unwrap().file_attributes() & NON_INDEXE != 0
+        }
+
+        #[test]
+        fn environnement_webview2_sans_envoi_des_rapports_de_plantage() {
+            let options = options_environnement();
+            // SAFETY: lecture d'un objet local.
+            unsafe {
+                assert!(options.is_custom_crash_reporting_enabled());
+                assert_eq!(options.additional_browser_arguments(), super::super::ARGUMENTS_WEBVIEW2);
+            }
         }
 
         #[test]
@@ -689,6 +866,23 @@ mod tests {
             detruire(hwnd);
             exclure.unwrap();
             autoriser.unwrap();
+        }
+
+        #[test]
+        fn affinite_lue_rend_l_affinite_reelle_de_la_fenetre() {
+            let hwnd = fenetre_de_test();
+            appliquer_affinite(hwnd, true).unwrap();
+            let exclue = super::super::windows_impl::affinite_lue(hwnd);
+            appliquer_affinite(hwnd, false).unwrap();
+            let autorisee = super::super::windows_impl::affinite_lue(hwnd);
+            detruire(hwnd);
+            assert_eq!(exclue, Ok(0x11));
+            assert_eq!(autorisee, Ok(0));
+        }
+
+        #[test]
+        fn affinite_lue_fenetre_invalide_refusee() {
+            assert!(super::super::windows_impl::affinite_lue(0x7FFF_0000).is_err());
         }
 
         #[test]

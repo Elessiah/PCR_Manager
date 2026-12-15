@@ -40,11 +40,8 @@ pub fn run() {
             // Échecs de code TOTP comptés par le TPM : un redémarrage ne les remet pas à zéro.
             auth_totp::charger_echecs(&session, app.path().app_local_data_dir().ok().as_deref(), protecteur.clone());
             app.manage(session);
-            // Lot W5 : rapports d'erreurs Windows, captures d'écran (exclues par défaut) et
-            // saisie automatique de WebView2, avant tout affichage de données.
+            // Lot W5 : rapports d'erreurs Windows exclus avant la création de la vue.
             durcissement::exclure_des_rapports_wer();
-            durcissement::appliquer_exclusion_au_demarrage(app);
-            durcissement::configurer_webview(app);
             app.manage(commands::import_travailleurs_excel::ImportExcelState::default());
             // Construction sans lecture : le trousseau n'est lu qu'au premier besoin.
             // Dossier de données inconnu : jamais le dossier courant (trousseau ni lu ni écrit).
@@ -78,6 +75,15 @@ pub fn run() {
             // Sauvegardes en cours d'une exécution précédente : supprimées (dossier seul, sans
             // trousseau ni base).
             commands::sauvegarde_flux::purger_au_demarrage(app.path().app_local_data_dir().ok().as_deref());
+
+            // Lot W5 : fenêtre principale créée en dernier (tous les états gérés avant que la page
+            // n'appelle une commande), exclue des captures dès sa création (`contentProtected`),
+            // avec un environnement WebView2 qui n'envoie aucun rapport de plantage ; puis
+            // réglage des captures enregistré et saisie automatique de WebView2 désactivée, avant
+            // tout affichage de données.
+            durcissement::creer_fenetre_principale(app)?;
+            durcissement::appliquer_exclusion_au_demarrage(app);
+            durcissement::configurer_webview(app);
 
             Ok(())
         })

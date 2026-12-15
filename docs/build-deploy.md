@@ -113,13 +113,17 @@ Paramètres clés :
   déjà un programme sous le compte de l'utilisateur) ; la CI ne produit qu'un installeur non
   signé, sans cette vérification.
 - **Fenêtre** (lot W5) : `contentProtected: true` (exclue des captures d'écran dès sa
-  création, réglable dans Paramètres › Écran) et `generalAutofillEnabled: false` ; gardés par
+  création, réglable dans Paramètres › Écran) et `generalAutofillEnabled: false` ;
+  `create: false` : la fenêtre est créée dans `setup` avec un environnement WebView2 qui
+  n'envoie aucun rapport de plantage (`docs/security.md`) ; gardés par
   `src/test/durcissement-windows.test.ts`.
 - **Installeur NSIS** (lot W5) : `installMode: perMachine` (installé dans `Program Files`,
   droits d'administrateur à l'installation et à la désinstallation) ; crochets
-  `src-tauri/windows/hooks.nsh` : clé `LocalDumps\pcr-manager.exe` `DumpCount = 0` (aucun vidage
-  mémoire local par Windows), avec `DumpType = 1` et un `DumpFolder` jamais créé sous
-  `Program Files` par sécurité, retirée à la désinstallation. Désinstallation : la case
+  `src-tauri/windows/hooks.nsh` : `ExcludedApplications\pcr-manager.exe = 1` (HKLM) et clé
+  `LocalDumps\pcr-manager.exe` `DumpCount = 0` (aucun vidage mémoire local par Windows), avec
+  `DumpType = 1` et un `DumpFolder` qui est un fichier vide sous `Program Files` (aucun dossier
+  de vidages ne peut y être créé) ; tout est retiré à la désinstallation (avec l'exclusion
+  HKCU du compte qui désinstalle), sauf mise à jour. Désinstallation : la case
   « Supprimer les données de l'application » de Tauri est gardée, **décochée par défaut**
   (décision utilisateur) ; voir `docs/security.md` (ce qu'elle efface et n'efface pas).
 
@@ -273,7 +277,10 @@ créé, importé ni signé). Le certificat, sa clé, un éventuel `.pfx` et son 
 **TPM du PC de signature** (fournisseur « Microsoft Platform Crypto Provider ») ; une clé
 matérielle (carte à puce, jeton FIDO/PIV) convient aussi. Seulement si ce PC n'a pas de TPM :
 clé logicielle exportée dans un `.pfx` chiffré (AES-256) gardé hors ligne (clé USB rangée),
-puis retirée du PC. **Limite à vérifier** : beaucoup de TPM 2.0 (firmware Intel PTT, AMD
+puis retirée du PC dans tous les cas, même si l'export échoue ; le mot de passe du `.pfx` est
+tapé deux fois et fait au moins 16 caractères (sinon rien n'est exporté). Le script vérifie
+aussi que le certificat porte `basicConstraints` CA=false ; une erreur de création autre que
+« algorithme non pris en charge » par le TPM est affichée telle quelle. **Limite à vérifier** : beaucoup de TPM 2.0 (firmware Intel PTT, AMD
 fTPM, puces anciennes) ne gèrent que RSA 2048 ; la création s'arrête alors avec un message
 clair, sans rien créer. Choisir entre une clé matérielle RSA 3072, `-SansTpm`, ou RSA 2048
 dans le TPM est une **décision requise** de l'utilisateur (le script ne descend jamais seul à

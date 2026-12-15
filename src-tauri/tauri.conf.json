@@ -11,6 +11,8 @@
   "app": {
     "windows": [
       {
+        "label": "main",
+        "create": false,
         "title": "PCR Manager",
         "width": 1280,
         "height": 800,

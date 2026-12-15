@@ -327,12 +327,19 @@ aucune donnée n'est journalisé ; un échec ne bloque jamais l'application.
 - **Rapports d'erreurs Windows (WER)** : au démarrage, `WerAddExcludedApplication` (compte
   courant, HKCU) exclut `pcr-manager.exe` des rapports, et `WerSetFlags(NOHEAP)` retire le tas
   d'un éventuel vidage. L'installeur (par machine, donc administrateur) pose
-  `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\pcr-manager.exe\DumpCount = 0`,
-  retirée à la désinstallation (sauf mise à jour). Cette clé par application active les vidages
-  locaux de l'exécutable si Windows ne lit pas 0 comme « aucun » (revue W5) : par sécurité,
-  `DumpType = 1` (le plus petit format) et `DumpFolder = <Program Files>\PCR Manager\vidages-desactives`
-  (jamais créé, non inscriptible par le compte de l'utilisateur). Effet à confirmer sur le Dell
-  (plan §5) ; s'il reste un vidage, retirer la clé (décision requise).
+  `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\ExcludedApplications\pcr-manager.exe = 1`
+  (exclusion pour tous les comptes) et
+  `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\pcr-manager.exe\DumpCount = 0`.
+  Cette clé par application active les vidages locaux de l'exécutable si Windows ne lit pas 0
+  comme « aucun » (revue W5) : par sécurité, `DumpType = 1` (le plus petit format) et
+  `DumpFolder = <Program Files>\PCR Manager\vidages-desactives`, qui est un **fichier vide**
+  posé par l'installeur (revue de sécurité W5, cycle 1) : aucun compte, pas même le service WER
+  (SYSTEM), ne peut y créer de dossier ni y écrire un vidage (avant, un dossier absent pouvait
+  être créé par WER avec les droits hérités de `Program Files`, lisibles par tous les comptes).
+  À la désinstallation (sauf mise à jour) : les deux valeurs HKLM, l'exclusion HKCU du compte
+  qui désinstalle et le fichier sont retirés (l'exclusion HKCU d'un autre compte qui a lancé
+  l'application reste : une valeur sans donnée, au seul nom `pcr-manager.exe`). Effet à
+  confirmer sur le Dell (plan §5) ; s'il reste un vidage, retirer la clé (décision requise).
 - **WebView2** : remplissage automatique (`generalAutofillEnabled: false` dans la configuration,
   puis `IsGeneralAutofillEnabled`), enregistrement des mots de passe (`IsPasswordAutosaveEnabled`)
   et contrôle de réputation SmartScreen (`IsReputationCheckingRequired`, appel réseau)
@@ -348,9 +355,17 @@ aucune donnée n'est journalisé ; un échec ne bloque jamais l'application.
   un état abandonné, et un échec remet l'état enregistré. Seul l'état « captures autorisées » est enregistré, par un fichier
   vide `captures_ecran_autorisees` (aucune donnée personnelle) : absent, illisible, dossier ou
   lien, la fenêtre reste exclue. « EFFACER » le supprime et réexclut la fenêtre. Commandes
-  `captures_ecran_etat` / `captures_ecran_definir` (session exigée). Limite : un programme qui
-  tourne sous le compte de l'utilisateur peut retirer l'affinité ou lire l'écran autrement ;
-  l'appareil photo d'un téléphone n'est évidemment pas concerné.
+  `captures_ecran_etat` / `captures_ecran_definir` (session exigée, vérifiée de nouveau une fois
+  le verrou du réglage pris : une commande en attente derrière « EFFACER » ne réécrit jamais le
+  marqueur ; le dossier de l'application n'est jamais recréé par ce réglage).
+  `captures_ecran_etat` relit l'affinité de la fenêtre (pas seulement le fichier) et réapplique
+  le réglage si elle diffère (échec au démarrage) ; s'il ne peut pas l'être : erreur affichée.
+  **Limite acceptée** (revue W5) : un programme qui tourne sous le compte de l'utilisateur peut
+  créer le marqueur (captures autorisées aux lancements suivants), retirer l'affinité en
+  s'injectant dans le processus ou lire l'écran autrement ; aucun état gardé hors de la base ne
+  peut l'en empêcher, comme pour le TOTP (« protège contre une personne au clavier, pas contre
+  un logiciel malveillant du compte »). Le réglage est visible dans Paramètres › Écran.
+  L'appareil photo d'un téléphone n'est évidemment pas concerné.
 - **Indexation Windows Search** : `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED` posé au démarrage (après
   la DACL du lot W1) sur `%LOCALAPPDATA%\PCRManager` et tout son contenu, dont `documents/`,
   `pcr.db` et le profil `EBWebView`, par handle ouvert sans suivre de lien
@@ -764,14 +779,16 @@ inversement).
   pseudo-aléatoire. Pas de passage à SHA-256.
 - **Vidages Crashpad de WebView2** (lot W5) : en cas de plantage du moteur d'affichage,
   WebView2 peut écrire un vidage mémoire (contenu de la page, donc des données affichées) dans
-  `%LOCALAPPDATA%\PCRManager\EBWebView\Crashpad\reports`. Tauri ne donne pas accès aux
-  options d'environnement de WebView2 (`IsCustomCrashReportingEnabled` : pas d'envoi à
-  Microsoft, sans empêcher l'écriture locale) ; aucun réglage connu ne désactive l'écriture.
-  Atténuation : le dossier est privé (DACL du lot W1), exclu de l'indexation, sur un disque
-  BitLocker, et les vidages `*.dmp` d'une exécution précédente sont supprimés au démarrage
-  (suppression ordinaire). L'envoi éventuel à Microsoft dépend des données de diagnostic de
-  Windows : les régler sur « Données de diagnostic requises » et vérifier sur le Dell
-  (plan §5).
+  `%LOCALAPPDATA%\PCRManager\EBWebView\Crashpad\reports`. **Aucun envoi à Microsoft** : la
+  fenêtre principale est créée par le code (`create: false` dans `tauri.conf.json`,
+  `durcissement::creer_fenetre_principale`) avec un environnement WebView2 en
+  `IsCustomCrashReportingEnabled = true` (revue de sécurité W5, cycle 1 :
+  `WebviewWindowBuilder::with_environment`), mêmes arguments que wry par défaut ; si cet
+  environnement ne peut pas être créé, l'application ne démarre pas (jamais de repli vers
+  l'environnement par défaut). Aucun réglage connu ne désactive l'écriture locale : limite
+  acceptée. Atténuation : le dossier est privé (DACL du lot W1), exclu de l'indexation, sur un
+  disque BitLocker, et les vidages `*.dmp` d'une exécution précédente sont supprimés au
+  démarrage (suppression ordinaire). À vérifier sur le Dell (plan §5).
 - **Saisie automatique de WebView2** : désactivée au lot W5 (voir « Durcissement propre à
   Windows »). Les données qu'une version antérieure du lot W aurait enregistrées dans
   `EBWebView\Default\Web Data` restent jusqu'à « EFFACER » (aucune version publiée avant la fin
