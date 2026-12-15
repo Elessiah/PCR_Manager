@@ -30,16 +30,28 @@ const DOCUMENTS_V1_9_0: [(&str, &[u8]); 5] = [
     ("kbis-demo.pdf", b"%PDF-1.7 kbis de demonstration (fixture W6)"),
 ];
 
-/// Poste Windows neuf, comme au premier lancement en production : `run_migrations` sur une
-/// base vide, avec l'établissement n°1 sans nom que crée la production (`creer_premier_etablissement`,
-/// posé avant les migrations : en debug, `run_migrations` insérerait sinon le seed de
-/// démonstration dans une base sans établissement).
+/// Poste Windows neuf : même état final qu'au premier lancement en production, mais pas le même
+/// ordre. La production (release) passe `run_migrations` sur une base vide, puis crée
+/// l'établissement n°1 sans nom (`creer_premier_etablissement`) et ses délais d'alerte
+/// (`completer_delais_etablissements`). Ici (tests en debug), le n°1 est créé AVANT les
+/// migrations, sinon `run_migrations` insérerait le seed de démonstration dans la base sans
+/// établissement ; ses délais sont alors posés par la migration 11 ou par la fin de
+/// `run_migrations`. Les assertions vérifient cet état final (n°1 vide avec un jeu complet de
+/// délais, aucune donnée, dernière version du schéma).
 fn poste_neuf() -> rusqlite::Connection {
     let mut conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.execute_batch(include_str!("../schema.sql")).unwrap();
     assert_eq!(crate::db::creer_premier_etablissement(&conn).unwrap(), 1);
     crate::db::run_migrations(&mut conn).unwrap();
-    assert_eq!((compter(&conn, "etablissement"), compter(&conn, "travailleur")), (1, 0));
+    assert_eq!(texte(&conn, "SELECT denomination FROM etablissement WHERE id = 1", []).as_deref(), Some(""));
+    assert_eq!((compter(&conn, "etablissement"), compter(&conn, "travailleur"), compter(&conn, "appareil")), (1, 0, 0));
+    assert!(compter(&conn, "habilitation_config") > 0);
+    assert_eq!(compter(&conn, "etablissement_delai_alerte"), compter(&conn, "habilitation_config"));
+    // Rejouer les migrations (second lancement) ne change rien : la base est à jour.
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    crate::db::run_migrations(&mut conn).unwrap();
+    assert_eq!(conn.query_row::<i64, _, _>("PRAGMA user_version", [], |r| r.get(0)).unwrap(), version);
+    assert_eq!(compter(&conn, "etablissement_delai_alerte"), compter(&conn, "habilitation_config"));
     conn
 }
 
@@ -369,10 +381,14 @@ fn fixture_v1_9_0_echeances_des_appareils_identiques_apres_import() {
     assert_eq!(orphelins, 0);
 }
 
-/// Attendu pour un travailleur : (nom, dosimétries inscrites, échéance formation RP
-/// travailleurs, échéance formation RP patients, échéance visite médicale, évaluation ok,
+/// Fenêtre de validité d'un item daté : (date du seed, échéance) ; date du seed vide pour une
+/// date de péremption (seule l'échéance compte).
+type Fenetre = Option<(&'static str, &'static str)>;
+
+/// Attendu pour un travailleur : (nom, dosimétries inscrites, fenêtre formation RP
+/// travailleurs, fenêtre formation RP patients, fenêtre visite médicale, évaluation ok,
 /// formations aux appareils ok).
-type HabilitationAttendue = (&'static str, bool, Option<&'static str>, Option<&'static str>, Option<&'static str>, bool, bool);
+type HabilitationAttendue = (&'static str, bool, Fenetre, Fenetre, Fenetre, bool, bool);
 
 #[test]
 fn fixture_v1_9_0_statuts_d_habilitation_identiques_apres_import() {
@@ -380,10 +396,12 @@ fn fixture_v1_9_0_statuts_d_habilitation_identiques_apres_import() {
     let mut conn = poste_neuf();
     importer_fixture(base.path(), &mut conn);
 
-    // Les statuts dépendent du jour (comme dans l'application) : chaque item est valide tant
-    // que son échéance, écrite ici depuis le seed, n'est pas dépassée.
-    // Toutes les dates du seed sont passées : seule l'échéance compte. Le jour est relu après les
-    // calculs ; s'il a changé (minuit), le test recommence sur le nouveau jour.
+    // Les statuts dépendent du jour (comme dans l'application, `chrono::Local`) : chaque item
+    // daté est valide si le jour est dans sa fenêtre [date du seed, échéance], écrite ici depuis
+    // le seed (même règle que `check_date_within_years` / `check_date_with_months` : une date
+    // future n'est pas valide ; date de péremption : seule l'échéance compte). Le test vaut donc
+    // pour n'importe quel jour, même avec une horloge fausse. Le jour est relu après les calculs ;
+    // s'il a changé (minuit), le test recommence sur le nouveau jour.
     loop {
         let aujourd_hui = chrono::Local::now().date_naive().format("%Y-%m-%d").to_string();
         let resultats = statuts(&conn);
@@ -407,20 +425,22 @@ fn statuts(conn: &rusqlite::Connection) -> Vec<(String, crate::models::Habilitat
 }
 
 fn verifier_statuts(aujourd_hui: &str, statuts: &[(String, crate::models::HabilitationStatus)]) {
-    let valide = |echeance: Option<&str>| echeance.is_some_and(|e| aujourd_hui <= e);
+    let valide = |fenetre: Fenetre| fenetre.is_some_and(|(debut, fin)| debut <= aujourd_hui && aujourd_hui <= fin);
     let attendus: [HabilitationAttendue; 6] = [
-        // Affecté à l'appareil 1 (formé), aucune évaluation : compétences non acquises.
-        ("Martin", true, Some("2027-02-10"), Some("2029-05-20"), Some("2027-03-10"), false, true),
+        // Formation RP travailleurs + 3 ans, RP patients + 7 ans, visite (sans durée ni
+        // péremption) + 1 an. Affecté à l'appareil 1 (formé), aucune évaluation : compétences
+        // non acquises.
+        ("Martin", true, Some(("2024-02-10", "2027-02-10")), Some(("2022-05-20", "2029-05-20")), Some(("2026-03-10", "2027-03-10")), false, true),
         // Affecté aux appareils 1 et 2 (formé aux deux), aucune évaluation.
-        ("Dubois", true, Some("2026-06-15"), Some("2031-03-15"), Some("2026-06-20"), false, true),
+        ("Dubois", true, Some(("2023-06-15", "2026-06-15")), Some(("2024-03-15", "2031-03-15")), Some(("2025-06-20", "2026-06-20")), false, true),
         // Pas de dosimétrie opérationnelle, ni de formation RP patients ; aucune affectation.
-        ("Leroy", false, Some("2025-11-08"), None, Some("2025-09-25"), true, true),
+        ("Leroy", false, Some(("2022-11-08", "2025-11-08")), None, Some(("2024-09-25", "2025-09-25")), true, true),
         // Affecté à l'appareil 1 sans formation (« À former »).
-        ("Bernard", true, Some("2028-01-20"), None, Some("2027-03-01"), false, false),
+        ("Bernard", true, Some(("2025-01-20", "2028-01-20")), None, Some(("2026-03-01", "2027-03-01")), false, false),
         // Visite à durée choisie (24 mois) ; évaluation entièrement « A » ; formée à son appareil.
-        ("Petit", true, Some("2028-03-12"), Some("2031-10-01"), Some("2027-09-30"), true, true),
+        ("Petit", true, Some(("2025-03-12", "2028-03-12")), Some(("2024-10-01", "2031-10-01")), Some(("2025-09-30", "2027-09-30")), true, true),
         // Visite à date de péremption ; aucune affectation.
-        ("Moreau", false, Some("2024-05-17"), None, Some("2027-01-15"), true, true),
+        ("Moreau", false, Some(("2021-05-17", "2024-05-17")), None, Some(("", "2027-01-15")), true, true),
     ];
     assert_eq!(statuts.len(), attendus.len());
     for (nom, dosimetries, rp_trav, rp_pat, visite, evaluation, formations) in attendus {
@@ -442,6 +462,120 @@ fn verifier_statuts(aujourd_hui: &str, statuts: &[(String, crate::models::Habili
         };
         assert_eq!(st.statut, statut, "{nom}");
     }
+}
+
+/// Fixture abîmée (un octet du fichier modifié, en tête des données, au milieu ou dans les
+/// documents de la fin) : la lecture pour l'import échoue avant la base et ne laisse aucun
+/// document préparé dans `documents/`, même quand des documents ont déjà été écrits avant
+/// l'octet abîmé.
+#[test]
+fn fixture_v1_9_0_abimee_aucun_document_prepare() {
+    let entete = sauvegarde_flux::VERSION_V3.len();
+    let n = FIXTURE_V1_9_0.len();
+    for position in [entete + 40, n / 2, n - 200, n - 40, n - 1] {
+        let base = tempfile::tempdir().unwrap();
+        let mut abimee = FIXTURE_V1_9_0.to_vec();
+        abimee[position] ^= 0x01;
+        let jeton = sauvegarde_flux::nouveau_jeton();
+        sauvegarde_flux::creer_en_cours(base.path(), Sens::Import, &jeton).unwrap().write_all(&abimee).unwrap();
+
+        let resultat = lire_sauvegarde_en_cours(base.path(), &jeton, CODE_V1_9_0, true, &|| Ok(()));
+
+        assert!(resultat.is_err(), "octet {position} modifié : lecture refusée");
+        assert_eq!(fichiers_documents(base.path()), 0, "octet {position} modifié : aucun document laissé");
+    }
+}
+
+/// Lit la fixture pour l'import (documents préparés), applique `saboter`, puis la suite de la
+/// commande (`importer_sauvegarde_lue`) qui doit échouer ; rend son erreur.
+fn importer_fixture_en_echec(
+    base: &std::path::Path,
+    conn: &mut rusqlite::Connection,
+    saboter: impl FnOnce(&std::path::Path, &rusqlite::Connection),
+) -> String {
+    let jeton = deposer_fixture(base);
+    let (mut payload, mut prepares) = lire_sauvegarde_en_cours(base, &jeton, CODE_V1_9_0, true, &|| Ok(())).unwrap();
+    assert_eq!(fichiers_documents(base) - marqueurs(base), DOCUMENTS_V1_9_0.len(), "documents préparés pendant la lecture");
+    payload.rattachements = Some(vec![
+        Rattachement { ligne: 0, fusionner_dans: Some(1), denomination: None },
+        Rattachement { ligne: 1, fusionner_dans: None, denomination: Some("Centre Imagerie Démo".into()) },
+    ]);
+    let vu = crate::commands::import_etablissement::appariement_vu(conn, &payload.etablissements, payload.rattachements.as_deref()).unwrap();
+    saboter(base, conn);
+    let resultat = importer_sauvegarde_lue(
+        conn,
+        base,
+        &payload,
+        &mut prepares,
+        &[],
+        &vu,
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        &jour_reference(Some(JOUR_IMPORT), JOUR_IMPORT),
+    );
+    let Err(err) = resultat else { panic!("import en échec attendu") };
+    // Comme la commande : le résultat de la lecture disparaît avec l'erreur.
+    drop(prepares);
+    err
+}
+
+/// Marqueurs d'écritures en cours présents dans `documents/`.
+fn marqueurs(base: &std::path::Path) -> usize {
+    fs::read_dir(base.join("documents"))
+        .map(|d| d.filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with(".ecritures-en-cours-")).count())
+        .unwrap_or(0)
+}
+
+/// Comptes de toutes les tables importées.
+fn comptes(conn: &rusqlite::Connection) -> Vec<i64> {
+    TABLES_IMPORTEES.iter().map(|t| compter(conn, t)).collect()
+}
+
+/// Échec à l'écriture des documents (un document préparé a disparu avant la validation) :
+/// transaction annulée (base identique au poste neuf), aucun document laissé.
+#[test]
+fn fixture_v1_9_0_echec_a_l_ecriture_des_documents_rien_d_importe() {
+    let base = tempfile::tempdir().unwrap();
+    let mut conn = poste_neuf();
+    let avant = comptes(&conn);
+
+    let err = importer_fixture_en_echec(base.path(), &mut conn, |base, _| {
+        let document = fs::read_dir(base.join("documents"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|e| e == "pdf"))
+            .unwrap();
+        fs::remove_file(document).unwrap();
+    });
+
+    assert_eq!(err, crate::commands::import_maintenance::ECHEC_ECRITURE_DOCUMENTS);
+    assert_eq!(comptes(&conn), avant);
+    assert_eq!(fichiers_documents(base.path()), 0);
+}
+
+/// Échec dans l'import des lignes, après les travailleurs et les appareils (enregistrement des
+/// documents refusé par la base) : transaction annulée, aucun document laissé.
+#[test]
+fn fixture_v1_9_0_echec_dans_la_transaction_rien_d_importe() {
+    let base = tempfile::tempdir().unwrap();
+    let mut conn = poste_neuf();
+    let avant = comptes(&conn);
+
+    let err = importer_fixture_en_echec(base.path(), &mut conn, |_, conn| {
+        conn.execute_batch("CREATE TEMP TRIGGER refuser_document BEFORE INSERT ON document BEGIN SELECT RAISE(ABORT, 'refus de test'); END")
+            .unwrap();
+    });
+
+    assert!(!err.is_empty());
+    assert_eq!(comptes(&conn), avant);
+    assert_eq!(fichiers_documents(base.path()), 0);
+    // La base reste utilisable : le même import réussit une fois le refus levé.
+    conn.execute_batch("DROP TRIGGER refuser_document").unwrap();
+    importer_fixture(base.path(), &mut conn);
+    assert_eq!(compter(&conn, "travailleur"), 6);
+    assert_eq!(fichiers_documents(base.path()), DOCUMENTS_V1_9_0.len());
 }
 
 /// Garantie du lot W6 : les trois formats de sauvegarde écrits depuis la 1.5.0 restent lus

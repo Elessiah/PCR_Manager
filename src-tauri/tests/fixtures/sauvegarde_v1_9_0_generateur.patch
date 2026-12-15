@@ -406,7 +406,7 @@ index 40124e2..9780388 100644
      };
  
      // Données sérialisées et compressées (contenu en clair effacé de la mémoire après usage) ;
-@@ -11937,3 +11947,50 @@ au joint"));
+@@ -11937,3 +11947,52 @@ au joint"));
          assert_eq!(payload.travailleurs.iter().filter(|t| t["numero_suivi_medical"] == json!("00123")).count(), 1);
      }
  }
@@ -441,6 +441,8 @@ index 40124e2..9780388 100644
 +        // Base de démonstration : migrations de la 1.9.0 (seed_demo.sql en debug), puis le complément.
 +        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
 +        crate::db::run_migrations(&mut conn).unwrap();
++        // seed_demo.sql n'est inséré qu'en debug : le complément s'appuie dessus.
++        assert_eq!(conn.query_row("SELECT COUNT(*) FROM travailleur", [], |r| r.get::<_, i64>(0)).unwrap(), 4, "seed de démonstration absent : lancer en debug");
 +        let complement = fs::read_to_string(std::env::var("PCR_FIXTURE_W6_COMPLEMENT").unwrap()).unwrap();
 +        conn.execute_batch(&complement).unwrap();
 +        // Comme `data_export_encrypted`, sans la fenêtre ni la session.

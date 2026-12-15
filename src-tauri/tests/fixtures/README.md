@@ -33,5 +33,14 @@ PCR_FIXTURE_W6_COMPLEMENT=<dépôt>/src-tauri/tests/fixtures/sauvegarde_v1_9_0_c
 cargo test --manifest-path src-tauri/Cargo.toml generer_fixture_v1_9_0 -- --ignored
 ```
 
+La commande doit tourner en **debug** (`cargo test` sans `--release`) : c'est en debug que
+`run_migrations` insère `seed_demo.sql`, sur lequel s'appuie le complément ; le générateur
+vérifie que le seed est présent avant d'appliquer le complément.
+
+Le générateur ne refait pas les deux contrôles que `data_export_encrypted` (1.9.0) passe avant la
+compression (taille `MAX_JSON_DEC`, `verifier_valeurs_json`) ; la lecture de la fixture par le code
+actuel les refait avec les mêmes fonctions, inchangées depuis la 1.9.0 : la 1.9.0 aurait donc
+accepté cet export. Pour une fixture plus grosse, les ajouter au générateur.
+
 La fixture d'une version publiée ne se régénère jamais : chaque génération donne un autre fichier
 (sel, nonces, date d'export), et c'est le fichier commité qui garantit la reprise.
