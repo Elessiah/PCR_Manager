@@ -595,3 +595,22 @@ fn formats_pcrexp01_a_03_toujours_reconnus() {
         assert!(!p.travailleurs.is_empty(), "{}", String::from_utf8_lossy(version));
     }
 }
+
+/// Revue sécurité du lot W6 : la suite de l'import (écritures en base et dans `documents/`)
+/// reste privée au module, appelée par la seule commande `data_import_encrypted`, après
+/// `ensure_authenticated`, la vérification du code et la reprise de la base.
+#[test]
+fn importer_sauvegarde_lue_privee_et_appelee_apres_authentification() {
+    let source = include_str!("export_import.rs");
+    assert!(source.contains("\nfn importer_sauvegarde_lue("), "la fonction doit rester privée au module");
+    assert!(!source.contains("pub fn importer_sauvegarde_lue(") && !source.contains("pub(crate) fn importer_sauvegarde_lue("));
+    // Un seul appel dans le module (les tests sont dans ce fichier-ci), dans la commande,
+    // après ses vérifications.
+    assert_eq!(source.matches("importer_sauvegarde_lue(").count(), 2, "définition + un seul appel");
+    let commande = &source[source.find("pub async fn data_import_encrypted(").unwrap()..];
+    let appel = commande.find("importer_sauvegarde_lue(").unwrap();
+    let auth = commande.find("ensure_authenticated(").unwrap();
+    let lecture = commande.find("lire_sauvegarde_hors_verrou(").unwrap();
+    let reprise = commande.find("reprendre_base_apres_lecture(").unwrap();
+    assert!(auth < lecture && lecture < reprise && reprise < appel);
+}

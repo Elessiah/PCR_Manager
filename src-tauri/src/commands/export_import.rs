@@ -1151,8 +1151,13 @@ pub async fn data_import_encrypted(
 /// Suite de `data_import_encrypted` une fois la sauvegarde lue (base reprise) : import dans une
 /// transaction, écriture des documents (marqueur d'écritures en cours), validation ; documents
 /// préparés gardés seulement si la validation réussit. Partagée avec les tests du lot W6.
+///
+/// Préconditions (sécurité) : l'appelant a exécuté `ensure_authenticated`, vérifié le code de
+/// la sauvegarde (`lire_sauvegarde_hors_verrou`) et repris la base par
+/// `reprendre_base_apres_lecture`. Fonction privée au module pour qu'aucune autre commande ne
+/// puisse écrire des données importées sans ces vérifications.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn importer_sauvegarde_lue(
+fn importer_sauvegarde_lue(
     conn: &mut rusqlite::Connection,
     dossier: &std::path::Path,
     payload: &ExportPayload,
