@@ -253,7 +253,11 @@ l'utilisateur du 15/12/2026, « le plus moderne, le plus sécurisé »).
   avant l'ouverture de la base, et sur `documents/` et `sauvegardes-en-cours/` quand on y écrit.
   Héritée par tout fichier créé dedans (base SQLCipher, journaux SQLite, documents) et propagée
   au contenu existant par le système (entrées héritées remplacées). Déjà en place : rien n'est
-  modifié. Si la pose échoue, rien n'est changé et l'échec est journalisé sans chemin. Un
+  modifié. La DACL du dossier est posée d'un bloc (si cette pose échoue, rien n'est changé et
+  l'échec est journalisé sans chemin) ; si la propagation n'atteint pas un fichier (verrouillé,
+  entrée de refus), elle est reprise à l'appel suivant : un fichier direct qui hérite encore d'un
+  autre compte relance la pose. Au démarrage, elle tourne dans un fil à part (la première
+  propagation sur une installation existante ne retarde pas la fenêtre). Un
   administrateur peut toujours prendre possession du dossier : la protection vise les autres
   comptes standard et les processus d'autres utilisateurs.
 - **Fichiers sensibles, temporaires ou « en cours »** du dossier de l'application (là où macOS crée en `0600`) : la même
@@ -270,8 +274,11 @@ l'utilisateur du 15/12/2026, « le plus moderne, le plus sécurisé »).
   par une jonction (jamais de DACL posée sur la cible).
 - **Durabilité** : `File::sync_all` appelle `FlushFileBuffers` sous Windows (`F_FULLFSYNC` sous
   macOS) ; un document ajouté est maintenant synchronisé avant son enregistrement en base, comme
-  ceux de l'import. NTFS journalise les renommages : aucune synchronisation de dossier n'existe
-  sous Windows (elle reste faite sous Unix).
+  ceux de l'import. La sauvegarde enregistrée est écrite dans un temporaire synchronisé puis
+  renommée par `MoveFileExW` avec `MOVEFILE_WRITE_THROUGH` (rendu une fois le renommage écrit
+  sur le disque) ; sous Unix, le dossier parent est synchronisé.
+- **Ouverture d'un document** : `explorer.exe "<chemin>"` (application par défaut), jamais
+  `cmd /c start` (un `&`, `^` ou `%` du chemin serait interprété par `cmd.exe`).
 - **Secrets** (`secrets.rs`) : sous Windows, Gestionnaire d'identifiants (identifiant générique
   `secrets_v2.PCRManager`, DPAPI de la session), choisi explicitement. Ce n'est **pas** la
   protection finale : le lot W2 enveloppe la clé de la base par le TPM avec Windows Hello ou le
@@ -284,7 +291,11 @@ l'utilisateur du 15/12/2026, « le plus moderne, le plus sécurisé »).
   droits du dossier choisi (pas de DACL privée), pour rester importable depuis un autre poste ; les fichiers enregistrés par l'utilisateur à l'emplacement de son
   choix (PDF, « Enregistrer sous… », modèle Excel) gardent les droits du dossier choisi ; un
   partage réseau ou une clé FAT/exFAT peut ignorer la DACL du temporaire de sauvegarde (contenu
-  toujours chiffré). Durcissement complémentaire (indexation, vidages mémoire) : lot W5.
+  toujours chiffré). Les DACL nomment le SID du compte : si le profil Windows est recréé (nouveau
+  SID) ou si le dossier est recopié tel quel vers un autre compte ou un autre poste, l'application
+  ne peut plus le lire ; un administrateur le récupère (`takeown /r` puis `icacls /reset /t`).
+  Le seul transfert prévu entre postes reste la sauvegarde chiffrée. Durcissement complémentaire
+  (indexation, vidages mémoire) : lot W5.
 
 ## Surface IPC
 

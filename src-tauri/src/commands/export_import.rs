@@ -4292,13 +4292,13 @@ fn ecrire_fichier_atomique_depuis(dest: &std::path::Path, source: &mut dyn Read)
         })
         .and_then(|_| synchroniser(&f));
     drop(f);
-    let resultat = resultat.and_then(|_| fs::rename(&tmp, dest));
+    let resultat = resultat.and_then(|_| crate::fichiers_prives::renommer_durable(&tmp, dest));
     if resultat.is_err() {
         let _ = fs::remove_file(&tmp);
         return resultat;
     }
-    // Le renommage lui-même rendu durable (Unix : synchronisation du dossier parent ; NTFS
-    // journalise le renommage, aucune synchronisation de dossier n'existe sous Windows).
+    // Le renommage lui-même rendu durable (Windows : `MOVEFILE_WRITE_THROUGH` dans
+    // `renommer_durable` ; Unix : synchronisation du dossier parent).
     #[cfg(unix)]
     if let Some(dossier) = dest.parent()
         && let Ok(d) = fs::File::open(if dossier.as_os_str().is_empty() { std::path::Path::new(".") } else { dossier })

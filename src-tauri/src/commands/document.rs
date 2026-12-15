@@ -768,11 +768,12 @@ fn verifier_ouvrable(chemin: &Path) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn open_with_system_default(path: &std::path::Path) -> Result<(), String> {
-    std::process::Command::new("cmd")
-        .arg("/c")
-        .arg("start")
-        .arg("")
-        .arg(path)
+    // `explorer.exe` ouvre le fichier avec l'application par défaut, sans passer par `cmd.exe`
+    // (`&`, `^` ou `%` d'un chemin n'y sont jamais interprétés). Chemin toujours entre
+    // guillemets (un chemin Windows n'en contient jamais) : une virgule n'y est pas un séparateur.
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new("explorer.exe")
+        .raw_arg(format!("\"{}\"", path.display()))
         .spawn()
         .map_err(|e| format!("Impossible d'ouvrir le fichier : {}", e))?;
     Ok(())

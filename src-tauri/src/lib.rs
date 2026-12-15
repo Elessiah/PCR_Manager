@@ -37,8 +37,10 @@ pub fn run() {
                 Box::new(db::key_opens_db),
             ));
             // Dossier de l'application et `documents/` privés (Windows : DACL protégée utilisateur +
-            // SYSTEM ; rien n'est modifié si la pose échoue, échec journalisé sans chemin).
-            fichiers_prives::proteger_au_demarrage(app.path().app_local_data_dir().ok().as_deref());
+            // SYSTEM ; échec journalisé sans chemin). Fil à part : la première pose propage les
+            // droits à tous les fichiers existants et ne doit pas retarder la fenêtre.
+            let dossier_donnees = app.path().app_local_data_dir().ok();
+            std::thread::spawn(move || fichiers_prives::proteger_au_demarrage(dossier_donnees.as_deref()));
             // Sauvegardes en cours d'une exécution précédente : supprimées (dossier seul, sans
             // trousseau ni base).
             commands::sauvegarde_flux::purger_au_demarrage(app.path().app_local_data_dir().ok().as_deref());

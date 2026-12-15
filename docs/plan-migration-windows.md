@@ -120,6 +120,7 @@ Mettre à jour CLAUDE.md, `security.md`, `build-deploy.md` et `testing.md`, en r
 - [ ] Premier lancement : clé de la base dans le TPM, Hello demandé, base illisible sans Hello. Vérifier aussi avec un autre compte Windows.
 - [ ] Import de la sauvegarde du Mac : nombres de travailleurs, visites, dosimétrie et échéances identiques.
 - [ ] Aucune donnée en clair dans `%LOCALAPPDATA%` (hors `documents/`), `%APPDATA%`, `%TEMP%`, les journaux, l'Observateur d'événements, le presse-papiers ou les vidages mémoire.
+- [ ] Documents joints (PDF, JPG, PNG, DOCX) : « Ouvrir » les affiche avec l'application par défaut (Photos, Word, lecteur PDF) malgré la DACL privée de `documents/` (lot W1).
 - [ ] Mise en veille puis retour : session verrouillée.
 - [ ] Réinitialisation « EFFACER » : tout est effacé, rien n'est lisible.
 - [ ] CI verte sur Windows et sur macOS (si le Mac est gardé) : `cargo test`, `npm run test:run`, E2E, build.

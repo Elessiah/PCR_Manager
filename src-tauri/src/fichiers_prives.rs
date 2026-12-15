@@ -68,8 +68,25 @@ pub(crate) fn ouvrir_sans_lien(options: &mut OpenOptions, chemin: &Path) -> io::
     }
 }
 
+/// Renomme `source` en `dest` (remplacé s'il existe) et rend le renommage durable sous Windows
+/// (`MoveFileExW` avec `MOVEFILE_WRITE_THROUGH` : rendu seulement une fois le renommage écrit
+/// sur le disque). Unix : `rename`, l'appelant synchronise le dossier parent.
+pub(crate) fn renommer_durable(source: &Path, dest: &Path) -> io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        windows_acl::renommer_durable(source, dest)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::fs::rename(source, dest)
+    }
+}
+
 /// Rend `dossier` (existant) privé : Windows, DACL protégée utilisateur + SYSTEM héritée par son
-/// contenu (rien n'est modifié si elle est déjà en place, ni si la pose échoue) ; Unix, 0700.
+/// contenu (rien n'est modifié si elle est déjà en place) ; Unix, 0700. Windows : la DACL du
+/// dossier est posée d'un bloc, puis le système la propage au contenu ; si cette propagation
+/// échoue sur un fichier (verrouillé, entrée de refus), elle est reprise à l'appel suivant (un
+/// fichier direct qui hérite encore d'un autre compte relance la pose).
 /// Un dossier qui est un lien ou une jonction est refusé (jamais protégé à travers le lien).
 pub(crate) fn proteger_dossier(dossier: &Path) -> io::Result<()> {
     #[cfg(target_os = "windows")]
@@ -133,6 +150,7 @@ pub(crate) mod windows_acl {
         AddAccessAllowedAceEx, CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, GetAce,
         GetAclInformation, GetLengthSid, GetSecurityDescriptorControl, GetTokenInformation, InitializeAcl,
         InitializeSecurityDescriptor, OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        UNPROTECTED_DACL_SECURITY_INFORMATION,
         PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE,
         SetSecurityDescriptorControl, SetSecurityDescriptorDacl, TOKEN_QUERY, TOKEN_USER, TokenUser, WinLocalSystemSid,
     };
@@ -140,7 +158,8 @@ pub(crate) mod windows_acl {
         BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL,
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
         FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo, GetFileInformationByHandle,
-        GetFileInformationByHandleEx, READ_CONTROL, WRITE_DAC,
+        GetFileInformationByHandleEx, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, READ_CONTROL,
+        WRITE_DAC,
     };
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     use windows::core::PCWSTR;
@@ -151,6 +170,8 @@ pub(crate) mod windows_acl {
     const REVISION_DESCRIPTEUR: u32 = 1;
     /// Héritage par les fichiers et sous-dossiers (dossiers seulement).
     const HERITAGE: u8 = (OBJECT_INHERIT_ACE.0 | CONTAINER_INHERIT_ACE.0) as u8;
+    /// `INHERITED_ACE` : entrée reçue du dossier parent.
+    const ACE_HERITEE: u8 = 0x10;
 
     /// Erreur Win32 de la crate `windows` en `io::Error` (code d'origine gardé : `ErrorKind`
     /// correct, par exemple `AlreadyExists` ou `PermissionDenied`).
@@ -266,21 +287,29 @@ pub(crate) mod windows_acl {
 
     impl Dacl {
         fn privee(heritable: bool) -> io::Result<Dacl> {
-            let utilisateur = sid_utilisateur()?;
-            let systeme = sid_systeme()?;
+            Dacl::pour(&[&sid_utilisateur()?, &sid_systeme()?], heritable)
+        }
+
+        /// Contrôle total pour chacun des `sids`, dans cet ordre.
+        fn pour(sids: &[&Sid], heritable: bool) -> io::Result<Dacl> {
+            Dacl::avec_drapeaux(sids, if heritable { HERITAGE as u32 } else { 0 })
+        }
+
+        /// Contrôle total pour chacun des `sids`, entrées avec les drapeaux `drapeaux`.
+        fn avec_drapeaux(sids: &[&Sid], drapeaux: u32) -> io::Result<Dacl> {
             let taille_ace =
                 |sid: &Sid| std::mem::size_of::<ACCESS_ALLOWED_ACE>() - std::mem::size_of::<u32>() + sid.longueur as usize;
-            let taille = std::mem::size_of::<ACL>() + taille_ace(&utilisateur) + taille_ace(&systeme);
+            let taille = std::mem::size_of::<ACL>() + sids.iter().map(|s| taille_ace(s)).sum::<usize>();
             let mut tampon = vec![0u32; taille.div_ceil(4)];
-            let drapeaux = ACE_FLAGS(if heritable { HERITAGE as u32 } else { 0 });
+            let drapeaux = ACE_FLAGS(drapeaux);
             let acl = tampon.as_mut_ptr() as *mut ACL;
             // SAFETY: `acl` pointe sur un tampon aligné de `tampon.len() * 4` octets, assez grand
-            // pour l'en-tête et les deux entrées.
+            // pour l'en-tête et toutes les entrées.
             unsafe {
                 InitializeAcl(acl, (tampon.len() * 4) as u32, ACL_REVISION).map_err(erreur_io)?;
-                AddAccessAllowedAceEx(acl, ACL_REVISION, drapeaux, FILE_ALL_ACCESS.0, utilisateur.psid())
-                    .map_err(erreur_io)?;
-                AddAccessAllowedAceEx(acl, ACL_REVISION, drapeaux, FILE_ALL_ACCESS.0, systeme.psid()).map_err(erreur_io)?;
+                for sid in sids {
+                    AddAccessAllowedAceEx(acl, ACL_REVISION, drapeaux, FILE_ALL_ACCESS.0, sid.psid()).map_err(erreur_io)?;
+                }
             }
             Ok(Dacl { tampon })
         }
@@ -452,28 +481,114 @@ pub(crate) mod windows_acl {
 
     /// Pose la DACL privée héritable sur le dossier `dossier` (déjà en place : rien n'est
     /// modifié). La pose est atomique pour le dossier ; le système la propage à son contenu
-    /// (entrées héritées remplacées, entrées explicites gardées).
+    /// (entrées héritées remplacées, entrées explicites gardées). Puis reprise d'une propagation
+    /// restée incomplète (`reprendre_contenu_direct`).
     pub(crate) fn proteger_dossier(dossier: &Path) -> io::Result<()> {
         let f = ouvrir_securite(dossier, true)?;
         if !f.metadata()?.is_dir() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "pas un dossier"));
         }
-        if lire_dacl_poignee(&f)?.est_privee(true)? {
-            return Ok(());
+        if !lire_dacl_poignee(&f)?.est_privee(true)? {
+            let dacl = Dacl::privee(true)?;
+            // SAFETY: poignée ouverte avec WRITE_DAC ; `dacl` valide pendant l'appel.
+            unsafe {
+                erreur_win32(SetSecurityInfo(
+                    HANDLE(f.as_raw_handle()),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    None,
+                    None,
+                    Some(dacl.ptr()),
+                    None,
+                ))?;
+            }
         }
-        let dacl = Dacl::privee(true)?;
-        // SAFETY: poignée ouverte avec WRITE_DAC ; `dacl` valide pendant l'appel.
+        reprendre_contenu_direct(dossier)
+    }
+
+    /// Contenu direct de `dossier` dont la propagation n'a pas abouti (fichier verrouillé,
+    /// entrée de refus, arrêt pendant la pose) : un objet non protégé qui garde une entrée
+    /// **héritée** d'un autre compte que l'utilisateur et SYSTEM reçoit une DACL vide non
+    /// protégée, c'est-à-dire seulement les entrées héritées du dossier (comme `icacls /reset`).
+    /// Une nouvelle pose sur le dossier ne suffit pas : Windows garderait ces entrées comme
+    /// explicites. Les liens, les objets illisibles et ceux à DACL protégée (fichiers privés,
+    /// sous-dossiers protégés) ne sont pas touchés. Un échec sur un objet est journalisé (sans
+    /// chemin) et n'empêche pas les autres.
+    fn reprendre_contenu_direct(dossier: &Path) -> io::Result<()> {
+        let autorises = [sid_utilisateur()?.texte()?, sid_systeme()?.texte()?];
+        for entree in std::fs::read_dir(dossier)? {
+            let Ok(entree) = entree else { continue };
+            let chemin = entree.path();
+            let Ok(dacl) = ouvrir_securite(&chemin, false).and_then(|f| lire_dacl_poignee(&f)) else { continue };
+            let a_reprendre = !dacl.protegee
+                && (dacl.nulle
+                    || dacl.entrees.iter().any(|e| e.drapeaux & ACE_HERITEE != 0 && !autorises.contains(&e.sid)));
+            if a_reprendre && let Err(e) = reinitialiser_dacl(&chemin) {
+                eprintln!("[acl] reprise des droits d'un fichier impossible : {:?} (code {:?})", e.kind(), e.raw_os_error());
+            }
+        }
+        Ok(())
+    }
+
+    /// DACL explicite vide, non protégée : l'objet ne garde que les entrées héritées du dossier.
+    fn reinitialiser_dacl(chemin: &Path) -> io::Result<()> {
+        let f = ouvrir_securite(chemin, true)?;
+        let mut tampon = vec![0u32; std::mem::size_of::<ACL>().div_ceil(4)];
+        let acl = tampon.as_mut_ptr() as *mut ACL;
+        // SAFETY: tampon aligné de la taille d'un en-tête d'ACL ; poignée ouverte avec WRITE_DAC.
         unsafe {
+            InitializeAcl(acl, (tampon.len() * 4) as u32, ACL_REVISION).map_err(erreur_io)?;
             erreur_win32(SetSecurityInfo(
                 HANDLE(f.as_raw_handle()),
                 SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
                 None,
                 None,
-                Some(dacl.ptr()),
+                Some(acl),
                 None,
             ))
         }
+    }
+
+    /// Tests : donne à `chemin` une DACL dont toutes les entrées sont marquées héritées
+    /// (utilisateur, SYSTEM et « Tout le monde »), posée telle quelle par `SetKernelObjectSecurity`
+    /// (sans calcul d'héritage) : état d'un fichier que la propagation n'a pas atteint.
+    #[cfg(test)]
+    pub(crate) fn poser_heritage_perime_pour_test(chemin: &Path) {
+        use windows::Win32::Security::{SE_DACL_AUTO_INHERITED, SetKernelObjectSecurity, WinWorldSid};
+        let mut mots = vec![0u32; (SECURITY_MAX_SID_SIZE as usize).div_ceil(4)];
+        let mut taille = SECURITY_MAX_SID_SIZE;
+        // SAFETY: tampon de `SECURITY_MAX_SID_SIZE` octets, taille passée au système.
+        unsafe { CreateWellKnownSid(WinWorldSid, None, Some(PSID(mots.as_mut_ptr() as *mut c_void)), &mut taille) }
+            .unwrap();
+        let monde = Sid { mots, longueur: taille };
+        let (utilisateur, systeme) = (sid_utilisateur().unwrap(), sid_systeme().unwrap());
+        let dacl = Dacl::avec_drapeaux(&[&utilisateur, &systeme, &monde], ACE_HERITEE as u32).unwrap();
+        let f = ouvrir_securite(chemin, true).unwrap();
+        let mut descripteur = SECURITY_DESCRIPTOR::default();
+        let psd = PSECURITY_DESCRIPTOR(&mut descripteur as *mut SECURITY_DESCRIPTOR as *mut c_void);
+        // SAFETY: descripteur et DACL vivants pendant les appels ; poignée ouverte avec WRITE_DAC.
+        unsafe {
+            InitializeSecurityDescriptor(psd, REVISION_DESCRIPTEUR).unwrap();
+            SetSecurityDescriptorDacl(psd, true, Some(dacl.ptr()), false).unwrap();
+            SetSecurityDescriptorControl(psd, SE_DACL_AUTO_INHERITED, SE_DACL_AUTO_INHERITED).unwrap();
+            SetKernelObjectSecurity(HANDLE(f.as_raw_handle()), DACL_SECURITY_INFORMATION, psd).unwrap();
+        }
+    }
+
+    /// `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`.
+    pub(crate) fn renommer_durable(source: &Path, dest: &Path) -> io::Result<()> {
+        let source = chemin_large(source)?;
+        let dest = chemin_large(dest)?;
+        // SAFETY: chaînes UTF-16 terminées par un zéro, vivantes pendant l'appel.
+        unsafe {
+            MoveFileExW(
+                PCWSTR(source.as_ptr()),
+                PCWSTR(dest.as_ptr()),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        }
+        .map_err(erreur_io)
     }
 
     /// Crée un fichier neuf avec la DACL privée (non héritable) posée par `CreateFileW` lui-même :
@@ -599,6 +714,36 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let e = ouvrir_sans_lien(OpenOptions::new().read(true), &dir.path().join("absent")).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn renommer_durable_source_absente_garde_la_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("s.pcrexp");
+        std::fs::write(&dest, b"ancienne").unwrap();
+        assert!(renommer_durable(&dir.path().join("absent.tmp"), &dest).is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"ancienne");
+    }
+
+    #[test]
+    fn renommer_durable_destination_dossier_echoue_et_garde_la_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tmp, dest) = (dir.path().join(".d.tmp"), dir.path().join("dossier"));
+        std::fs::write(&tmp, b"chiffre").unwrap();
+        std::fs::create_dir(&dest).unwrap();
+        assert!(renommer_durable(&tmp, &dest).is_err());
+        assert_eq!(std::fs::read(&tmp).unwrap(), b"chiffre");
+        assert!(dest.is_dir());
+    }
+
+    #[test]
+    fn renommer_durable_cree_la_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tmp, dest) = (dir.path().join(".n.tmp"), dir.path().join("n.pcrexp"));
+        std::fs::write(&tmp, b"chiffre").unwrap();
+        renommer_durable(&tmp, &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"chiffre");
+        assert!(!tmp.exists());
     }
 
     #[test]
@@ -739,6 +884,75 @@ mod tests {
             assert_eq!(herite.entrees.len(), 2, "{herite:?}");
             assert!(herite.entrees.iter().all(|e| e.drapeaux & 0x10 != 0), "entrées héritées");
             assert!(herite.entrees.iter().any(|e| e.sid == "S-1-5-18"));
+        }
+
+        /// Propagation interrompue : dossier déjà privé, mais un fichier direct hérite encore
+        /// d'un autre compte (« Tout le monde ») ; l'appel suivant reprend la propagation.
+        #[test]
+        fn windows_proteger_dossier_reprend_une_propagation_incomplete() {
+            use super::super::windows_acl::poser_heritage_perime_pour_test;
+            let dir = tempfile::tempdir().unwrap();
+            let base = dir.path().join("documents");
+            std::fs::create_dir(&base).unwrap();
+            proteger_dossier(&base).unwrap();
+            let doc = base.join("a.pdf");
+            std::fs::write(&doc, b"%PDF-").unwrap();
+            poser_heritage_perime_pour_test(&doc);
+            let monde = |p: &Path| lire_dacl(p).unwrap().entrees.iter().any(|e| e.sid == "S-1-1-0");
+            let avant = lire_dacl(&doc).unwrap();
+            assert!(avant.entrees.iter().any(|e| e.sid == "S-1-1-0" && e.drapeaux & 0x10 != 0), "{avant:?}");
+            assert!(lire_dacl(&base).unwrap().est_privee(true).unwrap(), "dossier déjà privé");
+
+            proteger_dossier(&base).unwrap();
+            let apres = lire_dacl(&doc).unwrap();
+            assert!(!monde(&doc), "{apres:?}");
+            assert_eq!(apres.entrees.len(), 2, "utilisateur et SYSTEM hérités : {apres:?}");
+            assert!(apres.entrees.iter().all(|e| e.drapeaux & 0x10 != 0), "{apres:?}");
+            assert!(lire_dacl(&base).unwrap().est_privee(true).unwrap());
+            assert_eq!(std::fs::read(&doc).unwrap(), b"%PDF-", "contenu intact");
+        }
+
+        /// Entrée **explicite** d'un autre compte sur un fichier du dossier (posée par
+        /// l'utilisateur) : gardée, seules les entrées héritées périmées sont reprises.
+        #[test]
+        fn windows_proteger_dossier_garde_une_entree_explicite() {
+            let dir = tempfile::tempdir().unwrap();
+            let base = dir.path().join("d");
+            std::fs::create_dir(&base).unwrap();
+            proteger_dossier(&base).unwrap();
+            let doc = base.join("a.pdf");
+            std::fs::write(&doc, b"%PDF-").unwrap();
+            let sortie = std::process::Command::new("icacls").arg(&doc).args(["/grant", "*S-1-1-0:(R)"]).output().unwrap();
+            assert!(sortie.status.success());
+            let avant = lire_dacl(&doc).unwrap();
+            assert!(avant.entrees.iter().any(|e| e.sid == "S-1-1-0" && e.drapeaux & 0x10 == 0), "{avant:?}");
+            proteger_dossier(&base).unwrap();
+            assert_eq!(lire_dacl(&doc).unwrap(), avant);
+        }
+
+        /// Fichier privé (DACL protégée) dans un dossier privé : rien n'est relancé, sa DACL
+        /// explicite est gardée.
+        #[test]
+        fn windows_proteger_dossier_garde_les_fichiers_prives() {
+            let dir = tempfile::tempdir().unwrap();
+            let base = dir.path().join("d");
+            std::fs::create_dir(&base).unwrap();
+            proteger_dossier(&base).unwrap();
+            let prive = base.join("p.bin");
+            ecrire_fichier_prive(&prive, b"x").unwrap();
+            proteger_dossier(&base).unwrap();
+            assert!(lire_dacl(&prive).unwrap().est_privee(false).unwrap());
+        }
+
+        #[test]
+        fn windows_renommer_durable_remplace_la_destination() {
+            let dir = tempfile::tempdir().unwrap();
+            let (tmp, dest) = (dir.path().join(".s.tmp"), dir.path().join("s.pcrexp"));
+            std::fs::write(&dest, b"ancienne").unwrap();
+            std::fs::write(&tmp, b"nouvelle").unwrap();
+            renommer_durable(&tmp, &dest).unwrap();
+            assert_eq!(std::fs::read(&dest).unwrap(), b"nouvelle");
+            assert!(!tmp.exists());
         }
 
         #[test]
