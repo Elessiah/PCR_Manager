@@ -311,12 +311,64 @@ l'utilisateur du 15/12/2026, « le plus moderne, le plus sécurisé »).
   SID) ou si le dossier est recopié tel quel vers un autre compte ou un autre poste, l'application
   ne peut plus le lire ; un administrateur le récupère (`takeown /r` puis `icacls /reset /t`).
   Le seul transfert prévu entre postes reste la sauvegarde chiffrée. Durcissement complémentaire
-  (indexation, vidages mémoire) : lot W5.
+  (indexation, vidages mémoire) : lot W5, section suivante.
   Si la DACL d'un dossier ne peut pas être posée (par exemple dossier dont un administrateur est
   propriétaire), l'application continue avec les droits existants (hérités de
   `%LOCALAPPDATA%`, déjà réservé au compte) et seul le journal le signale, sans chemin
   (décision utilisateur W1-Q2 : rien n'est changé si la pose échoue) ; l'utilisateur n'est pas
   prévenu à l'écran.
+
+## Durcissement propre à Windows (lot W5, 15/12/2026)
+
+Code : `src-tauri/src/durcissement.rs` (appelé au démarrage dans `lib.rs`), crochets de
+l'installeur `src-tauri/windows/hooks.nsh`, configuration `tauri.conf.json`. Aucun chemin ni
+aucune donnée n'est journalisé ; un échec ne bloque jamais l'application.
+
+- **Rapports d'erreurs Windows (WER)** : au démarrage, `WerAddExcludedApplication` (compte
+  courant, HKCU) exclut `pcr-manager.exe` des rapports, et `WerSetFlags(NOHEAP)` retire le tas
+  d'un éventuel vidage. L'installeur (par machine, donc administrateur) pose
+  `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\pcr-manager.exe\DumpCount = 0`,
+  retirée à la désinstallation (sauf mise à jour). Effet à confirmer sur le Dell (plan §5).
+- **WebView2** : remplissage automatique (`generalAutofillEnabled: false` dans la configuration,
+  puis `IsGeneralAutofillEnabled`), enregistrement des mots de passe (`IsPasswordAutosaveEnabled`)
+  et contrôle de réputation SmartScreen (`IsReputationCheckingRequired`, appel réseau)
+  désactivés sur la vue et vérifiés par relecture ; tous les champs texte de l'interface portent
+  `autocomplete="off"` (composants `Input` / `Textarea` par défaut), gardé par
+  `src/test/durcissement-windows.test.ts`. Les arguments de WebView2 par défaut de Tauri
+  (`msSmartScreenProtection` désactivé) sont gardés.
+- **Captures d'écran** : la fenêtre est créée exclue des captures (`contentProtected`, soit
+  `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`) ; le choix de l'utilisateur (Paramètres ›
+  Écran, activé par défaut) est réappliqué au démarrage et à chaque changement, vérifié par
+  `GetWindowDisplayAffinity`. Seul l'état « captures autorisées » est enregistré, par un fichier
+  vide `captures_ecran_autorisees` (aucune donnée personnelle) : absent, illisible, dossier ou
+  lien, la fenêtre reste exclue. « EFFACER » le supprime et réexclut la fenêtre. Commandes
+  `captures_ecran_etat` / `captures_ecran_definir` (session exigée). Limite : un programme qui
+  tourne sous le compte de l'utilisateur peut retirer l'affinité ou lire l'écran autrement ;
+  l'appareil photo d'un téléphone n'est évidemment pas concerné.
+- **Indexation Windows Search** : `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED` posé au démarrage (après
+  la DACL du lot W1) sur `%LOCALAPPDATA%\PCRManager` et tout son contenu, dont `documents/`,
+  `pcr.db` et le profil `EBWebView`, par handle ouvert sans suivre de lien
+  (`FILE_FLAG_OPEN_REPARSE_POINT`, jonctions jamais traversées), puis relu ; profondeur bornée
+  (32). Un fichier ajouté entre deux lancements est marqué au lancement suivant ; le dossier
+  n'est de toute façon pas dans les emplacements indexés par défaut.
+- **Aucun fichier temporaire en clair dans `%TEMP%`** (audit du 15/12/2026) : aucun appel à
+  `temp_dir()` ni à `tempfile` hors des tests (`tempfile` est une dépendance de test) ; les
+  fichiers « en cours » restent dans le dossier privé de l'application ; SQLite garde ses
+  tables et tris temporaires en mémoire (`SQLITE_TEMP_STORE=2` de SQLCipher, plus
+  `PRAGMA temp_store = MEMORY` posé et relu à chaque ouverture, `db::temp_store_en_memoire`) ;
+  le frontend ne crée aucun fichier (pas de `createObjectURL` ni de téléchargement), les PDF et
+  sauvegardes passent par Rust vers l'emplacement choisi. Seul l'installeur extrait l'installeur
+  WebView2 de Microsoft dans `%TEMP%` à l'installation (aucune donnée).
+- **Installeur** : NSIS par machine (`installMode: perMachine`, dans `Program Files`, droits
+  d'administrateur à l'installation). La case « Supprimer les données de l'application » du
+  désinstalleur de Tauri est gardée, décochée par défaut (décision utilisateur). Cochée, elle
+  supprime `%LOCALAPPDATA%\PCRManager` **du compte qui lance la désinstallation** (si un autre
+  compte administrateur la lance, les données de l'utilisateur restent), par une suppression
+  ordinaire (pas d'effacement sûr ; BitLocker protège le disque) et sans toucher aux clés TPM ni
+  à la clé Windows Hello : pour tout effacer, lancer d'abord « EFFACER » dans l'application.
+- **Signature** : voir `build-deploy.md` (certificat auto-signé RSA 3072 réservé à la signature
+  de code, clé non exportable dans le TPM du PC de signature, signature locale sans horodatage
+  en ligne, signature Authenticode de l'installeur WebView2 en cache vérifiée avant).
 
 ## Clé de la base sous Windows : Windows Hello et TPM (lot W2, 15/12/2026)
 
@@ -704,11 +756,20 @@ inversement).
   déchiffrer après coup), et SHA-1 est l'algorithme que toutes les applications
   d'authentification acceptent (`algorithm=SHA1` dans le QR). HMAC-SHA1 reste sûr comme fonction
   pseudo-aléatoire. Pas de passage à SHA-256.
-- **WebView2 jusqu'à W5** (revue sécurité W4) : le remplissage automatique et l'enregistrement
-  des mots de passe de WebView2 sont actifs par défaut (champs saisis gardés en clair dans le
-  profil `EBWebView`, hors SQLCipher), et Crashpad peut écrire un vidage mémoire de la page en
-  cas de plantage. Leur désactivation est prévue au lot W5 (décisions du 15/12/2026) ; aucune
-  version n'est publiée avant la fin du lot W.
+- **Vidages Crashpad de WebView2** (lot W5) : en cas de plantage du moteur d'affichage,
+  WebView2 peut écrire un vidage mémoire (contenu de la page, donc des données affichées) dans
+  `%LOCALAPPDATA%\PCRManager\EBWebView\Crashpad\reports`. Tauri ne donne pas accès aux
+  options d'environnement de WebView2 (`IsCustomCrashReportingEnabled` : pas d'envoi à
+  Microsoft, sans empêcher l'écriture locale) ; aucun réglage connu ne désactive l'écriture.
+  Atténuation : le dossier est privé (DACL du lot W1), exclu de l'indexation, sur un disque
+  BitLocker, et les vidages `*.dmp` d'une exécution précédente sont supprimés au démarrage
+  (suppression ordinaire). L'envoi éventuel à Microsoft dépend des données de diagnostic de
+  Windows : les régler sur « Données de diagnostic requises » et vérifier sur le Dell
+  (plan §5).
+- **Saisie automatique de WebView2** : désactivée au lot W5 (voir « Durcissement propre à
+  Windows »). Les données qu'une version antérieure du lot W aurait enregistrées dans
+  `EBWebView\Default\Web Data` restent jusqu'à « EFFACER » (aucune version publiée avant la fin
+  du lot W).
 - **Enveloppes Windows Hello et TPM classiques** (lot W3, 15/12/2026) : RSA-OAEP du TPM et
   signature Hello (RSA) ne sont pas post-quantiques, et le TPM 2.0 ne propose aucun algorithme
   post-quantique. Raison de l'acceptation : ces enveloppes ne quittent jamais le poste ; pour les

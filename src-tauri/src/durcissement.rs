@@ -1,0 +1,640 @@
+//! Durcissement propre à Windows (lot W5, décisions utilisateur du 15/12/2026).
+//!
+//! - **Rapports d'erreurs Windows (WER)** : l'application est exclue des rapports
+//!   (`WerAddExcludedApplication`, utilisateur courant) et un éventuel vidage ne contient pas le
+//!   tas (`WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP)`). L'installeur pose en plus
+//!   `LocalDumps\pcr-manager.exe\DumpCount = 0` (`src-tauri/windows/hooks.nsh`).
+//! - **Vidages de WebView2** (`EBWebView\Crashpad\reports`) : WebView2 ne permet pas de les
+//!   désactiver depuis Tauri ; ceux d'une exécution précédente sont supprimés au démarrage
+//!   (limite acceptée dans `docs/security.md`).
+//! - **Saisie automatique de WebView2** : remplissage automatique, enregistrement des mots de
+//!   passe et contrôle de réputation SmartScreen (appel réseau) désactivés sur la vue.
+//! - **Captures d'écran** : fenêtre exclue des captures (`WDA_EXCLUDEFROMCAPTURE`), activée par
+//!   défaut ; l'utilisateur peut l'autoriser dans les Paramètres (fichier marqueur sans donnée
+//!   personnelle ; absent ou illisible : exclusion active).
+//! - **Indexation Windows Search** : `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED` sur le dossier de
+//!   l'application et tout son contenu (dont `documents/`), sans jamais suivre de lien ni de
+//!   jonction ; vérifié par relecture.
+//!
+//! Aucun chemin ni aucune donnée n'est journalisé : seulement la nature de l'erreur. Un échec
+//! ne bloque jamais l'application (sauf le réglage des captures, signalé à l'utilisateur).
+
+use std::io;
+use std::path::Path;
+
+/// Marqueur (fichier vide, sans donnée personnelle) : l'utilisateur autorise les captures
+/// d'écran de la fenêtre. Absent, illisible, lien ou dossier : captures exclues (par défaut).
+pub const FICHIER_CAPTURES_AUTORISEES: &str = "captures_ecran_autorisees";
+
+/// Vrai si la fenêtre doit être exclue des captures d'écran : toujours, sauf si le marqueur
+/// existe et est un fichier ordinaire (jamais à travers un lien). Dossier inconnu : exclue.
+pub fn exclusion_captures_demandee(dossier: Option<&Path>) -> bool {
+    let Some(dossier) = dossier else { return true };
+    !std::fs::symlink_metadata(dossier.join(FICHIER_CAPTURES_AUTORISEES))
+        .is_ok_and(|m| m.file_type().is_file() && !est_point_analyse(&m))
+}
+
+/// Enregistre le choix de l'utilisateur. `exclure` : marqueur supprimé ; sinon marqueur créé
+/// (fichier privé neuf et vide). Rend une erreur si l'état relu ne correspond pas au choix.
+pub fn enregistrer_exclusion_captures(dossier: &Path, exclure: bool) -> io::Result<()> {
+    let chemin = dossier.join(FICHIER_CAPTURES_AUTORISEES);
+    if exclure {
+        if exclusion_captures_demandee(Some(dossier)) {
+            // Rien à supprimer : absent, ou un dossier / lien qui n'autorise rien.
+            return Ok(());
+        }
+        match std::fs::remove_file(&chemin) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    } else {
+        std::fs::create_dir_all(dossier)?;
+        match crate::fichiers_prives::ecrire_fichier_prive(&chemin, b"") {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && !exclusion_captures_demandee(Some(dossier)) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if exclusion_captures_demandee(Some(dossier)) == exclure {
+        Ok(())
+    } else {
+        Err(io::Error::other("réglage des captures non enregistré"))
+    }
+}
+
+/// Valeur de `SetWindowDisplayAffinity` pour le choix (`WDA_EXCLUDEFROMCAPTURE` = 0x11,
+/// `WDA_NONE` = 0).
+pub const fn affinite_attendue(exclure: bool) -> u32 {
+    if exclure { 0x11 } else { 0 }
+}
+
+/// Message rendu à l'utilisateur quand le réglage des captures ne peut pas être appliqué.
+pub const MESSAGE_CAPTURES_ECHEC: &str =
+    "Le réglage des captures d'écran n'a pas pu être appliqué à la fenêtre. Réessayez ou relancez PCR Manager.";
+
+/// Applique le choix à la fenêtre principale et le vérifie par relecture (Windows). Ailleurs :
+/// protection du contenu de Tauri, sans relecture possible.
+pub async fn appliquer_exclusion_captures(app: &tauri::AppHandle, exclure: bool) -> Result<(), String> {
+    use tauri::Manager;
+    let fenetre = app.get_webview_window("main").ok_or_else(|| MESSAGE_CAPTURES_ECHEC.to_string())?;
+    #[cfg(target_os = "windows")]
+    {
+        let hwnd = fenetre.hwnd().map_err(|_| MESSAGE_CAPTURES_ECHEC.to_string())?.0 as isize;
+        let (tx, rx) = std::sync::mpsc::channel();
+        fenetre
+            .run_on_main_thread(move || {
+                let _ = tx.send(windows_impl::appliquer_affinite(hwnd, exclure));
+            })
+            .map_err(|_| MESSAGE_CAPTURES_ECHEC.to_string())?;
+        let resultat = tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(std::time::Duration::from_secs(5)))
+            .await
+            .map_err(|_| MESSAGE_CAPTURES_ECHEC.to_string())?;
+        match resultat {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => {
+                eprintln!("[w5] réglage des captures non appliqué : {e}");
+                Err(MESSAGE_CAPTURES_ECHEC.to_string())
+            }
+            Err(_) => Err(MESSAGE_CAPTURES_ECHEC.to_string()),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        fenetre.set_content_protected(exclure).map_err(|_| MESSAGE_CAPTURES_ECHEC.to_string())
+    }
+}
+
+/// Démarrage (fil principal, dans `setup`) : la fenêtre est créée exclue des captures
+/// (`contentProtected` de `tauri.conf.json`) ; le choix enregistré est appliqué et vérifié.
+pub fn appliquer_exclusion_au_demarrage(app: &tauri::App) {
+    use tauri::Manager;
+    let exclure = exclusion_captures_demandee(app.path().app_local_data_dir().ok().as_deref());
+    let Some(fenetre) = app.get_webview_window("main") else {
+        eprintln!("[w5] fenêtre principale introuvable : captures non réglées");
+        return;
+    };
+    #[cfg(target_os = "windows")]
+    {
+        match fenetre.hwnd() {
+            Ok(hwnd) => {
+                if let Err(e) = windows_impl::appliquer_affinite(hwnd.0 as isize, exclure) {
+                    eprintln!("[w5] réglage des captures non appliqué : {e}");
+                }
+            }
+            Err(_) => eprintln!("[w5] fenêtre sans HWND : captures non réglées"),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = fenetre.set_content_protected(exclure);
+    }
+}
+
+/// Démarrage : application exclue des rapports d'erreurs Windows, vidages sans le tas.
+pub fn exclure_des_rapports_wer() {
+    #[cfg(target_os = "windows")]
+    windows_impl::exclure_des_rapports_wer();
+}
+
+/// Démarrage : saisie automatique, mots de passe et SmartScreen désactivés sur la vue WebView2
+/// de la fenêtre principale, vérifiés par relecture (échec journalisé sans donnée).
+pub fn configurer_webview(app: &tauri::App) {
+    use tauri::Manager;
+    let Some(fenetre) = app.get_webview_window("main") else { return };
+    #[cfg(target_os = "windows")]
+    {
+        let resultat = fenetre.with_webview(|vue| {
+            if let Err(e) = windows_impl::configurer_reglages(&vue.controller()) {
+                eprintln!("[w5] réglages de WebView2 non appliqués : {e}");
+            }
+        });
+        if resultat.is_err() {
+            eprintln!("[w5] réglages de WebView2 non appliqués : vue indisponible");
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = fenetre;
+}
+
+/// Dossier des rapports de plantage de WebView2 dans le profil (`EBWebView`).
+#[cfg(test)]
+pub fn dossier_vidages_webview2(base: &Path) -> std::path::PathBuf {
+    base.join("EBWebView").join("Crashpad").join("reports")
+}
+
+/// Supprime les vidages (`*.dmp`, fichiers ordinaires seulement, jamais à travers un lien) que
+/// WebView2 a laissés dans le profil lors d'une exécution précédente. Rend le nombre supprimé.
+/// Un fichier encore ouvert (plantage en cours de traitement) est laissé au lancement suivant.
+pub fn purger_vidages_webview2(base: &Path) -> usize {
+    // Aucun lien ni jonction sur le chemin, du profil jusqu'aux rapports.
+    let mut courant = base.to_path_buf();
+    for nom in ["EBWebView", "Crashpad", "reports"] {
+        courant.push(nom);
+        match std::fs::symlink_metadata(&courant) {
+            Ok(m) if m.file_type().is_dir() && !est_point_analyse(&m) => {}
+            _ => return 0,
+        }
+    }
+    let Ok(entrees) = std::fs::read_dir(&courant) else { return 0 };
+    let mut supprimes = 0;
+    for entree in entrees.flatten() {
+        let chemin = entree.path();
+        let est_vidage = chemin.extension().is_some_and(|e| e.eq_ignore_ascii_case("dmp"));
+        let ordinaire =
+            std::fs::symlink_metadata(&chemin).is_ok_and(|m| m.file_type().is_file() && !est_point_analyse(&m));
+        if est_vidage && ordinaire && std::fs::remove_file(&chemin).is_ok() {
+            supprimes += 1;
+        }
+    }
+    supprimes
+}
+
+/// Vrai si l'entrée est un point d'analyse Windows (lien, jonction) ; ailleurs, un lien.
+fn est_point_analyse(m: &std::fs::Metadata) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::MetadataExt;
+        m.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        m.file_type().is_symlink()
+    }
+}
+
+/// Démarrage (fil à part, après la DACL du lot W1) : vidages WebView2 supprimés, dossier de
+/// l'application et tout son contenu exclus de l'indexation Windows Search (Windows seulement).
+pub fn au_demarrage(base: Option<&Path>) {
+    let Some(base) = base else { return };
+    let supprimes = purger_vidages_webview2(base);
+    if supprimes > 0 {
+        eprintln!("[w5] {supprimes} rapport(s) de plantage de WebView2 supprimé(s)");
+    }
+    #[cfg(target_os = "windows")]
+    if let Err(e) = windows_impl::exclure_de_l_indexation(base) {
+        eprintln!("[w5] exclusion de l'indexation incomplète : {:?} (code {:?})", e.kind(), e.raw_os_error());
+    }
+}
+
+/// Profondeur maximale parcourue sous le dossier de l'application (garde contre une boucle).
+pub const PROFONDEUR_MAX_INDEXATION: usize = 32;
+
+#[cfg(target_os = "windows")]
+pub(crate) mod windows_impl {
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+
+    use windows::Win32::Foundation::{HANDLE, HWND};
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES,
+        FileBasicInfo, SetFileInformationByHandle,
+    };
+    use windows::Win32::System::ErrorReporting::{WER_FAULT_REPORTING_FLAG_NOHEAP, WerAddExcludedApplication, WerSetFlags};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowDisplayAffinity, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    };
+    use windows::core::PCWSTR;
+
+    /// Nom de l'exécutable (`pcr-manager.exe`), sans le dossier : aucun chemin personnel n'est
+    /// écrit dans le registre.
+    pub(crate) fn nom_executable() -> Option<Vec<u16>> {
+        let exe = std::env::current_exe().ok()?;
+        let nom = exe.file_name()?;
+        let mut large: Vec<u16> = nom.encode_wide().collect();
+        if large.is_empty() || large.contains(&0) {
+            return None;
+        }
+        large.push(0);
+        Some(large)
+    }
+
+    pub(crate) fn exclure_des_rapports_wer() {
+        // SAFETY: drapeau documenté, appliqué au processus courant.
+        if unsafe { WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP) }.is_err() {
+            eprintln!("[w5] WerSetFlags refusé");
+        }
+        let Some(nom) = nom_executable() else {
+            eprintln!("[w5] nom de l'exécutable inconnu : exclusion WER non posée");
+            return;
+        };
+        // SAFETY: `nom` est une chaîne UTF-16 terminée par un zéro, vivante pendant l'appel.
+        // `false` : utilisateur courant seulement (HKCU), aucun droit d'administrateur requis.
+        if let Err(e) = unsafe { WerAddExcludedApplication(PCWSTR(nom.as_ptr()), false) } {
+            eprintln!("[w5] exclusion WER non posée : HRESULT {:#010x}", e.code().0 as u32);
+        }
+    }
+
+    fn hresult(e: windows::core::Error) -> String {
+        format!("HRESULT {:#010x}", e.code().0 as u32)
+    }
+
+    /// Pose l'affinité d'affichage de `hwnd` (fil de la fenêtre) puis la relit : erreur si la
+    /// valeur relue n'est pas celle demandée.
+    pub(crate) fn appliquer_affinite(hwnd: isize, exclure: bool) -> Result<(), String> {
+        let hwnd = HWND(hwnd as *mut std::ffi::c_void);
+        let affinite = if exclure { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+        // SAFETY: `hwnd` est une fenêtre de ce processus ; un handle invalide fait seulement
+        // échouer l'appel.
+        unsafe { SetWindowDisplayAffinity(hwnd, affinite) }.map_err(hresult)?;
+        let mut lue = u32::MAX;
+        // SAFETY: pointeur valide sur un u32 local.
+        unsafe { GetWindowDisplayAffinity(hwnd, &mut lue) }.map_err(hresult)?;
+        if lue == super::affinite_attendue(exclure) {
+            Ok(())
+        } else {
+            Err(format!("affinité relue {lue:#x}"))
+        }
+    }
+
+    /// Désactive puis relit : remplissage automatique et enregistrement des mots de passe
+    /// (`ICoreWebView2Settings4`), contrôle de réputation SmartScreen (`ICoreWebView2Settings8`,
+    /// appel réseau). Interface absente (WebView2 trop ancienne) : erreur, journalisée.
+    pub(crate) fn configurer_reglages(
+        controleur: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
+    ) -> Result<(), String> {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2Settings4, ICoreWebView2Settings8};
+        use windows::core::Interface;
+        // SAFETY: appels COM sur le fil principal (closure de `with_webview`), sur des
+        // interfaces obtenues du contrôleur vivant de la fenêtre.
+        unsafe {
+            let reglages = controleur.CoreWebView2().map_err(hresult)?.Settings().map_err(hresult)?;
+            let r4: ICoreWebView2Settings4 = reglages.cast().map_err(hresult)?;
+            r4.SetIsGeneralAutofillEnabled(false).map_err(hresult)?;
+            r4.SetIsPasswordAutosaveEnabled(false).map_err(hresult)?;
+            let r8: ICoreWebView2Settings8 = reglages.cast().map_err(hresult)?;
+            r8.SetIsReputationCheckingRequired(false).map_err(hresult)?;
+            let mut autofill = windows::core::BOOL(1);
+            let mut mots_de_passe = windows::core::BOOL(1);
+            let mut reputation = windows::core::BOOL(1);
+            r4.IsGeneralAutofillEnabled(&mut autofill).map_err(hresult)?;
+            r4.IsPasswordAutosaveEnabled(&mut mots_de_passe).map_err(hresult)?;
+            r8.IsReputationCheckingRequired(&mut reputation).map_err(hresult)?;
+            if autofill.as_bool() || mots_de_passe.as_bool() || reputation.as_bool() {
+                return Err("valeur relue encore active".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Attributs actuels plus `NOT_CONTENT_INDEXED` ; `NORMAL` retiré (il ne s'emploie que seul).
+    pub(crate) fn attributs_sans_indexation(actuels: u32) -> u32 {
+        (actuels & !FILE_ATTRIBUTE_NORMAL.0) | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED.0
+    }
+
+    /// Ouvre `chemin` sans suivre de lien (attributs seulement, partage total) ; `None` si c'est
+    /// un point d'analyse (lien, jonction : jamais modifié ni parcouru).
+    fn ouvrir_attributs(chemin: &Path) -> io::Result<Option<std::fs::File>> {
+        let f = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0)
+            // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE : jamais de gêne pour la
+            // base ouverte ni pour WebView2.
+            .share_mode(7)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(chemin)?;
+        if f.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return Ok(None);
+        }
+        Ok(Some(f))
+    }
+
+    /// Pose `NOT_CONTENT_INDEXED` sur l'objet ouvert (rien si déjà posé) et le relit.
+    fn marquer(f: &std::fs::File) -> io::Result<()> {
+        let actuels = f.metadata()?.file_attributes();
+        if actuels & FILE_ATTRIBUTE_NOT_CONTENT_INDEXED.0 != 0 {
+            return Ok(());
+        }
+        // Dates à 0 : inchangées.
+        let info = FILE_BASIC_INFO { FileAttributes: attributs_sans_indexation(actuels), ..Default::default() };
+        // SAFETY: handle ouvert avec FILE_WRITE_ATTRIBUTES ; structure locale de la bonne taille.
+        unsafe {
+            SetFileInformationByHandle(
+                HANDLE(f.as_raw_handle()),
+                FileBasicInfo,
+                &info as *const FILE_BASIC_INFO as *const std::ffi::c_void,
+                std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+            )
+        }
+        .map_err(|e| io::Error::from_raw_os_error((e.code().0 as u32 & 0xFFFF) as i32))?;
+        if f.metadata()?.file_attributes() & FILE_ATTRIBUTE_NOT_CONTENT_INDEXED.0 == 0 {
+            return Err(io::Error::other("attribut non relu"));
+        }
+        Ok(())
+    }
+
+    /// Marque `dossier` puis tout son contenu (profondeur bornée), sans traverser de lien ni de
+    /// jonction. Continue après une erreur (fichier verrouillé) ; rend la première.
+    pub(crate) fn exclure_de_l_indexation(dossier: &Path) -> io::Result<()> {
+        let mut premiere: Option<io::Error> = None;
+        parcourir(dossier, 0, &mut premiere);
+        match premiere {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    fn parcourir(chemin: &Path, profondeur: usize, premiere: &mut Option<io::Error>) {
+        fn noter(premiere: &mut Option<io::Error>, e: io::Error) {
+            if premiere.is_none() {
+                *premiere = Some(e);
+            }
+        }
+        let f = match ouvrir_attributs(chemin) {
+            Ok(Some(f)) => f,
+            Ok(None) => return,
+            Err(e) => return noter(premiere, e),
+        };
+        if let Err(e) = marquer(&f) {
+            noter(premiere, e);
+        }
+        let est_dossier = f.metadata().is_ok_and(|m| m.is_dir());
+        drop(f);
+        if !est_dossier || profondeur >= super::PROFONDEUR_MAX_INDEXATION {
+            return;
+        }
+        match std::fs::read_dir(chemin) {
+            Ok(entrees) => {
+                for entree in entrees.flatten() {
+                    parcourir(&entree.path(), profondeur + 1, premiere);
+                }
+            }
+            Err(e) => noter(premiere, e),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn captures_exclues_par_defaut_et_sans_dossier() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(exclusion_captures_demandee(Some(dir.path())));
+        assert!(exclusion_captures_demandee(None));
+        assert!(exclusion_captures_demandee(Some(&dir.path().join("absent"))));
+    }
+
+    #[test]
+    fn autoriser_puis_exclure_les_captures_est_relu() {
+        let dir = tempfile::tempdir().unwrap();
+        enregistrer_exclusion_captures(dir.path(), false).unwrap();
+        assert!(!exclusion_captures_demandee(Some(dir.path())));
+        // Marqueur vide : aucune donnée.
+        assert_eq!(std::fs::read(dir.path().join(FICHIER_CAPTURES_AUTORISEES)).unwrap(), b"");
+        // Idempotent.
+        enregistrer_exclusion_captures(dir.path(), false).unwrap();
+        assert!(!exclusion_captures_demandee(Some(dir.path())));
+        enregistrer_exclusion_captures(dir.path(), true).unwrap();
+        assert!(exclusion_captures_demandee(Some(dir.path())));
+        assert!(!dir.path().join(FICHIER_CAPTURES_AUTORISEES).exists());
+        enregistrer_exclusion_captures(dir.path(), true).unwrap();
+        assert!(exclusion_captures_demandee(Some(dir.path())));
+    }
+
+    #[test]
+    fn autoriser_les_captures_cree_le_dossier_manquant() {
+        let dir = tempfile::tempdir().unwrap();
+        let sous = dir.path().join("PCRManager");
+        enregistrer_exclusion_captures(&sous, false).unwrap();
+        assert!(!exclusion_captures_demandee(Some(&sous)));
+    }
+
+    #[test]
+    fn un_dossier_au_nom_du_marqueur_n_autorise_pas_les_captures() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(FICHIER_CAPTURES_AUTORISEES)).unwrap();
+        assert!(exclusion_captures_demandee(Some(dir.path())));
+        // Exclure : déjà le cas, aucune erreur, dossier laissé.
+        enregistrer_exclusion_captures(dir.path(), true).unwrap();
+        assert!(dir.path().join(FICHIER_CAPTURES_AUTORISEES).is_dir());
+        // Autoriser : impossible (un dossier occupe le nom), erreur rendue.
+        assert!(enregistrer_exclusion_captures(dir.path(), false).is_err());
+        assert!(exclusion_captures_demandee(Some(dir.path())));
+    }
+
+    #[test]
+    fn un_lien_au_nom_du_marqueur_n_autorise_pas_les_captures() {
+        let dir = tempfile::tempdir().unwrap();
+        let cible = dir.path().join("cible");
+        std::fs::create_dir(&cible).unwrap();
+        crate::fichiers_prives::lien_dossier_pour_test(&dir.path().join(FICHIER_CAPTURES_AUTORISEES), &cible);
+        assert!(exclusion_captures_demandee(Some(dir.path())));
+        enregistrer_exclusion_captures(dir.path(), true).unwrap();
+        assert!(cible.is_dir(), "cible du lien jamais touchée");
+    }
+
+    #[test]
+    fn affinite_attendue_selon_le_choix() {
+        assert_eq!(affinite_attendue(true), 0x11);
+        assert_eq!(affinite_attendue(false), 0);
+    }
+
+    #[test]
+    fn purge_des_vidages_webview2_ne_supprime_que_les_dmp() {
+        let dir = tempfile::tempdir().unwrap();
+        let rapports = dossier_vidages_webview2(dir.path());
+        std::fs::create_dir_all(&rapports).unwrap();
+        std::fs::write(rapports.join("a.dmp"), b"x").unwrap();
+        std::fs::write(rapports.join("B.DMP"), b"x").unwrap();
+        std::fs::write(rapports.join("settings.dat"), b"x").unwrap();
+        std::fs::create_dir(rapports.join("dossier.dmp")).unwrap();
+        assert_eq!(purger_vidages_webview2(dir.path()), 2);
+        assert!(!rapports.join("a.dmp").exists());
+        assert!(!rapports.join("B.DMP").exists());
+        assert!(rapports.join("settings.dat").exists());
+        assert!(rapports.join("dossier.dmp").is_dir());
+    }
+
+    #[test]
+    fn purge_sans_profil_ne_fait_rien() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(purger_vidages_webview2(dir.path()), 0);
+        assert_eq!(purger_vidages_webview2(&dir.path().join("absent")), 0);
+    }
+
+    #[test]
+    fn purge_ne_suit_pas_un_lien_vers_d_autres_vidages() {
+        let dir = tempfile::tempdir().unwrap();
+        let dehors = dir.path().join("dehors");
+        std::fs::create_dir_all(&dehors).unwrap();
+        std::fs::write(dehors.join("autre.dmp"), b"x").unwrap();
+        let crashpad = dir.path().join("base").join("EBWebView").join("Crashpad");
+        std::fs::create_dir_all(&crashpad).unwrap();
+        crate::fichiers_prives::lien_dossier_pour_test(&crashpad.join("reports"), &dehors);
+        assert_eq!(purger_vidages_webview2(&dir.path().join("base")), 0);
+        assert!(dehors.join("autre.dmp").exists());
+    }
+
+    #[test]
+    fn au_demarrage_sans_dossier_ne_fait_rien() {
+        au_demarrage(None);
+    }
+
+    #[test]
+    fn au_demarrage_purge_les_vidages() {
+        let dir = tempfile::tempdir().unwrap();
+        let rapports = dossier_vidages_webview2(dir.path());
+        std::fs::create_dir_all(&rapports).unwrap();
+        std::fs::write(rapports.join("a.dmp"), b"x").unwrap();
+        au_demarrage(Some(dir.path()));
+        assert!(!rapports.join("a.dmp").exists());
+    }
+
+    #[cfg(target_os = "windows")]
+    mod windows {
+        use super::super::windows_impl::*;
+        use std::os::windows::fs::MetadataExt;
+
+        const NON_INDEXE: u32 = 0x2000;
+
+        fn non_indexe(chemin: &std::path::Path) -> bool {
+            std::fs::symlink_metadata(chemin).unwrap().file_attributes() & NON_INDEXE != 0
+        }
+
+        #[test]
+        fn attributs_sans_indexation_retire_normal_et_garde_le_reste() {
+            assert_eq!(attributs_sans_indexation(0x80), 0x2000);
+            assert_eq!(attributs_sans_indexation(0x20), 0x2020);
+            assert_eq!(attributs_sans_indexation(0x10 | 0x1), 0x2011);
+            assert_eq!(attributs_sans_indexation(0x2020), 0x2020);
+        }
+
+        #[test]
+        fn exclusion_de_l_indexation_marque_tout_le_contenu_et_se_relit() {
+            let dir = tempfile::tempdir().unwrap();
+            let base = dir.path().join("PCRManager");
+            let documents = base.join("documents").join("travailleur").join("1");
+            std::fs::create_dir_all(&documents).unwrap();
+            std::fs::write(base.join("pcr.db"), b"x").unwrap();
+            std::fs::write(documents.join("visite.pdf"), b"%PDF").unwrap();
+            exclure_de_l_indexation(&base).unwrap();
+            for chemin in [&base, &base.join("documents"), &documents, &base.join("pcr.db"), &documents.join("visite.pdf")] {
+                assert!(non_indexe(chemin), "attribut absent");
+            }
+            // Contenu intact, deuxième passage sans erreur (rien à changer).
+            assert_eq!(std::fs::read(documents.join("visite.pdf")).unwrap(), b"%PDF");
+            exclure_de_l_indexation(&base).unwrap();
+        }
+
+        #[test]
+        fn exclusion_de_l_indexation_ne_traverse_pas_une_jonction() {
+            let dir = tempfile::tempdir().unwrap();
+            let base = dir.path().join("PCRManager");
+            std::fs::create_dir_all(&base).unwrap();
+            let dehors = dir.path().join("dehors");
+            std::fs::create_dir_all(&dehors).unwrap();
+            std::fs::write(dehors.join("f.txt"), b"x").unwrap();
+            crate::fichiers_prives::lien_dossier_pour_test(&base.join("documents"), &dehors);
+            exclure_de_l_indexation(&base).unwrap();
+            assert!(non_indexe(&base));
+            assert!(!non_indexe(&dehors), "cible de la jonction modifiée");
+            assert!(!non_indexe(&dehors.join("f.txt")), "contenu de la cible modifié");
+        }
+
+        #[test]
+        fn exclusion_de_l_indexation_dossier_absent_echoue_sans_panique() {
+            let dir = tempfile::tempdir().unwrap();
+            assert!(exclure_de_l_indexation(&dir.path().join("absent")).is_err());
+        }
+
+        #[test]
+        fn exclusion_de_l_indexation_base_ouverte_par_sqlite() {
+            let dir = tempfile::tempdir().unwrap();
+            let base = dir.path().join("PCRManager");
+            std::fs::create_dir_all(&base).unwrap();
+            let conn = rusqlite::Connection::open(base.join("pcr.db")).unwrap();
+            conn.execute_batch("CREATE TABLE t (x INTEGER);").unwrap();
+            exclure_de_l_indexation(&base).unwrap();
+            assert!(non_indexe(&base.join("pcr.db")));
+            conn.execute_batch("INSERT INTO t VALUES (1);").unwrap();
+        }
+
+        #[test]
+        fn nom_executable_sans_dossier_et_termine_par_zero() {
+            let nom = nom_executable().unwrap();
+            assert_eq!(*nom.last().unwrap(), 0);
+            let texte = String::from_utf16(&nom[..nom.len() - 1]).unwrap();
+            assert!(!texte.contains('\\') && !texte.contains('/'));
+            assert!(texte.to_ascii_lowercase().ends_with(".exe"));
+        }
+
+        /// Fenêtre de premier niveau cachée de ce processus (classe système `STATIC`).
+        fn fenetre_de_test() -> isize {
+            use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW};
+            use windows::core::w;
+            // SAFETY: classe système, aucun parent ; détruite par le test.
+            let hwnd = unsafe {
+                CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("w5"), WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, None, None, None, None)
+            }
+            .unwrap();
+            hwnd.0 as isize
+        }
+
+        fn detruire(hwnd: isize) {
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+            // SAFETY: fenêtre créée par ce fil.
+            let _ = unsafe { DestroyWindow(HWND(hwnd as *mut std::ffi::c_void)) };
+        }
+
+        #[test]
+        fn affinite_exclusion_puis_retour_relue() {
+            let hwnd = fenetre_de_test();
+            let exclure = appliquer_affinite(hwnd, true);
+            let autoriser = appliquer_affinite(hwnd, false);
+            detruire(hwnd);
+            exclure.unwrap();
+            autoriser.unwrap();
+        }
+
+        #[test]
+        fn affinite_fenetre_invalide_refusee() {
+            assert!(appliquer_affinite(0x7FFF_0000, true).is_err());
+        }
+    }
+}

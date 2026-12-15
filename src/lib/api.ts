@@ -507,6 +507,10 @@ export const api = {
 
   parametres: {
     sauvegardeEtat: () => invoke<EtatSauvegarde>('sauvegarde_etat'),
+    /** Vrai si la fenêtre est exclue des captures d'écran (réglage par défaut, lot W5). */
+    capturesEcranEtat: () => invoke<boolean>('captures_ecran_etat'),
+    /** Exclut (`true`) ou autorise les captures d'écran ; rend l'état appliqué et enregistré. */
+    capturesEcranDefinir: (exclure: boolean) => invoke<boolean>('captures_ecran_definir', { exclure }),
   },
 
   macAuth: {

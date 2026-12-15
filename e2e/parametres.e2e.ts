@@ -5,6 +5,8 @@
  *  2. Section « Sauvegarde » : aucune sauvegarde → rappel non bloquant.
  *  3. Section « Connexion » : la seule méthode ne peut pas être retirée ; ajout du code TOTP
  *     après confirmation par Windows Hello, puis retrait de Windows Hello confirmé par le code.
+ *  4. Section « Écran » (lot W5) : exclusion des captures cochée par défaut, décochée avec
+ *     avertissement, puis recochée ; le réglage relu après un changement de page.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { Page } from 'puppeteer';
@@ -68,5 +70,20 @@ describe('Paramètres (lot W2)', () => {
     // Liste des méthodes relue : seul le code TOTP reste, son retrait est désactivé.
     await page.waitForFunction(() => Array.from(document.querySelectorAll('section button')).some(b => b.textContent?.trim() === 'Activer'));
     expect(await boutonsRetirer(page)).toEqual([true]);
+  });
+
+  it('Écran : décoche puis recoche le masquage des captures, gardé après navigation', async () => {
+    const etat = () => page.$eval('input[aria-describedby="captures-ecran-aide"]', e => (e as HTMLInputElement).checked);
+    expect(await etat()).toBe(true);
+    await page.click('input[aria-describedby="captures-ecran-aide"]');
+    await waitForText(page, "Les captures et le partage d'écran montrent les données affichées par PCR Manager.");
+    expect(await etat()).toBe(false);
+    await clickNav(page, 'Travailleurs');
+    await clickNav(page, 'Paramètres');
+    await waitForText(page, "Les captures et le partage d'écran montrent les données affichées par PCR Manager.");
+    expect(await etat()).toBe(false);
+    await page.click('input[aria-describedby="captures-ecran-aide"]');
+    await page.waitForFunction(() => !document.body.innerText.includes("Les captures et le partage d'écran montrent"));
+    expect(await etat()).toBe(true);
   });
 });

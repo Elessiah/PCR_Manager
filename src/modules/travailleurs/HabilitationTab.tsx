@@ -440,6 +440,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
                   <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-textMuted pointer-events-none" />
                   <input
                     type="text"
+                    autoComplete="off"
                     placeholder="Rechercher un appareil..."
                     value={appareilSearchQuery}
                     onChange={(e) => setAppareilSearchQuery(e.target.value)}

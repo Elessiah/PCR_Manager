@@ -89,8 +89,21 @@ pub fn open_db_with_key(app: &tauri::AppHandle, key: &str) -> Result<Connection>
     let escaped = Zeroizing::new(key.replace('\'', "''"));
     conn.execute_batch(&Zeroizing::new(format!("PRAGMA key = '{}';", escaped.as_str())))
         .context("PRAGMA key échoué")?;
+    temp_store_en_memoire(&conn)?;
 
     Ok(conn)
+}
+
+/// Lot W5 : tables, index et tris temporaires de SQLite gardés en mémoire, jamais dans un
+/// fichier temporaire (non chiffré) de `%TEMP%`. Déjà le défaut de la compilation SQLCipher
+/// (`SQLITE_TEMP_STORE=2`) ; posé et relu explicitement.
+pub fn temp_store_en_memoire(conn: &Connection) -> Result<()> {
+    conn.execute_batch("PRAGMA temp_store = MEMORY;").context("PRAGMA temp_store échoué")?;
+    let valeur: i64 = conn.query_row("PRAGMA temp_store", [], |r| r.get(0)).context("PRAGMA temp_store illisible")?;
+    if valeur != 2 {
+        anyhow::bail!("PRAGMA temp_store non appliqué");
+    }
+    Ok(())
 }
 
 /// Ouvre la DB avec la clé stockée dans le keyring (mode legacy).
@@ -955,6 +968,27 @@ mod tests {
         let conn = Connection::open(&db_path)?;
         conn.execute_batch("PRAGMA key = 'test-key';")?;
         Ok((conn, dir))
+    }
+
+    #[test]
+    fn temp_store_en_memoire_est_pose_et_relu() {
+        let (conn, _dir) = create_test_db().unwrap();
+        conn.execute_batch("PRAGMA temp_store = FILE;").unwrap();
+        temp_store_en_memoire(&conn).unwrap();
+        let valeur: i64 = conn.query_row("PRAGMA temp_store", [], |r| r.get(0)).unwrap();
+        assert_eq!(valeur, 2);
+    }
+
+    #[test]
+    fn temp_store_en_memoire_avant_lecture_d_une_base_a_mauvaise_cle() {
+        // Le PRAGMA ne lit pas la base : une mauvaise clé reste détectée plus tard (NOTADB).
+        let (conn, dir) = create_test_db().unwrap();
+        conn.execute_batch("CREATE TABLE t (x INTEGER);").unwrap();
+        drop(conn);
+        let autre = Connection::open(dir.path().join("test.db")).unwrap();
+        autre.execute_batch("PRAGMA key = 'autre';").unwrap();
+        temp_store_en_memoire(&autre).unwrap();
+        assert!(autre.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).is_err());
     }
 
     #[test]

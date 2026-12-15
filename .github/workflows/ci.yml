@@ -229,7 +229,8 @@ jobs:
 
   # ── Rust : Windows (plateforme cible depuis le lot W) ─────────────────────
   # clippy, tests (dont ceux des DACL et des liens / jonctions, propres à Windows), puis
-  # installeur NSIS non signé (la signature arrive au lot W5), publié comme artefact du run.
+  # installeur NSIS non signé, publié comme artefact du run (jamais signé en CI : la clé de
+  # signature reste sur le PC de signature, scripts/signature-windows.ps1, lot W5).
   # OpenSSL (SQLCipher « vendored ») se compile avec le Perl de Strawberry, préinstallé sur
   # les runners Windows (le Perl de Git Bash est incomplet) ; sans NASM, `openssl-src` passe
   # seul en `no-asm` (le dossier `C:\Strawberry\c\bin`, avec gcc, n'est pas ajouté au PATH).

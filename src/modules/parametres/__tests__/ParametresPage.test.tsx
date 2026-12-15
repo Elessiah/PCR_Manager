@@ -11,6 +11,7 @@ const preparer = (methodes: Partial<MethodesConnexion>, sauvegarde: EtatSauvegar
   vi.mocked(invoke).mockImplementation(async (cmd) => {
     if (cmd === 'methodes_connexion') return { hello: false, totp: false, hello_disponible: true, tpm_disponible: true, ...methodes };
     if (cmd === 'sauvegarde_etat') return sauvegarde;
+    if (cmd === 'captures_ecran_etat') return true;
     if (cmd === 'session_check') return { authenticated: true };
     return undefined;
   });
@@ -94,6 +95,7 @@ describe('ParametresPage', () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'methodes_connexion') return { hello: false, totp: true, hello_disponible: true, tpm_disponible: true };
       if (cmd === 'sauvegarde_etat') return SAUVEGARDE_RECENTE;
+      if (cmd === 'captures_ecran_etat') return true;
       if (cmd === 'connexion_confirmer') throw 'Code TOTP invalide';
       return undefined;
     });
@@ -138,6 +140,7 @@ describe('ParametresPage', () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'methodes_connexion') return { hello: true, totp: true, hello_disponible: true, tpm_disponible: true };
       if (cmd === 'sauvegarde_etat') return SAUVEGARDE_RECENTE;
+      if (cmd === 'captures_ecran_etat') return true;
       if (cmd === 'connexion_confirmer') throw 'Code TOTP invalide';
       return undefined;
     });
@@ -171,5 +174,59 @@ describe('ParametresPage', () => {
     renderWithProviders(<ParametresPage />, { route: '/parametres' });
     expect(await screen.findByText(/il y a 5 jours/)).toBeInTheDocument();
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+});
+
+describe('ParametresPage — captures d\'écran (lot W5)', () => {
+  const CASE = /Masquer PCR Manager dans les captures/;
+  const preparerCaptures = (etat: () => Promise<boolean>, definir?: (exclure: boolean) => Promise<boolean>) => {
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'methodes_connexion') return { hello: true, totp: false, hello_disponible: true, tpm_disponible: true };
+      if (cmd === 'sauvegarde_etat') return SAUVEGARDE_RECENTE;
+      if (cmd === 'captures_ecran_etat') return etat();
+      if (cmd === 'captures_ecran_definir' && definir) return definir((args as { exclure: boolean }).exclure);
+      return undefined;
+    });
+  };
+
+  it('CapturesEcran_etatExclu_caseCocheeSansAvertissement', async () => {
+    preparerCaptures(async () => true);
+    renderWithProviders(<ParametresPage />, { route: '/parametres' });
+    expect(await screen.findByRole('checkbox', { name: CASE })).toBeChecked();
+    expect(screen.queryByText(/montrent les données affichées/)).not.toBeInTheDocument();
+  });
+
+  it('CapturesEcran_etatAutorise_caseDecocheeAvecAvertissement', async () => {
+    preparerCaptures(async () => false);
+    renderWithProviders(<ParametresPage />, { route: '/parametres' });
+    expect(await screen.findByRole('checkbox', { name: CASE })).not.toBeChecked();
+    expect(screen.getByText(/montrent les données affichées/)).toBeInTheDocument();
+  });
+
+  it('CapturesEcran_decocher_appelleDefinirFalseEtAfficheAvertissement', async () => {
+    preparerCaptures(async () => true, async (exclure) => exclure);
+    const user = userEvent.setup();
+    renderWithProviders(<ParametresPage />, { route: '/parametres' });
+    await user.click(await screen.findByRole('checkbox', { name: CASE }));
+    await waitFor(() => expect(appels('captures_ecran_definir')).toHaveLength(1));
+    expect(appels('captures_ecran_definir')[0][1]).toEqual({ exclure: false });
+    expect(await screen.findByText(/montrent les données affichées/)).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: CASE })).not.toBeChecked();
+  });
+
+  it('CapturesEcran_echecDefinir_afficheErreurEtGardeEtat', async () => {
+    preparerCaptures(async () => true, async () => { throw "Le réglage des captures d'écran n'a pas pu être appliqué à la fenêtre."; });
+    const user = userEvent.setup();
+    renderWithProviders(<ParametresPage />, { route: '/parametres' });
+    await user.click(await screen.findByRole('checkbox', { name: CASE }));
+    expect(await screen.findByRole('alert')).toHaveTextContent("Le réglage des captures d'écran n'a pas pu être appliqué à la fenêtre.");
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: CASE })).toBeChecked());
+  });
+
+  it('CapturesEcran_lectureEchoue_afficheErreurSansCase', async () => {
+    preparerCaptures(async () => { throw 'erreur'; });
+    renderWithProviders(<ParametresPage />, { route: '/parametres' });
+    expect(await screen.findByText("Impossible de lire le réglage des captures d'écran.")).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: CASE })).not.toBeInTheDocument();
   });
 });

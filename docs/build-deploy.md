@@ -106,9 +106,21 @@ Paramètres clés :
   l'écran de démarrage signale à la place une WebView2 plus ancienne que Chrome 130.
 - **Installeur WebView2 en cache** : Tauri le télécharge une fois puis le garde dans un dossier
   de l'utilisateur (`%LOCALAPPDATA%\tauri\…`), sans vérifier de signature, et le réutilise à
-  chaque build. Avant un build signé (W5), vérifier sa signature Authenticode (éditeur
-  Microsoft) : un fichier remplacé serait embarqué dans un installeur signé lancé en
-  administrateur. Limite acceptée jusqu'à W5 (la CI ne produit qu'un installeur non signé).
+  chaque build. Avant le build signé, `scripts/signature-windows.ps1 -Action Signer` vérifie la
+  signature Authenticode de chaque copie en cache (statut `Valid`, éditeur
+  « Microsoft Corporation ») et **s'arrête** sinon, ou si le cache est vide (lot W5). Limite
+  restante : le fichier pourrait être remplacé entre la vérification et le build (il faut alors
+  déjà un programme sous le compte de l'utilisateur) ; la CI ne produit qu'un installeur non
+  signé, sans cette vérification.
+- **Fenêtre** (lot W5) : `contentProtected: true` (exclue des captures d'écran dès sa
+  création, réglable dans Paramètres › Écran) et `generalAutofillEnabled: false` ; gardés par
+  `src/test/durcissement-windows.test.ts`.
+- **Installeur NSIS** (lot W5) : `installMode: perMachine` (installé dans `Program Files`,
+  droits d'administrateur à l'installation et à la désinstallation) ; crochets
+  `src-tauri/windows/hooks.nsh` : clé `LocalDumps\pcr-manager.exe` `DumpCount = 0` (aucun vidage
+  mémoire local par Windows), retirée à la désinstallation. Désinstallation : la case
+  « Supprimer les données de l'application » de Tauri est gardée, **décochée par défaut**
+  (décision utilisateur) ; voir `docs/security.md` (ce qu'elle efface et n'efface pas).
 
 ## Configuration Vite
 
@@ -187,8 +199,12 @@ Les PR étant fusionnées en *squash*, **c'est le titre de la PR** qui compte : 
    `src-tauri/tauri.conf.json`.
 2. **Fusionner cette PR publie la version** : tag `vX.Y.Z` + GitHub Release avec les notes.
 3. Plus aucun installeur n'est construit par `release.yml` depuis le lot W4 (le `.dmg` macOS
-   est retiré). L'installeur Windows est signé en local (lot W5, à venir) ; W5 décrit comment
-   il est joint à la release.
+   est retiré). L'installeur Windows signé est construit **en local** sur le PC de signature
+   (`scripts/signature-windows.ps1 -Action Signer`, voir
+   [Signature de l'application](#signature-de-lapplication)) depuis le tag, puis copié sur le
+   Dell (clé USB). Le joindre à la GitHub Release (dépôt public) n'est pas nécessaire : s'il
+   l'est, l'utilisateur le fait à la main (`gh release upload vX.Y.Z <installeur>`) ; il ne
+   contient aucune donnée.
 
 Ne pas modifier les numéros de version à la main : `scripts/check-versions.mjs`
 (`node scripts/check-versions.mjs`) vérifie qu'ils sont identiques partout, et égaux au tag lors
@@ -198,7 +214,8 @@ d'une release.
 
 Windows (lot W1) : le job **Rust · Windows** (`windows-latest`) lance clippy (`-D warnings`),
 `cargo test` (dont les tests des DACL et des jonctions) puis construit un installeur NSIS **non
-signé** (artefact `pcr-manager-windows-nsis`, 14 jours ; la signature arrive au lot W5).
+signé** (artefact `pcr-manager-windows-nsis`, 14 jours ; jamais signé en CI, la clé ne quitte
+pas le PC de signature).
 OpenSSL se compile avec le Strawberry Perl du runner (`PERL`), sans NASM (`no-asm`). Le fuseau
 du runner est mis sur Europe/Paris (`tzutil`). Toute la CI macOS est retirée (lots W1 et W4 :
 clippy et tests Rust, build `.dmg`, binaire macOS de l'outil de diagnostic) ; les tests Rust
@@ -243,11 +260,74 @@ pas concerné : un push sur `main` n'y lance que release-please.
 
 ### Signature de l'application
 
-La signature de l'installeur Windows arrive au lot W5 (certificat auto-signé réservé à la
-signature de code, clé non exportable gardée sur le poste, signature en local seulement ; la CI
-ne construit qu'un NSIS non signé). L'ancienne signature macOS (secrets `APPLE_*`,
-`build-macos.yml`) est retirée avec la CI macOS au lot W4 : les secrets `APPLE_*` du dépôt ne
-servent plus et peuvent être supprimés par le propriétaire.
+Lot W5 (décisions utilisateur du 15/12/2026) : l'installeur NSIS est signé **en local**, avec
+un certificat **auto-signé** réservé à la signature de code. La CI ne construit qu'un NSIS non
+signé. Toutes les étapes sont faites **par l'utilisateur** ; le script
+`scripts/signature-windows.ps1` les automatise et accepte `-WhatIf` (simulation : rien n'est
+créé, importé ni signé). Le certificat, sa clé, un éventuel `.pfx` et son mot de passe ne sont
+**jamais** dans le dépôt.
+
+**Certificat** : RSA 3072, SHA-256, usage étendu « signature de code » (1.3.6.1.5.5.7.3.3)
+**seul**, pas une autorité (`basicConstraints` CA=false), 3 ans. Clé **non exportable** dans le
+**TPM du PC de signature** (fournisseur « Microsoft Platform Crypto Provider ») ; une clé
+matérielle (carte à puce, jeton FIDO/PIV) convient aussi. Seulement si ce PC n'a pas de TPM :
+clé logicielle exportée dans un `.pfx` chiffré (AES-256) gardé hors ligne (clé USB rangée),
+puis retirée du PC. Quiconque utilise cette clé peut faire accepter n'importe quel programme sur
+le Dell : session Windows verrouillée, BitLocker, compte non partagé.
+
+1. **Créer** (PC de signature, PowerShell de l'utilisateur, une fois tous les 3 ans) :
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\signature-windows.ps1 -Action Creer -WhatIf
+   powershell -ExecutionPolicy Bypass -File scripts\signature-windows.ps1 -Action Creer
+   # sans TPM seulement : ... -Action Creer -SansTpm -Pfx E:\PCR-Manager-signature.pfx
+   ```
+   Le script affiche l'empreinte (SHA-1) ; la garder dans une **variable d'environnement locale**
+   de l'utilisateur (jamais dans le dépôt) :
+   `[Environment]::SetEnvironmentVariable('PCR_SIGNATURE_EMPREINTE', '<empreinte>', 'User')`.
+   Vérification : `certutil -user -store My` (fournisseur « Microsoft Platform Crypto Provider »).
+2. **Exporter la partie publique** : `... -Action ExporterPublic -Sortie E:\` écrit
+   `PCR-Manager-signature.cer` (aucune clé privée).
+3. **Importer sur le Dell** (PowerShell « Exécuter en tant qu'administrateur ») :
+   `... -Action ImporterSurDell -Cer E:\PCR-Manager-signature.cer -WhatIf`, puis sans
+   `-WhatIf`. Le script refuse un fichier avec clé privée ou non conforme, affiche l'empreinte
+   (à comparer à celle du PC de signature) et l'importe dans « Autorités de certification
+   racines de confiance » (`Cert:\LocalMachine\Root`) et « Éditeurs approuvés »
+   (`Cert:\LocalMachine\TrustedPublisher`). Sans le script :
+   `Import-Certificate -FilePath E:\PCR-Manager-signature.cer -CertStoreLocation Cert:\LocalMachine\Root`
+   puis la même commande avec `Cert:\LocalMachine\TrustedPublisher`.
+4. **Signer** (PC de signature, depuis le tag de la version) : d'abord un build non signé
+   (`npx tauri build --bundles nsis`) si le cache WebView2 est vide, puis
+   `... -Action Signer` (`-Pfx E:\…pfx` dans le cas sans TPM : importé le temps de la
+   signature, retiré ensuite). Le script vérifie l'installeur WebView2 en cache (Authenticode
+   Microsoft, échec fermé), contrôle le certificat (RSA 3072, SHA-256, usage seul, validité),
+   lance `npx tauri build --bundles nsis` avec `certificateThumbprint` passé par un fichier de
+   configuration temporaire dans `src-tauri/target` (ignoré par git, supprimé ensuite), puis
+   vérifie que `pcr-manager.exe` et l'installeur portent bien ce certificat (statut
+   `UnknownError` normal sur le PC de signature si la racine n'y est pas approuvée).
+   `tauri.conf.json` garde `certificateThumbprint: null` et **aucun `timestampUrl`** : pas
+   d'horodatage en ligne (aucun appel réseau), d'où le renouvellement avant expiration.
+5. **Contrôle sur le Dell** : `Get-AuthenticodeSignature <installeur>` et
+   `Get-AuthenticodeSignature "C:\Program Files\PCR Manager\pcr-manager.exe"` renvoient
+   `Valid` (plan §5).
+
+**Renouvellement** (avant l'expiration affichée à la création, 3 ans) : créer un nouveau
+certificat (étape 1, après avoir retiré ou laissé expirer l'ancien du magasin), l'importer sur le
+Dell (étape 3), re-signer et réinstaller la version courante (étape 4), puis retirer l'ancien
+certificat du Dell (`Remove-Item Cert:\LocalMachine\Root\<ancienne empreinte>` et de même dans
+`TrustedPublisher`). Sans horodatage, une signature n'est plus valide après l'expiration du
+certificat.
+
+**Contrôle intelligent des applications (Smart App Control)** : il peut bloquer un exécutable
+signé par un certificat auto-signé (il s'appuie sur la réputation Microsoft et les autorités
+publiques, pas sur les racines ajoutées par l'utilisateur). À **tester sur le Dell** par
+l'utilisateur (Sécurité Windows › Contrôle d'applications et du navigateur) : état
+(« Activé », « Évaluation », « Désactivé ») et comportement de l'installeur signé. La décision
+(le laisser, ou le désactiver, ce qui est définitif sans réinstallation de Windows) revient à
+l'utilisateur ; aucun agent ni l'application n'y touche.
+
+L'ancienne signature macOS (secrets `APPLE_*`, `build-macos.yml`) est retirée avec la CI macOS
+au lot W4 : les secrets `APPLE_*` du dépôt ne servent plus et peuvent être supprimés par le
+propriétaire.
 
 ## Distribution
 
@@ -258,7 +338,9 @@ L'installeur NSIS (`*.exe`) :
 - Démarrage des menus Windows
 - Intégration classique Windows
 
-**Signature/Notarisation** : non configurées par défaut.
+**Signature** : installeur et `pcr-manager.exe` signés en local par le certificat auto-signé
+du lot W5 (voir [Signature de l'application](#signature-de-lapplication)) ; les builds de la CI
+ne sont pas signés.
 
 **Chiffrement du disque (recommandé, lot W3)** : BitLocker en **XTS-AES-256** sur le disque du
 système. Windows 11 chiffre par défaut en XTS-AES-128 ; pour passer à 256 bits :

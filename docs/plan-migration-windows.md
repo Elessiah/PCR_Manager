@@ -88,6 +88,7 @@ Pour obtenir la configuration exacte, l'utilisateur saisit lui-même le Service 
 - WebView2 en mode `offlineInstaller`, **jamais de bootstrapper qui télécharge**, pour respecter la règle réseau.
 
 ### W5. Durcissement propre à Windows
+- Fait (15/12/2026) : détail dans `docs/security.md` (« Durcissement propre à Windows ») et `docs/build-deploy.md` (« Signature de l'application », script `scripts/signature-windows.ps1`). Choix retenus : RSA 3072 (pas ECDSA), 3 ans, clé non exportable dans le TPM du PC de signature ; capture d'écran exclue par défaut (Paramètres › Écran) ; saisie automatique de WebView2 désactivée ; vidages Crashpad de WebView2 non désactivables depuis Tauri (limite acceptée, purgés au démarrage) ; installation par machine ; création de l'index TPM du compteur d'échecs TOTP par l'installeur : décision requise, non faite.
 - Pas de vidage mémoire WER de l'application (clé `LocalDumps` à 0 pour `pcr-manager.exe`).
 - Fenêtre exclue des captures d'écran (`SetWindowDisplayAffinity`), en option.
 - Pas de fichier temporaire en clair dans `%TEMP%`.
@@ -134,6 +135,14 @@ Mettre à jour CLAUDE.md, `security.md`, `build-deploy.md` et `testing.md` (prot
 - [ ] Réinitialisation « EFFACER » : `echecs_totp.bin` et la clé TPM `PCRManager-echecs-totp` effacés ; après une nouvelle configuration du code TOTP, aucun échec ancien n'est compté.
 - [ ] Réinitialisation « EFFACER » : fichiers `cle_*.bin`, clés TPM et clé Hello `PCRManager` effacés (vérifier avec `certutil` et dans les options de connexion de Windows).
 - [ ] Réinitialisation « EFFACER » : tout est effacé, rien n'est lisible.
+- [ ] Signature (lot W5) : certificat importé (`scripts/signature-windows.ps1 -Action ImporterSurDell`) dans `Cert:\LocalMachine\Root` et `Cert:\LocalMachine\TrustedPublisher` (empreinte identique à celle du PC de signature) ; `Get-AuthenticodeSignature` renvoie `Valid` sur l'installeur et sur `C:\Program Files\PCR Manager\pcr-manager.exe`.
+- [ ] Contrôle intelligent des applications (lot W5) : noter son état (Sécurité Windows › Contrôle d'applications et du navigateur) et si l'installeur et l'application signés se lancent ; s'il bloque, ne rien changer et le signaler (décision de l'utilisateur).
+- [ ] Installation par machine (lot W5) : demande d'administrateur, application dans `Program Files` ; `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\pcr-manager.exe` contient `DumpCount = 0` ; après désinstallation, la clé est retirée ; la case « Supprimer les données de l'application » du désinstalleur est décochée par défaut.
+- [ ] Vidages mémoire (lot W5) : après un arrêt forcé (Gestionnaire des tâches › Fin de tâche, ou plantage), aucun fichier dans `%LOCALAPPDATA%\CrashDumps` ni `%LOCALAPPDATA%\PCRManager\EBWebView\Crashpad\reports` (au plus tard après le lancement suivant), aucun rapport PCR Manager dans « Historique de fiabilité » ; données de diagnostic de Windows réglées sur « requises ».
+- [ ] Saisie automatique (lot W5) : saisir un nom, une adresse et un e-mail dans les fiches, puis vérifier qu'aucune suggestion n'apparaît au champ suivant et qu'aucun de ces textes n'est dans `%LOCALAPPDATA%\PCRManager\EBWebView\Default\Web Data` (recherche de texte, application fermée) ; aucune proposition d'enregistrer un mot de passe.
+- [ ] Captures d'écran (lot W5) : Outil Capture d'écran, Impr. écran et partage Teams montrent une fenêtre noire ou vide ; décocher Paramètres › Écran › « Masquer PCR Manager… » : la capture montre l'application ; le réglage est gardé après redémarrage ; « EFFACER » le remet à masqué.
+- [ ] Indexation (lot W5) : Propriétés › Avancé de `%LOCALAPPDATA%\PCRManager`, `documents\` et d'un document : « Autoriser l'indexation du contenu… » décochée ; une recherche Windows d'un nom de travailleur ne renvoie rien.
+- [ ] Fichiers temporaires (lot W5) : pendant un export chiffré, un import et l'ouverture d'un document, aucun nouveau fichier PCR Manager en clair dans `%TEMP%` (seul l'installeur WebView2 y passe à l'installation).
 - [ ] CI verte sur Windows et sur macOS (si le Mac est gardé) : `cargo test`, `npm run test:run`, E2E, build.
 
 ## 6. Retour arrière

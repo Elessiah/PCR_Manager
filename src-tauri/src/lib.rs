@@ -13,6 +13,7 @@ mod models;
 mod commands;
 mod validators;
 mod reinitialisation;
+mod durcissement;
 
 use tauri::Manager;
 
@@ -39,6 +40,11 @@ pub fn run() {
             // Échecs de code TOTP comptés par le TPM : un redémarrage ne les remet pas à zéro.
             auth_totp::charger_echecs(&session, app.path().app_local_data_dir().ok().as_deref(), protecteur.clone());
             app.manage(session);
+            // Lot W5 : rapports d'erreurs Windows, captures d'écran (exclues par défaut) et
+            // saisie automatique de WebView2, avant tout affichage de données.
+            durcissement::exclure_des_rapports_wer();
+            durcissement::appliquer_exclusion_au_demarrage(app);
+            durcissement::configurer_webview(app);
             app.manage(commands::import_travailleurs_excel::ImportExcelState::default());
             // Construction sans lecture : le trousseau n'est lu qu'au premier besoin.
             // Dossier de données inconnu : jamais le dossier courant (trousseau ni lu ni écrit).
@@ -64,7 +70,11 @@ pub fn run() {
             // SYSTEM ; échec journalisé sans chemin). Fil à part : la première pose propage les
             // droits à tous les fichiers existants et ne doit pas retarder la fenêtre.
             let dossier_donnees = app.path().app_local_data_dir().ok();
-            std::thread::spawn(move || fichiers_prives::proteger_au_demarrage(dossier_donnees.as_deref()));
+            // Puis (lot W5) : vidages de WebView2 supprimés, dossier exclu de l'indexation.
+            std::thread::spawn(move || {
+                fichiers_prives::proteger_au_demarrage(dossier_donnees.as_deref());
+                durcissement::au_demarrage(dossier_donnees.as_deref());
+            });
             // Sauvegardes en cours d'une exécution précédente : supprimées (dossier seul, sans
             // trousseau ni base).
             commands::sauvegarde_flux::purger_au_demarrage(app.path().app_local_data_dir().ok().as_deref());
@@ -159,6 +169,8 @@ pub fn run() {
             commands::export_import::choose_save_path,
             commands::export_import::save_export_file,
             commands::parametres::sauvegarde_etat,
+            commands::parametres::captures_ecran_etat,
+            commands::parametres::captures_ecran_definir,
             commands::export_import::data_export_abandonner,
             commands::export_import::data_import_fichier_debut,
             commands::export_import::data_import_fichier_ajouter,

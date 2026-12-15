@@ -172,6 +172,7 @@ export function ImportRattachementEtablissements({ aRattacher, poste, initiaux =
               </label>
               <input
                 type="text"
+                autoComplete="off"
                 aria-label={`Dénomination de la nouvelle entreprise créée pour « ${e.denomination} »`}
                 className="ml-5 w-11/12 px-2 py-1 text-xs border border-border rounded-md disabled:opacity-50"
                 value={c.nom}

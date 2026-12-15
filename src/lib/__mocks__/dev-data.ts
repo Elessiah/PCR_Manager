@@ -1340,6 +1340,8 @@ function analyserClasseurFictif(etablissementId: number): { apercu: LigneApercuI
 const connexionMock = { hello: true, totp: false };
 /** Date (AAAA-MM-JJ) de la dernière sauvegarde enregistrée dans le mock (rappel de sauvegarde). */
 const sauvegardeMock: { derniere: string | null } = { derniere: null };
+/** Fenêtre exclue des captures d'écran dans le mock (lot W5) : oui par défaut, comme l'application. */
+const capturesMock = { exclure: true };
 
 async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
   const a = args as Record<string, unknown> | undefined;
@@ -1389,12 +1391,20 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return (sauvegardeMock.derniere
         ? { derniere_sauvegarde: sauvegardeMock.derniere, jours: 0, modifications: 0, rappel: false }
         : { derniere_sauvegarde: null, jours: null, modifications: 0, rappel: true }) as T;
+    case 'captures_ecran_etat':
+      return capturesMock.exclure as T;
+    case 'captures_ecran_definir':
+      if (typeof a?.exclure !== 'boolean') fail("Le réglage des captures d'écran n'a pas pu être enregistré : il reste tel qu'il était.");
+      capturesMock.exclure = a.exclure as boolean;
+      return capturesMock.exclure as T;
     case 'reinitialiser_application':
       // Même contrôle que le backend : mot EFFACER exigé, aucune donnée renvoyée.
       if (!confirmationValide(String(a?.confirmation ?? ''))) {
         fail('Saisissez exactement le mot EFFACER pour confirmer la réinitialisation.');
       }
       reinitialiserStore();
+      // Comme le backend : captures de nouveau exclues (réglage par défaut).
+      capturesMock.exclure = true;
       return undefined as T;
 
     // ── Établissement ───────────────────────────────────────────────────────

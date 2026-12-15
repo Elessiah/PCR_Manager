@@ -1,4 +1,4 @@
-//! Page « Paramètres » (lot W2) : rappel de sauvegarde.
+//! Page « Paramètres » (lot W2) : rappel de sauvegarde ; captures d'écran (lot W5).
 //!
 //! « Dernière sauvegarde : il y a N jours » et avertissement non bloquant au-delà de
 //! `JOURS_RAPPEL` jours, ou de `MODIFICATIONS_RAPPEL` créations / modifications / suppressions
@@ -179,6 +179,52 @@ pub async fn sauvegarde_etat(
     ensure_authenticated(&session)?;
     let conn = state.get()?;
     lire_etat(&conn).map_err(|e| e.to_string())
+}
+
+/// Un seul changement du réglage des captures à la fois (fenêtre puis fichier).
+static REGLAGE_CAPTURES: std::sync::LazyLock<tauri::async_runtime::Mutex<()>> =
+    std::sync::LazyLock::new(|| tauri::async_runtime::Mutex::new(()));
+
+pub const MESSAGE_CAPTURES_NON_ENREGISTRE: &str =
+    "Le réglage des captures d'écran n'a pas pu être enregistré : il reste tel qu'il était.";
+
+/// Lot W5 : vrai si la fenêtre est exclue des captures d'écran (réglage par défaut).
+#[tauri::command]
+pub async fn captures_ecran_etat(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, SessionState>,
+) -> Result<bool, String> {
+    use tauri::Manager;
+    ensure_authenticated(&session)?;
+    Ok(crate::durcissement::exclusion_captures_demandee(app.path().app_local_data_dir().ok().as_deref()))
+}
+
+/// Lot W5 : exclut (`exclure`) ou autorise les captures d'écran de la fenêtre. Appliqué à la
+/// fenêtre et vérifié, puis enregistré pour les lancements suivants ; si l'enregistrement
+/// échoue, la fenêtre revient à l'état précédent. Rend l'état final (vrai : exclue).
+#[tauri::command]
+pub async fn captures_ecran_definir(
+    exclure: bool,
+    app: tauri::AppHandle,
+    session: tauri::State<'_, SessionState>,
+) -> Result<bool, String> {
+    use tauri::Manager;
+    ensure_authenticated(&session)?;
+    let _garde = REGLAGE_CAPTURES.lock().await;
+    let dossier = app.path().app_local_data_dir().map_err(|_| MESSAGE_CAPTURES_NON_ENREGISTRE.to_string())?;
+    let avant = crate::durcissement::exclusion_captures_demandee(Some(&dossier));
+    crate::durcissement::appliquer_exclusion_captures(&app, exclure).await?;
+    let d = dossier.clone();
+    let enregistre = tauri::async_runtime::spawn_blocking(move || crate::durcissement::enregistrer_exclusion_captures(&d, exclure))
+        .await
+        .map_err(|_| MESSAGE_CAPTURES_NON_ENREGISTRE.to_string())
+        .and_then(|r| r.map_err(|_| MESSAGE_CAPTURES_NON_ENREGISTRE.to_string()));
+    if let Err(e) = enregistre {
+        // Fenêtre remise comme le fichier l'indique (jamais moins protégée que le réglage enregistré).
+        let _ = crate::durcissement::appliquer_exclusion_captures(&app, avant).await;
+        return Err(e);
+    }
+    Ok(exclure)
 }
 
 #[cfg(test)]

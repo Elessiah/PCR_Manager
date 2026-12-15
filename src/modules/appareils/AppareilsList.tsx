@@ -95,6 +95,7 @@ export default function AppareilsList() {
           <Search size={14} className="text-textSoft" />
           <input
             value={searchQuery}
+            autoComplete="off"
             onChange={e => setSearchQuery(e.target.value)}
             placeholder="Rechercher un appareil"
             className="bg-transparent border-0 outline-0 flex-1 text-[13px] placeholder:text-textSoft"

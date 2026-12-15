@@ -7,9 +7,11 @@
 # 2. Fusionner cette PR crée le tag vX.Y.Z et la GitHub Release.
 #
 # Plus d'installeur macOS (.dmg) depuis le lot W4 : le client tourne sous Windows 11.
-# TODO(lot W5) : l'installeur Windows (NSIS) est signé en local avec une clé qui ne quitte
-# pas le poste (décision utilisateur du 15/12/2026) ; W5 définit comment il est joint à la
-# Release. La CI construit seulement un NSIS non signé pour vérification (ci.yml).
+# L'installeur Windows (NSIS) signé est construit EN LOCAL sur le PC de signature
+# (scripts/signature-windows.ps1 -Action Signer, lot W5, décision utilisateur du 15/12/2026) :
+# la clé de signature ne quitte jamais ce PC, donc aucun build ni aucune signature ici. Le
+# joindre à la Release est facultatif et manuel (docs/build-deploy.md). La CI construit
+# seulement un NSIS non signé pour vérification (ci.yml).
 #
 # Jeton : par défaut GITHUB_TOKEN. Les PR ouvertes avec GITHUB_TOKEN ne déclenchent pas la CI ;
 # pour que la PR de release passe la CI (nécessaire si « CI OK » est un check obligatoire),
