@@ -415,6 +415,21 @@ mod tests {
     }
 
     #[test]
+    fn effacer_tout_dossier_copie_du_mac_puis_dossier_accepte() {
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "cle-du-mac");
+        std::fs::write(dir.path().join(crate::db::ANCIEN_FICHIER_MAC), [4u8; 97]).unwrap();
+        assert!(crate::db::refuser_dossier_mac(dir.path()).is_err());
+        let store = FakeStore::with(&[]);
+        let kc = keychain(&store, dir.path());
+
+        effacer_tout(dir.path(), &kc).unwrap();
+
+        assert!(!dir.path().join(crate::db::ANCIEN_FICHIER_MAC).exists());
+        assert_eq!(crate::db::refuser_dossier_mac(dir.path()), Ok(()), "installation neuve possible");
+    }
+
+    #[test]
     fn dossier_absent_et_rien_a_effacer_reussit() {
         let parent = tempfile::tempdir().unwrap();
         let dir = parent.path().join("absent");
@@ -816,5 +831,20 @@ mod tests {
                 .unwrap_or_else(|| panic!("{nom} : contrôle du marqueur"));
             assert!(verrou < controle, "{nom} : marqueur contrôlé sous le verrou");
         }
+        // Confirmation par code TOTP : verrou puis marqueur dans la branche « totp ».
+        let debut = windows.find("pub async fn connexion_confirmer(").expect("connexion_confirmer");
+        let corps = &windows[debut..];
+        let corps = &corps[..corps[1..].find("#[tauri::command]").map_or(corps.len(), |i| i + 1)];
+        let branche = &corps[corps.find("\"totp\" if actives.totp").expect("branche totp")..];
+        let verrou = branche.find("lock.0.lock().await").expect("connexion_confirmer : verrou");
+        let controle = branche.find("refuser_si_inachevee(&app)").expect("connexion_confirmer : marqueur");
+        assert!(verrou < controle, "connexion_confirmer : marqueur contrôlé sous le verrou");
+        // Retrait du code TOTP : verrou pris avant toute écriture (session exigée ensuite).
+        let debut = totp.find("pub async fn totp_revoke(").expect("totp_revoke");
+        let corps = &totp[debut..];
+        let corps = &corps[..corps[1..].find("#[tauri::command]").map_or(corps.len(), |i| i + 1)];
+        let verrou = corps.find("lock.0.lock().await").expect("totp_revoke : verrou");
+        let session = corps.find("session.authenticated.lock()").expect("totp_revoke : session");
+        assert!(verrou < session, "totp_revoke : verrou pris d'abord");
     }
 }

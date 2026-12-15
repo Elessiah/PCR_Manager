@@ -114,6 +114,11 @@ pub fn open_and_migrate(app: &tauri::AppHandle) -> Result<Connection> {
     if let Err(m) = crate::reinitialisation::verifier_app(app) {
         return Err(anyhow::anyhow!(m));
     }
+    // Dossier copié depuis l'ancienne version macOS : refus explicite, jamais une base vide à
+    // la place de la base du Mac (revue W7).
+    if let Err(m) = refuser_dossier_mac(&app_data_dir(app)) {
+        return Err(anyhow::anyhow!(m));
+    }
     let mut conn = open_db_keyring(app)?;
     if let Err(e) = run_migrations(&mut conn) {
         let is_wrong_key = e.to_string().contains("not a database")
@@ -142,6 +147,24 @@ pub fn open_and_migrate(app: &tauri::AppHandle) -> Result<Connection> {
     // (`lib.rs`, `purger_au_demarrage`) : jamais ici, où une reconnexion supprimerait l'export
     // ou le fichier transmis de la fenêtre encore ouverte.
     Ok(conn)
+}
+
+/// Clé enveloppée de l'ancien mode Mac (versions macOS, code retiré au lot W7). Sa présence
+/// signale un dossier de données copié depuis un Mac : la base qu'il contient ne s'ouvre qu'avec
+/// la clé du trousseau de ce Mac.
+pub const ANCIEN_FICHIER_MAC: &str = "mac_wrapped_db_key.bin";
+
+/// Message affiché quand le dossier de données vient de l'ancienne version macOS.
+pub const MESSAGE_DOSSIER_MAC: &str = "Ce dossier de données vient de l'ancienne version macOS de PCR Manager : sa base ne peut pas être ouverte sous Windows. Rien n'a été modifié. Pour reprendre les données du Mac, faites une sauvegarde chiffrée (.pcrexp) sur le Mac, puis cliquez « Code perdu ? Réinitialiser l'application » (cela efface ce dossier copié) et importez cette sauvegarde.";
+
+/// `Ok` si `dir` ne contient pas de fichier de l'ancien mode Mac. Fichier présent (quel que soit
+/// son type) : `MESSAGE_DOSSIER_MAC`. Erreur autre que « absent » : fermé par défaut.
+pub fn refuser_dossier_mac(dir: &std::path::Path) -> Result<(), &'static str> {
+    match std::fs::symlink_metadata(dir.join(ANCIEN_FICHIER_MAC)) {
+        Ok(_) => Err(MESSAGE_DOSSIER_MAC),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(crate::reinitialisation::MESSAGE_ETAT_INVERIFIABLE),
+    }
 }
 
 /// Renomme `pcr.db` (et ses fichiers -wal / -shm) en `pcr.db.illisible-<horodatage>` dans `dir`.
@@ -2237,4 +2260,56 @@ mod tests {
         assert!(suivi_present(&c));
     }
 
+    // ── Dossier copié depuis l'ancienne version macOS (revue W7) ──
+
+    #[test]
+    fn refuser_dossier_mac_dossier_sans_fichier_mac_accepte() {
+        let dir = tempfile::tempdir().unwrap();
+
+        assert_eq!(refuser_dossier_mac(dir.path()), Ok(()));
+    }
+
+    #[test]
+    fn refuser_dossier_mac_fichier_mac_present_refuse_sans_toucher_a_la_base() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("mac_wrapped_db_key.bin"), [4u8; 97]).unwrap();
+        std::fs::write(dir.path().join("pcr.db"), b"base du Mac").unwrap();
+
+        assert_eq!(refuser_dossier_mac(dir.path()), Err(MESSAGE_DOSSIER_MAC));
+        assert_eq!(std::fs::read(dir.path().join("pcr.db")).unwrap(), b"base du Mac");
+        let noms: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(!noms.iter().any(|n| n.starts_with("pcr.db.illisible-")), "{noms:?}");
+    }
+
+    #[test]
+    fn refuser_dossier_mac_fichier_mac_est_un_dossier_refuse() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("mac_wrapped_db_key.bin")).unwrap();
+
+        assert_eq!(refuser_dossier_mac(dir.path()), Err(MESSAGE_DOSSIER_MAC));
+    }
+
+    #[test]
+    fn message_dossier_mac_oriente_vers_une_sauvegarde_chiffree() {
+        assert!(MESSAGE_DOSSIER_MAC.contains("Rien n'a été modifié"));
+        assert!(MESSAGE_DOSSIER_MAC.contains(".pcrexp"));
+        assert!(MESSAGE_DOSSIER_MAC.contains("Réinitialiser l'application"));
+    }
+
+    /// Garde de source : le refus passe avant toute lecture des secrets et avant la mise de côté
+    /// d'une base illisible (jamais une base vide à la place de celle du Mac).
+    #[test]
+    fn open_and_migrate_refuse_le_dossier_mac_avant_les_secrets_et_la_mise_de_cote() {
+        let source = include_str!("db.rs");
+        let debut = source.find("pub fn open_and_migrate(").unwrap();
+        let corps = &source[debut..];
+        let corps = &corps[..corps.find("\n}\n").unwrap()];
+
+        let refus = corps.find("refuser_dossier_mac(").expect("refus du dossier Mac");
+        assert!(refus < corps.find("open_db_keyring(").unwrap());
+        assert!(refus < corps.find("set_aside_unreadable_db(").unwrap());
+    }
 }

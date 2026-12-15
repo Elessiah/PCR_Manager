@@ -210,8 +210,8 @@ impl LoadError {
             LoadError::Denied(detail) => format!("{KEYCHAIN_DENIED} (détail : {detail})"),
             LoadError::Invalid => "Le contenu de l'élément de PCR Manager dans le Gestionnaire d'identifiants Windows est illisible : rien n'a été modifié. Restaurez une sauvegarde.".into(),
             LoadError::LegacyKeyDenied(detail) => format!("La clé de la base de données se trouve encore dans l'ancien élément « PCRManager » (compte « db_encryption_key ») du Gestionnaire d'identifiants Windows, dont l'accès est refusé : la base reste fermée et rien n'a été modifié (aucune donnée perdue). Quittez PCR Manager puis relancez-le ; si le problème persiste, redémarrez Windows. (détail : {detail})"),
-            LoadError::TotpSecretMissing => "Le code TOTP est activé sur ce PC, mais le secret TOTP est introuvable dans le Gestionnaire d'identifiants Windows (élément « PCRManager », compte « secrets_v2 », absent ou illisible). La base reste fermée et rien n'a été modifié (aucune donnée supprimée) : PCR Manager ne crée jamais de base sans code à la place. Cliquez « Code perdu ? Réinitialiser l'application », puis importez votre dernière sauvegarde chiffrée.".into(),
-            LoadError::LegacyStale => "L'élément « PCRManager » (compte « secrets_v2 ») du Gestionnaire d'identifiants Windows est absent ou illisible, et les anciens éléments « db_encryption_key » / « totp_secret » ne correspondent plus au secret TOTP actuel : ils ne sont pas réutilisés. La base reste fermée et rien n'a été modifié (aucune donnée supprimée). Cliquez « Code perdu ? Réinitialiser l'application », puis importez votre dernière sauvegarde chiffrée.".into(),
+            LoadError::TotpSecretMissing => "Le code TOTP est activé sur ce PC, mais le secret TOTP est introuvable dans le Gestionnaire d'identifiants Windows (élément « PCRManager », compte « secrets_v2 », absent ou illisible). La base reste fermée et rien n'a été modifié (aucune donnée supprimée) : PCR Manager ne crée jamais de base sans code à la place. Quittez PCR Manager puis relancez-le. Si le message revient, restaurez l'élément « PCRManager » du Gestionnaire d'identifiants Windows (sauvegarde de Windows) ; en dernier recours seulement, « Code perdu ? Réinitialiser l'application » efface définitivement toutes les données de ce PC, puis importez votre dernière sauvegarde chiffrée.".into(),
+            LoadError::LegacyStale => "L'élément « PCRManager » (compte « secrets_v2 ») du Gestionnaire d'identifiants Windows est absent ou illisible, et les anciens éléments « db_encryption_key » / « totp_secret » ne correspondent plus au secret TOTP actuel : ils ne sont pas réutilisés. La base reste fermée et rien n'a été modifié (aucune donnée supprimée). Quittez PCR Manager puis relancez-le. Si le message revient, restaurez l'élément « PCRManager » du Gestionnaire d'identifiants Windows (sauvegarde de Windows) ; en dernier recours seulement, « Code perdu ? Réinitialiser l'application » efface définitivement toutes les données de ce PC, puis importez votre dernière sauvegarde chiffrée.".into(),
             LoadError::EtatInverifiable => crate::reinitialisation::MESSAGE_ETAT_INVERIFIABLE.into(),
             LoadError::ReinitialisationInachevee => crate::reinitialisation::MESSAGE_INACHEVEE.into(),
             LoadError::KeyConflictUnverified => "Migration des secrets de PCR Manager inachevée : la clé de la base enregistrée dans l'élément « secrets_v2 » diffère de celle de l'ancien élément « db_encryption_key », et la base n'a pas pu être ouverte pour savoir laquelle est la bonne (base occupée ou dossier inaccessible). La base reste fermée, rien n'a été modifié et aucune donnée n'est perdue. Fermez les autres programmes qui utilisent la base, vérifiez que le dossier de données de PCR Manager est accessible en écriture, puis relancez PCR Manager.".into(),
@@ -1748,6 +1748,12 @@ pub(crate) mod tests {
         for m in [LoadError::TotpSecretMissing.message(), LoadError::LegacyStale.message()] {
             assert!(m.contains("secrets_v2") && m.contains("rien n'a été modifié"));
             assert!(!m.contains("Restaurez une sauvegarde."), "pas le message « illisible » générique");
+            // Étape sans perte d'abord ; la réinitialisation n'est proposée qu'en dernier recours,
+            // avec son effet (l'ancienne clé peut encore ouvrir la base).
+            let relance = m.find("relancez-le").expect("relance proposée");
+            let reinit = m.find("Réinitialiser l'application").expect("réinitialisation citée");
+            assert!(relance < reinit, "relance proposée avant la réinitialisation");
+            assert!(m.contains("en dernier recours") && m.contains("efface définitivement"));
         }
     }
 

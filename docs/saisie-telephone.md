@@ -4,6 +4,15 @@
 > fixe l'architecture, le protocole, la cryptographie, le modèle de menace et le découpage en lots
 > P1…P8. Les points marqués **« décision requise »** attendent l'arbitrage de l'utilisateur avant
 > d'être codés.
+>
+> **À reprendre pour Windows avant toute reprise du lot P (mise à jour du lot W7, 16/12/2026).** Ce
+> document a été écrit pour le Mac (macOS Catalina, trousseau, Secure Enclave, Bonjour, AirDrop,
+> Safari 13). Le client tourne désormais sous **Windows 11** (lot W) et le code macOS est retiré :
+> authentification par Windows Hello et / ou code TOTP avec la clé de la base liée au TPM
+> (`auth_windows.rs`, `auth_totp.rs`, `protection_cle.rs`), plus de `security-framework`. Les
+> sections propres au Mac (§ 3 à § 5 pour le nom `.local`, le pare-feu et le stockage des clés,
+> § 12 « Compatibilité macOS Catalina ») sont à réécrire pour Windows ; le protocole (§ 5) et le
+> modèle de menace restent la base. **Décision requise** à la reprise du lot P.
 
 ## 1. Besoin
 
@@ -32,12 +41,12 @@ Décisions déjà prises (07/12/2026) :
 
 - **Aucun serveur réseau n'existe aujourd'hui.** L'ancien protocole iPhone (`auth_iphone.rs`,
   `ecies.rs`, serveur HTTP local) a été supprimé par le commit `71aab32` (« remplace auth iPhone par
-  TOTP ») ; l'authentification actuelle est `auth_mac.rs` (clé Secure Enclave du Mac) et
-  `auth_totp.rs`. La section « iPhone Auth Protocol (v2) » de `CLAUDE.md` décrit un code qui n'existe
-  plus : rien n'est réutilisable tel quel, seulement des idées (QR, ECIES P-256). Le serveur de saisie
+  TOTP ») ; l'authentification était alors `auth_mac.rs` (clé Secure Enclave du Mac) et
+  `auth_totp.rs` (depuis le lot W7 : Windows Hello et / ou TOTP, `auth_windows.rs`,
+  `auth_totp.rs` ; `auth_mac.rs` retiré). L'ancien protocole iPhone n'existe plus : rien n'est réutilisable tel quel, seulement des idées (QR, ECIES P-256). Le serveur de saisie
   est donc **entièrement nouveau**.
-- `Cargo.toml` contient déjà `aes-gcm`, `hmac`, `rand`, `zeroize`, `security-framework` (Trousseau,
-  Secure Enclave) ; il faudra ajouter un serveur TLS (proposé : `rustls` + un petit serveur HTTP
+- `Cargo.toml` contenait alors `aes-gcm`, `hmac`, `rand`, `zeroize`, `security-framework` (Trousseau,
+  Secure Enclave ; retiré au lot W7, la crate `windows` couvre le TPM et Windows Hello) ; il faudra ajouter un serveur TLS (proposé : `rustls` + un petit serveur HTTP
   bloquant, et `rcgen` pour générer les certificats ; `p256` + `hkdf` + `sha2` pour l'ECDH).
   Ce sont des crates Rust pures, sans appel réseau sortant. À vérifier en P1 : compilation et coût
   sur le Mac Catalina.

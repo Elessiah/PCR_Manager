@@ -155,7 +155,9 @@ une ancienne clé refusée garde toujours la connexion bloquée (décision du lo
 - **Concurrence** : la réinitialisation, `startup_open_db` et les commandes d'authentification
   (`totp_setup_start`, `totp_login`, `totp_setup_confirm`, `totp_revoke`, `hello_login`,
   `hello_activer`, `hello_retirer`, `connexion_confirmer` pour le code TOTP)
-  prennent le même verrou (`StartupLock`) et refusent d'agir tant que le marqueur existe : une
+  prennent le même verrou (`StartupLock`) et refusent d'agir tant que le marqueur existe
+  (`totp_revoke` exige en plus la session, que la réinitialisation ferme ; ces commandes sont
+  gardées par `commandes_d_authentification_attendent_le_verrou_de_reinitialisation`) : une
   connexion commencée avant ne peut pas rouvrir la base ni authentifier la session après
   l'effacement, ni garder un secret TOTP en attente généré avant. Tant que le marqueur existe,
   aucune lecture du magasin des secrets n'a lieu : le contrôle est refait dans `Keychain::load`, sous le
