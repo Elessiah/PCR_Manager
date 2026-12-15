@@ -37,7 +37,7 @@ fn magasin(app: &tauri::AppHandle) -> Arc<MagasinProtege> {
 pub async fn methodes_connexion(app: tauri::AppHandle) -> Result<EtatConnexion, String> {
     let m = magasin(&app);
     tauri::async_runtime::spawn_blocking(move || {
-        let Methodes { hello, totp } = m.methodes();
+        let Methodes { hello, totp } = m.methodes_effectives();
         EtatConnexion {
             hello,
             totp,
@@ -95,8 +95,11 @@ pub async fn connexion_confirmer(
     let actives = m.methodes();
     match methode.as_str() {
         "hello" if actives.hello => {
+            // Signature et déchiffrement d'essai : les secrets de la session ne sont pas touchés.
             let m2 = m.clone();
-            blocking(&app, move |kc| deverrouiller_par_hello(kc, &m2)).await??;
+            tauri::async_runtime::spawn_blocking(move || m2.verifier_hello().map_err(|e| e.0))
+                .await
+                .map_err(|e| e.to_string())??;
         }
         "totp" if actives.totp => {
             let code = code.unwrap_or_default();
@@ -140,11 +143,11 @@ pub async fn hello_activer(
     let _guard = lock.0.lock().await;
     crate::reinitialisation::refuser_si_inachevee(&app)?;
     let m = magasin(&app);
-    let actives = m.methodes();
+    let actives = m.methodes_effectives();
     let protege = actives.hello || actives.totp || crate::db::has_mac_wrapped_key(&app);
     if protege {
         ensure_authenticated(&session)?;
-        if !consommer_confirmation(&session) {
+        if !confirmation_valide(&session) {
             return Err(MESSAGE_CONFIRMATION.into());
         }
     }
@@ -154,6 +157,10 @@ pub async fn hello_activer(
         m2.activer_hello(&json).map_err(|e| e.0)
     })
     .await??;
+    if protege {
+        // Consommée seulement après le succès (une annulation de Hello ne la fait pas perdre).
+        consommer_confirmation(&session);
+    }
     *session.authenticated.lock() = true;
     Ok(avertir)
 }
@@ -166,14 +173,17 @@ pub async fn hello_retirer(
     lock: tauri::State<'_, crate::db::StartupLock>,
 ) -> Result<(), String> {
     let _guard = lock.0.lock().await;
+    crate::reinitialisation::refuser_si_inachevee(&app)?;
     ensure_authenticated(&session)?;
-    if !consommer_confirmation(&session) {
+    if !confirmation_valide(&session) {
         return Err(MESSAGE_CONFIRMATION.into());
     }
     let m = magasin(&app);
     tauri::async_runtime::spawn_blocking(move || m.retirer_hello().map_err(|e| e.0))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    consommer_confirmation(&session);
+    Ok(())
 }
 
 /// Verrouille la session : base fermée, secrets effacés de la mémoire, frontend prévenu. Sans
@@ -183,7 +193,7 @@ pub fn verrouiller(app: &tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         let protege = {
             let m = magasin(&app);
-            let a = m.methodes();
+            let a = m.methodes_effectives();
             a.hello || a.totp || crate::db::has_mac_wrapped_key(&app)
         };
         if !protege {
@@ -193,6 +203,7 @@ pub fn verrouiller(app: &tauri::AppHandle) {
         *session.authenticated.lock() = false;
         *session.pending_totp.lock() = None;
         *session.confirme_jusqu_a.lock() = None;
+        *session.totp_config_autorisee.lock() = false;
         crate::commands::import_travailleurs_excel::oublier_analyse(&app);
         *app.state::<crate::db::DbState>().conn.lock() = None;
         app.state::<Keychain>().forget();

@@ -684,7 +684,7 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
         // déclencheur sur `journal_acces` sont créés par schema.sql ; aucune donnée existante
         // n'est modifiée (aucune sauvegarde connue : rappel affiché jusqu'à la première).
         let tx = conn.transaction().context("Migration 12 : begin")?;
-        tx.execute("INSERT OR IGNORE INTO sauvegarde_suivi (id, derniere_sauvegarde, modifications) VALUES (1, NULL, 0)", [])
+        tx.execute("INSERT OR IGNORE INTO sauvegarde_suivi (id, derniere_sauvegarde, modifications, modifications_sauvegardees) VALUES (1, NULL, 0, 0)", [])
             .context("Migration 12 : suivi des sauvegardes")?;
         let version_courante: i64 = tx
             .query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -802,6 +802,12 @@ pub async fn startup_open_db(
                 .map_err(|e| e.message())?;
         if !should_open_at_startup(protected, false) {
             return Ok(None);
+        }
+        // Lot W2 : base vide d'un premier lancement non terminé (clé gardée en mémoire seulement,
+        // perdue à la fermeture) : effacée, au lieu d'être mise de côté à chaque démarrage.
+        let magasin = handle.state::<std::sync::Arc<crate::protection_cle::MagasinProtege>>();
+        if magasin.base_sans_methode_a_effacer() {
+            magasin.effacer_base_sans_methode().map_err(|e| format!("Base du premier lancement : {}", e.0))?;
         }
         open_and_migrate(&handle, None)
             .map(Some)

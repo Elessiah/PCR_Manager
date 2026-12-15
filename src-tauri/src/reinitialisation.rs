@@ -52,6 +52,7 @@ pub const FICHIERS_ETAT: &[&str] = &[
     "cle_hello.bin",
     "cle_totp.bin.tmp",
     "cle_hello.bin.tmp",
+    "base_sans_methode",
 ];
 
 /// Message affiché au démarrage (et à toute ouverture de la base) tant que la réinitialisation

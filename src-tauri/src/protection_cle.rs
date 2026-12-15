@@ -42,9 +42,15 @@ use zeroize::Zeroizing;
 pub const FICHIER_TOTP: &str = "cle_totp.bin";
 /// Fichier de la méthode « Windows Hello ».
 pub const FICHIER_HELLO: &str = "cle_hello.bin";
+/// Fichier non secret : base créée au premier lancement, avant le choix d'une méthode (clé en
+/// mémoire seulement). Au lancement suivant, cette base vide (aucune connexion possible, donc
+/// aucune donnée saisie) est effacée au lieu d'être mise de côté à chaque démarrage.
+pub const FICHIER_BASE_SANS_METHODE: &str = "base_sans_methode";
 /// Fichiers d'état de la protection (effacés par la réinitialisation).
 pub const FICHIERS_PROTECTION: &[&str] =
-    &[FICHIER_TOTP, FICHIER_HELLO, "cle_totp.bin.tmp", "cle_hello.bin.tmp"];
+    &[FICHIER_TOTP, FICHIER_HELLO, "cle_totp.bin.tmp", "cle_hello.bin.tmp", FICHIER_BASE_SANS_METHODE];
+/// Windows Hello déjà actif : une nouvelle activation remplacerait la clé Hello du fichier.
+pub const MESSAGE_HELLO_DEJA_ACTIF: &str = "Windows Hello est déjà actif sur ce poste.";
 
 /// Nom de la clé TPM de la méthode TOTP.
 pub const CLE_TPM_TOTP: &str = "PCRManager-cle-totp";
@@ -316,9 +322,67 @@ impl MagasinProtege {
         Ok(self.dossier()?.join(nom))
     }
 
+    fn existe(&self, nom: &str) -> bool {
+        self.chemin(nom).is_ok_and(|p| p.is_file())
+    }
+
+    /// Méthodes dont le fichier enveloppé existe.
     pub fn methodes(&self) -> Methodes {
-        let existe = |n| self.chemin(n).is_ok_and(|p| p.is_file());
-        Methodes { hello: existe(FICHIER_HELLO), totp: existe(FICHIER_TOTP) }
+        Methodes { hello: self.existe(FICHIER_HELLO), totp: self.existe(FICHIER_TOTP) }
+    }
+
+    /// Méthodes à proposer à l'écran de connexion : comme `methodes`, plus le code TOTP d'une
+    /// installation du lot W1 pas encore migrée (marqueur `totp_actif`, secret encore dans
+    /// l'ancien élément DPAPI : la connexion par code le lit et le migre).
+    pub fn methodes_effectives(&self) -> Methodes {
+        let m = self.methodes();
+        if m.hello || m.totp {
+            return m;
+        }
+        Methodes { hello: false, totp: self.existe(crate::keychain::TOTP_MARKER_FILE) }
+    }
+
+    /// Démarrage : un ancien `secrets_v2` avec TOTP (lot W1, DPAPI seul) est migré tout de suite,
+    /// avant que l'écran de connexion ne choisisse ce qu'il propose.
+    pub fn migrer_au_demarrage(&self) {
+        let m = self.methodes();
+        if m.hello || m.totp || self.dir.is_none() || !self.protecteur.tpm_disponible() {
+            return;
+        }
+        if let Ok(Some(v)) = self.ancien.get(ACCOUNT_SECRETS) {
+            self.migrer_ancien(&v);
+        }
+    }
+
+    /// Vrai si `pcr.db` est la base vide d'un premier lancement non terminé (marqueur posé,
+    /// aucune méthode, aucune clé en mémoire ni dans l'ancien élément) : sa clé est perdue.
+    pub fn base_sans_methode_a_effacer(&self) -> bool {
+        let m = self.methodes();
+        !m.hello
+            && !m.totp
+            && self.existe(FICHIER_BASE_SANS_METHODE)
+            && self.memoire.lock().en_attente.is_none()
+            && matches!(self.ancien.get(ACCOUNT_SECRETS), Ok(None))
+    }
+
+    /// Efface la base vide d'un premier lancement non terminé (voir `base_sans_methode_a_effacer`)
+    /// puis le marqueur. Rend une erreur si un fichier n'a pas pu être effacé.
+    pub fn effacer_base_sans_methode(&self) -> Result<(), StoreError> {
+        let dir = self.dossier()?;
+        for nom in ["pcr.db", "pcr.db-wal", "pcr.db-shm"] {
+            match std::fs::remove_file(dir.join(nom)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(StoreError(e.kind().to_string())),
+                _ => {}
+            }
+        }
+        self.retirer_marqueur_sans_methode();
+        Ok(())
+    }
+
+    fn retirer_marqueur_sans_methode(&self) {
+        if let Ok(p) = self.chemin(FICHIER_BASE_SANS_METHODE) {
+            let _ = std::fs::remove_file(p);
+        }
     }
 
     /// Efface les secrets de la mémoire (déconnexion, verrouillage). Le contenu en attente d'une
@@ -425,6 +489,10 @@ impl MagasinProtege {
         if !p.hello_disponible() {
             return Err(StoreError("Windows Hello n'est pas configuré sur ce poste.".into()));
         }
+        if self.existe(FICHIER_HELLO) {
+            // `hello_creer` remplacerait la clé dont dépend le fichier existant.
+            return Err(StoreError(MESSAGE_HELLO_DEJA_ACTIF.into()));
+        }
         let attestation = p.hello_creer().map_err(|e| StoreError(e.0))?;
         if attestation == Attestation::Logicielle {
             let _ = p.hello_supprimer();
@@ -452,6 +520,7 @@ impl MagasinProtege {
             m.kek_hello = Some(kek);
             m.en_attente = None;
         }
+        self.retirer_marqueur_sans_methode();
         self.retirer_ancien_si_verifie(json);
         Ok(attestation == Attestation::Inconnue)
     }
@@ -461,6 +530,8 @@ impl MagasinProtege {
         if !self.methodes().totp {
             return Err(StoreError(MESSAGE_DERNIERE_METHODE.into()));
         }
+        // Le code TOTP doit vraiment ouvrir la clé avant de retirer la seule autre méthode.
+        self.lire_totp()?;
         match std::fs::remove_file(self.chemin(FICHIER_HELLO)?) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(StoreError(e.kind().to_string()))
@@ -491,6 +562,18 @@ impl MagasinProtege {
         m.kek_hello = Some(kek);
         m.lu_par_hello = Some(Zeroizing::new(json));
         Ok(())
+    }
+
+    /// Confirmation par Windows Hello (Paramètres) : signature et déchiffrement d'essai, sans
+    /// toucher aux secrets déjà en mémoire (une annulation ne déconnecte rien).
+    pub fn verifier_hello(&self) -> Result<(), StoreError> {
+        let f = std::fs::read(self.chemin(FICHIER_HELLO)?).map_err(|e| StoreError(e.kind().to_string()))?;
+        let (defi, sel) = defi_et_sel(&f).map_err(|e| StoreError(e.0))?;
+        let sig = self.protecteur.hello_signer(&defi).map_err(|e| StoreError(e.0))?;
+        let kek = kek_hello(&sig, &sel);
+        desenvelopper_hello(self.protecteur.as_ref(), &kek, &f)
+            .map(|_| ())
+            .map_err(|e| StoreError(format!("{MESSAGE_PROTECTION_PERDUE} (détail : {})", e.0)))
     }
 
     /// Ancien `secrets_v2` avec un secret TOTP (installation Windows protégée par DPAPI seul) :
@@ -543,7 +626,12 @@ impl SecretStore for MagasinProtege {
             if m.totp {
                 return Err(StoreError(MESSAGE_DERNIERE_METHODE.into()));
             }
-            // Aucune méthode (premier lancement) : mémoire seulement, jamais DPAPI seul.
+            // Aucune méthode (premier lancement) : mémoire seulement, jamais DPAPI seul. Le
+            // marqueur permet d'effacer au lancement suivant la base vide créée avec cette clé.
+            if let Ok(dir) = self.dossier() {
+                let _ = std::fs::create_dir_all(dir);
+                let _ = crate::fichiers_prives::ecrire_fichier_prive(&dir.join(FICHIER_BASE_SANS_METHODE), b"1");
+            }
             self.memoire.lock().en_attente = Some(Zeroizing::new(value.to_string()));
             return Ok(());
         }
@@ -560,6 +648,7 @@ impl SecretStore for MagasinProtege {
             let _ = self.protecteur.tpm_supprimer(CLE_TPM_TOTP);
         }
         self.memoire.lock().en_attente = None;
+        self.retirer_marqueur_sans_methode();
         self.retirer_ancien_si_verifie(value);
         Ok(())
     }
@@ -1079,6 +1168,115 @@ mod tests {
         assert!(b.p.cles_tpm.lock().get(CLE_TPM_HELLO).is_none());
         let (_, kc2) = b.ouvrir();
         assert_eq!(totp(&kc2).as_deref(), Some("T"));
+    }
+
+    #[test]
+    fn hello_deja_actif_nouvelle_activation_refusee_sans_rien_casser() {
+        let b = Banc::new(true, true, &[]);
+        let (m, kc) = b.ouvrir();
+        let j = kc.json_actuel(Creation::CreateIfMissing).unwrap();
+        let k = cle(&kc);
+        m.activer_hello(&j).unwrap();
+        let avant = b.p.signatures.load(Ordering::SeqCst);
+        assert_eq!(m.activer_hello(&j).unwrap_err().0, MESSAGE_HELLO_DEJA_ACTIF);
+        assert_eq!(b.p.signatures.load(Ordering::SeqCst), avant, "aucune nouvelle clé Hello");
+        let (m2, kc2) = b.ouvrir();
+        crate::auth_windows::deverrouiller_par_hello(&kc2, &m2).unwrap();
+        assert_eq!(cle(&kc2), k, "le fichier Hello existant s'ouvre toujours");
+    }
+
+    #[test]
+    fn retirer_hello_refuse_si_le_code_totp_ne_dechiffre_plus() {
+        let b = Banc::new(true, true, &[]);
+        let (m, kc) = b.ouvrir();
+        let j = kc.json_actuel(Creation::CreateIfMissing).unwrap();
+        m.activer_hello(&j).unwrap();
+        kc.update(|s| s.totp_secret = Some("T".into())).unwrap();
+        b.p.cles_tpm.lock().remove(CLE_TPM_TOTP);
+        assert!(m.retirer_hello().unwrap_err().0.contains("EFFACER"));
+        assert!(b.existe(FICHIER_HELLO), "Hello gardé : seule méthode encore utilisable");
+        assert!(b.p.cle_hello.lock().is_some());
+    }
+
+    #[test]
+    fn verifier_hello_annule_ne_touche_pas_aux_secrets_de_la_session() {
+        let b = Banc::new(true, true, &[]);
+        let (m, kc) = b.ouvrir();
+        let j = kc.json_actuel(Creation::CreateIfMissing).unwrap();
+        m.activer_hello(&j).unwrap();
+        let (m2, kc2) = b.ouvrir();
+        crate::auth_windows::deverrouiller_par_hello(&kc2, &m2).unwrap();
+        m2.verifier_hello().unwrap();
+        b.p.refuser_signature.store(true, Ordering::SeqCst);
+        assert!(m2.verifier_hello().is_err());
+        assert!(m2.memoire.lock().kek_hello.is_some());
+        kc2.update(|s| s.totp_secret = Some("T".into())).unwrap();
+        assert_eq!(totp(&kc2).as_deref(), Some("T"));
+    }
+
+    #[test]
+    fn methodes_effectives_comptent_le_totp_non_migre_du_lot_w1() {
+        let b = Banc::new(false, false, &[(ACCOUNT_SECRETS, &json("k", Some("S")))]);
+        std::fs::write(b.dir.path().join(crate::keychain::TOTP_MARKER_FILE), b"1").unwrap();
+        let (m, _) = b.ouvrir();
+        assert_eq!(m.methodes(), Methodes { hello: false, totp: false });
+        assert_eq!(m.methodes_effectives(), Methodes { hello: false, totp: true });
+    }
+
+    #[test]
+    fn migration_au_demarrage_avant_l_ecran_de_connexion() {
+        let b = Banc::new(true, false, &[]);
+        make_db(b.dir.path(), "cleancienne");
+        b.ancien.items.lock().insert(ACCOUNT_SECRETS.into(), json("cleancienne", Some("S")));
+        let (m, _) = b.ouvrir();
+        m.migrer_au_demarrage();
+        assert_eq!(m.methodes(), Methodes { hello: false, totp: true });
+        assert!(!b.ancien.has(ACCOUNT_SECRETS), "ancien supprimé après ouverture vérifiée");
+    }
+
+    #[test]
+    fn migration_au_demarrage_sans_tpm_ne_lit_rien() {
+        let b = Banc::new(false, false, &[(ACCOUNT_SECRETS, &json("k", Some("S")))]);
+        let (m, _) = b.ouvrir();
+        m.migrer_au_demarrage();
+        assert!(b.ancien.has(ACCOUNT_SECRETS));
+        assert!(!b.existe(FICHIER_TOTP));
+    }
+
+    #[test]
+    fn premier_lancement_non_termine_base_vide_effacee_au_lancement_suivant() {
+        let b = Banc::new(true, true, &[]);
+        let (m, kc) = b.ouvrir();
+        let k = kc.with_secrets(Creation::CreateIfMissing, |s| s.db_key.clone()).unwrap();
+        make_db(b.dir.path(), &k);
+        assert!(b.existe(FICHIER_BASE_SANS_METHODE));
+        assert!(!m.base_sans_methode_a_effacer(), "clé encore en mémoire");
+        // Application fermée avant le choix d'une méthode : clé perdue.
+        let (m2, _) = b.ouvrir();
+        assert!(m2.base_sans_methode_a_effacer());
+        m2.effacer_base_sans_methode().unwrap();
+        assert!(!b.existe("pcr.db"));
+        assert!(!b.existe(FICHIER_BASE_SANS_METHODE));
+    }
+
+    #[test]
+    fn methode_choisie_base_gardee() {
+        let b = Banc::new(true, true, &[]);
+        let (m, kc) = b.ouvrir();
+        let j = kc.json_actuel(Creation::CreateIfMissing).unwrap();
+        make_db(b.dir.path(), &cle(&kc));
+        m.activer_hello(&j).unwrap();
+        assert!(!b.existe(FICHIER_BASE_SANS_METHODE));
+        let (m2, _) = b.ouvrir();
+        assert!(!m2.base_sans_methode_a_effacer());
+    }
+
+    #[test]
+    fn ancien_element_dpapi_base_jamais_effacee() {
+        let b = Banc::new(false, false, &[(ACCOUNT_SECRETS, &json("k", None))]);
+        std::fs::write(b.dir.path().join(FICHIER_BASE_SANS_METHODE), b"1").unwrap();
+        let (m, _) = b.ouvrir();
+        assert!(!m.base_sans_methode_a_effacer(), "clé connue par l'ancien élément");
     }
 
     // ── Migration de l'ancien secrets_v2 (DPAPI seul) ──

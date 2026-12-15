@@ -344,22 +344,28 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
   entier est la donnée authentifiée (AAD) de chaque couche AES-GCM : tout octet modifié est refusé.
 - **Les deux méthodes peuvent être actives** : chacune suffit pour ouvrir la base, la
   protection vaut alors celle de la plus faible. Il reste toujours au moins une méthode active
-  (refusé côté Rust). Ajouter, retirer ou reconfigurer une méthode exige d'être connecté et une
-  confirmation par une méthode active (valable 2 minutes, consommée par l'opération).
+  (refusé côté Rust ; retirer Hello exige que le code TOTP déchiffre vraiment la clé). Ajouter,
+  retirer ou reconfigurer une méthode exige d'être connecté et une confirmation par une méthode
+  active (valable 2 minutes, consommée seulement par une opération réussie ; pour le code TOTP,
+  prise au début de la configuration, avant le QR code). Une confirmation par Hello ne touche pas
+  aux secrets de la session (une annulation ne déconnecte rien). Activer Hello déjà actif est
+  refusé (la nouvelle clé Hello rendrait l'ancien fichier illisible).
 - **Migration** : un ancien `secrets_v2` du Gestionnaire d'identifiants (W1, DPAPI seul) avec
-  TOTP est ré-enveloppé par le TPM au premier démarrage ; l'ancien élément n'est supprimé
-  qu'après écriture, relecture et ouverture réussie de la base (schéma du lot I). Au premier
-  lancement, tant qu'aucune méthode n'est choisie, la clé reste en mémoire seulement : si
-  l'application est fermée avant le choix, la base vide créée est mise de côté au démarrage
-  suivant.
+  TOTP est ré-enveloppé par le TPM dès le démarrage, avant l'écran de connexion ; l'ancien
+  élément n'est supprimé qu'après écriture, relecture et ouverture réussie de la base (schéma du
+  lot I). Sans TPM, l'ancien code reste proposé (marqueur `totp_actif`) et rien n'est perdu.
+  Au premier lancement, tant qu'aucune méthode n'est choisie, la clé reste en mémoire seulement
+  et un marqueur non secret (`base_sans_methode`) est posé : si l'application est fermée avant le
+  choix, la base créée (vide : aucune connexion n'était possible) est effacée au démarrage
+  suivant, jamais une base dont la clé est connue.
 - **Pas de code de récupération** (décision W2) : si Hello ou le TPM change (carte mère, TPM
   effacé, compte Windows recréé), la clé ne se déchiffre plus. Un message clair l'explique ; la
   base reste sur le disque, jamais supprimée ; seule issue : réinitialiser (« EFFACER ») puis
   importer la dernière sauvegarde chiffrée. D'où le rappel de sauvegarde des Paramètres (30 jours
   ou 50 créations, modifications ou suppressions).
 - **Verrouillage** : immédiat à la mise en veille (`PBT_APMSUSPEND`) et au verrouillage de la
-  session Windows (Win+L, `WTS_SESSION_LOCK`), détectés par Rust ; après 15 min sans clavier ni
-  souris ; au retour après 30 min d'application réduite. La base est fermée, les secrets en
+  session Windows (Win+L, `WTS_SESSION_LOCK`), détectés par Rust (repli côté interface : dérive
+  du minuteur de plus de 60 s) ; après 15 min sans clavier ni souris ; au retour après 30 min d'application réduite. La base est fermée, les secrets en
   mémoire effacés (`zeroize`) et la clé Hello dérivée oubliée. Une saisie non enregistrée reste
   **en mémoire seulement** (jamais `localStorage`, `sessionStorage`, IndexedDB ni disque), cachée
   derrière l'écran de verrouillage et retrouvée après la reconnexion ; fermer l'application la

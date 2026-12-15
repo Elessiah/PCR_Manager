@@ -43,6 +43,8 @@ pub fn run() {
                 app.path().app_local_data_dir().ok(),
                 Box::new(db::key_opens_db),
             ));
+            // Ancien élément DPAPI avec TOTP (lot W1) : migré avant l'écran de connexion.
+            magasin.migrer_au_demarrage();
             app.manage(magasin.clone());
             app.manage(keychain::Keychain::pour_dossier(
                 Box::new(protection_cle::Partage(magasin)),

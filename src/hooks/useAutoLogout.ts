@@ -4,14 +4,16 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 export const INACTIVITY_TIMEOUT_MS = 15 * 60 * 1000; // 15 min sans clavier ni souris (lot W2)
 export const MINIMIZED_TIMEOUT_MS  = 30 * 60 * 1000; // 30 min d'application réduite
 const TICK_MS            = 1_000;
-const DRIFT_THRESHOLD_MS = 3_000;                    // dérive > 3 s = le PC était en veille
+// Dérive > 60 s = le PC était en veille. Jamais quelques secondes : un long calcul (import,
+// export) ou le ralentissement des minuteurs d'une fenêtre masquée ne doit pas verrouiller.
+export const DRIFT_THRESHOLD_MS = 60_000;
 
 const EVENEMENTS_ACTIVITE = ['mousemove', 'mousedown', 'keydown', 'wheel', 'touchstart'] as const;
 
 /**
  * Verrouillage automatique (lot W2, décision W2-Q8) :
- *  - mise en veille : verrouillage immédiat (le backend Rust le fait aussi à `PBT_APMSUSPEND` et
- *    au verrouillage de la session Windows, Win+L) ; ici, repli par la dérive du minuteur ;
+ *  - mise en veille : verrouillage immédiat par le backend Rust (`PBT_APMSUSPEND`, et Win+L par
+ *    `WTS_SESSION_LOCK`) ; ici, seulement un repli par une dérive du minuteur de plus de 60 s ;
  *  - 15 min sans clavier ni souris ;
  *  - application réduite pendant 30 min (vérifié au retour).
  * Le verrouillage garde l'application montée (saisie en cours conservée en mémoire).
@@ -46,7 +48,7 @@ export function useVerrouillageAuto(lock: () => void, actif: boolean): void {
       const now     = Date.now();
       const elapsed = now - lastTickRef.current;
       lastTickRef.current = now;
-      if (minimizedAtRef.current === null && elapsed > TICK_MS + DRIFT_THRESHOLD_MS) {
+      if (minimizedAtRef.current === null && !document.hidden && elapsed > TICK_MS + DRIFT_THRESHOLD_MS) {
         doLock();
         return;
       }

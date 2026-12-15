@@ -31,11 +31,13 @@ pub fn rappel_necessaire(jours: Option<i64>, modifications: i64) -> bool {
 }
 
 pub fn lire_etat(conn: &Connection) -> rusqlite::Result<EtatSauvegarde> {
+    // Date et jours en heure locale (horodatage enregistré en UTC) : « aujourd'hui » et le seuil
+    // de 30 jours changent à minuit en France, pas à 1 h ou 2 h.
     let (date, jours, modifications) = conn
         .query_row(
-            "SELECT date(derniere_sauvegarde), \
-                    CAST(julianday('now') - julianday(derniere_sauvegarde) AS INTEGER), \
-                    modifications FROM sauvegarde_suivi WHERE id = 1",
+            "SELECT date(derniere_sauvegarde, 'localtime'), \
+                    CAST(julianday(date('now', 'localtime')) - julianday(date(derniere_sauvegarde, 'localtime')) AS INTEGER), \
+                    MAX(modifications - modifications_sauvegardees, 0) FROM sauvegarde_suivi WHERE id = 1",
             [],
             |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, i64>(2)?)),
         )
@@ -46,12 +48,54 @@ pub fn lire_etat(conn: &Connection) -> rusqlite::Result<EtatSauvegarde> {
     Ok(EtatSauvegarde { rappel: rappel_necessaire(jours, modifications), derniere_sauvegarde: date, jours, modifications })
 }
 
-/// Sauvegarde chiffrée enregistrée : date du jour, compteur remis à zéro.
-pub fn noter_sauvegarde(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute(
-        "INSERT INTO sauvegarde_suivi (id, derniere_sauvegarde, modifications) VALUES (1, datetime('now'), 0) \
-         ON CONFLICT(id) DO UPDATE SET derniere_sauvegarde = excluded.derniere_sauvegarde, modifications = 0",
+/// État de la base au moment où une sauvegarde est préparée : horodatage (UTC) et compteur
+/// d'écritures. Une sauvegarde ne contient que les écritures faites jusque-là.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Instantane {
+    horodatage: String,
+    modifications: i64,
+}
+
+pub fn instantane(conn: &Connection) -> rusqlite::Result<Instantane> {
+    conn.query_row(
+        "SELECT datetime('now'), COALESCE((SELECT modifications FROM sauvegarde_suivi WHERE id = 1), 0)",
         [],
+        |r| Ok(Instantane { horodatage: r.get(0)?, modifications: r.get(1)? }),
+    )
+}
+
+/// Sauvegardes préparées (jeton → instantané), en mémoire : enregistrer un fichier préparé plus
+/// tôt ne compte que ce qu'il contient. Bornée (les plus anciennes sont oubliées).
+static PREPARATIONS: std::sync::LazyLock<parking_lot::Mutex<Vec<(String, Instantane)>>> =
+    std::sync::LazyLock::new(|| parking_lot::Mutex::new(Vec::new()));
+const PREPARATIONS_MAX: usize = 16;
+
+pub fn noter_preparation(jeton: &str, inst: Instantane) {
+    let mut p = PREPARATIONS.lock();
+    p.retain(|(j, _)| j != jeton);
+    if p.len() >= PREPARATIONS_MAX {
+        p.remove(0);
+    }
+    p.push((jeton.to_string(), inst));
+}
+
+fn preparation(jeton: &str) -> Option<Instantane> {
+    PREPARATIONS.lock().iter().find(|(j, _)| j == jeton).map(|(_, i)| i.clone())
+}
+
+/// Sauvegarde préparée `jeton` enregistrée : la date et le compteur deviennent ceux de sa
+/// préparation, seulement si elle est plus récente que la dernière sauvegarde notée (un ancien
+/// fichier enregistré de nouveau ne fait pas disparaître le rappel).
+pub fn noter_sauvegarde(conn: &Connection, jeton: &str) -> rusqlite::Result<()> {
+    let Some(inst) = preparation(jeton) else { return Ok(()) };
+    noter_instantane(conn, &inst)
+}
+
+fn noter_instantane(conn: &Connection, inst: &Instantane) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE sauvegarde_suivi SET derniere_sauvegarde = ?1, modifications_sauvegardees = ?2 \
+         WHERE id = 1 AND (derniere_sauvegarde IS NULL OR derniere_sauvegarde < ?1)",
+        rusqlite::params![inst.horodatage, inst.modifications],
     )
     .map(|_| ())
 }
@@ -112,7 +156,8 @@ mod tests {
         for _ in 0..60 {
             crate::db::journaliser(&c, "MODIFICATION", "appareil", Some(1), false).unwrap();
         }
-        noter_sauvegarde(&c).unwrap();
+        noter_preparation("jeton-zero", instantane(&c).unwrap());
+        noter_sauvegarde(&c, "jeton-zero").unwrap();
         let e = lire_etat(&c).unwrap();
         assert_eq!(e.modifications, 0);
         assert_eq!(e.jours, Some(0));
@@ -127,11 +172,44 @@ mod tests {
     #[test]
     fn plus_de_30_jours_rappel() {
         let c = base();
-        c.execute("UPDATE sauvegarde_suivi SET derniere_sauvegarde = datetime('now', '-31 days'), modifications = 0", []).unwrap();
+        c.execute("UPDATE sauvegarde_suivi SET derniere_sauvegarde = datetime('now', '-31 days'), modifications_sauvegardees = modifications", []).unwrap();
         let e = lire_etat(&c).unwrap();
         assert_eq!(e.jours, Some(31));
         assert!(e.rappel);
         c.execute("UPDATE sauvegarde_suivi SET derniere_sauvegarde = datetime('now', '-30 days')", []).unwrap();
         assert!(!lire_etat(&c).unwrap().rappel);
+    }
+
+    #[test]
+    fn ecritures_apres_la_preparation_restent_a_sauvegarder() {
+        let c = base();
+        crate::db::journaliser(&c, "CREATION", "travailleur", Some(1), false).unwrap();
+        noter_preparation("jeton-tardif", instantane(&c).unwrap());
+        for _ in 0..40 {
+            crate::db::journaliser(&c, "MODIFICATION", "travailleur", Some(1), false).unwrap();
+        }
+        noter_sauvegarde(&c, "jeton-tardif").unwrap();
+        assert_eq!(lire_etat(&c).unwrap().modifications, 40);
+    }
+
+    #[test]
+    fn ancienne_preparation_enregistree_apres_une_plus_recente_ignoree() {
+        let c = base();
+        let ancienne = Instantane { horodatage: "2026-01-01 10:00:00".into(), modifications: 0 };
+        let recente = Instantane { horodatage: "2026-02-01 10:00:00".into(), modifications: 5 };
+        noter_instantane(&c, &recente).unwrap();
+        noter_instantane(&c, &ancienne).unwrap();
+        let (date, sauvees): (String, i64) = c
+            .query_row("SELECT derniere_sauvegarde, modifications_sauvegardees FROM sauvegarde_suivi", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(date, "2026-02-01 10:00:00");
+        assert_eq!(sauvees, 5);
+    }
+
+    #[test]
+    fn jeton_inconnu_ne_change_rien() {
+        let c = base();
+        noter_sauvegarde(&c, "jeton-jamais-prepare").unwrap();
+        assert_eq!(lire_etat(&c).unwrap().derniere_sauvegarde, None);
     }
 }

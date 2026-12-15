@@ -68,6 +68,15 @@ describe('useVerrouillageAuto', () => {
     expect(lock).toHaveBeenCalledTimes(1);
   });
 
+  it('useVerrouillageAuto_longCalculDeQuelquesSecondes_neVerrouillePas', () => {
+    const lock = vi.fn();
+    renderHook(() => useVerrouillageAuto(lock, true));
+    // Fil principal bloqué 5 s (import, export) : pas une mise en veille.
+    vi.setSystemTime(Date.now() + 5000);
+    vi.advanceTimersByTime(1000);
+    expect(lock).not.toHaveBeenCalled();
+  });
+
   it('useVerrouillageAuto_reduite30min_verrouilleAuRetour', async () => {
     mockIsMinimized.mockResolvedValue(true);
     const lock = vi.fn();

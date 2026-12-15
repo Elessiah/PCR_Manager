@@ -18,6 +18,9 @@ pub struct SessionState {
     pub pending_totp: Mutex<Option<Zeroizing<String>>>,
     /// Confirmation récente par une méthode active (lot W2, Paramètres) : jusqu'à cet instant.
     pub confirme_jusqu_a: Mutex<Option<Instant>>,
+    /// Configuration du code TOTP autorisée par une confirmation prise à `totp_setup_start`
+    /// (lot W2) : le temps de scanner le QR code ne fait pas expirer la confirmation.
+    pub totp_config_autorisee: Mutex<bool>,
 }
 
 impl SessionState {
@@ -28,6 +31,7 @@ impl SessionState {
             locked_until: Mutex::new(None),
             pending_totp: Mutex::new(None),
             confirme_jusqu_a: Mutex::new(None),
+            totp_config_autorisee: Mutex::new(false),
         }
     }
 }
@@ -65,6 +69,7 @@ pub async fn logout(
     *session.authenticated.lock() = false;
     *session.pending_totp.lock() = None;
     *session.confirme_jusqu_a.lock() = None;
+    *session.totp_config_autorisee.lock() = false;
     // Analyse d'un import Excel non confirmée (lot V) : effacée avec la session.
     crate::commands::import_travailleurs_excel::oublier_analyse(&app);
     let mac = crate::db::has_mac_wrapped_key(&app);
@@ -125,6 +130,18 @@ pub async fn totp_setup_start(
     if already_protected && !*session.authenticated.lock() {
         return Err("Un mode de protection est déjà configuré : authentification requise pour réinitialiser".to_string());
     }
+    // Lot W2 : ajouter ou reconfigurer le code quand une protection existe exige une
+    // confirmation récente par une méthode active, prise ici (avant le QR code) et valable
+    // jusqu'à la confirmation du code ou la déconnexion.
+    if already_protected {
+        let mut autorisee = session.totp_config_autorisee.lock();
+        if !*autorisee {
+            if !crate::auth_windows::consommer_confirmation(&session) {
+                return Err(crate::auth_windows::MESSAGE_CONFIRMATION.into());
+            }
+            *autorisee = true;
+        }
+    }
     // Un secret déjà en attente est réutilisé : deux appels rapprochés (double effet React en
     // développement, page rouverte) affichent le même QR code que celui qui sera confirmé.
     let mut pending = session.pending_totp.lock();
@@ -155,9 +172,8 @@ pub async fn totp_setup_confirm(
         *session.pending_totp.lock() = None;
         return Err("Un mode de protection est déjà configuré : authentification requise pour réinitialiser".to_string());
     }
-    // Lot W2 : ajouter ou reconfigurer le code quand une protection existe exige une
-    // confirmation récente par une méthode active (consommée seulement si le code est valide).
-    if already_protected && !crate::auth_windows::confirmation_valide(&session) {
+    // Lot W2 : configuration autorisée par une confirmation prise à `totp_setup_start`.
+    if already_protected && !*session.totp_config_autorisee.lock() {
         return Err(crate::auth_windows::MESSAGE_CONFIRMATION.into());
     }
     // Mode Mac : la clé de la base est protégée par le Secure Enclave, jamais une nouvelle clé
@@ -172,12 +188,10 @@ pub async fn totp_setup_confirm(
         record_failure(&session);
         return Err("Code TOTP invalide".into());
     }
-    if already_protected {
-        crate::auth_windows::consommer_confirmation(&session);
-    }
     blocking(&app, move |kc| enable_totp(kc, &pending, creation)).await??;
     reset_failures(&session);
     *session.pending_totp.lock() = None;
+    *session.totp_config_autorisee.lock() = false;
     *session.authenticated.lock() = true;
     Ok(())
 }
@@ -235,10 +249,13 @@ pub async fn totp_revoke(
     if !app.state::<Keychain>().hello_actif() {
         return Err(crate::protection_cle::MESSAGE_DERNIERE_METHODE.into());
     }
-    if !crate::auth_windows::consommer_confirmation(&session) {
+    if !crate::auth_windows::confirmation_valide(&session) {
         return Err(crate::auth_windows::MESSAGE_CONFIRMATION.into());
     }
-    blocking(&app, revoke).await?
+    // Confirmation consommée seulement si le retrait a réussi (un échec ne la fait pas perdre).
+    blocking(&app, revoke).await??;
+    crate::auth_windows::consommer_confirmation(&session);
+    Ok(())
 }
 
 // ── Fonctions internes ────────────────────────────────────────────────────────

@@ -605,7 +605,7 @@ pub async fn data_export_encrypted(
     // Lecture de la base sous son verrou (données et liste des documents), rendu avant la
     // compression, la dérivation Argon2id et l'écriture des documents (fil bloquant). Un document
     // supprimé ou remplacé entre-temps est signalé comme manquant, jamais exporté à moitié.
-    let (payload, documents, documents_manquants, documents_trop_volumineux) = {
+    let (payload, documents, documents_manquants, documents_trop_volumineux, instantane) = {
         let conn = state.get()?;
 
         // Établissements
@@ -768,6 +768,8 @@ pub async fn data_export_encrypted(
         if !sauvegarde_flux::descriptions_dans_les_bornes(&documents.documents) {
             return Err(EXPORT_DESCRIPTIONS_HORS_BORNES.to_string());
         }
+        // Rappel de sauvegarde (lot W2) : écritures contenues dans cette sauvegarde.
+        let instantane = crate::commands::parametres::instantane(&conn).ok();
         // Lecture de tous les documents : tracée sans donnée.
         crate::db::log_acces(&conn, "LECTURE", "document", None, false);
 
@@ -796,7 +798,7 @@ pub async fn data_export_encrypted(
         // refuserait n'est jamais présentée comme réussie.
         verifier_exportable(&payload)?;
 
-        (payload, documents.documents, documents.manquants, documents.trop_volumineux)
+        (payload, documents.documents, documents.manquants, documents.trop_volumineux, instantane)
     };
 
     // Données sérialisées et compressées (contenu en clair effacé de la mémoire après usage) ;
@@ -834,6 +836,9 @@ pub async fn data_export_encrypted(
     if let Err(e) = auth_totp::ensure_authenticated(&session) {
         sauvegarde_flux::supprimer_en_cours(&dossier, Sens::Export, &jeton);
         return Err(e);
+    }
+    if let Some(inst) = instantane {
+        crate::commands::parametres::noter_preparation(&jeton, inst);
     }
 
     Ok(ExportEncryptedResult {
@@ -4382,7 +4387,7 @@ pub async fn save_export_file(
     // Rappel de sauvegarde (lot W2) : sauvegarde enregistrée, compteur remis à zéro. Un échec
     // ici ne remet pas en cause la sauvegarde écrite (le rappel restera affiché).
     if let Ok(conn) = state.get() {
-        let _ = crate::commands::parametres::noter_sauvegarde(&conn);
+        let _ = crate::commands::parametres::noter_sauvegarde(&conn, &fichier);
     }
     Ok(dest_path)
 }

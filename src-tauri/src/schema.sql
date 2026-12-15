@@ -344,15 +344,17 @@ CREATE TABLE IF NOT EXISTS journal_acces (
 
 CREATE INDEX IF NOT EXISTS idx_ja_horodatage ON journal_acces(horodatage);
 
--- Rappel de sauvegarde (lot W2, migration 12) : date de la dernière sauvegarde chiffrée
--- enregistrée et nombre de créations / modifications / suppressions depuis (une ligne).
+-- Rappel de sauvegarde (lot W2, migration 12) : une ligne. `modifications` compte toutes les
+-- créations / modifications / suppressions ; `modifications_sauvegardees` est sa valeur au
+-- moment où la dernière sauvegarde enregistrée a été préparée (écart = écritures non sauvegardées).
 -- Compté par les écritures du journal d'accès (hors lectures), remis à zéro à chaque sauvegarde.
 CREATE TABLE IF NOT EXISTS sauvegarde_suivi (
     id                   INTEGER PRIMARY KEY CHECK(id = 1),
     derniere_sauvegarde  TEXT,
-    modifications        INTEGER NOT NULL DEFAULT 0
+    modifications        INTEGER NOT NULL DEFAULT 0,
+    modifications_sauvegardees INTEGER NOT NULL DEFAULT 0
 );
-INSERT OR IGNORE INTO sauvegarde_suivi (id, derniere_sauvegarde, modifications) VALUES (1, NULL, 0);
+INSERT OR IGNORE INTO sauvegarde_suivi (id, derniere_sauvegarde, modifications, modifications_sauvegardees) VALUES (1, NULL, 0, 0);
 CREATE TRIGGER IF NOT EXISTS trg_sauvegarde_suivi_modification
 AFTER INSERT ON journal_acces
 WHEN NEW.operation <> 'LECTURE'
