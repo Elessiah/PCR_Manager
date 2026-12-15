@@ -124,8 +124,11 @@ pub async fn connexion_confirmer(
         }
         "totp" if actives.totp => {
             let code = code.unwrap_or_default();
+            // Une vérification à la fois ; tentative enregistrée avant la vérification.
+            let _verification = session.verification_totp.lock().await;
+            crate::auth_totp::check_lockout(&session)?;
+            crate::auth_totp::engager_tentative(&session)?;
             if !blocking(&app, move |kc| crate::auth_totp::check_code(kc, &code)).await?? {
-                crate::auth_totp::record_failure(&session);
                 return Err("Code TOTP invalide".into());
             }
             crate::auth_totp::reset_failures(&session);
@@ -238,7 +241,7 @@ pub fn verrouiller(app: &tauri::AppHandle) {
         *session.authenticated.lock() = false;
         *session.pending_totp.lock() = None;
         *session.confirme_jusqu_a.lock() = None;
-        *session.totp_config_autorisee.lock() = false;
+        *session.totp_config_autorisee.lock() = None;
         crate::commands::import_travailleurs_excel::oublier_analyse(&app);
         *app.state::<crate::db::DbState>().conn.lock() = None;
         app.state::<Keychain>().forget();

@@ -26,6 +26,9 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+/** Attente maximale de la liste des méthodes au verrouillage (ms) ; au-delà, base fermée. */
+export const DELAI_METHODES_MS = 3000;
+
 function errorText(e: unknown): string {
   if (typeof e === 'string' && e.trim()) return e;
   if (e instanceof Error && e.message) return e.message;
@@ -41,6 +44,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [attempt, setAttempt] = useState(0);
   const lockedRef = useRef(false);
   const authentifieRef = useRef(false);
+  /** Numéro du dernier verrouillage (une réponse tardive d'un verrouillage précédent est ignorée). */
+  const verrouRef = useRef(0);
   authentifieRef.current = isAuthenticated;
 
   useEffect(() => {
@@ -100,16 +105,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const lock = useCallback(() => {
     // Rien à verrouiller avant la connexion (écran de connexion, premier lancement).
     if (lockedRef.current || !authentifieRef.current) return;
+    // Application cachée tout de suite, avant toute réponse du backend : une réponse lente
+    // (TPM, Windows Hello) ne laisse jamais les données affichées.
+    lockedRef.current = true;
+    const verrou = ++verrouRef.current;
+    // Plus aucun rechargement des données pendant le verrouillage (base fermée).
+    focusManager.setFocused(false);
+    void queryClient.cancelQueries();
+    setIsLocked(true);
     (async () => {
       // Sans méthode de connexion active (premier lancement), rien à protéger ni à reconnecter.
-      const m = await api.connexion.methodes().catch(() => null);
-      if (m && !m.hello && !m.totp) return;
-      if (lockedRef.current || !authentifieRef.current) return;
-      lockedRef.current = true;
-      // Plus aucun rechargement des données pendant le verrouillage (base fermée).
-      focusManager.setFocused(false);
-      void queryClient.cancelQueries();
-      setIsLocked(true);
+      // Sans réponse à temps, on considère l'installation protégée (base fermée).
+      const m = await Promise.race([
+        api.connexion.methodes().catch(() => null),
+        new Promise<null>(resolve => setTimeout(() => resolve(null), DELAI_METHODES_MS)),
+      ]);
+      // Déverrouillé ou reverrouillé entre-temps : ce verrouillage n'a plus rien à faire.
+      if (!lockedRef.current || verrouRef.current !== verrou) return;
+      if (m && !m.hello && !m.totp) {
+        lockedRef.current = false;
+        setIsLocked(false);
+        focusManager.setFocused(undefined);
+        return;
+      }
       setIsAuthenticated(false);
       api.totpAuth.logout().catch(() => {});
     })();

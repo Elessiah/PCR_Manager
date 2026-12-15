@@ -19,8 +19,11 @@ pub struct SessionState {
     /// Confirmation récente par une méthode active (lot W2, Paramètres) : jusqu'à cet instant.
     pub confirme_jusqu_a: Mutex<Option<Instant>>,
     /// Configuration du code TOTP autorisée par une confirmation prise à `totp_setup_start`
-    /// (lot W2) : le temps de scanner le QR code ne fait pas expirer la confirmation.
-    pub totp_config_autorisee: Mutex<bool>,
+    /// (lot W2) : jusqu'à cet instant (`DUREE_CONFIG_TOTP`, le temps de scanner le QR code).
+    pub totp_config_autorisee: Mutex<Option<Instant>>,
+    /// Une seule vérification de code TOTP à la fois (connexion, confirmation, configuration) :
+    /// des appels simultanés ne passent jamais tous le contrôle d'attente avant le premier échec.
+    pub verification_totp: tauri::async_runtime::Mutex<()>,
     /// Fichier des échecs de code TOTP (`echecs_totp.json`, dossier privé de l'application) :
     /// compteur et attente gardés d'un lancement à l'autre (décision utilisateur du 15/12/2026).
     /// `None` : dossier inconnu (tests, démarrage sans dossier) — mémoire seule.
@@ -35,7 +38,8 @@ impl SessionState {
             locked_until: Mutex::new(None),
             pending_totp: Mutex::new(None),
             confirme_jusqu_a: Mutex::new(None),
-            totp_config_autorisee: Mutex::new(false),
+            totp_config_autorisee: Mutex::new(None),
+            verification_totp: tauri::async_runtime::Mutex::new(()),
             fichier_echecs: Mutex::new(None),
         }
     }
@@ -74,7 +78,7 @@ pub async fn logout(
     *session.authenticated.lock() = false;
     *session.pending_totp.lock() = None;
     *session.confirme_jusqu_a.lock() = None;
-    *session.totp_config_autorisee.lock() = false;
+    *session.totp_config_autorisee.lock() = None;
     // Analyse d'un import Excel non confirmée (lot V) : effacée avec la session.
     crate::commands::import_travailleurs_excel::oublier_analyse(&app);
     let mac = crate::db::has_mac_wrapped_key(&app);
@@ -138,14 +142,11 @@ pub async fn totp_setup_start(
     // Lot W2 : ajouter ou reconfigurer le code quand une protection existe exige une
     // confirmation récente par une méthode active, prise ici (avant le QR code) et valable
     // jusqu'à la confirmation du code ou la déconnexion.
-    if already_protected {
-        let mut autorisee = session.totp_config_autorisee.lock();
-        if !*autorisee {
-            if !crate::auth_windows::consommer_confirmation(&session) {
-                return Err(crate::auth_windows::MESSAGE_CONFIRMATION.into());
-            }
-            *autorisee = true;
+    if already_protected && !config_totp_autorisee(&session) {
+        if !crate::auth_windows::consommer_confirmation(&session) {
+            return Err(crate::auth_windows::MESSAGE_CONFIRMATION.into());
         }
+        *session.totp_config_autorisee.lock() = Some(Instant::now() + DUREE_CONFIG_TOTP);
     }
     // Un secret déjà en attente est réutilisé : deux appels rapprochés (double effet React en
     // développement, page rouverte) affichent le même QR code que celui qui sera confirmé.
@@ -166,6 +167,7 @@ pub async fn totp_setup_confirm(
     session: tauri::State<'_, SessionState>,
     lock: tauri::State<'_, crate::db::StartupLock>,
 ) -> Result<(), String> {
+    let _verification = session.verification_totp.lock().await;
     check_lockout(&session)?;
     // Jamais en même temps qu'une réinitialisation, ni pendant une réinitialisation inachevée.
     let _guard = lock.0.lock().await;
@@ -178,7 +180,7 @@ pub async fn totp_setup_confirm(
         return Err("Un mode de protection est déjà configuré : authentification requise pour réinitialiser".to_string());
     }
     // Lot W2 : configuration autorisée par une confirmation prise à `totp_setup_start`.
-    if already_protected && !*session.totp_config_autorisee.lock() {
+    if already_protected && !config_totp_autorisee(&session) {
         return Err(crate::auth_windows::MESSAGE_CONFIRMATION.into());
     }
     // Mode Mac : la clé de la base est protégée par le Secure Enclave, jamais une nouvelle clé
@@ -189,14 +191,14 @@ pub async fn totp_setup_confirm(
         .lock()
         .clone()
         .ok_or_else(|| "Aucune configuration TOTP en cours : recommencez la configuration".to_string())?;
+    engager_tentative(&session)?;
     if !verify_code(&pending, &code)? {
-        record_failure(&session);
         return Err("Code TOTP invalide".into());
     }
     blocking(&app, move |kc| enable_totp(kc, &pending, creation)).await??;
     reset_failures(&session);
     *session.pending_totp.lock() = None;
-    *session.totp_config_autorisee.lock() = false;
+    *session.totp_config_autorisee.lock() = None;
     *session.authenticated.lock() = true;
     Ok(())
 }
@@ -211,14 +213,15 @@ pub async fn totp_login(
     db: tauri::State<'_, crate::db::DbState>,
     lock: tauri::State<'_, crate::db::StartupLock>,
 ) -> Result<(), String> {
+    let _verification = session.verification_totp.lock().await;
     check_lockout(&session)?;
     // Jamais en même temps qu'une réinitialisation (elle ferme la base et la session) : sinon une
     // connexion commencée avant pourrait rouvrir la base et authentifier la session après.
     let _guard = lock.0.lock().await;
     crate::reinitialisation::refuser_si_inachevee(&app)?;
 
+    engager_tentative(&session)?;
     if !blocking(&app, move |kc| check_code(kc, &code)).await?? {
-        record_failure(&session);
         if session.locked_until.lock().is_some() {
             // Trop d'échecs : les secrets lus pour vérifier le code ne restent pas en mémoire
             // pendant le blocage (la lecture suivante relira le trousseau).
@@ -277,9 +280,55 @@ pub(crate) fn check_lockout(session: &SessionState) -> Result<(), String> {
     Ok(())
 }
 
+/// Durée pendant laquelle une confirmation prise à `totp_setup_start` autorise la configuration
+/// du code TOTP (scan du QR code compris).
+pub const DUREE_CONFIG_TOTP: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Vrai si la configuration du code TOTP est encore autorisée ; expirée, l'autorisation et le
+/// secret en attente sont effacés (une configuration abandonnée ne sert plus plus tard).
+pub(crate) fn config_totp_autorisee(session: &SessionState) -> bool {
+    let mut a = session.totp_config_autorisee.lock();
+    match *a {
+        Some(t) if Instant::now() < t => true,
+        Some(_) => {
+            *a = None;
+            *session.pending_totp.lock() = None;
+            false
+        }
+        None => false,
+    }
+}
+
+pub(crate) const MESSAGE_ECHECS_NON_ENREGISTRES: &str =
+    "Impossible d'enregistrer la tentative de code : vérification refusée. Vérifiez l'espace disque et les droits du dossier de PCR Manager, puis réessayez.";
+
+/// Avant chaque vérification de code (appelée sous `verification_totp`, après `check_lockout`) :
+/// la tentative compte d'abord comme un échec, ENREGISTRÉ avant la vérification. Si
+/// l'enregistrement échoue, la vérification est refusée (jamais de tentative non comptée :
+/// rendre le fichier impossible à écrire ou fermer l'application pendant la vérification ne
+/// remet pas le compteur à zéro). Un code juste remet ensuite le compteur à zéro
+/// (`reset_failures`).
+pub(crate) fn engager_tentative(session: &SessionState) -> Result<(), String> {
+    let mut failed = session.failed_totp.lock();
+    let echecs = failed.saturating_add(1);
+    let fin = (echecs >= 5).then(|| Instant::now() + std::time::Duration::from_secs(attente_secs(echecs)));
+    if let Some(dir) = session.fichier_echecs.lock().clone() {
+        let fin_unix = fin.map(|i| maintenant_unix() + i.saturating_duration_since(Instant::now()).as_secs());
+        if !dir.is_dir() || ecrire_echecs(&dir, echecs, fin_unix).is_err() {
+            return Err(MESSAGE_ECHECS_NON_ENREGISTRES.into());
+        }
+    }
+    *failed = echecs;
+    if fin.is_some() {
+        *session.locked_until.lock() = fin;
+    }
+    Ok(())
+}
+
 /// Code invalide : à partir de 5 échecs, attente exponentielle min(30 s × 2^(échecs-5), 300 s).
 /// Compteur et fin d'attente enregistrés (`echecs_totp.json`) : un redémarrage ne les remet pas
-/// à zéro.
+/// à zéro. Les commandes passent par `engager_tentative` (enregistrement avant vérification).
+#[cfg(test)]
 pub(crate) fn record_failure(session: &SessionState) {
     let mut failed = session.failed_totp.lock();
     *failed = failed.saturating_add(1);
@@ -544,13 +593,30 @@ fn verify_code_at(secret_b32: &str, code: &str, step: u64) -> Result<bool, Strin
             .decode(upper.as_bytes())
             .map_err(|_| "Secret TOTP invalide".to_string())?,
     );
+    // Comparaison en temps constant, sans copie du code attendu dans une `String` : les trois
+    // pas sont toujours calculés et comparés.
+    let saisi = code.as_bytes();
+    let mut juste = 0u8;
     for drift in [0i64, -1, 1] {
         let counter = (step as i64 + drift) as u64;
-        if format!("{:06}", hotp(&secret, counter)) == code {
-            return Ok(true);
+        let attendu = Zeroizing::new(chiffres_hotp(hotp(&secret, counter)));
+        let mut diff = 0u8;
+        for (a, b) in attendu.iter().zip(saisi) {
+            diff |= a ^ b;
         }
+        juste |= u8::from(diff == 0);
     }
-    Ok(false)
+    Ok(juste != 0)
+}
+
+/// Les 6 chiffres ASCII d'un code HOTP (zéros en tête compris).
+fn chiffres_hotp(mut code: u32) -> [u8; 6] {
+    let mut c = [b'0'; 6];
+    for i in (0..6).rev() {
+        c[i] = b'0' + (code % 10) as u8;
+        code /= 10;
+    }
+    c
 }
 
 /// HOTP RFC 4226 avec SHA-1.
@@ -907,6 +973,132 @@ mod tests {
         record_failure(&session);
         assert!(session.fichier_echecs.lock().is_none());
         assert_eq!(*session.failed_totp.lock(), 1);
+    }
+
+    // ── Tentative enregistrée avant la vérification (revue sécurité, cycle 1) ──
+
+    fn session_avec_echecs(dir: &std::path::Path, echecs: u32) -> SessionState {
+        ecrire_echecs(dir, echecs, None).unwrap();
+        let session = SessionState::new();
+        charger_echecs(&session, Some(dir));
+        session
+    }
+
+    #[test]
+    fn engager_tentative_fichier_ecrivable_compte_et_enregistre_avant_verification() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = session_avec_echecs(dir.path(), 2);
+
+        engager_tentative(&session).unwrap();
+
+        assert_eq!(*session.failed_totp.lock(), 3);
+        assert!(session.locked_until.lock().is_none());
+        assert_eq!(lire_echecs(dir.path(), true, maintenant_unix()), (3, 0));
+    }
+
+    #[test]
+    fn engager_tentative_cinquieme_tentative_pose_attente_enregistree() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = session_avec_echecs(dir.path(), 4);
+
+        engager_tentative(&session).unwrap();
+
+        assert_eq!(*session.failed_totp.lock(), 5);
+        assert!(check_lockout(&session).is_err());
+        let (echecs, attente) = lire_echecs(dir.path(), true, maintenant_unix());
+        assert_eq!(echecs, 5);
+        assert!((29..=30).contains(&attente));
+    }
+
+    #[test]
+    fn engager_tentative_fichier_non_ecrivable_refuse_sans_compter() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("donnees");
+        std::fs::create_dir(&dir).unwrap();
+        let session = session_avec_echecs(&dir, 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, b"plus un dossier").unwrap();
+
+        let r = engager_tentative(&session);
+
+        assert_eq!(r, Err(MESSAGE_ECHECS_NON_ENREGISTRES.to_string()));
+        assert_eq!(*session.failed_totp.lock(), 1);
+    }
+
+    #[test]
+    fn engager_tentative_temp_occupe_par_un_dossier_refuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = session_avec_echecs(dir.path(), 0);
+        std::fs::create_dir(dir.path().join(FICHIER_ECHECS_TOTP_TMP)).unwrap();
+
+        assert!(engager_tentative(&session).is_err());
+        assert_eq!(*session.failed_totp.lock(), 0);
+    }
+
+    #[test]
+    fn engager_tentative_puis_redemarrage_sans_succes_tentative_comptee() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = session_avec_echecs(dir.path(), 0);
+
+        engager_tentative(&session).unwrap();
+        let apres_redemarrage = SessionState::new();
+        charger_echecs(&apres_redemarrage, Some(dir.path()));
+
+        assert_eq!(*apres_redemarrage.failed_totp.lock(), 1);
+    }
+
+    #[test]
+    fn engager_tentative_puis_reset_compteur_a_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = session_avec_echecs(dir.path(), 3);
+
+        engager_tentative(&session).unwrap();
+        reset_failures(&session);
+
+        assert_eq!(lire_echecs(dir.path(), true, maintenant_unix()), (0, 0));
+    }
+
+    #[test]
+    fn config_totp_autorisee_dans_le_delai_vrai() {
+        let session = SessionState::new();
+        *session.totp_config_autorisee.lock() = Some(Instant::now() + DUREE_CONFIG_TOTP);
+        assert!(config_totp_autorisee(&session));
+    }
+
+    #[test]
+    fn config_totp_autorisee_expiree_faux_et_secret_en_attente_efface() {
+        let session = SessionState::new();
+        *session.pending_totp.lock() = Some(generate_secret());
+        *session.totp_config_autorisee.lock() = Some(Instant::now() - std::time::Duration::from_secs(1));
+
+        assert!(!config_totp_autorisee(&session));
+        assert!(session.pending_totp.lock().is_none());
+        assert!(session.totp_config_autorisee.lock().is_none());
+    }
+
+    #[test]
+    fn config_totp_autorisee_aucune_faux() {
+        assert!(!config_totp_autorisee(&SessionState::new()));
+    }
+
+    #[test]
+    fn chiffres_hotp_zeros_en_tete_six_chiffres() {
+        assert_eq!(&chiffres_hotp(42), b"000042");
+        assert_eq!(&chiffres_hotp(999_999), b"999999");
+    }
+
+    #[test]
+    fn verify_code_at_code_du_pas_precedent_accepte() {
+        let secret = BASE32.decode(SECRET.as_bytes()).unwrap();
+        let code = format!("{:06}", hotp(&secret, 99));
+        assert_eq!(verify_code_at(SECRET, &code, 100), Ok(true));
+    }
+
+    #[test]
+    fn verify_code_at_code_hors_fenetre_refuse() {
+        let secret = BASE32.decode(SECRET.as_bytes()).unwrap();
+        let code = format!("{:06}", hotp(&secret, 97));
+        assert_eq!(verify_code_at(SECRET, &code, 100), Ok(false));
     }
 
     #[test]

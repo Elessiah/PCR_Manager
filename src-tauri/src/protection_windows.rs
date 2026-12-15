@@ -34,6 +34,23 @@ const NOM_HELLO: &str = "PCRManager";
 /// Le fournisseur logiciel ne remplace le TPM qu'en développement (jamais en version publiée).
 pub(crate) const FOURNISSEUR_LOGICIEL_AUTORISE: bool = cfg!(debug_assertions);
 
+/// Remet à zéro le contenu d'un tampon WinRT (signature Windows Hello) avant sa libération.
+/// Sans accès direct au tampon, rien n'est fait (aucune erreur : la signature est déjà copiée).
+fn effacer_tampon(tampon: &windows::Storage::Streams::IBuffer) {
+    use windows::core::Interface;
+    use windows::Win32::System::WinRT::IBufferByteAccess;
+    let (Ok(acces), Ok(n)) = (tampon.cast::<IBufferByteAccess>(), tampon.Length()) else { return };
+    // SAFETY : `Buffer` rend l'adresse des `Length()` octets du tampon, vivant tant que
+    // `tampon` est référencé (ici, pendant tout l'appel).
+    unsafe {
+        if let Ok(p) = acces.Buffer()
+            && !p.is_null()
+        {
+            std::ptr::write_bytes(p, 0, n as usize);
+        }
+    }
+}
+
 fn erreur(quoi: &str, e: windows::core::Error) -> ErreurProtection {
     // Code d'erreur seulement : jamais de donnée.
     ErreurProtection(format!("{quoi} (code 0x{:08X})", e.code().0 as u32))
@@ -214,8 +231,12 @@ impl ProtecteurCle for ProtecteurWindows {
         statut_hello(s.Status().map_err(|e| erreur("Windows Hello", e))?)?;
         let sig = s.Result().map_err(|e| erreur("Windows Hello", e))?;
         let mut octets = windows::core::Array::<u8>::new();
-        CryptographicBuffer::CopyToByteArray(&sig, &mut octets).map_err(|e| erreur("Windows Hello", e))?;
-        Ok(Zeroizing::new(octets.to_vec()))
+        let copie = CryptographicBuffer::CopyToByteArray(&sig, &mut octets).map_err(|e| erreur("Windows Hello", e));
+        let resultat = copie.map(|()| Zeroizing::new(octets.to_vec()));
+        // La signature dérive la KEK : effacée du tableau WinRT et du tampon de Windows.
+        zeroize::Zeroize::zeroize(&mut octets[..]);
+        effacer_tampon(&sig);
+        resultat
     }
 
     fn hello_supprimer(&self) -> Result<(), ErreurProtection> {

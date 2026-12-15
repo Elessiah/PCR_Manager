@@ -393,9 +393,28 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
   attente de 30 s doublée jusqu'à 300 s, gardée après un redémarrage. Remis à zéro (fichier
   réécrit, pas supprimé) après une connexion réussie ; effacé par « EFFACER ». Un fichier
   absent alors que le code TOTP est configuré, illisible, corrompu ou d'une autre version
-  compte comme 5 échecs : le supprimer ne remet pas le compteur à zéro. Limites acceptées : un
-  administrateur ou le même compte peut réécrire le fichier ; avancer l'horloge raccourcit
-  l'attente ; une attente lue n'excède jamais 300 s (horloge reculée).
+  compte comme 5 échecs : le supprimer ne remet pas le compteur à zéro. Chaque tentative est
+  **enregistrée comme un échec avant la vérification du code** (revue sécurité, cycle 1), puis
+  remise à zéro si le code est juste : fermer l'application pendant la vérification ne l'efface
+  pas, et si l'enregistrement est impossible (fichier en lecture seule, dossier à la place du
+  fichier temporaire, disque plein) la vérification est refusée. Une seule vérification de code à
+  la fois (connexion, confirmation, configuration) : des appels simultanés ne passent pas tous le
+  contrôle d'attente. Le code est comparé en temps constant, sans copie du code attendu dans une
+  chaîne. Limites : un administrateur ou le même compte Windows peut réécrire le fichier ou
+  remettre une ancienne copie (aucun compteur matériel monotone : **décision requise** — compteur
+  NV du TPM ou fichier authentifié) ; avancer l'horloge raccourcit l'attente ; une attente lue
+  n'excède jamais 300 s (horloge reculée).
+- **Confirmation pour configurer le code TOTP** : prise au début de la configuration, valable
+  10 minutes (`DUREE_CONFIG_TOTP`, le temps de scanner le QR code) ; expirée, le secret en attente
+  est effacé et une nouvelle confirmation est exigée.
+- **Verrouillage côté interface** : l'application est cachée immédiatement, avant toute réponse
+  du backend ; sans réponse de `methodes_connexion` en 3 s, l'installation est considérée
+  protégée et la base est fermée.
+- **Effacement en mémoire** : les contrôles du contenu combiné (présence du code TOTP, clé de la
+  base) lisent une structure effacée à sa libération, jamais un `serde_json::Value` ; un contenu
+  déchiffré non UTF-8 ne laisse pas de copie ; la signature Windows Hello (qui dérive la KEK) est
+  effacée du tableau et du tampon WinRT. Une activation Hello qui échoue après la création de la
+  clé (signature annulée, erreur du TPM) retire la clé Hello et la clé TPM.
 
 ## Surface IPC
 

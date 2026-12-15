@@ -85,8 +85,39 @@ describe('Verrouillage de la session (lot W2)', () => {
     await waitFor(() => expect(appels('session_check').length).toBeGreaterThan(0));
     act(() => emettreVerrouillage!());
     await waitFor(() => expect(appels('methodes_connexion').length).toBeGreaterThan(0));
-    expect(screen.queryByRole('dialog', { name: 'Session verrouillée' })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Session verrouillée' })).not.toBeInTheDocument());
+    expect(screen.getByTestId('contenu-application')).not.toHaveAttribute('inert');
+    expect(appels('logout')).toHaveLength(0);
   });
+
+  it('lock_methodesLentes_cacheImmediatementAvantLaReponse', async () => {
+    let repondre: ((v: unknown) => void) | null = null;
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'session_check') return { authenticated: true };
+      if (cmd === 'methodes_connexion') return new Promise(resolve => { repondre = resolve; });
+      return undefined;
+    });
+    await rendre();
+    act(() => emettreVerrouillage!());
+
+    expect(screen.getByTestId('contenu-application')).toHaveStyle({ display: 'none' });
+    expect(screen.getByTestId('contenu-application')).toHaveAttribute('inert');
+    expect(repondre).not.toBeNull();
+  });
+
+  it('lock_methodesSansReponse_deconnexionApresDelai', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'session_check') return { authenticated: true };
+      if (cmd === 'methodes_connexion') return new Promise(() => {});
+      return undefined;
+    });
+    await rendre();
+    act(() => emettreVerrouillage!());
+    expect(appels('logout')).toHaveLength(0);
+
+    await waitFor(() => expect(appels('logout')).toHaveLength(1), { timeout: 5000 });
+    expect(screen.getByTestId('contenu-application')).toHaveAttribute('inert');
+  }, 10000);
 
   it('EcranVerrouillage_methodesIndisponibles_boutonReessayerPuisConnexion', async () => {
     const user = userEvent.setup();

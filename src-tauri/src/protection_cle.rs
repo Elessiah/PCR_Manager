@@ -260,16 +260,43 @@ pub fn desenvelopper_hello(
 /// Code TOTP d'une installation du lot W1 pas encore migré : Hello n'est pas activé avant.
 pub const MESSAGE_TOTP_NON_MIGRE: &str = "Votre code TOTP n'a pas encore pu être protégé par le TPM : relancez PCR Manager et connectez-vous avec votre code avant d'activer Windows Hello.";
 
+/// Champs de l'élément combiné lus pour un contrôle : effacés de la mémoire à la fin (jamais
+/// de `serde_json::Value` qui garderait la clé et le secret dans des `String` libérées sans
+/// effacement).
+#[derive(serde::Deserialize)]
+struct ChampsSecrets {
+    #[serde(default)]
+    db_key: Option<String>,
+    #[serde(default)]
+    totp_secret: Option<String>,
+}
+
+impl Drop for ChampsSecrets {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        if let Some(k) = self.db_key.as_mut() {
+            k.zeroize();
+        }
+        if let Some(t) = self.totp_secret.as_mut() {
+            t.zeroize();
+        }
+    }
+}
+
 fn porte_totp(json: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(json)
-        .ok()
-        .and_then(|v| v.get("totp_secret").map(|t| !t.is_null()))
-        .unwrap_or(false)
+    serde_json::from_str::<ChampsSecrets>(json).is_ok_and(|c| c.totp_secret.is_some())
 }
 
 fn cle_de_base(json: &str) -> Option<Zeroizing<String>> {
-    let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    v.get("db_key").and_then(|k| k.as_str()).map(|k| Zeroizing::new(k.to_string()))
+    let mut c = serde_json::from_str::<ChampsSecrets>(json).ok()?;
+    c.db_key.take().map(Zeroizing::new)
+}
+
+/// Contenu déchiffré en texte, sans copie laissée en mémoire si ce n'est pas de l'UTF-8.
+fn texte_dechiffre(c: &[u8]) -> Result<Zeroizing<String>, StoreError> {
+    std::str::from_utf8(c)
+        .map(|t| Zeroizing::new(t.to_owned()))
+        .map_err(|_| StoreError("contenu non UTF-8".into()))
 }
 
 /// Essai d'une clé sur la base du dossier (`db::key_opens_db`, remplaçable en test).
@@ -459,9 +486,7 @@ impl MagasinProtege {
             .map_err(|e| StoreError(format!("lecture du fichier de clé : {}", e.kind())))?;
         let c = desenvelopper_totp(self.protecteur.as_ref(), &f)
             .map_err(|e| StoreError(format!("{MESSAGE_PROTECTION_PERDUE} (détail : {})", e.0)))?;
-        String::from_utf8(c.to_vec())
-            .map(Zeroizing::new)
-            .map_err(|_| StoreError("contenu non UTF-8".into()))
+        texte_dechiffre(&c)
     }
 
     /// KEK Hello de cette connexion, ou nouvelle signature (demande Hello).
@@ -532,21 +557,29 @@ impl MagasinProtege {
         }
         let defi = aleatoire::<32>();
         let sel = aleatoire::<32>();
-        let sig = p.hello_signer(&defi).map_err(|e| StoreError(e.0))?;
-        let kek = kek_hello(&sig, &sel);
-        let f = envelopper_hello(p, &kek, &defi, &sel, json.as_bytes()).map_err(|e| StoreError(e.0))?;
-        let ecrit = self.ecrire_verifie(FICHIER_HELLO, &f, |relu| {
-            // Test de déchiffrement avec une nouvelle signature (nouvelle demande Hello).
-            p.hello_signer(&defi).is_ok_and(|sig2| {
-                let kek2 = kek_hello(&sig2, &sel);
-                desenvelopper_hello(p, &kek2, relu).is_ok_and(|c| c.as_slice() == json.as_bytes())
-            })
-        });
-        if let Err(e) = ecrit {
-            let _ = p.hello_supprimer();
-            let _ = p.tpm_supprimer(CLE_TPM_HELLO);
-            return Err(e);
-        }
+        // Tout échec après la création de la clé Hello (signature annulée, erreur du TPM,
+        // écriture ou relecture) retire la clé Hello et la clé TPM : rien ne reste.
+        let ecrit = (|| {
+            let sig = p.hello_signer(&defi).map_err(|e| StoreError(e.0))?;
+            let kek = kek_hello(&sig, &sel);
+            let f = envelopper_hello(p, &kek, &defi, &sel, json.as_bytes()).map_err(|e| StoreError(e.0))?;
+            self.ecrire_verifie(FICHIER_HELLO, &f, |relu| {
+                // Test de déchiffrement avec une nouvelle signature (nouvelle demande Hello).
+                p.hello_signer(&defi).is_ok_and(|sig2| {
+                    let kek2 = kek_hello(&sig2, &sel);
+                    desenvelopper_hello(p, &kek2, relu).is_ok_and(|c| c.as_slice() == json.as_bytes())
+                })
+            })?;
+            Ok(kek)
+        })();
+        let kek = match ecrit {
+            Ok(k) => k,
+            Err(e) => {
+                let _ = p.hello_supprimer();
+                let _ = p.tpm_supprimer(CLE_TPM_HELLO);
+                return Err(e);
+            }
+        };
         {
             let mut m = self.memoire.lock();
             m.kek_hello = Some(kek);
@@ -589,10 +622,10 @@ impl MagasinProtege {
         let kek = kek_hello(&sig, &sel);
         let c = desenvelopper_hello(self.protecteur.as_ref(), &kek, &f)
             .map_err(|e| StoreError(format!("{MESSAGE_PROTECTION_PERDUE} (détail : {})", e.0)))?;
-        let json = String::from_utf8(c.to_vec()).map_err(|_| StoreError("contenu non UTF-8".into()))?;
+        let json = texte_dechiffre(&c)?;
         let mut m = self.memoire.lock();
         m.kek_hello = Some(kek);
-        m.lu_par_hello = Some(Zeroizing::new(json));
+        m.lu_par_hello = Some(json);
         Ok(())
     }
 
@@ -1138,6 +1171,41 @@ mod tests {
         let (m, kc) = b.ouvrir();
         let j = kc.json_actuel(Creation::CreateIfMissing).unwrap();
         assert!(m.activer_hello(&j).unwrap_err().0.contains("TPM"));
+    }
+
+    #[test]
+    fn activer_hello_premiere_signature_refusee_cle_hello_et_tpm_retirees() {
+        let b = Banc::new(true, true, &[]);
+        let (m, kc) = b.ouvrir();
+        let j = kc.json_actuel(Creation::CreateIfMissing).unwrap();
+        b.p.refuser_signature.store(true, Ordering::SeqCst);
+
+        assert!(m.activer_hello(&j).is_err());
+
+        assert!(b.p.cle_hello.lock().is_none(), "clé Hello retirée");
+        assert!(!b.p.cles_tpm.lock().contains_key(CLE_TPM_HELLO), "clé TPM retirée");
+        assert!(!m.methodes().hello);
+    }
+
+    #[test]
+    fn porte_totp_selon_le_champ() {
+        assert!(porte_totp(r#"{"db_key":"k","totp_secret":"S"}"#));
+        assert!(!porte_totp(r#"{"db_key":"k","totp_secret":null}"#));
+        assert!(!porte_totp(r#"{"db_key":"k"}"#));
+        assert!(!porte_totp("pas du json"));
+    }
+
+    #[test]
+    fn cle_de_base_avec_et_sans_cle() {
+        assert_eq!(cle_de_base(r#"{"db_key":"k","totp_secret":"S"}"#).as_deref().map(|s| s.as_str()), Some("k"));
+        assert!(cle_de_base(r#"{"totp_secret":"S"}"#).is_none());
+        assert!(cle_de_base("pas du json").is_none());
+    }
+
+    #[test]
+    fn texte_dechiffre_non_utf8_erreur() {
+        assert_eq!(texte_dechiffre(&[0xff, 0xfe]).unwrap_err().0, "contenu non UTF-8");
+        assert_eq!(texte_dechiffre(b"{}").unwrap().as_str(), "{}");
     }
 
     #[test]
