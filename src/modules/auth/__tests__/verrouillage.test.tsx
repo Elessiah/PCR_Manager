@@ -3,7 +3,7 @@ import { useState } from 'react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders, screen, waitFor, act } from '../../../test/test-utils';
 import { invoke } from '@tauri-apps/api/core';
-import { RequireAuth } from '../../../App';
+import { ZoneVerrouillable } from '../../../App';
 
 // Événement « session-verrouillee » envoyé par le backend (veille, Win+L) : capturé pour le test.
 let emettreVerrouillage: (() => void) | null = null;
@@ -32,13 +32,27 @@ describe('Verrouillage de la session (lot W2)', () => {
   });
 
   const rendre = async () => {
-    renderWithProviders(<RequireAuth><Formulaire /></RequireAuth>, { route: '/' });
+    renderWithProviders(<ZoneVerrouillable><Formulaire /></ZoneVerrouillable>, { route: '/' });
     const champ = await screen.findByLabelText('Nom du travailleur');
     await waitFor(() => expect(emettreVerrouillage).not.toBeNull());
+    // Session ouverte (vérifiée au démarrage) avant tout verrouillage.
+    await waitFor(() => expect(appels('session_check').length).toBeGreaterThan(0));
     return champ;
   };
 
-  it('RequireAuth_evenementSessionVerrouillee_afficheEcranEtCacheLeContenu', async () => {
+  it('ZoneVerrouillable_avantConnexion_ignoreLeVerrouillage', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'session_check') return { authenticated: false };
+      if (cmd === 'methodes_connexion') return { hello: true, totp: false, hello_disponible: true, tpm_disponible: true };
+      return undefined;
+    });
+    await rendre();
+    act(() => emettreVerrouillage!());
+    expect(screen.queryByRole('dialog', { name: 'Session verrouillée' })).not.toBeInTheDocument();
+    expect(appels('logout')).toHaveLength(0);
+  });
+
+  it('ZoneVerrouillable_evenementSessionVerrouillee_afficheEcranEtCacheLeContenu', async () => {
     const user = userEvent.setup();
     const champ = await rendre();
     await user.type(champ, 'Dupont');
@@ -49,7 +63,7 @@ describe('Verrouillage de la session (lot W2)', () => {
     await waitFor(() => expect(appels('logout')).toHaveLength(1));
   });
 
-  it('RequireAuth_reconnexionApresVerrouillage_saisieEnCoursRetrouvee', async () => {
+  it('ZoneVerrouillable_reconnexionApresVerrouillage_saisieEnCoursRetrouvee', async () => {
     const user = userEvent.setup();
     const champ = await rendre();
     await user.type(champ, 'Dupont');
@@ -61,13 +75,14 @@ describe('Verrouillage de la session (lot W2)', () => {
     expect(screen.getByTestId('contenu-application')).not.toHaveAttribute('inert');
   });
 
-  it('RequireAuth_aucuneMethodeActive_neVerrouillePas', async () => {
+  it('ZoneVerrouillable_aucuneMethodeActive_neVerrouillePas', async () => {
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'session_check') return { authenticated: true };
       if (cmd === 'methodes_connexion') return { hello: false, totp: false, hello_disponible: true, tpm_disponible: true };
       return undefined;
     });
     await rendre();
+    await waitFor(() => expect(appels('session_check').length).toBeGreaterThan(0));
     act(() => emettreVerrouillage!());
     await waitFor(() => expect(appels('methodes_connexion').length).toBeGreaterThan(0));
     expect(screen.queryByRole('dialog', { name: 'Session verrouillée' })).not.toBeInTheDocument();

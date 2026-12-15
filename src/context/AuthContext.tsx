@@ -40,6 +40,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [startupError, setStartupError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const lockedRef = useRef(false);
+  const authentifieRef = useRef(false);
+  authentifieRef.current = isAuthenticated;
 
   useEffect(() => {
     let cancelled = false;
@@ -96,12 +98,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const lock = useCallback(() => {
-    if (lockedRef.current) return;
+    // Rien à verrouiller avant la connexion (écran de connexion, premier lancement).
+    if (lockedRef.current || !authentifieRef.current) return;
     (async () => {
       // Sans méthode de connexion active (premier lancement), rien à protéger ni à reconnecter.
       const m = await api.connexion.methodes().catch(() => null);
       if (m && !m.hello && !m.totp) return;
-      if (lockedRef.current) return;
+      if (lockedRef.current || !authentifieRef.current) return;
       lockedRef.current = true;
       // Plus aucun rechargement des données pendant le verrouillage (base fermée).
       focusManager.setFocused(false);

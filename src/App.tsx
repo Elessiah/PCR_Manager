@@ -18,8 +18,22 @@ import StartupScreen from './components/StartupScreen';
 import EcranVerrouillage from './modules/auth/EcranVerrouillage';
 import ParametresPage from './modules/parametres/ParametresPage';
 
-export function RequireAuth({ children }: { children: React.ReactNode }) {
+function RequireAuth({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isAuthLoading, isLocked } = useAuth();
+  if (isAuthLoading) return null;
+  // Verrouillée : pas de redirection, la page reste montée derrière l'écran de verrouillage.
+  if (!isAuthenticated && !isLocked) return <Navigate to="/login" replace />;
+  return <>{children}</>;
+}
+
+/**
+ * Verrouillage (lot W2) : toute l'application reste montée (même arbre, rien n'est démonté) mais
+ * cachée et inerte derrière l'écran de verrouillage, quelle que soit la page (configuration du
+ * code TOTP comprise), pour retrouver une saisie en cours (gardée en mémoire seulement) après la
+ * reconnexion.
+ */
+export function ZoneVerrouillable({ children }: { children: React.ReactNode }) {
+  const { isLocked } = useAuth();
   const contenuRef = useRef<HTMLDivElement>(null);
   // `inert` (pas encore typé par React 18) : rien de cliquable ni de focalisable derrière l'écran.
   useEffect(() => {
@@ -28,10 +42,6 @@ export function RequireAuth({ children }: { children: React.ReactNode }) {
     if (isLocked) el.setAttribute('inert', '');
     else el.removeAttribute('inert');
   }, [isLocked]);
-  if (isAuthLoading) return null;
-  if (!isAuthenticated && !isLocked) return <Navigate to="/login" replace />;
-  // Verrouillée (lot W2) : l'application reste montée (même arbre, pour ne rien démonter) mais
-  // cachée, afin de retrouver une saisie en cours (gardée en mémoire seulement) après la reconnexion.
   return (
     <>
       <div
@@ -53,6 +63,7 @@ function App() {
   if (isAuthLoading || startupError) return <StartupScreen />;
 
   return (
+    <ZoneVerrouillable>
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/totp-setup" element={<TotpSetupPage />} />
@@ -79,6 +90,7 @@ function App() {
         <Route path="parametres" element={<ParametresPage />} />
       </Route>
     </Routes>
+    </ZoneVerrouillable>
   );
 }
 
