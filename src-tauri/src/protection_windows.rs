@@ -5,6 +5,10 @@
 //! - Windows Hello : `KeyCredentialManager` (clé du compte Windows, vérification de
 //!   l'utilisateur à chaque signature), attestation demandée à la création.
 //!
+//! - Compteur d'échecs du code TOTP : compteur monotone du TPM (index NV), commandes TPM 2.0 de
+//!   `compteur_tpm.rs` envoyées par TBS (TPM Base Services). Jamais de repli logiciel : sans
+//!   compteur, la vérification du code est refusée.
+//!
 //! Développement seulement (`debug_assertions`) : sans TPM, le fournisseur logiciel CNG
 //! (« Microsoft Software Key Storage Provider ») le remplace, pour essayer l'application sur un
 //! PC sans TPM. Jamais en version publiée (`FOURNISSEUR_LOGICIEL_AUTORISE`, test de garde).
@@ -139,6 +143,55 @@ fn statut_hello(s: KeyCredentialStatus) -> Result<(), ErreurProtection> {
     Err(ErreurProtection(m.into()))
 }
 
+/// Contexte TBS (TPM 2.0), fermé à la libération.
+struct ContexteTbs(*mut core::ffi::c_void);
+
+impl ContexteTbs {
+    fn ouvrir() -> Result<Self, ErreurProtection> {
+        use windows::Win32::System::TpmBaseServices::{
+            Tbsi_Context_Create, TBS_CONTEXT_PARAMS, TBS_CONTEXT_PARAMS2, TBS_CONTEXT_PARAMS2_0,
+            TBS_CONTEXT_VERSION_TWO, TBS_SUCCESS,
+        };
+        // includeTpm20 (bit 2) : TPM 2.0 seulement.
+        let params = TBS_CONTEXT_PARAMS2 { version: TBS_CONTEXT_VERSION_TWO, Anonymous: TBS_CONTEXT_PARAMS2_0 { asUINT32: 1 << 2 } };
+        let mut h: *mut core::ffi::c_void = std::ptr::null_mut();
+        // SAFETY : `params` vit pendant l'appel ; TBS lit une structure de version 2.
+        let rc = unsafe { Tbsi_Context_Create(&params as *const TBS_CONTEXT_PARAMS2 as *const TBS_CONTEXT_PARAMS, &mut h) };
+        if rc != TBS_SUCCESS || h.is_null() {
+            return Err(ErreurProtection(format!("TPM indisponible pour le compteur (code 0x{rc:08X})")));
+        }
+        Ok(Self(h))
+    }
+}
+
+impl Drop for ContexteTbs {
+    fn drop(&mut self) {
+        // SAFETY : contexte ouvert par `Tbsi_Context_Create`, fermé une seule fois.
+        unsafe {
+            let _ = windows::Win32::System::TpmBaseServices::Tbsip_Context_Close(self.0);
+        }
+    }
+}
+
+impl crate::compteur_tpm::TransportTpm for ContexteTbs {
+    fn envoyer(&self, commande: &[u8]) -> Result<Vec<u8>, ErreurProtection> {
+        use windows::Win32::System::TpmBaseServices::{
+            Tbsip_Submit_Command, TBS_COMMAND_LOCALITY_ZERO, TBS_COMMAND_PRIORITY_NORMAL, TBS_SUCCESS,
+        };
+        let mut reponse = vec![0u8; 4096];
+        let mut n = reponse.len() as u32;
+        // SAFETY : tampon de `n` octets, TBS écrit au plus `n` octets et rend la taille écrite.
+        let rc = unsafe {
+            Tbsip_Submit_Command(self.0, TBS_COMMAND_LOCALITY_ZERO, TBS_COMMAND_PRIORITY_NORMAL, commande, reponse.as_mut_ptr(), &mut n)
+        };
+        if rc != TBS_SUCCESS {
+            return Err(ErreurProtection(format!("commande TPM refusée par Windows (code 0x{rc:08X})")));
+        }
+        reponse.truncate((n as usize).min(4096));
+        Ok(reponse)
+    }
+}
+
 pub struct ProtecteurWindows;
 
 impl ProtecteurCle for ProtecteurWindows {
@@ -251,6 +304,18 @@ impl ProtecteurCle for ProtecteurWindows {
             }
             Err(e) => Err(erreur("suppression de la clé Windows Hello", e)),
         }
+    }
+
+    fn compteur_lire(&self) -> Result<Option<u64>, ErreurProtection> {
+        crate::compteur_tpm::lire(&ContexteTbs::ouvrir()?, crate::compteur_tpm::INDEX_NV)
+    }
+
+    fn compteur_augmenter(&self) -> Result<u64, ErreurProtection> {
+        crate::compteur_tpm::augmenter(&ContexteTbs::ouvrir()?, crate::compteur_tpm::INDEX_NV)
+    }
+
+    fn compteur_supprimer(&self) -> Result<(), ErreurProtection> {
+        crate::compteur_tpm::supprimer(&ContexteTbs::ouvrir()?, crate::compteur_tpm::INDEX_NV)
     }
 }
 

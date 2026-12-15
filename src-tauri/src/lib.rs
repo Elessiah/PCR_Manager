@@ -5,6 +5,7 @@ mod keychain;
 mod fichiers_prives;
 mod secrets;
 mod protection_cle;
+mod compteur_tpm;
 #[cfg(target_os = "windows")]
 mod protection_windows;
 mod auth_windows;
@@ -32,8 +33,11 @@ pub fn run() {
             });
             app.manage(db::StartupLock::default());
             let session = auth_totp::SessionState::new();
-            // Échecs de code TOTP enregistrés : un redémarrage ne remet pas le compteur à zéro.
-            auth_totp::charger_echecs(&session, app.path().app_local_data_dir().ok().as_deref());
+            // Windows Hello et TPM (lot W2) : un seul accès, partagé par le magasin protégé et le
+            // compteur d'échecs du code TOTP.
+            let protecteur = secrets::protecteur_systeme();
+            // Échecs de code TOTP comptés par le TPM : un redémarrage ne les remet pas à zéro.
+            auth_totp::charger_echecs(&session, app.path().app_local_data_dir().ok().as_deref(), protecteur.clone());
             app.manage(session);
             app.manage(commands::import_travailleurs_excel::ImportExcelState::default());
             // Construction sans lecture : le trousseau n'est lu qu'au premier besoin.
@@ -42,7 +46,7 @@ pub fn run() {
             // (`protection_cle.rs`), en décorateur du magasin du système.
             let magasin = std::sync::Arc::new(protection_cle::MagasinProtege::new(
                 secrets::magasin_systeme(),
-                secrets::protecteur_systeme(),
+                protecteur,
                 app.path().app_local_data_dir().ok(),
                 Box::new(db::key_opens_db),
             ));

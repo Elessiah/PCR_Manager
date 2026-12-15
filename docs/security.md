@@ -386,24 +386,29 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
   supprimé. Hello n'est pas activé tant que le code TOTP d'une installation W1 est encore dans
   l'ancien élément DPAPI (migration d'abord). L'ancien élément resté après une migration non
   vérifiée (base occupée) est retiré à la connexion suivante, après vérification (lot I).
-- **Compteur d'échecs TOTP** (décision utilisateur du 15/12/2026) : persisté dans
-  `echecs_totp.json` (dossier privé de l'application, DACL utilisateur + SYSTEM du lot W1,
-  écriture d'un fichier temporaire privé puis renommage durable). Contenu : version, nombre
-  d'échecs, fin de l'attente (secondes Unix) — aucune donnée personnelle. À partir de 5 échecs,
-  attente de 30 s doublée jusqu'à 300 s, gardée après un redémarrage. Remis à zéro (fichier
-  réécrit, pas supprimé) après une connexion réussie ; effacé par « EFFACER ». Un fichier
-  absent alors que le code TOTP est configuré, illisible, corrompu ou d'une autre version
-  compte comme 5 échecs : le supprimer ne remet pas le compteur à zéro. Chaque tentative est
-  **enregistrée comme un échec avant la vérification du code** (revue sécurité, cycle 1), puis
-  remise à zéro si le code est juste : fermer l'application pendant la vérification ne l'efface
-  pas, et si l'enregistrement est impossible (fichier en lecture seule, dossier à la place du
-  fichier temporaire, disque plein) la vérification est refusée. Une seule vérification de code à
-  la fois (connexion, confirmation, configuration) : des appels simultanés ne passent pas tous le
-  contrôle d'attente. Le code est comparé en temps constant, sans copie du code attendu dans une
-  chaîne. Limites : un administrateur ou le même compte Windows peut réécrire le fichier ou
-  remettre une ancienne copie (aucun compteur matériel monotone : **décision requise** — compteur
-  NV du TPM ou fichier authentifié) ; avancer l'horloge raccourcit l'attente ; une attente lue
-  n'excède jamais 300 s (horloge reculée).
+- **Compteur d'échecs TOTP** (décisions utilisateur du 15/12/2026) : **compteur monotone du
+  TPM** (index NV de type compteur `0x01304352`, `compteur_tpm.rs`, commandes TPM 2.0 envoyées
+  par TBS). Chaque tentative augmente d'abord le compteur, **avant la vérification du code** ;
+  si le compteur est indisponible (TPM absent, TBS refusé, index qui n'est pas un compteur), la
+  vérification est refusée (jamais de repli logiciel, le mode TOTP exige déjà un TPM). Échecs =
+  valeur du compteur − référence ; la référence (valeur au dernier succès) est rangée dans
+  `echecs_totp.bin` (dossier privé, format `PCRW` algorithme 3, AES-256-GCM sous une clé
+  enveloppée par la clé TPM `PCRManager-echecs-totp`). Le compteur ne recule jamais : remettre
+  une ancienne copie de la référence donne plus d'échecs, pas moins ; supprimer l'index et le
+  recréer ne le fait pas reculer (le TPM part de la plus grande valeur connue). Référence
+  absente alors que le code est configuré, illisible ou plus haute que le compteur : 9 échecs
+  (attente la plus longue, 300 s), donc la supprimer ne fait gagner aucun temps. À partir de 5
+  échecs, attente de 30 s doublée jusqu'à 300 s ; au lancement suivant, la première tentative
+  impose d'abord l'attente due aux échecs déjà comptés. Remise à zéro : référence mise à la
+  valeur du compteur après un code juste ; « EFFACER » efface la référence (et supprime l'index
+  du TPM, sans bloquer la réinitialisation s'il ne peut pas l'être). Aucune donnée personnelle
+  ne passe par le TPM. Une seule vérification de code à la fois (connexion, confirmation,
+  configuration). Le code est comparé en temps constant, sans copie du code attendu dans une
+  chaîne. Limites acceptées : l'index est créé avec l'autorisation vide de la hiérarchie
+  propriétaire (Windows ne lui donne pas de mot de passe depuis Windows 10 1607 ; à vérifier
+  sur le Dell, §5 du plan W) ; un programme qui tourne sous le compte de l'utilisateur peut
+  fabriquer une référence (clé publique du TPM) comme il peut déchiffrer `cle_totp.bin` — hors
+  du modèle du TOTP (personne au clavier).
 - **Confirmation pour configurer le code TOTP** : prise au début de la configuration, valable
   10 minutes (`DUREE_CONFIG_TOTP`, le temps de scanner le QR code) ; expirée, le secret en attente
   est effacé et une nouvelle confirmation est exigée.

@@ -306,8 +306,8 @@ pub async fn reinitialiser_application(
     // Session fermée et secret TOTP en attente effacé.
     *session.authenticated.lock() = false;
     *session.pending_totp.lock() = None;
-    *session.failed_totp.lock() = 0;
-    *session.locked_until.lock() = None;
+    // Échecs du code TOTP oubliés en mémoire (la référence est effacée avec les fichiers d'état).
+    crate::auth_totp::oublier_echecs(&session);
     *db.conn.lock() = None;
     // Analyse d'un import Excel non confirmée (lot V) : effacée.
     crate::commands::import_travailleurs_excel::oublier_analyse(&app);

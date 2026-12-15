@@ -3,6 +3,8 @@ use data_encoding::BASE32;
 use parking_lot::Mutex;
 use rand::{RngCore, TryRngCore};
 use std::time::{SystemTime, UNIX_EPOCH, Instant};
+use std::path::PathBuf;
+use std::sync::Arc;
 use tauri::Manager;
 use zeroize::Zeroizing;
 
@@ -24,10 +26,10 @@ pub struct SessionState {
     /// Une seule vérification de code TOTP à la fois (connexion, confirmation, configuration) :
     /// des appels simultanés ne passent jamais tous le contrôle d'attente avant le premier échec.
     pub verification_totp: tauri::async_runtime::Mutex<()>,
-    /// Fichier des échecs de code TOTP (`echecs_totp.json`, dossier privé de l'application) :
-    /// compteur et attente gardés d'un lancement à l'autre (décision utilisateur du 15/12/2026).
-    /// `None` : dossier inconnu (tests, démarrage sans dossier) — mémoire seule.
-    pub fichier_echecs: Mutex<Option<std::path::PathBuf>>,
+    /// Échecs du code TOTP comptés par le compteur monotone du TPM (décisions utilisateur du
+    /// 15/12/2026) : gardés d'un lancement à l'autre, jamais remis à zéro en remettant un ancien
+    /// fichier. `None` : dossier inconnu (tests, démarrage sans dossier) — mémoire seule.
+    pub compteur_echecs: Mutex<Option<CompteurEchecs>>,
 }
 
 impl SessionState {
@@ -40,7 +42,7 @@ impl SessionState {
             confirme_jusqu_a: Mutex::new(None),
             totp_config_autorisee: Mutex::new(None),
             verification_totp: tauri::async_runtime::Mutex::new(()),
-            fichier_echecs: Mutex::new(None),
+            compteur_echecs: Mutex::new(None),
         }
     }
 }
@@ -191,12 +193,12 @@ pub async fn totp_setup_confirm(
         .lock()
         .clone()
         .ok_or_else(|| "Aucune configuration TOTP en cours : recommencez la configuration".to_string())?;
-    engager_tentative(&session)?;
+    engager_tentative_hors_fil(&app).await?;
     if !verify_code(&pending, &code)? {
         return Err("Code TOTP invalide".into());
     }
     blocking(&app, move |kc| enable_totp(kc, &pending, creation)).await??;
-    reset_failures(&session);
+    reset_failures_hors_fil(&app).await;
     *session.pending_totp.lock() = None;
     *session.totp_config_autorisee.lock() = None;
     *session.authenticated.lock() = true;
@@ -220,7 +222,7 @@ pub async fn totp_login(
     let _guard = lock.0.lock().await;
     crate::reinitialisation::refuser_si_inachevee(&app)?;
 
-    engager_tentative(&session)?;
+    engager_tentative_hors_fil(&app).await?;
     if !blocking(&app, move |kc| check_code(kc, &code)).await?? {
         if session.locked_until.lock().is_some() {
             // Trop d'échecs : les secrets lus pour vérifier le code ne restent pas en mémoire
@@ -230,7 +232,7 @@ pub async fn totp_login(
         return Err("Code TOTP invalide".into());
     }
 
-    reset_failures(&session);
+    reset_failures_hors_fil(&app).await;
 
     if db.conn.lock().is_none() {
         let conn = crate::db::open_and_migrate(&app, None).map_err(|e| e.to_string())?;
@@ -273,7 +275,7 @@ pub(crate) fn check_lockout(session: &SessionState) -> Result<(), String> {
     let mut locked = session.locked_until.lock();
     if let Some(locked_time) = *locked {
         if Instant::now() < locked_time {
-            return Err("Trop de tentatives. Veuillez patienter avant de réessayer.".into());
+            return Err(MESSAGE_ATTENTE.into());
         }
         *locked = None;
     }
@@ -299,46 +301,226 @@ pub(crate) fn config_totp_autorisee(session: &SessionState) -> bool {
     }
 }
 
+pub(crate) const MESSAGE_ATTENTE: &str = "Trop de tentatives. Veuillez patienter avant de réessayer.";
+
 pub(crate) const MESSAGE_ECHECS_NON_ENREGISTRES: &str =
     "Impossible d'enregistrer la tentative de code : vérification refusée. Vérifiez l'espace disque et les droits du dossier de PCR Manager, puis réessayez.";
 
+pub(crate) const MESSAGE_COMPTEUR_INDISPONIBLE: &str =
+    "Le compteur de tentatives de la puce de sécurité (TPM) est indisponible : vérification du code refusée. Redémarrez le poste puis réessayez ; si le problème continue, connectez-vous avec Windows Hello ou contactez le service informatique.";
+
+// ── Échecs du code TOTP (décisions utilisateur du 15/12/2026) ────────────────
+// Chaque tentative augmente d'abord le compteur monotone du TPM (`compteur_tpm.rs`), AVANT la
+// vérification ; si le compteur ne peut pas être augmenté, la vérification est refusée (jamais
+// de tentative non comptée). Échecs = valeur du compteur − référence, la référence étant la
+// valeur au dernier succès, rangée dans `echecs_totp.bin` (dossier privé, authentifié par une
+// clé TPM : `protection_cle::envelopper_echecs`). Le compteur ne recule jamais : remettre une
+// ancienne copie de la référence ne donne qu'une référence plus basse (plus d'échecs). Une
+// référence absente alors que le code est configuré, illisible ou plus haute que le compteur
+// compte comme `ECHECS_SI_INCONNU` échecs (attente la plus longue) : la supprimer ne raccourcit
+// jamais l'attente. Seule la réinitialisation « EFFACER » remet les échecs à zéro (référence
+// effacée ; l'index du TPM est supprimé aussi, mais un nouveau compteur ne recule pas).
+// Aucune donnée personnelle : deux nombres.
+
+pub const FICHIER_ECHECS_TOTP: &str = "echecs_totp.bin";
+pub const FICHIER_ECHECS_TOTP_TMP: &str = "echecs_totp.bin.tmp";
+/// Échecs retenus quand la référence manque ou ne peut pas être lue : l'attente la plus longue
+/// (supprimer ou abîmer la référence ne fait jamais gagner de temps).
+const ECHECS_SI_INCONNU: u32 = 9;
+
+/// Compteur d'échecs du code TOTP d'une installation (dossier de données + TPM).
+pub struct CompteurEchecs {
+    dir: PathBuf,
+    protecteur: Arc<dyn crate::protection_cle::ProtecteurCle>,
+    /// Référence lue (et vérifiée) une fois, puis tenue à jour à chaque succès.
+    base: Option<u64>,
+    /// Valeur rendue par la dernière augmentation (référence du prochain succès).
+    dernier: Option<u64>,
+    /// Attente due aux échecs d'avant ce lancement appliquée (une fois, à la 1re tentative).
+    redemarrage_verifie: bool,
+}
+
+impl CompteurEchecs {
+    pub fn new(dir: PathBuf, protecteur: Arc<dyn crate::protection_cle::ProtecteurCle>) -> Self {
+        Self { dir, protecteur, base: None, dernier: None, redemarrage_verifie: false }
+    }
+
+    /// Réinitialisation : la référence est relue à la tentative suivante.
+    fn oublier(&mut self) {
+        self.base = None;
+        self.dernier = None;
+        self.redemarrage_verifie = false;
+    }
+
+    /// Référence vérifiée (lue au premier besoin ; recréée si elle manque ou est illisible).
+    fn base(&mut self) -> Result<u64, String> {
+        if let Some(b) = self.base {
+            return Ok(b);
+        }
+        let p = self.protecteur.as_ref();
+        let actuel = match p.compteur_lire() {
+            Ok(Some(v)) => v,
+            // Compteur jamais créé : créé maintenant (sa valeur de départ est celle du TPM).
+            Ok(None) => p.compteur_augmenter().map_err(compteur_indisponible)?,
+            Err(e) => return Err(compteur_indisponible(e)),
+        };
+        let base = match lire_base(&self.dir, p) {
+            Some(b) if b <= actuel => b,
+            // Code configuré : référence supprimée, abîmée ou fabriquée → attente la plus longue.
+            _ if code_configure(&self.dir) => {
+                let b = actuel.saturating_sub(u64::from(ECHECS_SI_INCONNU));
+                ecrire_base(&self.dir, p, b).map_err(|_| MESSAGE_ECHECS_NON_ENREGISTRES.to_string())?;
+                b
+            }
+            // Aucun code configuré (premier code, ou après « EFFACER ») : aucun échec.
+            _ => {
+                ecrire_base(&self.dir, p, actuel).map_err(|_| MESSAGE_ECHECS_NON_ENREGISTRES.to_string())?;
+                actuel
+            }
+        };
+        self.base = Some(base);
+        Ok(base)
+    }
+}
+
+/// Compteur du TPM indisponible : message clair ; le code d'erreur du TPM (jamais une donnée)
+/// est journalisé pour le diagnostic.
+fn compteur_indisponible(e: crate::protection_cle::ErreurProtection) -> String {
+    eprintln!("[totp] compteur du TPM indisponible : {}", e.0);
+    MESSAGE_COMPTEUR_INDISPONIBLE.to_string()
+}
+
+/// Code TOTP configuré (fichier enveloppé ou marqueur d'une installation pas encore migrée).
+fn code_configure(dir: &std::path::Path) -> bool {
+    dir.join(crate::protection_cle::FICHIER_TOTP).exists() || dir.join(crate::keychain::TOTP_MARKER_FILE).exists()
+}
+
+/// Référence enregistrée, `None` si absente ou illisible (contenu, clé TPM, autre fichier).
+pub(crate) fn lire_base(dir: &std::path::Path, p: &dyn crate::protection_cle::ProtecteurCle) -> Option<u64> {
+    let chemin = dir.join(FICHIER_ECHECS_TOTP);
+    if !std::fs::symlink_metadata(&chemin).is_ok_and(|m| m.is_file()) {
+        return None;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    let octets = crate::fichiers_prives::ouvrir_sans_lien(&mut options, &chemin)
+        .and_then(|mut f| {
+            let mut v = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::Read::take(&mut f, 4096), &mut v).map(|_| v)
+        })
+        .ok()?;
+    crate::protection_cle::desenvelopper_echecs(p, &octets).ok()
+}
+
+/// Écrit la référence : fichier temporaire privé rendu durable, puis renommage durable.
+pub(crate) fn ecrire_base(dir: &std::path::Path, p: &dyn crate::protection_cle::ProtecteurCle, base: u64) -> Result<(), ()> {
+    if !dir.is_dir() {
+        return Err(());
+    }
+    let octets = crate::protection_cle::envelopper_echecs(p, base).map_err(|_| ())?;
+    let tmp = dir.join(FICHIER_ECHECS_TOTP_TMP);
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(()),
+        _ => {}
+    }
+    crate::fichiers_prives::ecrire_fichier_prive(&tmp, &octets).map_err(|_| ())?;
+    let r = crate::fichiers_prives::renommer_durable(&tmp, &dir.join(FICHIER_ECHECS_TOTP)).map_err(|_| ());
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
+/// Démarrage : retient le dossier et le TPM. Aucune lecture ici (fil principal) : la référence
+/// et le compteur sont lus à la première tentative.
+pub fn charger_echecs(
+    session: &SessionState,
+    dir: Option<&std::path::Path>,
+    protecteur: Arc<dyn crate::protection_cle::ProtecteurCle>,
+) {
+    *session.compteur_echecs.lock() = dir.map(|d| CompteurEchecs::new(d.to_path_buf(), protecteur));
+}
+
+/// Réinitialisation « EFFACER » : échecs oubliés en mémoire (la référence est effacée sur disque).
+pub(crate) fn oublier_echecs(session: &SessionState) {
+    *session.failed_totp.lock() = 0;
+    *session.locked_until.lock() = None;
+    if let Some(c) = session.compteur_echecs.lock().as_mut() {
+        c.oublier();
+    }
+}
+
+/// Échecs entre la référence et une valeur du compteur (compteur plus bas que la référence,
+/// impossible sauf TPM effacé : attente la plus longue).
+fn echecs_entre(base: u64, valeur: u64) -> u32 {
+    valeur.checked_sub(base).map_or(ECHECS_SI_INCONNU, |n| u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+fn poser_attente(session: &SessionState, echecs: u32) {
+    if echecs >= 5 {
+        *session.locked_until.lock() = Some(Instant::now() + std::time::Duration::from_secs(attente_secs(echecs)));
+    }
+}
+
 /// Avant chaque vérification de code (appelée sous `verification_totp`, après `check_lockout`) :
-/// la tentative compte d'abord comme un échec, ENREGISTRÉ avant la vérification. Si
-/// l'enregistrement échoue, la vérification est refusée (jamais de tentative non comptée :
-/// rendre le fichier impossible à écrire ou fermer l'application pendant la vérification ne
-/// remet pas le compteur à zéro). Un code juste remet ensuite le compteur à zéro
-/// (`reset_failures`).
+/// la tentative compte d'abord comme un échec, ENREGISTRÉ dans le compteur du TPM avant la
+/// vérification. Si le compteur est indisponible, la vérification est refusée. Un code juste
+/// remet ensuite les échecs à zéro (`reset_failures`). À la première tentative d'un lancement,
+/// les échecs d'avant le lancement (5 ou plus) imposent d'abord l'attente correspondante.
 pub(crate) fn engager_tentative(session: &SessionState) -> Result<(), String> {
     let mut failed = session.failed_totp.lock();
-    let echecs = failed.saturating_add(1);
-    let fin = (echecs >= 5).then(|| Instant::now() + std::time::Duration::from_secs(attente_secs(echecs)));
-    if let Some(dir) = session.fichier_echecs.lock().clone() {
-        let fin_unix = fin.map(|i| maintenant_unix() + i.saturating_duration_since(Instant::now()).as_secs());
-        if !dir.is_dir() || ecrire_echecs(&dir, echecs, fin_unix).is_err() {
-            return Err(MESSAGE_ECHECS_NON_ENREGISTRES.into());
+    let mut compteur = session.compteur_echecs.lock();
+    let Some(c) = compteur.as_mut() else {
+        // Mémoire seule (dossier de données inconnu).
+        *failed = failed.saturating_add(1);
+        poser_attente(session, *failed);
+        return Ok(());
+    };
+    let base = c.base()?;
+    if !c.redemarrage_verifie {
+        let actuel = c.protecteur.compteur_lire().map_err(compteur_indisponible)?;
+        c.redemarrage_verifie = true;
+        let avant = echecs_entre(base, actuel.unwrap_or(base));
+        *failed = avant;
+        if avant >= 5 {
+            poser_attente(session, avant);
+            return Err(MESSAGE_ATTENTE.into());
         }
     }
-    *failed = echecs;
-    if fin.is_some() {
-        *session.locked_until.lock() = fin;
-    }
+    let valeur = c.protecteur.compteur_augmenter().map_err(compteur_indisponible)?;
+    c.dernier = Some(valeur);
+    *failed = echecs_entre(base, valeur);
+    poser_attente(session, *failed);
     Ok(())
 }
 
-/// Code invalide : à partir de 5 échecs, attente exponentielle min(30 s × 2^(échecs-5), 300 s).
-/// Compteur et fin d'attente enregistrés (`echecs_totp.json`) : un redémarrage ne les remet pas
-/// à zéro. Les commandes passent par `engager_tentative` (enregistrement avant vérification).
-#[cfg(test)]
-pub(crate) fn record_failure(session: &SessionState) {
-    let mut failed = session.failed_totp.lock();
-    *failed = failed.saturating_add(1);
-    if *failed >= 5 {
-        *session.locked_until.lock() =
-            Some(Instant::now() + std::time::Duration::from_secs(attente_secs(*failed)));
+/// `engager_tentative` hors des fils du runtime asynchrone (appels au TPM).
+pub(crate) async fn engager_tentative_hors_fil(app: &tauri::AppHandle) -> Result<(), String> {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || engager_tentative(&app.state::<SessionState>()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Code juste : échecs remis à zéro, en mémoire et dans la référence (valeur du compteur de
+/// cette tentative). Une référence impossible à écrire est journalisée sans donnée : les échecs
+/// restent alors comptés au lancement suivant (jamais l'inverse).
+pub(crate) fn reset_failures(session: &SessionState) {
+    *session.failed_totp.lock() = 0;
+    *session.locked_until.lock() = None;
+    let mut compteur = session.compteur_echecs.lock();
+    let Some(c) = compteur.as_mut() else { return };
+    let Some(v) = c.dernier else { return };
+    c.base = Some(v);
+    if ecrire_base(&c.dir, c.protecteur.as_ref(), v).is_err() {
+        eprintln!("[totp] référence des échecs non enregistrée");
     }
-    let echecs = *failed;
-    drop(failed);
-    enregistrer_echecs(session, echecs);
+}
+
+/// `reset_failures` hors des fils du runtime asynchrone (chiffrement TPM de la référence).
+pub(crate) async fn reset_failures_hors_fil(app: &tauri::AppHandle) {
+    let app = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || reset_failures(&app.state::<SessionState>())).await;
 }
 
 /// Attente après `echecs` (≥ 5) échecs consécutifs : 30 s, 60 s, 120 s, 240 s, puis 300 s.
@@ -349,123 +531,9 @@ fn attente_secs(echecs: u32) -> u64 {
 
 const ATTENTE_MAX_SECS: u64 = 300;
 
-// ── Échecs persistants (décision utilisateur du 15/12/2026) ──────────────────
-// `echecs_totp.json` dans le dossier de l'application (DACL privée du lot W1, écrit par
-// `ecrire_fichier_prive` puis renommage durable). Aucune donnée personnelle : version, nombre
-// d'échecs, fin d'attente (secondes Unix). Toujours présent une fois un code configuré (remis
-// à zéro, pas supprimé, après une connexion réussie) : un fichier absent alors que le code
-// TOTP est configuré, illisible ou corrompu compte comme 5 échecs (attente de 30 s, puis
-// doublée) — supprimer le fichier ne remet jamais le compteur à zéro. Effacé par « EFFACER ».
-
-pub const FICHIER_ECHECS_TOTP: &str = "echecs_totp.json";
-pub const FICHIER_ECHECS_TOTP_TMP: &str = "echecs_totp.json.tmp";
-const VERSION_ECHECS: u32 = 1;
-/// Échecs retenus quand l'état enregistré manque ou ne peut pas être lu (jamais zéro).
-const ECHECS_SI_INCONNU: u32 = 5;
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct EchecsEnregistres {
-    v: u32,
-    echecs: u32,
-    /// Fin de l'attente en secondes Unix, `None` sans attente.
-    bloque_jusqu_a: Option<u64>,
-}
-
-fn maintenant_unix() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
-/// Lit l'état enregistré : `(échecs, attente restante en secondes)`. Fichier absent sans code
-/// configuré : aucun échec. Absent avec un code configuré, illisible, corrompu ou d'une autre
-/// version : `ECHECS_SI_INCONNU` et l'attente correspondante. L'attente restante est bornée à
-/// 300 s (horloge reculée : jamais un blocage plus long que la règle).
-pub(crate) fn lire_echecs(dir: &std::path::Path, code_configure: bool, maintenant: u64) -> (u32, u64) {
-    let inconnu = (ECHECS_SI_INCONNU, attente_secs(ECHECS_SI_INCONNU));
-    let chemin = dir.join(FICHIER_ECHECS_TOTP);
-    let octets = match std::fs::symlink_metadata(&chemin) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return if code_configure { inconnu } else { (0, 0) };
-        }
-        Err(_) => return inconnu,
-        Ok(m) if !m.is_file() => return inconnu,
-        Ok(_) => {
-            let mut options = std::fs::OpenOptions::new();
-            options.read(true);
-            match crate::fichiers_prives::ouvrir_sans_lien(&mut options, &chemin).and_then(|mut f| {
-                let mut v = Vec::new();
-                std::io::Read::read_to_end(&mut std::io::Read::take(&mut f, 4096), &mut v).map(|_| v)
-            }) {
-                Ok(v) => v,
-                Err(_) => return inconnu,
-            }
-        }
-    };
-    match serde_json::from_slice::<EchecsEnregistres>(&octets) {
-        Ok(e) if e.v == VERSION_ECHECS => {
-            let restant = e
-                .bloque_jusqu_a
-                .map(|fin| fin.saturating_sub(maintenant).min(ATTENTE_MAX_SECS))
-                .unwrap_or(0);
-            (e.echecs, restant)
-        }
-        _ => inconnu,
-    }
-}
-
-/// Écrit l'état dans `dir` : fichier temporaire privé rendu durable, puis renommage durable.
-pub(crate) fn ecrire_echecs(dir: &std::path::Path, echecs: u32, bloque_jusqu_a: Option<u64>) -> std::io::Result<()> {
-    let octets = serde_json::to_vec(&EchecsEnregistres { v: VERSION_ECHECS, echecs, bloque_jusqu_a })
-        .map_err(std::io::Error::other)?;
-    let tmp = dir.join(FICHIER_ECHECS_TOTP_TMP);
-    match std::fs::remove_file(&tmp) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
-    crate::fichiers_prives::ecrire_fichier_prive(&tmp, &octets)?;
-    let r = crate::fichiers_prives::renommer_durable(&tmp, &dir.join(FICHIER_ECHECS_TOTP));
-    if r.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    r
-}
-
-/// Démarrage : retient le dossier et recharge compteur et attente (lot W2).
-pub fn charger_echecs(session: &SessionState, dir: Option<&std::path::Path>) {
-    let Some(dir) = dir else { return };
-    let code_configure = dir.join(crate::protection_cle::FICHIER_TOTP).exists()
-        || dir.join(crate::keychain::TOTP_MARKER_FILE).exists();
-    let (echecs, restant) = lire_echecs(dir, code_configure, maintenant_unix());
-    *session.failed_totp.lock() = echecs;
-    *session.locked_until.lock() =
-        (restant > 0).then(|| Instant::now() + std::time::Duration::from_secs(restant));
-    *session.fichier_echecs.lock() = Some(dir.to_path_buf());
-}
-
-/// Enregistre l'état courant ; un échec d'écriture est journalisé sans chemin ni donnée (le
-/// compteur en mémoire s'applique toujours).
-fn enregistrer_echecs(session: &SessionState, echecs: u32) {
-    let Some(dir) = session.fichier_echecs.lock().clone() else { return };
-    let fin = session.locked_until.lock().map(|i| {
-        maintenant_unix() + i.saturating_duration_since(Instant::now()).as_secs()
-    });
-    if !dir.is_dir() {
-        return;
-    }
-    if let Err(e) = ecrire_echecs(&dir, echecs, fin) {
-        eprintln!("[totp] enregistrement des échecs impossible : {:?}", e.kind());
-    }
-}
-
 /// Configuration TOTP refusée quand une protection existe et que la session n'est pas ouverte.
 fn setup_refused(already_protected: bool, authenticated: bool) -> bool {
     already_protected && !authenticated
-}
-
-/// Connexion réussie : compteur remis à zéro, en mémoire et dans `echecs_totp.json`.
-pub(crate) fn reset_failures(session: &SessionState) {
-    *session.failed_totp.lock() = 0;
-    *session.locked_until.lock() = None;
-    enregistrer_echecs(session, 0);
 }
 
 /// Enregistre le secret confirmé : trousseau d'abord, marqueur ensuite. Si le marqueur ne peut
@@ -847,215 +915,319 @@ mod tests {
         assert!(!setup_refused(false, true));
     }
 
-    #[test]
-    fn record_failure_verrouille_apres_cinq_echecs_et_reset_libere() {
-        let session = SessionState::new();
-        for _ in 0..4 {
-            record_failure(&session);
+    // ── Échecs du code TOTP (compteur monotone du TPM) ──
+
+    use crate::protection_cle::faux::FauxProtecteur;
+    use crate::protection_cle::ProtecteurCle;
+    use std::sync::atomic::Ordering;
+
+    /// Poste simulé : dossier de données + TPM (compteur et clés) qui survivent aux redémarrages.
+    struct Poste {
+        dir: tempfile::TempDir,
+        p: Arc<FauxProtecteur>,
+    }
+
+    impl Poste {
+        fn new(code_configure: bool) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            if code_configure {
+                std::fs::write(dir.path().join(crate::protection_cle::FICHIER_TOTP), b"x").unwrap();
+            }
+            Self { dir, p: FauxProtecteur::new(true, false) }
         }
-        assert!(check_lockout(&session).is_ok());
-        record_failure(&session);
-        assert!(check_lockout(&session).is_err());
-        reset_failures(&session);
-        assert!(check_lockout(&session).is_ok());
-        assert_eq!(*session.failed_totp.lock(), 0);
-    }
-
-    // ── Échecs persistants (décision utilisateur du 15/12/2026) ──
-
-    #[test]
-    fn lire_echecs_fichier_absent_sans_code_aucun_echec() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(lire_echecs(dir.path(), false, 1_000), (0, 0));
-    }
-
-    #[test]
-    fn lire_echecs_fichier_absent_avec_code_cinq_echecs_et_attente() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(lire_echecs(dir.path(), true, 1_000), (5, 30));
-    }
-
-    #[test]
-    fn lire_echecs_fichier_corrompu_cinq_echecs() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(FICHIER_ECHECS_TOTP), b"{pas du json").unwrap();
-        assert_eq!(lire_echecs(dir.path(), false, 1_000), (5, 30));
-    }
-
-    #[test]
-    fn lire_echecs_version_inconnue_cinq_echecs() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(FICHIER_ECHECS_TOTP), br#"{"v":2,"echecs":0,"bloque_jusqu_a":null}"#).unwrap();
-        assert_eq!(lire_echecs(dir.path(), false, 1_000), (5, 30));
-    }
-
-    #[test]
-    fn lire_echecs_dossier_a_la_place_du_fichier_cinq_echecs() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join(FICHIER_ECHECS_TOTP)).unwrap();
-        assert_eq!(lire_echecs(dir.path(), false, 1_000), (5, 30));
-    }
-
-    #[test]
-    fn lire_echecs_attente_lointaine_bornee_a_300_secondes() {
-        let dir = tempfile::tempdir().unwrap();
-        ecrire_echecs(dir.path(), 9, Some(1_000_000)).unwrap();
-        assert_eq!(lire_echecs(dir.path(), true, 1_000), (9, 300));
-    }
-
-    #[test]
-    fn lire_echecs_attente_expiree_garde_le_compteur_sans_attente() {
-        let dir = tempfile::tempdir().unwrap();
-        ecrire_echecs(dir.path(), 6, Some(900)).unwrap();
-        assert_eq!(lire_echecs(dir.path(), true, 1_000), (6, 0));
-    }
-
-    #[test]
-    fn ecrire_echecs_aller_retour_sans_fichier_temporaire_restant() {
-        let dir = tempfile::tempdir().unwrap();
-        ecrire_echecs(dir.path(), 3, None).unwrap();
-        ecrire_echecs(dir.path(), 5, Some(1_030)).unwrap();
-        assert_eq!(lire_echecs(dir.path(), true, 1_000), (5, 30));
-        assert!(!dir.path().join(FICHIER_ECHECS_TOTP_TMP).exists());
-    }
-
-    #[test]
-    fn record_failure_persiste_et_bloque_encore_apres_redemarrage() {
-        let dir = tempfile::tempdir().unwrap();
-        let session = SessionState::new();
-        charger_echecs(&session, Some(dir.path()));
-        for _ in 0..5 {
-            record_failure(&session);
+        /// Lancement de l'application (session neuve).
+        fn lancer(&self) -> SessionState {
+            let s = SessionState::new();
+            charger_echecs(&s, Some(self.dir.path()), self.p.clone());
+            s
         }
-        let apres_redemarrage = SessionState::new();
-        charger_echecs(&apres_redemarrage, Some(dir.path()));
-        assert_eq!(*apres_redemarrage.failed_totp.lock(), 5);
-        assert!(check_lockout(&apres_redemarrage).is_err());
-    }
-
-    #[test]
-    fn record_failure_sous_le_seuil_persiste_le_compteur_sans_attente() {
-        let dir = tempfile::tempdir().unwrap();
-        let session = SessionState::new();
-        charger_echecs(&session, Some(dir.path()));
-        record_failure(&session);
-        record_failure(&session);
-        assert_eq!(lire_echecs(dir.path(), true, maintenant_unix()), (2, 0));
-    }
-
-    #[test]
-    fn reset_failures_ecrit_zero_et_garde_le_fichier() {
-        let dir = tempfile::tempdir().unwrap();
-        let session = SessionState::new();
-        charger_echecs(&session, Some(dir.path()));
-        for _ in 0..6 {
-            record_failure(&session);
+        fn compteur(&self) -> u64 {
+            self.p.compteur_lire().unwrap().unwrap()
         }
-        reset_failures(&session);
-        assert!(dir.path().join(FICHIER_ECHECS_TOTP).is_file());
-        assert_eq!(lire_echecs(dir.path(), true, maintenant_unix()), (0, 0));
+        /// Référence écrite à `compteur − echecs` (échecs d'un lancement précédent).
+        fn avec_echecs(&self, echecs: u64) {
+            for _ in 0..20 {
+                self.p.compteur_augmenter().unwrap();
+            }
+            ecrire_base(self.dir.path(), self.p.as_ref(), self.compteur() - echecs).unwrap();
+        }
+        fn reference(&self) -> std::path::PathBuf {
+            self.dir.path().join(FICHIER_ECHECS_TOTP)
+        }
     }
 
     #[test]
-    fn charger_echecs_fichier_supprime_avec_code_configure_bloque() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(crate::protection_cle::FICHIER_TOTP), b"x").unwrap();
-        let session = SessionState::new();
-        charger_echecs(&session, Some(dir.path()));
-        assert_eq!(*session.failed_totp.lock(), 5);
-        assert!(check_lockout(&session).is_err());
-    }
+    fn engager_tentative_premier_code_sans_reference_un_echec_et_reference_ecrite() {
+        let poste = Poste::new(false);
+        let session = poste.lancer();
 
-    #[test]
-    fn charger_echecs_sans_dossier_memoire_seule() {
-        let session = SessionState::new();
-        charger_echecs(&session, None);
-        record_failure(&session);
-        assert!(session.fichier_echecs.lock().is_none());
+        engager_tentative(&session).unwrap();
+
         assert_eq!(*session.failed_totp.lock(), 1);
-    }
-
-    // ── Tentative enregistrée avant la vérification (revue sécurité, cycle 1) ──
-
-    fn session_avec_echecs(dir: &std::path::Path, echecs: u32) -> SessionState {
-        ecrire_echecs(dir, echecs, None).unwrap();
-        let session = SessionState::new();
-        charger_echecs(&session, Some(dir));
-        session
+        assert!(session.locked_until.lock().is_none());
+        assert_eq!(lire_base(poste.dir.path(), poste.p.as_ref()), Some(poste.compteur() - 1));
     }
 
     #[test]
-    fn engager_tentative_fichier_ecrivable_compte_et_enregistre_avant_verification() {
-        let dir = tempfile::tempdir().unwrap();
-        let session = session_avec_echecs(dir.path(), 2);
+    fn engager_tentative_reference_valide_compte_depuis_la_reference() {
+        let poste = Poste::new(true);
+        poste.avec_echecs(2);
+        let session = poste.lancer();
 
         engager_tentative(&session).unwrap();
 
         assert_eq!(*session.failed_totp.lock(), 3);
-        assert!(session.locked_until.lock().is_none());
-        assert_eq!(lire_echecs(dir.path(), true, maintenant_unix()), (3, 0));
+        assert!(check_lockout(&session).is_ok());
     }
 
     #[test]
-    fn engager_tentative_cinquieme_tentative_pose_attente_enregistree() {
-        let dir = tempfile::tempdir().unwrap();
-        let session = session_avec_echecs(dir.path(), 4);
+    fn engager_tentative_cinquieme_echec_pose_attente() {
+        let poste = Poste::new(true);
+        poste.avec_echecs(4);
+        let session = poste.lancer();
 
         engager_tentative(&session).unwrap();
 
         assert_eq!(*session.failed_totp.lock(), 5);
-        assert!(check_lockout(&session).is_err());
-        let (echecs, attente) = lire_echecs(dir.path(), true, maintenant_unix());
-        assert_eq!(echecs, 5);
-        assert!((29..=30).contains(&attente));
+        assert_eq!(check_lockout(&session), Err(MESSAGE_ATTENTE.to_string()));
     }
 
     #[test]
-    fn engager_tentative_fichier_non_ecrivable_refuse_sans_compter() {
-        let parent = tempfile::tempdir().unwrap();
-        let dir = parent.path().join("donnees");
-        std::fs::create_dir(&dir).unwrap();
-        let session = session_avec_echecs(&dir, 1);
-        std::fs::remove_dir_all(&dir).unwrap();
-        std::fs::write(&dir, b"plus un dossier").unwrap();
+    fn engager_tentative_reference_supprimee_code_configure_attente_maximale() {
+        let poste = Poste::new(true);
+        poste.avec_echecs(0);
+        std::fs::remove_file(poste.reference()).unwrap();
+        let session = poste.lancer();
 
         let r = engager_tentative(&session);
 
-        assert_eq!(r, Err(MESSAGE_ECHECS_NON_ENREGISTRES.to_string()));
-        assert_eq!(*session.failed_totp.lock(), 1);
+        assert_eq!(r, Err(MESSAGE_ATTENTE.to_string()));
+        assert_eq!(*session.failed_totp.lock(), 9);
+        let restant = session.locked_until.lock().unwrap().saturating_duration_since(Instant::now());
+        assert!(restant.as_secs() >= 299, "attente la plus longue");
     }
 
     #[test]
-    fn engager_tentative_temp_occupe_par_un_dossier_refuse() {
-        let dir = tempfile::tempdir().unwrap();
-        let session = session_avec_echecs(dir.path(), 0);
-        std::fs::create_dir(dir.path().join(FICHIER_ECHECS_TOTP_TMP)).unwrap();
+    fn engager_tentative_reference_abimee_code_configure_attente_maximale() {
+        let poste = Poste::new(true);
+        poste.avec_echecs(0);
+        let mut octets = std::fs::read(poste.reference()).unwrap();
+        let dernier = octets.len() - 1;
+        octets[dernier] ^= 1;
+        std::fs::write(poste.reference(), &octets).unwrap();
+        let session = poste.lancer();
 
-        assert!(engager_tentative(&session).is_err());
+        assert_eq!(engager_tentative(&session), Err(MESSAGE_ATTENTE.to_string()));
+        assert_eq!(*session.failed_totp.lock(), 9);
+    }
+
+    #[test]
+    fn engager_tentative_reference_plus_haute_que_le_compteur_attente_maximale() {
+        let poste = Poste::new(true);
+        poste.avec_echecs(0);
+        ecrire_base(poste.dir.path(), poste.p.as_ref(), poste.compteur() + 100).unwrap();
+        let session = poste.lancer();
+
+        assert_eq!(engager_tentative(&session), Err(MESSAGE_ATTENTE.to_string()));
+        assert_eq!(*session.failed_totp.lock(), 9);
+    }
+
+    #[test]
+    fn engager_tentative_ancienne_copie_de_la_reference_ne_fait_pas_reculer_les_echecs() {
+        let poste = Poste::new(true);
+        poste.avec_echecs(0);
+        let copie = std::fs::read(poste.reference()).unwrap();
+        let session = poste.lancer();
+        for _ in 0..3 {
+            engager_tentative(&session).unwrap();
+        }
+        std::fs::write(poste.reference(), &copie).unwrap();
+        let apres_redemarrage = poste.lancer();
+
+        engager_tentative(&apres_redemarrage).unwrap();
+
+        assert_eq!(*apres_redemarrage.failed_totp.lock(), 4, "jamais remis à zéro");
+    }
+
+    #[test]
+    fn engager_tentative_redemarrage_sans_succes_echecs_gardes() {
+        let poste = Poste::new(true);
+        poste.avec_echecs(0);
+        let session = poste.lancer();
+        for _ in 0..2 {
+            engager_tentative(&session).unwrap();
+        }
+        let apres_redemarrage = poste.lancer();
+
+        engager_tentative(&apres_redemarrage).unwrap();
+
+        assert_eq!(*apres_redemarrage.failed_totp.lock(), 3);
+    }
+
+    #[test]
+    fn engager_tentative_redemarrage_avec_cinq_echecs_attente_imposee_sans_augmenter() {
+        let poste = Poste::new(true);
+        poste.avec_echecs(5);
+        let avant = poste.compteur();
+        let session = poste.lancer();
+
+        let r = engager_tentative(&session);
+
+        assert_eq!(r, Err(MESSAGE_ATTENTE.to_string()));
+        assert_eq!(*session.failed_totp.lock(), 5);
+        assert_eq!(poste.compteur(), avant);
+        assert!(check_lockout(&session).is_err());
+    }
+
+    #[test]
+    fn engager_tentative_apres_attente_du_redemarrage_tentative_comptee() {
+        let poste = Poste::new(true);
+        poste.avec_echecs(5);
+        let session = poste.lancer();
+        let _ = engager_tentative(&session);
+        *session.locked_until.lock() = None; // attente écoulée
+
+        engager_tentative(&session).unwrap();
+
+        assert_eq!(*session.failed_totp.lock(), 6);
+        assert!(check_lockout(&session).is_err(), "attente suivante (60 s)");
+    }
+
+    #[test]
+    fn engager_tentative_compteur_indisponible_refuse_sans_compter() {
+        let poste = Poste::new(true);
+        poste.avec_echecs(1);
+        poste.p.refuser_compteur.store(true, Ordering::SeqCst);
+        let session = poste.lancer();
+
+        let r = engager_tentative(&session);
+
+        assert_eq!(r, Err(MESSAGE_COMPTEUR_INDISPONIBLE.to_string()));
         assert_eq!(*session.failed_totp.lock(), 0);
     }
 
     #[test]
-    fn engager_tentative_puis_redemarrage_sans_succes_tentative_comptee() {
-        let dir = tempfile::tempdir().unwrap();
-        let session = session_avec_echecs(dir.path(), 0);
+    fn engager_tentative_compteur_refuse_apres_chargement_refuse() {
+        let poste = Poste::new(true);
+        poste.avec_echecs(1);
+        let session = poste.lancer();
+        engager_tentative(&session).unwrap();
+        poste.p.refuser_compteur.store(true, Ordering::SeqCst);
+
+        assert_eq!(engager_tentative(&session), Err(MESSAGE_COMPTEUR_INDISPONIBLE.to_string()));
+        assert_eq!(*session.failed_totp.lock(), 2);
+    }
+
+    #[test]
+    fn engager_tentative_reference_impossible_a_ecrire_refuse() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("donnees");
+        std::fs::write(&dir, b"pas un dossier").unwrap();
+        let p = FauxProtecteur::new(true, false);
+        let session = SessionState::new();
+        charger_echecs(&session, Some(&dir), p);
+
+        assert_eq!(engager_tentative(&session), Err(MESSAGE_ECHECS_NON_ENREGISTRES.to_string()));
+    }
+
+    #[test]
+    fn engager_tentative_temporaire_occupe_par_un_dossier_refuse() {
+        let poste = Poste::new(false);
+        std::fs::create_dir(poste.dir.path().join(FICHIER_ECHECS_TOTP_TMP)).unwrap();
+        let session = poste.lancer();
+
+        assert_eq!(engager_tentative(&session), Err(MESSAGE_ECHECS_NON_ENREGISTRES.to_string()));
+    }
+
+    #[test]
+    fn engager_tentative_compteur_jamais_cree_le_cree() {
+        let poste = Poste::new(false);
+        let session = poste.lancer();
+        assert_eq!(poste.p.compteur_lire(), Ok(None));
 
         engager_tentative(&session).unwrap();
-        let apres_redemarrage = SessionState::new();
-        charger_echecs(&apres_redemarrage, Some(dir.path()));
 
+        assert!(poste.p.compteur_lire().unwrap().is_some());
+        assert_eq!(*session.failed_totp.lock(), 1);
+    }
+
+    #[test]
+    fn engager_tentative_sans_dossier_memoire_seule() {
+        let session = SessionState::new();
+        charger_echecs(&session, None, FauxProtecteur::new(true, false));
+        for _ in 0..5 {
+            engager_tentative(&session).unwrap();
+        }
+        assert!(session.compteur_echecs.lock().is_none());
+        assert_eq!(*session.failed_totp.lock(), 5);
+        assert!(check_lockout(&session).is_err());
+    }
+
+    #[test]
+    fn reset_failures_apres_tentative_aucun_echec_au_redemarrage() {
+        let poste = Poste::new(true);
+        poste.avec_echecs(3);
+        let session = poste.lancer();
+        engager_tentative(&session).unwrap();
+
+        reset_failures(&session);
+
+        assert_eq!(*session.failed_totp.lock(), 0);
+        assert_eq!(lire_base(poste.dir.path(), poste.p.as_ref()), Some(poste.compteur()));
+        let apres_redemarrage = poste.lancer();
+        engager_tentative(&apres_redemarrage).unwrap();
         assert_eq!(*apres_redemarrage.failed_totp.lock(), 1);
     }
 
     #[test]
-    fn engager_tentative_puis_reset_compteur_a_zero() {
-        let dir = tempfile::tempdir().unwrap();
-        let session = session_avec_echecs(dir.path(), 3);
+    fn reset_failures_sans_tentative_reference_inchangee() {
+        let poste = Poste::new(true);
+        poste.avec_echecs(3);
+        let avant = std::fs::read(poste.reference()).unwrap();
+        let session = poste.lancer();
 
-        engager_tentative(&session).unwrap();
         reset_failures(&session);
 
-        assert_eq!(lire_echecs(dir.path(), true, maintenant_unix()), (0, 0));
+        assert_eq!(std::fs::read(poste.reference()).unwrap(), avant);
+    }
+
+    #[test]
+    fn oublier_echecs_apres_effacement_recommence_a_zero() {
+        let poste = Poste::new(true);
+        poste.avec_echecs(7);
+        let session = poste.lancer();
+        let _ = engager_tentative(&session);
+        // « EFFACER » : fichiers d'état (référence, fichier TOTP) effacés, mémoire oubliée.
+        std::fs::remove_file(poste.reference()).unwrap();
+        std::fs::remove_file(poste.dir.path().join(crate::protection_cle::FICHIER_TOTP)).unwrap();
+
+        oublier_echecs(&session);
+        engager_tentative(&session).unwrap();
+
+        assert_eq!(*session.failed_totp.lock(), 1);
+        assert!(check_lockout(&session).is_ok());
+    }
+
+    #[test]
+    fn echecs_entre_compteur_plus_bas_que_la_reference_attente_maximale() {
+        assert_eq!(echecs_entre(10, 9), ECHECS_SI_INCONNU);
+        assert_eq!(echecs_entre(10, 10), 0);
+        assert_eq!(echecs_entre(0, u64::MAX), u32::MAX);
+    }
+
+    #[test]
+    fn lire_base_dossier_a_la_place_du_fichier_none() {
+        let poste = Poste::new(true);
+        std::fs::create_dir(poste.reference()).unwrap();
+        assert_eq!(lire_base(poste.dir.path(), poste.p.as_ref()), None);
+    }
+
+    #[test]
+    fn lire_base_autre_tpm_none() {
+        let poste = Poste::new(true);
+        ecrire_base(poste.dir.path(), poste.p.as_ref(), 3).unwrap();
+        let autre = FauxProtecteur::new(true, false);
+        assert_eq!(lire_base(poste.dir.path(), autre.as_ref()), None);
     }
 
     #[test]

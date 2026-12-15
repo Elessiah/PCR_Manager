@@ -127,11 +127,11 @@ pub async fn connexion_confirmer(
             // Une vérification à la fois ; tentative enregistrée avant la vérification.
             let _verification = session.verification_totp.lock().await;
             crate::auth_totp::check_lockout(&session)?;
-            crate::auth_totp::engager_tentative(&session)?;
+            crate::auth_totp::engager_tentative_hors_fil(&app).await?;
             if !blocking(&app, move |kc| crate::auth_totp::check_code(kc, &code)).await?? {
                 return Err("Code TOTP invalide".into());
             }
-            crate::auth_totp::reset_failures(&session);
+            crate::auth_totp::reset_failures_hors_fil(&app).await;
         }
         _ => return Err("Méthode de confirmation non active".into()),
     }

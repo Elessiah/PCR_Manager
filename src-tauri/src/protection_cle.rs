@@ -56,6 +56,8 @@ pub const MESSAGE_HELLO_DEJA_ACTIF: &str = "Windows Hello est déjà actif sur c
 pub const CLE_TPM_TOTP: &str = "PCRManager-cle-totp";
 /// Nom de la clé TPM de la seconde couche de la méthode Hello.
 pub const CLE_TPM_HELLO: &str = "PCRManager-cle-hello";
+/// Nom de la clé TPM du fichier de référence des échecs du code TOTP (`auth_totp`).
+pub const CLE_TPM_ECHECS: &str = "PCRManager-echecs-totp";
 
 const MAGIC: &[u8; 4] = b"PCRW";
 const VERSION: u8 = 1;
@@ -64,6 +66,9 @@ const ALGO_TPM: u8 = 1;
 /// Hello (signature → HKDF-SHA256 → AES-256-GCM) dans une couche TPM (comme `ALGO_TPM`).
 const ALGO_HELLO: u8 = 2;
 const INFO_HELLO: &[u8] = b"PCRManager-win-hello-v1";
+/// Référence du compteur d'échecs TOTP (valeur du compteur TPM au dernier succès), dans une
+/// couche TPM comme `ALGO_TPM`, avec sa propre clé.
+const ALGO_ECHECS: u8 = 3;
 
 pub const MESSAGE_HELLO_REQUIS: &str = "Connexion avec Windows Hello requise.";
 pub const MESSAGE_TPM_ABSENT: &str = "Aucune puce de sécurité (TPM) utilisable sur ce poste : la clé de la base ne peut pas être protégée. Activez le TPM dans le BIOS ou contactez le service informatique.";
@@ -102,6 +107,13 @@ pub trait ProtecteurCle: Send + Sync {
     fn hello_signer(&self, defi: &[u8]) -> Result<Zeroizing<Vec<u8>>, ErreurProtection>;
     /// Supprimer une clé absente n'est pas une erreur.
     fn hello_supprimer(&self) -> Result<(), ErreurProtection>;
+    /// Compteur monotone du TPM (échecs du code TOTP, `compteur_tpm.rs`) : valeur actuelle,
+    /// `None` s'il n'existe pas encore.
+    fn compteur_lire(&self) -> Result<Option<u64>, ErreurProtection>;
+    /// Crée le compteur s'il manque, l'augmente de 1 et rend la nouvelle valeur.
+    fn compteur_augmenter(&self) -> Result<u64, ErreurProtection>;
+    /// Supprime le compteur (réinitialisation « EFFACER » seulement). Absent : pas une erreur.
+    fn compteur_supprimer(&self) -> Result<(), ErreurProtection>;
 }
 
 fn aleatoire<const N: usize>() -> [u8; N] {
@@ -200,6 +212,30 @@ pub fn envelopper_totp(p: &dyn ProtecteurCle, clair: &[u8]) -> Result<Vec<u8>, E
 pub fn desenvelopper_totp(p: &dyn ProtecteurCle, fichier: &[u8]) -> Result<Zeroizing<Vec<u8>>, ErreurProtection> {
     lire_entete(fichier, ALGO_TPM)?;
     tpm_desenvelopper(p, CLE_TPM_TOTP, &fichier[6..], &fichier[..6])
+}
+
+/// Fichier de référence des échecs TOTP : valeur du compteur au dernier succès et index du
+/// compteur, authentifiés (AES-GCM, clé enveloppée par le TPM). Une personne au clavier ne peut
+/// ni le modifier ni en fabriquer un ; remettre une ancienne copie ne rend qu'une référence plus
+/// basse, donc plus d'échecs.
+pub fn envelopper_echecs(p: &dyn ProtecteurCle, base: u64) -> Result<Vec<u8>, ErreurProtection> {
+    let mut clair = base.to_be_bytes().to_vec();
+    clair.extend_from_slice(&crate::compteur_tpm::INDEX_NV.to_be_bytes());
+    let mut out = entete(ALGO_ECHECS);
+    let corps = tpm_envelopper(p, CLE_TPM_ECHECS, &clair, &out)?;
+    out.extend_from_slice(&corps);
+    Ok(out)
+}
+
+pub fn desenvelopper_echecs(p: &dyn ProtecteurCle, fichier: &[u8]) -> Result<u64, ErreurProtection> {
+    lire_entete(fichier, ALGO_ECHECS)?;
+    let clair = tpm_desenvelopper(p, CLE_TPM_ECHECS, &fichier[6..], &fichier[..6])?;
+    if clair.len() != 12 || clair[8..] != crate::compteur_tpm::INDEX_NV.to_be_bytes() {
+        return Err(erreur("référence des échecs illisible"));
+    }
+    let mut b = [0u8; 8];
+    b.copy_from_slice(&clair[..8]);
+    Ok(u64::from_be_bytes(b))
 }
 
 /// KEK de la méthode Hello : HKDF-SHA256(signature, sel, info).
@@ -753,10 +789,16 @@ impl SecretStore for MagasinProtege {
                 }
             }
         }
-        for cle in [CLE_TPM_TOTP, CLE_TPM_HELLO] {
+        for cle in [CLE_TPM_TOTP, CLE_TPM_HELLO, CLE_TPM_ECHECS] {
             if let Err(e) = self.protecteur.tpm_supprimer(cle) {
                 erreur.get_or_insert(StoreError(e.0));
             }
+        }
+        // Compteur d'échecs TOTP : la référence (fichier d'état) est effacée avec les autres
+        // fichiers, ce qui remet les échecs à zéro. L'index du TPM est aussi supprimé, sans
+        // bloquer la réinitialisation s'il ne peut pas l'être (recréé, il ne recule jamais).
+        if let Err(e) = self.protecteur.compteur_supprimer() {
+            eprintln!("[reinitialisation] compteur du TPM non supprimé : {}", e.0);
         }
         if let Err(e) = self.protecteur.hello_supprimer() {
             erreur.get_or_insert(StoreError(e.0));
@@ -833,6 +875,15 @@ impl ProtecteurCle for SansProtecteur {
     fn hello_supprimer(&self) -> Result<(), ErreurProtection> {
         Ok(())
     }
+    fn compteur_lire(&self) -> Result<Option<u64>, ErreurProtection> {
+        Err(erreur("TPM indisponible"))
+    }
+    fn compteur_augmenter(&self) -> Result<u64, ErreurProtection> {
+        Err(erreur("TPM indisponible"))
+    }
+    fn compteur_supprimer(&self) -> Result<(), ErreurProtection> {
+        Ok(())
+    }
 }
 
 // ── Faux protecteur (tests) ──────────────────────────────────────────────────
@@ -856,6 +907,10 @@ pub(crate) mod faux {
         /// Signature non déterministe (test du déchiffrement après activation).
         pub signature_instable: AtomicBool,
         pub refuser_suppression: AtomicBool,
+        /// Compteur monotone simulé par un faux TPM (mêmes commandes que le vrai).
+        pub tpm_nv: crate::compteur_tpm::faux::FauxTpm,
+        /// Compteur indisponible (TPM qui refuse l'index, TBS absent).
+        pub refuser_compteur: AtomicBool,
     }
 
     impl FauxProtecteur {
@@ -870,6 +925,8 @@ pub(crate) mod faux {
                 refuser_signature: AtomicBool::new(false),
                 signature_instable: AtomicBool::new(false),
                 refuser_suppression: AtomicBool::new(false),
+                tpm_nv: Default::default(),
+                refuser_compteur: AtomicBool::new(false),
             })
         }
     }
@@ -923,6 +980,21 @@ pub(crate) mod faux {
             }
             *self.cle_hello.lock() = None;
             Ok(())
+        }
+        fn compteur_lire(&self) -> Result<Option<u64>, ErreurProtection> {
+            if self.refuser_compteur.load(Ordering::SeqCst) {
+                return Err(erreur("compteur indisponible"));
+            }
+            crate::compteur_tpm::lire(&self.tpm_nv, crate::compteur_tpm::INDEX_NV)
+        }
+        fn compteur_augmenter(&self) -> Result<u64, ErreurProtection> {
+            if self.refuser_compteur.load(Ordering::SeqCst) {
+                return Err(erreur("compteur indisponible"));
+            }
+            crate::compteur_tpm::augmenter(&self.tpm_nv, crate::compteur_tpm::INDEX_NV)
+        }
+        fn compteur_supprimer(&self) -> Result<(), ErreurProtection> {
+            crate::compteur_tpm::supprimer(&self.tpm_nv, crate::compteur_tpm::INDEX_NV)
         }
     }
 }
@@ -1578,6 +1650,56 @@ mod tests {
         assert!(b.p.cle_hello.lock().is_none());
         assert!(!b.ancien.has(ACCOUNT_SECRETS));
         assert_eq!(m.methodes(), Methodes { hello: false, totp: false });
+    }
+
+    #[test]
+    fn reinitialisation_efface_cle_tpm_des_echecs_et_compteur() {
+        let b = Banc::new(true, false, &[]);
+        let (_m, kc) = b.ouvrir();
+        envelopper_echecs(b.p.as_ref(), 4).unwrap();
+        b.p.compteur_augmenter().unwrap();
+        kc.effacer_elements().unwrap();
+        assert!(!b.p.cles_tpm.lock().contains_key(CLE_TPM_ECHECS));
+        assert_eq!(b.p.compteur_lire(), Ok(None));
+    }
+
+    #[test]
+    fn reinitialisation_compteur_non_supprime_ne_bloque_pas() {
+        let b = Banc::new(true, false, &[]);
+        let (_m, kc) = b.ouvrir();
+        b.p.compteur_augmenter().unwrap();
+        b.p.tpm_nv.forcer.lock().push((crate::compteur_tpm::CC_NV_UNDEFINE, 0x9A2));
+        assert!(kc.effacer_elements().is_ok());
+    }
+
+    // ── Référence des échecs TOTP ──
+
+    #[test]
+    fn format_echecs_aller_retour_entete_algorithme_3() {
+        let p = FauxProtecteur::new(true, false);
+        let f = envelopper_echecs(p.as_ref(), 1234).unwrap();
+        assert_eq!(&f[..6], &[b'P', b'C', b'R', b'W', 1, 3]);
+        assert_eq!(desenvelopper_echecs(p.as_ref(), &f), Ok(1234));
+    }
+
+    #[test]
+    fn format_echecs_contenu_ou_entete_modifie_refuse() {
+        let p = FauxProtecteur::new(true, false);
+        let f = envelopper_echecs(p.as_ref(), 1234).unwrap();
+        let mut corps = f.clone();
+        let n = corps.len() - 1;
+        corps[n] ^= 1;
+        assert!(desenvelopper_echecs(p.as_ref(), &corps).is_err());
+        let mut entete = f.clone();
+        entete[5] = 1;
+        assert!(desenvelopper_echecs(p.as_ref(), &entete).is_err());
+    }
+
+    #[test]
+    fn format_echecs_fichier_totp_refuse_comme_reference() {
+        let p = FauxProtecteur::new(true, false);
+        let f = envelopper_totp(p.as_ref(), &[0u8; 12]).unwrap();
+        assert!(desenvelopper_echecs(p.as_ref(), &f).is_err());
     }
 
     #[test]
