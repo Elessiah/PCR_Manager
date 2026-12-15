@@ -137,7 +137,7 @@ mod windows_local {
             return Err(keyring::Error::BadEncoding(blob.to_vec()));
         }
         let mut mots: Zeroizing<Vec<u16>> =
-            Zeroizing::new(blob.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect());
+            Zeroizing::new(blob.as_chunks::<2>().0.iter().map(|p| u16::from_le_bytes(*p)).collect());
         let texte = String::from_utf16(&mots).map_err(|_| keyring::Error::BadEncoding(blob.to_vec()));
         mots.zeroize();
         texte
