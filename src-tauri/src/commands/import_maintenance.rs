@@ -857,6 +857,7 @@ pub(crate) fn importer(
 /// observations (vérification à signaler).
 fn ecrire_grille_importee(tx: &rusqlite::Connection, id: i64, f: &GrilleFichier, remplacer: bool) -> Result<bool, String> {
     let g = &f.grille;
+    let avant = crate::db::compteur_suivi(tx).map_err(fail())?;
     if remplacer {
         tx.execute("DELETE FROM vt_interne_item WHERE verification_id = ?1", [id]).map_err(fail())?;
     }
@@ -890,6 +891,8 @@ fn ecrire_grille_importee(tx: &rusqlite::Connection, id: i64, f: &GrilleFichier,
         )
         .map_err(fail())?;
     }
+    // Grille et items réécrits : une seule écriture pour le rappel de sauvegarde.
+    crate::db::compter_une_ecriture(tx, avant).map_err(fail())?;
     // « Réalisé par » de la vérification = intervenant de la grille (comme creer_grille /
     // modifier_grille). Grille ajoutée à une vérification de ce poste dont le « Réalisé par »
     // était autre : l'ancien nom est gardé à la suite des observations (rien n'est perdu).

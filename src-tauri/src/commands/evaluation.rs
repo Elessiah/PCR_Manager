@@ -199,6 +199,7 @@ pub(crate) fn creer_evaluation(
     let (date, cotations) = valider_saisie(date_evaluation, items, brouillon, aujourd_hui)?;
     let err = err_enregistrer;
     let tx = conn.transaction().map_err(err())?;
+    let avant = crate::db::compteur_suivi(&tx).map_err(err())?;
     let existe: bool = tx
         .query_row("SELECT EXISTS(SELECT 1 FROM travailleur WHERE id = ?1)", [travailleur_id], |r| r.get(0))
         .map_err(err())?;
@@ -215,6 +216,7 @@ pub(crate) fn creer_evaluation(
     .map_err(err())?;
     let id = tx.last_insert_rowid();
     ecrire_items(&tx, id, &cotations).map_err(err())?;
+    crate::db::compter_une_ecriture(&tx, avant).map_err(err())?;
     crate::db::log_acces(&tx, "CREATION", "evaluation", Some(id), false);
     tx.commit().map_err(err())?;
     lire_evaluation(conn, id).map_err(err())?.ok_or_else(|| format!("{ENREGISTRER} : rechargez la page."))
@@ -246,6 +248,7 @@ pub(crate) fn modifier_evaluation(
     if date_prise(&tx, travailleur_id, &date, Some(id)).map_err(err())? {
         return Err(DATE_PRISE.to_string());
     }
+    let avant = crate::db::compteur_suivi(&tx).map_err(err())?;
     // La grille de l'évaluation devient la grille actuelle (items réécrits).
     tx.execute(
         "UPDATE evaluation SET date_evaluation = ?2, grille = ?3, brouillon = ?4 WHERE id = ?1",
@@ -254,6 +257,7 @@ pub(crate) fn modifier_evaluation(
     .map_err(err())?;
     tx.execute("DELETE FROM evaluation_item WHERE evaluation_id = ?1", [id]).map_err(err())?;
     ecrire_items(&tx, id, &cotations).map_err(err())?;
+    crate::db::compter_une_ecriture(&tx, avant).map_err(err())?;
     crate::db::log_acces(&tx, "MODIFICATION", "evaluation", Some(id), false);
     tx.commit().map_err(err())?;
     lire_evaluation(conn, id).map_err(err())?.ok_or_else(|| format!("{ENREGISTRER} : rechargez la page."))
@@ -798,6 +802,7 @@ pub(crate) fn importer_evaluation(
     created_at: Option<&str>,
     remplacer: bool,
 ) -> rusqlite::Result<ImportEvaluation> {
+    let avant = crate::db::compteur_suivi(tx)?;
     let ecrire = |id: i64| -> rusqlite::Result<()> {
         for i in &f.items {
             tx.execute(
@@ -805,7 +810,7 @@ pub(crate) fn importer_evaluation(
                 rusqlite::params![id, i.code, i.section, i.libelle, i.ordre, i.cotation],
             )?;
         }
-        Ok(())
+        crate::db::compter_une_ecriture(tx, avant)
     };
     match evaluation_en_base(tx, travailleur_id, &f.date)? {
         None => {
@@ -1053,6 +1058,17 @@ mod tests {
         assert_eq!(modifiee.items.len(), 14);
         assert!(evaluation_ok(&conn, t).unwrap(), "brouillon terminé : compte");
         assert_eq!(compte(&conn, "SELECT COUNT(*) FROM journal_acces WHERE entite = 'evaluation' AND operation = 'MODIFICATION'"), 1);
+    }
+
+    #[test]
+    fn creer_puis_enregistrer_sans_changement_comptent_une_ecriture_chacun() {
+        let (mut conn, t) = base();
+        let compteur = |c: &rusqlite::Connection| crate::db::compteur_suivi(c).unwrap();
+        let avant = compteur(&conn);
+        let ev = creer_evaluation(&mut conn, t, "2026-03-01", &saisie("A"), false, AUJ).unwrap();
+        assert_eq!(compteur(&conn), avant + 1, "évaluation et ses 14 items : une écriture");
+        modifier_evaluation(&mut conn, ev.id, "2026-03-01", &saisie("A"), false, AUJ).unwrap();
+        assert_eq!(compteur(&conn), avant + 2, "enregistrée sans changement : une écriture, pas 2 × 14");
     }
 
     #[test]

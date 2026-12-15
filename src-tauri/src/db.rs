@@ -134,6 +134,8 @@ pub fn open_and_migrate(app: &tauri::AppHandle, key: Option<&str>) -> Result<Con
             // On ne détruit jamais les données : la base est renommée et conservée.
             drop(conn);
             let kept = set_aside_unreadable_db(&app_data_dir(app))?;
+            // Nouvelle base : aucune sauvegarde de l'ancienne n'y sera notée (lot W2).
+            crate::commands::parametres::oublier_en_attente();
             eprintln!(
                 "PCR Manager : base illisible avec la clé du trousseau, conservée sous {}",
                 kept.display()
@@ -416,6 +418,17 @@ fn convertir_dates_heritees_sans_retour(conn: &Connection) -> Result<BilanDates>
 }
 
 pub fn run_migrations(conn: &mut Connection) -> Result<()> {
+    let resultat = migrer(conn);
+    // Rappel de sauvegarde (lot W2) : déclencheurs de comptage des écritures, recréés à chaque
+    // ouverture d'après les colonnes actuelles des tables, APRÈS les écritures automatiques
+    // (premier établissement, délais, démo), qui ne sont pas des écritures de l'utilisateur.
+    // Recréés aussi après un échec : la connexion peut rester ouverte (`init_db`).
+    let declencheurs = creer_declencheurs_suivi(conn).context("Déclencheurs du rappel de sauvegarde");
+    resultat?;
+    declencheurs
+}
+
+fn migrer(conn: &mut Connection) -> Result<()> {
     // Les triggers sont déclarés en `CREATE TRIGGER IF NOT EXISTS` : on les supprime
     // d'abord pour que schema.sql reste la seule source de vérité de leur définition
     // (sinon une base existante garderait l'ancienne version).
@@ -700,10 +713,6 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
         tx.commit().context("Migration 12 : commit")?;
     }
 
-    // Rappel de sauvegarde (lot W2) : déclencheurs de comptage des écritures, recréés à chaque
-    // ouverture d'après les colonnes actuelles des tables.
-    creer_declencheurs_suivi(conn).context("Déclencheurs du rappel de sauvegarde")?;
-
     // Production : garantit un premier établissement (id=1) sur une base vide (requis par
     // FirstSetupModal). Lot T : seulement si la base n'en a aucun ; sinon un établissement n°1
     // supprimé reviendrait, vide, au lancement suivant.
@@ -735,6 +744,21 @@ pub(crate) const TABLES_SUIVIES: &[&str] = &[
     "controle_qualite", "document",
 ];
 
+/// Compteur d'écritures du rappel de sauvegarde (0 sans ligne de suivi).
+pub(crate) fn compteur_suivi(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("SELECT COALESCE((SELECT modifications FROM sauvegarde_suivi WHERE id = 1), 0)", [], |r| r.get(0))
+}
+
+/// Une fiche et ses lignes réécrites en entier (items d'une évaluation, d'une grille) comptent
+/// pour une seule écriture : le compteur relu avant (`avant`) gagne au plus 1.
+pub(crate) fn compter_une_ecriture(conn: &Connection, avant: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE sauvegarde_suivi SET modifications = ?1 + 1 WHERE id = 1 AND modifications > ?1 + 1",
+        [avant],
+    )
+    .map(|_| ())
+}
+
 /// Retire `trg_suivi_<table>_i/_u/_d` (avant les migrations).
 pub(crate) fn retirer_declencheurs_suivi(conn: &Connection) -> rusqlite::Result<()> {
     for t in TABLES_SUIVIES {
@@ -748,7 +772,7 @@ pub(crate) fn retirer_declencheurs_suivi(conn: &Connection) -> rusqlite::Result<
 /// (Re)crée `trg_suivi_<table>_i/_u/_d`. Une mise à jour ne compte que si une colonne autre
 /// que `updated_at` change : la mise à jour de `updated_at` par son propre déclencheur (et une
 /// écriture sans changement) ne compte pas. Noms de tables et de colonnes venant du schéma.
-pub(crate) fn creer_declencheurs_suivi(conn: &mut Connection) -> rusqlite::Result<()> {
+pub(crate) fn creer_declencheurs_suivi(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction()?;
     let maj = "UPDATE sauvegarde_suivi SET modifications = modifications + 1 WHERE id = 1;";
     for t in TABLES_SUIVIES {
@@ -760,7 +784,8 @@ pub(crate) fn creer_declencheurs_suivi(conn: &mut Connection) -> rusqlite::Resul
             }
         }
         if colonnes.is_empty() {
-            continue;
+            // Table suivie absente (renommée par une migration ?) : erreur plutôt qu'un oubli muet.
+            anyhow::bail!("Table suivie absente : {t}");
         }
         let change = colonnes
             .iter()
@@ -775,7 +800,8 @@ pub(crate) fn creer_declencheurs_suivi(conn: &mut Connection) -> rusqlite::Resul
              CREATE TRIGGER trg_suivi_{t}_d AFTER DELETE ON \"{t}\" BEGIN {maj} END;"
         ))?;
     }
-    tx.commit()
+    tx.commit()?;
+    Ok(())
 }
 
 /// Crée l'établissement n°1 (sans dénomination) seulement si la base n'a aucun établissement.
@@ -2064,6 +2090,75 @@ mod tests {
             compte_sql(&conn, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'trg_suivi_%'"),
             (TABLES_SUIVIES.len() * 3) as i64
         );
+    }
+
+    /// Tables techniques, jamais comptées par le rappel de sauvegarde.
+    const TABLES_NON_SUIVIES: &[&str] =
+        &["journal_acces", "sauvegarde_suivi", "registre_traitement", "cq_generation_suspendue", "sqlite_sequence"];
+
+    #[test]
+    fn test_toute_table_est_suivie_ou_technique() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("migrations");
+        let mut st = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").unwrap();
+        let tables: Vec<String> = st.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+        for t in &tables {
+            let suivie = TABLES_SUIVIES.contains(&t.as_str());
+            let technique = TABLES_NON_SUIVIES.contains(&t.as_str());
+            assert!(suivie != technique, "table {t} : à classer dans TABLES_SUIVIES ou TABLES_NON_SUIVIES (une seule)");
+        }
+        for t in TABLES_SUIVIES {
+            assert!(tables.iter().any(|x| x == t), "table suivie absente : {t}");
+        }
+    }
+
+    #[test]
+    fn test_table_suivie_absente_refusee() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("migrations");
+        retirer_declencheurs_suivi(&conn).unwrap();
+        conn.execute_batch("ALTER TABLE panne RENAME TO panne_renommee;").unwrap();
+        let e = creer_declencheurs_suivi(&mut conn).unwrap_err();
+        assert!(e.to_string().contains("panne"), "{e}");
+    }
+
+    #[test]
+    fn test_ecritures_automatiques_du_demarrage_non_comptees() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("migrations");
+        assert!(compte_sql(&conn, "SELECT COUNT(*) FROM etablissement_delai_alerte") > 0);
+        assert_eq!(compte_sql(&conn, "SELECT modifications FROM sauvegarde_suivi WHERE id = 1"), 0);
+        run_migrations(&mut conn).expect("deuxième ouverture");
+        assert_eq!(compte_sql(&conn, "SELECT modifications FROM sauvegarde_suivi WHERE id = 1"), 0);
+    }
+
+    #[test]
+    fn test_declencheurs_recrees_apres_une_migration_en_echec() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("migrations");
+        // Une vue au nom d'une table du schéma fait échouer SCHEMA (CREATE TABLE IF NOT EXISTS
+        // ne la remplace pas, mais CREATE INDEX sur une vue échoue).
+        conn.execute_batch("PRAGMA user_version = 11; DROP TABLE cq_generation_suspendue; CREATE VIEW cq_generation_suspendue AS SELECT 1 AS x;").unwrap();
+        assert!(run_migrations(&mut conn).is_err());
+        assert_eq!(
+            compte_sql(&conn, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'trg_suivi_%'"),
+            (TABLES_SUIVIES.len() * 3) as i64
+        );
+    }
+
+    #[test]
+    fn test_compter_une_ecriture_borne_a_un() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("migrations");
+        let avant = compteur_suivi(&conn).unwrap();
+        conn.execute("INSERT INTO travailleur (etablissement_id, nom, prenom) VALUES (1, 'A', 'B')", []).unwrap();
+        conn.execute("INSERT INTO travailleur (etablissement_id, nom, prenom) VALUES (1, 'C', 'D')", []).unwrap();
+        compter_une_ecriture(&conn, avant).unwrap();
+        assert_eq!(compteur_suivi(&conn).unwrap(), avant + 1);
+        // Rien écrit : rien compté.
+        let avant = compteur_suivi(&conn).unwrap();
+        compter_une_ecriture(&conn, avant).unwrap();
+        assert_eq!(compteur_suivi(&conn).unwrap(), avant);
     }
 
     #[test]

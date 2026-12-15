@@ -149,6 +149,13 @@ pub(crate) fn confirmation_valide(session: &SessionState) -> bool {
 pub(crate) const MESSAGE_CONFIRMATION: &str =
     "Confirmez d'abord votre identité avec une méthode de connexion active.";
 
+/// Activation refusée faute de session : rien ne reste en mémoire des secrets lus pour savoir
+/// si l'installation était protégée.
+pub(crate) fn refuser_sans_session<T>(session: Result<(), String>, kc: &Keychain) -> Result<T, String> {
+    kc.forget();
+    Err(session.err().unwrap_or_else(|| "session requise".into()))
+}
+
 /// Active Windows Hello. Première configuration (aucune méthode active) : sans session ; sinon
 /// session ouverte et confirmation récente exigées. Rend vrai si l'attestation de la clé Hello
 /// n'a pas pu être vérifiée (avertissement).
@@ -167,7 +174,11 @@ pub async fn hello_activer(
     // protégé aussi (jamais d'activation sans connexion ; un doute compte comme protégé).
     let protege = protege || blocking(&app, crate::auth_totp::has_totp).await.unwrap_or(true);
     if protege {
-        ensure_authenticated(&session)?;
+        let session_ok = ensure_authenticated(&session);
+        if session_ok.is_err() {
+            // `has_totp` a pu lire les secrets (ancien élément DPAPI) : effacés de la mémoire.
+            return blocking(&app, move |kc| refuser_sans_session(session_ok, kc)).await?;
+        }
         if !confirmation_valide(&session) {
             return Err(MESSAGE_CONFIRMATION.into());
         }

@@ -54,13 +54,24 @@ pub fn lire_etat(conn: &Connection) -> rusqlite::Result<EtatSauvegarde> {
 pub struct Instantane {
     horodatage: String,
     modifications: i64,
+    /// Base dont vient l'instantané (`GENERATION_BASE`) : jamais noté dans une autre base.
+    generation: u64,
+}
+
+/// Numéro de la base courante, changé quand la base est remplacée (réinitialisation, base
+/// illisible mise de côté) : un instantané de l'ancienne base n'est jamais noté dans la nouvelle.
+static GENERATION_BASE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn generation_courante() -> u64 {
+    GENERATION_BASE.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 pub fn instantane(conn: &Connection) -> rusqlite::Result<Instantane> {
+    let generation = generation_courante();
     conn.query_row(
         "SELECT datetime('now'), COALESCE((SELECT modifications FROM sauvegarde_suivi WHERE id = 1), 0)",
         [],
-        |r| Ok(Instantane { horodatage: r.get(0)?, modifications: r.get(1)? }),
+        |r| Ok(Instantane { horodatage: r.get(0)?, modifications: r.get(1)?, generation }),
     )
 }
 
@@ -93,27 +104,42 @@ pub fn noter_sauvegarde(conn: &Connection, jeton: &str) -> rusqlite::Result<()> 
 
 /// Sauvegardes enregistrées pendant que la base était fermée (verrouillage entre la préparation
 /// et l'enregistrement) : notées à la connexion suivante (`noter_en_attente`).
-static A_NOTER: parking_lot::Mutex<Vec<Instantane>> = parking_lot::Mutex::new(Vec::new());
+/// Seule la plus récente est gardée (`noter_instantane` ne garde que la plus récente).
+static A_NOTER: parking_lot::Mutex<Option<Instantane>> = parking_lot::Mutex::new(None);
 
 /// Base fermée au moment de l'enregistrement : la sauvegarde `jeton` sera notée à la connexion.
 pub fn noter_plus_tard(jeton: &str) {
     if let Some(inst) = preparation(jeton) {
-        A_NOTER.lock().push(inst);
+        let mut a = A_NOTER.lock();
+        let garder = match a.as_ref() {
+            Some(prec) => prec.generation != inst.generation || prec.horodatage <= inst.horodatage,
+            None => true,
+        };
+        if garder {
+            *a = Some(inst);
+        }
     }
 }
 
-/// Connexion réussie : note les sauvegardes enregistrées base fermée. Une erreur les garde.
+/// Connexion réussie : note la sauvegarde enregistrée base fermée. Une erreur la garde.
 pub fn noter_en_attente(conn: &Connection) {
     let mut a = A_NOTER.lock();
-    a.retain(|inst| noter_instantane(conn, inst).is_err());
+    if a.as_ref().is_some_and(|inst| noter_instantane(conn, inst).is_ok()) {
+        *a = None;
+    }
 }
 
-/// Réinitialisation : rien de l'ancienne base n'est noté dans la nouvelle.
+/// Base remplacée (réinitialisation, base illisible mise de côté) : rien de l'ancienne base
+/// n'est noté dans la nouvelle, même une sauvegarde qui se termine plus tard.
 pub fn oublier_en_attente() {
-    A_NOTER.lock().clear();
+    GENERATION_BASE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    *A_NOTER.lock() = None;
 }
 
 fn noter_instantane(conn: &Connection, inst: &Instantane) -> rusqlite::Result<()> {
+    if inst.generation != generation_courante() {
+        return Ok(());
+    }
     conn.execute(
         "UPDATE sauvegarde_suivi SET derniere_sauvegarde = ?1, modifications_sauvegardees = ?2 \
          WHERE id = 1 AND (derniere_sauvegarde IS NULL OR derniere_sauvegarde < ?1)",
@@ -134,6 +160,8 @@ pub async fn sauvegarde_etat(
 
 #[cfg(test)]
 mod tests {
+    /// Les tests partagent l'état global (préparations, base courante) : un à la fois.
+    static VERROU_TESTS: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
     use super::*;
 
     fn base() -> Connection {
@@ -144,6 +172,7 @@ mod tests {
 
     #[test]
     fn seuils_du_rappel() {
+        let _g = VERROU_TESTS.lock();
         assert!(rappel_necessaire(None, 0), "jamais sauvegardé");
         assert!(!rappel_necessaire(Some(0), 0));
         assert!(!rappel_necessaire(Some(30), 49));
@@ -153,6 +182,7 @@ mod tests {
 
     #[test]
     fn migration_cree_le_suivi_sans_sauvegarde() {
+        let _g = VERROU_TESTS.lock();
         let c = base();
         let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert!(v >= 12);
@@ -172,6 +202,7 @@ mod tests {
 
     #[test]
     fn modification_comptee_une_fois_malgre_le_declencheur_updated_at() {
+        let _g = VERROU_TESTS.lock();
         let c = base();
         let avant = modifications(&c);
         ecrire(&c);
@@ -180,6 +211,7 @@ mod tests {
 
     #[test]
     fn journal_d_acces_ne_compte_pas() {
+        let _g = VERROU_TESTS.lock();
         let c = base();
         let avant = modifications(&c);
         crate::db::journaliser(&c, "MODIFICATION", "travailleur", Some(1), false).unwrap();
@@ -189,6 +221,7 @@ mod tests {
 
     #[test]
     fn affectation_non_journalisee_comptee_a_la_creation_et_a_la_suppression() {
+        let _g = VERROU_TESTS.lock();
         let c = base();
         let (t, a): (i64, i64) = c
             .query_row(
@@ -206,6 +239,7 @@ mod tests {
 
     #[test]
     fn mise_a_jour_sans_changement_ne_compte_pas() {
+        let _g = VERROU_TESTS.lock();
         let c = base();
         let avant = modifications(&c);
         c.execute("UPDATE etablissement SET denomination = denomination WHERE id = 1", []).unwrap();
@@ -214,6 +248,7 @@ mod tests {
 
     #[test]
     fn ancien_declencheur_du_journal_retire() {
+        let _g = VERROU_TESTS.lock();
         let c = base();
         let n: i64 = c
             .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'trg_sauvegarde_suivi_modification'", [], |r| r.get(0))
@@ -223,6 +258,7 @@ mod tests {
 
     #[test]
     fn sauvegarde_remet_le_compteur_a_zero() {
+        let _g = VERROU_TESTS.lock();
         let c = base();
         for _ in 0..60 {
             ecrire(&c);
@@ -242,6 +278,7 @@ mod tests {
 
     #[test]
     fn plus_de_30_jours_rappel() {
+        let _g = VERROU_TESTS.lock();
         let c = base();
         c.execute("UPDATE sauvegarde_suivi SET derniere_sauvegarde = datetime('now', '-31 days'), modifications_sauvegardees = modifications", []).unwrap();
         let e = lire_etat(&c).unwrap();
@@ -253,6 +290,7 @@ mod tests {
 
     #[test]
     fn ecritures_apres_la_preparation_restent_a_sauvegarder() {
+        let _g = VERROU_TESTS.lock();
         let c = base();
         ecrire(&c);
         noter_preparation("jeton-tardif", instantane(&c).unwrap());
@@ -265,9 +303,11 @@ mod tests {
 
     #[test]
     fn ancienne_preparation_enregistree_apres_une_plus_recente_ignoree() {
+        let _g = VERROU_TESTS.lock();
         let c = base();
-        let ancienne = Instantane { horodatage: "2026-01-01 10:00:00".into(), modifications: 0 };
-        let recente = Instantane { horodatage: "2026-02-01 10:00:00".into(), modifications: 5 };
+        let generation = generation_courante();
+        let ancienne = Instantane { horodatage: "2026-01-01 10:00:00".into(), modifications: 0, generation };
+        let recente = Instantane { horodatage: "2026-02-01 10:00:00".into(), modifications: 5, generation };
         noter_instantane(&c, &recente).unwrap();
         noter_instantane(&c, &ancienne).unwrap();
         let (date, sauvees): (String, i64) = c
@@ -279,6 +319,7 @@ mod tests {
 
     #[test]
     fn sauvegarde_enregistree_base_fermee_notee_a_la_connexion_suivante() {
+        let _g = VERROU_TESTS.lock();
         let c = base();
         oublier_en_attente();
         noter_preparation("jeton-ferme", instantane(&c).unwrap());
@@ -286,11 +327,32 @@ mod tests {
         assert_eq!(lire_etat(&c).unwrap().derniere_sauvegarde, None);
         noter_en_attente(&c);
         assert!(lire_etat(&c).unwrap().derniere_sauvegarde.is_some());
-        assert!(A_NOTER.lock().is_empty());
+        assert!(A_NOTER.lock().is_none());
+    }
+
+    #[test]
+    fn sauvegarde_de_l_ancienne_base_jamais_notee_dans_la_nouvelle() {
+        let _g = VERROU_TESTS.lock();
+        let ancienne = base();
+        noter_preparation("jeton-ancienne", instantane(&ancienne).unwrap());
+        // Réinitialisation pendant l'enregistrement, qui se termine base fermée ensuite.
+        oublier_en_attente();
+        noter_plus_tard("jeton-ancienne");
+        let nouvelle = base();
+        noter_en_attente(&nouvelle);
+        assert_eq!(lire_etat(&nouvelle).unwrap().derniere_sauvegarde, None);
+        // Instantané déjà en attente au moment du changement de base : ignoré aussi.
+        let inst = instantane(&nouvelle).unwrap();
+        noter_preparation("jeton-x", inst);
+        noter_plus_tard("jeton-x");
+        oublier_en_attente();
+        noter_en_attente(&nouvelle);
+        assert_eq!(lire_etat(&nouvelle).unwrap().derniere_sauvegarde, None);
     }
 
     #[test]
     fn jeton_inconnu_ne_change_rien() {
+        let _g = VERROU_TESTS.lock();
         let c = base();
         noter_sauvegarde(&c, "jeton-jamais-prepare").unwrap();
         assert_eq!(lire_etat(&c).unwrap().derniere_sauvegarde, None);

@@ -1179,6 +1179,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn activation_hello_refusee_sans_session_efface_les_secrets_lus() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", Some("s")))]);
+        let kc = keychain(&store, dir.path());
+        db_key(&kc, Creation::MustExist).unwrap();
+        assert!(kc.is_loaded());
+        let r: Result<bool, String> = crate::auth_windows::refuser_sans_session(Err("non connecté".into()), &kc);
+        assert_eq!(r.unwrap_err(), "non connecté");
+        assert!(!kc.is_loaded());
+    }
+
+    #[test]
     fn marqueur_totp_pose_et_retire() {
         let dir = tempfile::tempdir().unwrap();
         let store = FakeStore::with(&[]);
