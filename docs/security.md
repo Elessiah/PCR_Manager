@@ -375,6 +375,17 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
 - **Fournisseur logiciel** : le fournisseur CNG logiciel (« Microsoft Software Key Storage
   Provider ») n'est utilisé qu'en développement (`debug_assertions`, poste sans TPM) ; un test
   vérifie qu'il ne peut pas servir en version publiée.
+- **Commandes de connexion sans session ouverte** (lot W2, en plus de `reinitialiser_application`) :
+  `methodes_connexion` (rend seulement les méthodes actives et disponibles, aucune donnée ni
+  secret lu), `hello_login` et `totp_login` (ce sont les connexions), `totp_setup_*` et
+  `hello_activer` au **premier lancement seulement** (aucune méthode active, aucun ancien
+  élément DPAPI portant un code TOTP, pas de mode Mac : sinon session et confirmation récente
+  exigées). La règle de CLAUDE.md sera réécrite au lot W7 (nettoyage de la documentation macOS).
+- **Chaque méthode suffit seule** : avec Hello et TOTP actifs, un `cle_totp.bin` illisible
+  n'empêche pas la connexion par Hello (copie déchiffrée par Hello utilisée) ; rien n'est
+  supprimé. Hello n'est pas activé tant que le code TOTP d'une installation W1 est encore dans
+  l'ancien élément DPAPI (migration d'abord). L'ancien élément resté après une migration non
+  vérifiée (base occupée) est retiré à la connexion suivante, après vérification (lot I).
 - **Compteur d'échecs TOTP** (décision utilisateur du 15/12/2026) : persisté dans
   `echecs_totp.json` (dossier privé de l'application, DACL utilisateur + SYSTEM du lot W1,
   écriture d'un fichier temporaire privé puis renommage durable). Contenu : version, nombre

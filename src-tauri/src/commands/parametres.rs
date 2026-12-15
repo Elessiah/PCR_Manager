@@ -91,6 +91,28 @@ pub fn noter_sauvegarde(conn: &Connection, jeton: &str) -> rusqlite::Result<()> 
     noter_instantane(conn, &inst)
 }
 
+/// Sauvegardes enregistrées pendant que la base était fermée (verrouillage entre la préparation
+/// et l'enregistrement) : notées à la connexion suivante (`noter_en_attente`).
+static A_NOTER: parking_lot::Mutex<Vec<Instantane>> = parking_lot::Mutex::new(Vec::new());
+
+/// Base fermée au moment de l'enregistrement : la sauvegarde `jeton` sera notée à la connexion.
+pub fn noter_plus_tard(jeton: &str) {
+    if let Some(inst) = preparation(jeton) {
+        A_NOTER.lock().push(inst);
+    }
+}
+
+/// Connexion réussie : note les sauvegardes enregistrées base fermée. Une erreur les garde.
+pub fn noter_en_attente(conn: &Connection) {
+    let mut a = A_NOTER.lock();
+    a.retain(|inst| noter_instantane(conn, inst).is_err());
+}
+
+/// Réinitialisation : rien de l'ancienne base n'est noté dans la nouvelle.
+pub fn oublier_en_attente() {
+    A_NOTER.lock().clear();
+}
+
 fn noter_instantane(conn: &Connection, inst: &Instantane) -> rusqlite::Result<()> {
     conn.execute(
         "UPDATE sauvegarde_suivi SET derniere_sauvegarde = ?1, modifications_sauvegardees = ?2 \
@@ -139,22 +161,71 @@ mod tests {
         assert!(e.rappel);
     }
 
+    /// Une écriture réelle dans une table de données (établissement n°1 du jeu de démonstration).
+    fn ecrire(c: &Connection) {
+        c.execute("UPDATE etablissement SET denomination = denomination || 'x' WHERE id = 1", []).unwrap();
+    }
+
+    fn modifications(c: &Connection) -> i64 {
+        c.query_row("SELECT modifications FROM sauvegarde_suivi WHERE id = 1", [], |r| r.get(0)).unwrap()
+    }
+
     #[test]
-    fn ecritures_du_journal_comptees_lectures_non() {
+    fn modification_comptee_une_fois_malgre_le_declencheur_updated_at() {
         let c = base();
-        let avant = lire_etat(&c).unwrap().modifications;
-        crate::db::journaliser(&c, "CREATION", "travailleur", Some(1), false).unwrap();
+        let avant = modifications(&c);
+        ecrire(&c);
+        assert_eq!(modifications(&c), avant + 1);
+    }
+
+    #[test]
+    fn journal_d_acces_ne_compte_pas() {
+        let c = base();
+        let avant = modifications(&c);
         crate::db::journaliser(&c, "MODIFICATION", "travailleur", Some(1), false).unwrap();
-        crate::db::journaliser(&c, "SUPPRESSION", "travailleur", Some(1), false).unwrap();
         crate::db::journaliser(&c, "LECTURE", "travailleur", Some(1), true).unwrap();
-        assert_eq!(lire_etat(&c).unwrap().modifications, avant + 3);
+        assert_eq!(modifications(&c), avant);
+    }
+
+    #[test]
+    fn affectation_non_journalisee_comptee_a_la_creation_et_a_la_suppression() {
+        let c = base();
+        let (t, a): (i64, i64) = c
+            .query_row(
+                "SELECT t.id, a.id FROM travailleur t, appareil a \
+                 WHERE NOT EXISTS (SELECT 1 FROM travailleur_appareil x WHERE x.travailleur_id = t.id AND x.appareil_id = a.id) LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let avant = modifications(&c);
+        c.execute("INSERT INTO travailleur_appareil (travailleur_id, appareil_id) VALUES (?1, ?2)", [t, a]).unwrap();
+        c.execute("DELETE FROM travailleur_appareil WHERE travailleur_id = ?1 AND appareil_id = ?2", [t, a]).unwrap();
+        assert_eq!(modifications(&c), avant + 2);
+    }
+
+    #[test]
+    fn mise_a_jour_sans_changement_ne_compte_pas() {
+        let c = base();
+        let avant = modifications(&c);
+        c.execute("UPDATE etablissement SET denomination = denomination WHERE id = 1", []).unwrap();
+        assert_eq!(modifications(&c), avant);
+    }
+
+    #[test]
+    fn ancien_declencheur_du_journal_retire() {
+        let c = base();
+        let n: i64 = c
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'trg_sauvegarde_suivi_modification'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
     }
 
     #[test]
     fn sauvegarde_remet_le_compteur_a_zero() {
         let c = base();
         for _ in 0..60 {
-            crate::db::journaliser(&c, "MODIFICATION", "appareil", Some(1), false).unwrap();
+            ecrire(&c);
         }
         noter_preparation("jeton-zero", instantane(&c).unwrap());
         noter_sauvegarde(&c, "jeton-zero").unwrap();
@@ -164,7 +235,7 @@ mod tests {
         assert!(!e.rappel);
         assert_eq!(e.derniere_sauvegarde.unwrap().len(), 10, "AAAA-MM-JJ");
         for _ in 0..50 {
-            crate::db::journaliser(&c, "CREATION", "appareil", Some(1), false).unwrap();
+            ecrire(&c);
         }
         assert!(lire_etat(&c).unwrap().rappel);
     }
@@ -183,10 +254,10 @@ mod tests {
     #[test]
     fn ecritures_apres_la_preparation_restent_a_sauvegarder() {
         let c = base();
-        crate::db::journaliser(&c, "CREATION", "travailleur", Some(1), false).unwrap();
+        ecrire(&c);
         noter_preparation("jeton-tardif", instantane(&c).unwrap());
         for _ in 0..40 {
-            crate::db::journaliser(&c, "MODIFICATION", "travailleur", Some(1), false).unwrap();
+            ecrire(&c);
         }
         noter_sauvegarde(&c, "jeton-tardif").unwrap();
         assert_eq!(lire_etat(&c).unwrap().modifications, 40);
@@ -204,6 +275,18 @@ mod tests {
             .unwrap();
         assert_eq!(date, "2026-02-01 10:00:00");
         assert_eq!(sauvees, 5);
+    }
+
+    #[test]
+    fn sauvegarde_enregistree_base_fermee_notee_a_la_connexion_suivante() {
+        let c = base();
+        oublier_en_attente();
+        noter_preparation("jeton-ferme", instantane(&c).unwrap());
+        noter_plus_tard("jeton-ferme");
+        assert_eq!(lire_etat(&c).unwrap().derniere_sauvegarde, None);
+        noter_en_attente(&c);
+        assert!(lire_etat(&c).unwrap().derniere_sauvegarde.is_some());
+        assert!(A_NOTER.lock().is_empty());
     }
 
     #[test]

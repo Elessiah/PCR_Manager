@@ -257,6 +257,9 @@ pub fn desenvelopper_hello(
 }
 
 /// Vrai si le contenu JSON de l'élément combiné porte un secret TOTP.
+/// Code TOTP d'une installation du lot W1 pas encore migré : Hello n'est pas activé avant.
+pub const MESSAGE_TOTP_NON_MIGRE: &str = "Votre code TOTP n'a pas encore pu être protégé par le TPM : relancez PCR Manager et connectez-vous avec votre code avant d'activer Windows Hello.";
+
 fn porte_totp(json: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(json)
         .ok()
@@ -349,9 +352,25 @@ impl MagasinProtege {
         if m.hello || m.totp || self.dir.is_none() || !self.protecteur.tpm_disponible() {
             return;
         }
+        // Réinitialisation inachevée ou état invérifiable : aucun secret lu ni réécrit (lot L).
+        if crate::reinitialisation::verifier_etat(self.dir.as_deref()).is_err() {
+            return;
+        }
         if let Ok(Some(v)) = self.ancien.get(ACCOUNT_SECRETS) {
             self.migrer_ancien(&v);
         }
+    }
+
+    /// Après une connexion réussie (base ouverte par la clé du contenu enveloppé) : retire
+    /// l'ancien `secrets_v2` DPAPI resté après une migration dont la vérification n'avait pas
+    /// pu conclure (base occupée au démarrage). Seulement si une méthode est active (jamais la
+    /// seule copie) et si la clé de l'ancien élément est la même et ouvre la base (lot I).
+    pub fn finir_migration(&self, json: &str) {
+        let m = self.methodes();
+        if !(m.hello || m.totp) {
+            return;
+        }
+        self.retirer_ancien_si_verifie(json);
     }
 
     /// Vrai si `pcr.db` est la base vide d'un premier lancement non terminé (marqueur posé,
@@ -493,6 +512,11 @@ impl MagasinProtege {
             // `hello_creer` remplacerait la clé dont dépend le fichier existant.
             return Err(StoreError(MESSAGE_HELLO_DEJA_ACTIF.into()));
         }
+        if porte_totp(json) && !self.existe(FICHIER_TOTP) {
+            // Code TOTP encore dans l'ancien élément DPAPI (migration non faite) : l'activation
+            // supprimerait cet élément et le code avec lui.
+            return Err(StoreError(MESSAGE_TOTP_NON_MIGRE.into()));
+        }
         let attestation = p.hello_creer().map_err(|e| StoreError(e.0))?;
         if attestation == Attestation::Logicielle {
             let _ = p.hello_supprimer();
@@ -597,7 +621,15 @@ impl SecretStore for MagasinProtege {
         self.dossier()?;
         let m = self.methodes();
         if m.totp {
-            return self.lire_totp().map(Some);
+            return match self.lire_totp() {
+                Ok(v) => Ok(Some(v)),
+                // Chaque méthode suffit seule (W2-Q1) : un fichier TOTP illisible n'empêche
+                // jamais la connexion par Windows Hello, dont la copie vient d'être déchiffrée.
+                Err(e) => match self.memoire.lock().lu_par_hello.clone() {
+                    Some(v) if m.hello => Ok(Some(v)),
+                    _ => Err(e),
+                },
+            };
         }
         if m.hello {
             return match self.memoire.lock().lu_par_hello.clone() {
@@ -1141,6 +1173,35 @@ mod tests {
     }
 
     #[test]
+    fn get_fichier_totp_illisible_connexion_hello_rend_la_copie_hello() {
+        let b = Banc::new(true, true, &[]);
+        let (m, kc) = b.ouvrir();
+        let j = kc.json_actuel(Creation::CreateIfMissing).unwrap();
+        let k = cle(&kc);
+        m.activer_hello(&j).unwrap();
+        kc.update(|s| s.totp_secret = Some("T".into())).unwrap();
+        // Fichier TOTP abîmé (disque, antivirus) : la connexion Hello suffit.
+        std::fs::write(b.dir.path().join(FICHIER_TOTP), b"PCRW abime").unwrap();
+        let (m2, kc2) = b.ouvrir();
+        m2.deverrouiller_hello().unwrap();
+        assert_eq!(cle(&kc2), k);
+        assert!(b.existe(FICHIER_TOTP), "rien n'est supprimé");
+    }
+
+    #[test]
+    fn get_fichier_totp_illisible_sans_connexion_hello_erreur_claire() {
+        let b = Banc::new(true, true, &[]);
+        let (m, kc) = b.ouvrir();
+        let j = kc.json_actuel(Creation::CreateIfMissing).unwrap();
+        m.activer_hello(&j).unwrap();
+        kc.update(|s| s.totp_secret = Some("T".into())).unwrap();
+        std::fs::write(b.dir.path().join(FICHIER_TOTP), b"PCRW abime").unwrap();
+        let (m2, _) = b.ouvrir();
+        let e = m2.get(ACCOUNT_SECRETS).unwrap_err();
+        assert!(e.0.contains(MESSAGE_PROTECTION_PERDUE));
+    }
+
+    #[test]
     fn retirer_totp_quand_hello_reste() {
         let b = Banc::new(true, true, &[]);
         let (m, kc) = b.ouvrir();
@@ -1232,6 +1293,55 @@ mod tests {
         m.migrer_au_demarrage();
         assert_eq!(m.methodes(), Methodes { hello: false, totp: true });
         assert!(!b.ancien.has(ACCOUNT_SECRETS), "ancien supprimé après ouverture vérifiée");
+    }
+
+    #[test]
+    fn migration_au_demarrage_pendant_une_reinitialisation_inachevee_ne_fait_rien() {
+        let b = Banc::new(true, false, &[]);
+        make_db(b.dir.path(), "k");
+        b.ancien.items.lock().insert(ACCOUNT_SECRETS.into(), json("k", Some("S")));
+        std::fs::write(b.dir.path().join(crate::reinitialisation::MARQUEUR_REINITIALISATION), b"").unwrap();
+        let (m, _) = b.ouvrir();
+        m.migrer_au_demarrage();
+        assert!(!b.existe(FICHIER_TOTP));
+        assert!(b.ancien.has(ACCOUNT_SECRETS));
+    }
+
+    #[test]
+    fn finir_migration_retire_l_ancien_reste_apres_une_verification_inconclusive() {
+        let b = Banc::new(true, false, &[]);
+        make_db(b.dir.path(), "k");
+        b.ancien.items.lock().insert(ACCOUNT_SECRETS.into(), json("k", Some("S")));
+        b.ancien.deny_delete.lock().insert(ACCOUNT_SECRETS.into());
+        let (m, kc) = b.ouvrir();
+        m.migrer_au_demarrage();
+        assert!(b.existe(FICHIER_TOTP) && b.ancien.has(ACCOUNT_SECRETS));
+        b.ancien.deny_delete.lock().clear();
+        let j = kc.json_actuel(Creation::MustExist).unwrap();
+        m.finir_migration(&j);
+        assert!(!b.ancien.has(ACCOUNT_SECRETS));
+    }
+
+    #[test]
+    fn finir_migration_sans_methode_active_garde_l_ancien() {
+        let b = Banc::new(false, false, &[]);
+        make_db(b.dir.path(), "k");
+        b.ancien.items.lock().insert(ACCOUNT_SECRETS.into(), json("k", None));
+        let (m, _) = b.ouvrir();
+        m.finir_migration(&json("k", None));
+        assert!(b.ancien.has(ACCOUNT_SECRETS), "seule copie de la clé");
+    }
+
+    #[test]
+    fn activer_hello_refuse_tant_que_le_code_totp_n_est_pas_migre() {
+        let b = Banc::new(true, true, &[]);
+        make_db(b.dir.path(), "k");
+        b.ancien.items.lock().insert(ACCOUNT_SECRETS.into(), json("k", Some("S")));
+        let (m, _) = b.ouvrir();
+        let e = m.activer_hello(&json("k", Some("S"))).unwrap_err();
+        assert_eq!(e.0, MESSAGE_TOTP_NON_MIGRE);
+        assert!(!b.existe(FICHIER_HELLO));
+        assert!(b.ancien.has(ACCOUNT_SECRETS));
     }
 
     #[test]

@@ -234,6 +234,7 @@ pub async fn totp_login(
         *db.conn.lock() = Some(conn);
     }
     *session.authenticated.lock() = true;
+    crate::auth_windows::finir_migration(&app).await;
     Ok(())
 }
 

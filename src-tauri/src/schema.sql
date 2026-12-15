@@ -344,10 +344,15 @@ CREATE TABLE IF NOT EXISTS journal_acces (
 
 CREATE INDEX IF NOT EXISTS idx_ja_horodatage ON journal_acces(horodatage);
 
--- Rappel de sauvegarde (lot W2, migration 12) : une ligne. `modifications` compte toutes les
--- créations / modifications / suppressions ; `modifications_sauvegardees` est sa valeur au
--- moment où la dernière sauvegarde enregistrée a été préparée (écart = écritures non sauvegardées).
--- Compté par les écritures du journal d'accès (hors lectures), remis à zéro à chaque sauvegarde.
+-- Rappel de sauvegarde (lot W2, migration 12) : une ligne. `modifications` compte les lignes
+-- créées / modifiées / supprimées dans les tables de données (déclencheurs ci-dessous, quelle
+-- que soit la commande qui écrit) ; `modifications_sauvegardees` est sa valeur au moment où la
+-- dernière sauvegarde enregistrée a été préparée (écart = écritures non sauvegardées). Une
+-- opération sur plusieurs lignes compte chaque ligne (rappel plus tôt, jamais oublié).
+-- Déclencheurs `trg_suivi_<table>_i/_u/_d` créés par `db::creer_declencheurs_suivi` à chaque
+-- ouverture (colonnes lues par PRAGMA table_info) : une mise à jour ne compte que si une
+-- colonne autre que `updated_at` change (jamais en double avec les déclencheurs updated_at).
+-- Les tables techniques (journal d'accès, registre CNIL, génération CQ suspendue) ne comptent pas.
 CREATE TABLE IF NOT EXISTS sauvegarde_suivi (
     id                   INTEGER PRIMARY KEY CHECK(id = 1),
     derniere_sauvegarde  TEXT,
@@ -355,12 +360,9 @@ CREATE TABLE IF NOT EXISTS sauvegarde_suivi (
     modifications_sauvegardees INTEGER NOT NULL DEFAULT 0
 );
 INSERT OR IGNORE INTO sauvegarde_suivi (id, derniere_sauvegarde, modifications, modifications_sauvegardees) VALUES (1, NULL, 0, 0);
-CREATE TRIGGER IF NOT EXISTS trg_sauvegarde_suivi_modification
-AFTER INSERT ON journal_acces
-WHEN NEW.operation <> 'LECTURE'
-BEGIN
-    UPDATE sauvegarde_suivi SET modifications = modifications + 1 WHERE id = 1;
-END;
+-- Ancien comptage par le journal d'accès (premières versions de la branche W2) : retiré, il
+-- ne voyait pas les écritures non journalisées (affectations, délais) et compterait en double.
+DROP TRIGGER IF EXISTS trg_sauvegarde_suivi_modification;
 
 -- ------------------------------------------------------------
 -- REGISTRE DES TRAITEMENTS (CNIL)

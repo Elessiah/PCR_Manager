@@ -4386,8 +4386,12 @@ pub async fn save_export_file(
         })?;
     // Rappel de sauvegarde (lot W2) : sauvegarde enregistrée, compteur remis à zéro. Un échec
     // ici ne remet pas en cause la sauvegarde écrite (le rappel restera affiché).
-    if let Ok(conn) = state.get() {
-        let _ = crate::commands::parametres::noter_sauvegarde(&conn, &fichier);
+    // Base fermée (verrouillage entre la préparation et l'enregistrement) : notée à la connexion.
+    match state.get() {
+        Ok(conn) => {
+            let _ = crate::commands::parametres::noter_sauvegarde(&conn, &fichier);
+        }
+        Err(_) => crate::commands::parametres::noter_plus_tard(&fichier),
     }
     Ok(dest_path)
 }

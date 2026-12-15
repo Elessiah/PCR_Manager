@@ -311,6 +311,8 @@ pub async fn reinitialiser_application(
     *db.conn.lock() = None;
     // Analyse d'un import Excel non confirmée (lot V) : effacée.
     crate::commands::import_travailleurs_excel::oublier_analyse(&app);
+    // Sauvegardes à noter de l'ancienne base : oubliées (lot W2).
+    crate::commands::parametres::oublier_en_attente();
     // Secrets effacés de la mémoire (zeroize) avant de toucher au trousseau.
     app.state::<Keychain>().forget();
 

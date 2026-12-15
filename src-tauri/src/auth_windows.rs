@@ -66,7 +66,25 @@ pub async fn hello_login(
         *db.conn.lock() = Some(conn);
     }
     *session.authenticated.lock() = true;
+    finir_migration(&app).await;
     Ok(())
+}
+
+/// Après une connexion réussie : note les sauvegardes enregistrées base fermée, puis retire
+/// l'ancien élément DPAPI s'il est resté (voir `MagasinProtege::finir_migration`). Tout échec
+/// est sans effet (l'élément reste).
+pub(crate) async fn finir_migration(app: &tauri::AppHandle) {
+    // Sauvegardes enregistrées pendant que la base était fermée : notées maintenant.
+    if let Ok(conn) = app.state::<crate::db::DbState>().get() {
+        crate::commands::parametres::noter_en_attente(&conn);
+    }
+    let m = magasin(app);
+    let _ = blocking(app, move |kc| {
+        if let Ok(json) = kc.json_actuel(Creation::MustExist) {
+            m.finir_migration(&json);
+        }
+    })
+    .await;
 }
 
 /// Lit les secrets par Windows Hello et les garde en mémoire (`Keychain`).
@@ -145,6 +163,9 @@ pub async fn hello_activer(
     let m = magasin(&app);
     let actives = m.methodes_effectives();
     let protege = actives.hello || actives.totp || crate::db::has_mac_wrapped_key(&app);
+    // Ancien élément DPAPI (lot W1) avec un code TOTP sans marqueur ni fichier enveloppé :
+    // protégé aussi (jamais d'activation sans connexion ; un doute compte comme protégé).
+    let protege = protege || blocking(&app, crate::auth_totp::has_totp).await.unwrap_or(true);
     if protege {
         ensure_authenticated(&session)?;
         if !confirmation_valide(&session) {
