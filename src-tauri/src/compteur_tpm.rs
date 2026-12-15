@@ -49,8 +49,16 @@ pub(crate) const RC_NV_UNINITIALIZED: u32 = 0x14A;
 /// TPM_RC_NV_DEFINED : l'index existe déjà.
 pub(crate) const RC_NV_DEFINED: u32 = 0x14C;
 /// Avertissements passagers : TPM_RC_YIELDED, TPM_RC_TESTING, TPM_RC_NV_RATE, TPM_RC_RETRY.
-const RC_PASSAGERS: [u32; 4] = [0x908, 0x90A, 0x920, 0x922];
-const ESSAIS: usize = 5;
+const RC_PASSAGERS: [u32; 4] = [0x908, 0x90A, RC_NV_RATE, 0x922];
+/// TPM_RC_NV_RATE : le TPM ralentit les écritures NV (protection de sa mémoire) ; il faut
+/// attendre plus longtemps que pour les autres avertissements.
+pub(crate) const RC_NV_RATE: u32 = 0x920;
+const ESSAIS: usize = 6;
+
+/// Attente avant un nouvel essai : 100 ms, ou 1 s pour TPM_RC_NV_RATE (au plus ~5 s en tout).
+fn attente_avant_essai(rc: u32) -> std::time::Duration {
+    std::time::Duration::from_millis(if rc == RC_NV_RATE { 1000 } else { 100 })
+}
 
 fn erreur(m: &str) -> ErreurProtection {
     ErreurProtection(m.into())
@@ -148,6 +156,16 @@ fn erreur_tpm(quoi: &str, rc: u32) -> ErreurProtection {
     ErreurProtection(format!("{quoi} (code TPM 0x{rc:03X})"))
 }
 
+/// TPM_E_COMMAND_BLOCKED : TBS refuse la commande à ce compte (liste de blocage de Windows ;
+/// TPM2_NV_DefineSpace l'est pour un compte non élevé, constaté sur le Dell le 15/12/2026).
+const RC_TBS_COMMANDE_BLOQUEE: u32 = 0x8028_0400;
+
+/// Vrai si l'erreur vient de la liste de blocage de TBS (création du compteur impossible sans
+/// droits d'administrateur), et non d'une panne du TPM.
+pub(crate) fn bloque_par_windows(e: &ErreurProtection) -> bool {
+    e.0.ends_with(&format!("(code TPM 0x{RC_TBS_COMMANDE_BLOQUEE:03X})"))
+}
+
 /// Attributs de l'index, `None` s'il n'existe pas. L'index rendu doit être le nôtre.
 pub(crate) fn lire_reponse_public(r: &[u8], index: u32) -> Result<Option<u32>, ErreurProtection> {
     let rc = code_retour(r)?;
@@ -189,7 +207,7 @@ fn envoyer(t: &dyn TransportTpm, cmd: &[u8]) -> Result<Vec<u8>, ErreurProtection
     for _ in 1..ESSAIS {
         match code_retour(&r) {
             Ok(rc) if RC_PASSAGERS.contains(&rc) => {
-                std::thread::sleep(std::time::Duration::from_millis(100));
+                std::thread::sleep(attente_avant_essai(rc));
                 r = t.envoyer(cmd)?;
             }
             _ => break,
@@ -528,6 +546,30 @@ mod tests {
         augmenter(&t, INDEX_NV).unwrap();
         t.forcer.lock().push((CC_NV_INCREMENT, 0x922)); // TPM_RC_RETRY
         assert_eq!(augmenter(&t, INDEX_NV), Ok(2));
+    }
+
+    #[test]
+    fn attente_avant_essai_plus_longue_pour_nv_rate() {
+        assert_eq!(attente_avant_essai(RC_NV_RATE), std::time::Duration::from_secs(1));
+        assert_eq!(attente_avant_essai(0x922), std::time::Duration::from_millis(100));
+    }
+
+    #[test]
+    fn creation_bloquee_par_windows_erreur_avec_code_tbs() {
+        // Réponse réelle de TBS pour TPM2_NV_DefineSpace d'un compte standard (Dell, 15/12/2026) :
+        // TPM_E_COMMAND_BLOCKED (0x80280400) dans le code de retour.
+        let t = FauxTpm::default();
+        t.forcer.lock().push((CC_NV_DEFINE, 0x8028_0400));
+        let e = augmenter(&t, INDEX_NV).unwrap_err();
+        assert!(bloque_par_windows(&e), "{}", e.0);
+    }
+
+    #[test]
+    fn bloque_par_windows_autre_erreur_du_tpm_faux() {
+        let t = FauxTpm::default();
+        t.forcer.lock().push((CC_NV_DEFINE, 0x9A2));
+        let e = augmenter(&t, INDEX_NV).unwrap_err();
+        assert!(!bloque_par_windows(&e), "{}", e.0);
     }
 
     #[test]

@@ -109,6 +109,7 @@ pub async fn connexion_confirmer(
     code: Option<String>,
     app: tauri::AppHandle,
     session: tauri::State<'_, SessionState>,
+    lock: tauri::State<'_, crate::db::StartupLock>,
 ) -> Result<(), String> {
     ensure_authenticated(&session)?;
     crate::auth_totp::check_lockout(&session)?;
@@ -127,6 +128,11 @@ pub async fn connexion_confirmer(
             // Une vérification à la fois ; tentative enregistrée avant la vérification.
             let _verification = session.verification_totp.lock().await;
             crate::auth_totp::check_lockout(&session)?;
+            // Jamais en même temps qu'une réinitialisation (même ordre de verrous que
+            // `totp_login`) : la référence des échecs et sa clé TPM ne sont pas recréées après
+            // leur effacement.
+            let _guard = lock.0.lock().await;
+            crate::reinitialisation::refuser_si_inachevee(&app)?;
             crate::auth_totp::engager_tentative_hors_fil(&app).await?;
             if !blocking(&app, move |kc| crate::auth_totp::check_code(kc, &code)).await?? {
                 return Err("Code TOTP invalide".into());

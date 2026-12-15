@@ -298,25 +298,19 @@ pub const MESSAGE_TOTP_NON_MIGRE: &str = "Votre code TOTP n'a pas encore pu êtr
 
 /// Champs de l'élément combiné lus pour un contrôle : effacés de la mémoire à la fin (jamais
 /// de `serde_json::Value` qui garderait la clé et le secret dans des `String` libérées sans
-/// effacement).
+/// effacement). Chaque champ est rangé dans un `Zeroizing` dès sa lecture : une lecture qui
+/// échoue après lui (champ en double, type inattendu) l'efface aussi. Clé (hexadécimal) et
+/// secret (base32) n'ont jamais de caractère échappé : aucune copie dans le tampon de serde_json.
 #[derive(serde::Deserialize)]
 struct ChampsSecrets {
-    #[serde(default)]
-    db_key: Option<String>,
-    #[serde(default)]
-    totp_secret: Option<String>,
+    #[serde(default, deserialize_with = "secret_efface")]
+    db_key: Option<Zeroizing<String>>,
+    #[serde(default, deserialize_with = "secret_efface")]
+    totp_secret: Option<Zeroizing<String>>,
 }
 
-impl Drop for ChampsSecrets {
-    fn drop(&mut self) {
-        use zeroize::Zeroize;
-        if let Some(k) = self.db_key.as_mut() {
-            k.zeroize();
-        }
-        if let Some(t) = self.totp_secret.as_mut() {
-            t.zeroize();
-        }
-    }
+fn secret_efface<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Zeroizing<String>>, D::Error> {
+    <Option<String> as serde::Deserialize>::deserialize(d).map(|o| o.map(Zeroizing::new))
 }
 
 fn porte_totp(json: &str) -> bool {
@@ -324,8 +318,7 @@ fn porte_totp(json: &str) -> bool {
 }
 
 fn cle_de_base(json: &str) -> Option<Zeroizing<String>> {
-    let mut c = serde_json::from_str::<ChampsSecrets>(json).ok()?;
-    c.db_key.take().map(Zeroizing::new)
+    serde_json::from_str::<ChampsSecrets>(json).ok()?.db_key
 }
 
 /// Contenu déchiffré en texte, sans copie laissée en mémoire si ce n'est pas de l'UTF-8.
@@ -429,6 +422,13 @@ impl MagasinProtege {
         }
         if let Ok(Some(v)) = self.ancien.get(ACCOUNT_SECRETS) {
             self.migrer_ancien(&v);
+            // Code TOTP du lot W1 migré : référence des échecs posée tout de suite (aucun échec),
+            // sinon la première connexion la croirait supprimée (attente de 5 min).
+            if self.methodes().totp
+                && let Some(dir) = self.dir.as_deref()
+            {
+                crate::auth_totp::poser_reference_si_absente(dir, self.protecteur.as_ref());
+            }
         }
     }
 
@@ -1457,6 +1457,24 @@ mod tests {
         m.migrer_au_demarrage();
         assert_eq!(m.methodes(), Methodes { hello: false, totp: true });
         assert!(!b.ancien.has(ACCOUNT_SECRETS), "ancien supprimé après ouverture vérifiée");
+    }
+
+    #[test]
+    fn migration_au_demarrage_code_w1_reference_des_echecs_posee() {
+        let b = Banc::new(true, false, &[]);
+        make_db(b.dir.path(), "cleancienne");
+        b.ancien.items.lock().insert(ACCOUNT_SECRETS.into(), json("cleancienne", Some("S")));
+        let (m, _) = b.ouvrir();
+
+        m.migrer_au_demarrage();
+
+        assert!(b.existe(crate::auth_totp::FICHIER_ECHECS_TOTP), "pas d'attente à la première connexion");
+    }
+
+    #[test]
+    fn cle_de_base_champ_invalide_apres_la_cle_refuse() {
+        assert!(cle_de_base(r#"{"db_key":"k","db_key":"l"}"#).is_none());
+        assert!(cle_de_base(r#"{"db_key":"k","totp_secret":5}"#).is_none());
     }
 
     #[test]

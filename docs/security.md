@@ -404,9 +404,18 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
   du TPM, sans bloquer la réinitialisation s'il ne peut pas l'être). Aucune donnée personnelle
   ne passe par le TPM. Une seule vérification de code à la fois (connexion, confirmation,
   configuration). Le code est comparé en temps constant, sans copie du code attendu dans une
-  chaîne. Limites acceptées : l'index est créé avec l'autorisation vide de la hiérarchie
-  propriétaire (Windows ne lui donne pas de mot de passe depuis Windows 10 1607 ; à vérifier
-  sur le Dell, §5 du plan W) ; un programme qui tourne sous le compte de l'utilisateur peut
+  chaîne. Code TOTP d'une installation du lot W1 migré au démarrage : la référence est posée
+  tout de suite (aucun échec), pas d'attente de 5 min à la première connexion. Référence
+  absente sur un TPM neuf (compteur sous 9) : le compteur est d'abord augmenté jusqu'à 9.
+  `TPM_RC_NV_RATE` : nouvel essai après 1 s (au plus ~5 s), les autres avertissements après
+  100 ms. **Création de l'index bloquée** : sur le Dell (15/12/2026), TBS refuse
+  `TPM2_NV_DefineSpace` à un processus non élevé (`TPM_E_COMMAND_BLOCKED`, 0x80280400, liste
+  de blocage de Windows ; `NV_Increment`/`NV_Read` passent). Le code TOTP est alors refusé
+  avec un message dédié (jamais de repli logiciel). **Décision requise** : créer l'index une
+  fois avec des droits d'administrateur (installeur par machine, ou invite UAC à la
+  configuration du TOTP). Le TOTP n'est jamais disponible sans TPM (repli logiciel de
+  développement compris). Limites acceptées : l'index est créé avec l'autorisation vide de la
+  hiérarchie propriétaire (vérifiée sur le Dell : `ownerAuthSet` = 0) ; un programme qui tourne sous le compte de l'utilisateur peut
   fabriquer une référence (clé publique du TPM) comme il peut déchiffrer `cle_totp.bin` — hors
   du modèle du TOTP (personne au clavier).
 - **Confirmation pour configurer le code TOTP** : prise au début de la configuration, valable

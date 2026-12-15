@@ -308,6 +308,10 @@ pub(crate) const MESSAGE_ECHECS_NON_ENREGISTRES: &str =
 
 pub(crate) const MESSAGE_COMPTEUR_INDISPONIBLE: &str =
     "Le compteur de tentatives de la puce de sécurité (TPM) est indisponible : vérification du code refusée. Redémarrez le poste puis réessayez ; si le problème continue, connectez-vous avec Windows Hello ou contactez le service informatique.";
+/// Windows refuse la création du compteur à un compte non administrateur (liste de blocage de
+/// TBS) : redémarrer n'y change rien. Création avec des droits d'administrateur : décision requise.
+pub(crate) const MESSAGE_COMPTEUR_BLOQUE: &str =
+    "Windows refuse à PCR Manager la création du compteur de tentatives de la puce de sécurité (TPM) : le code TOTP ne peut pas être utilisé sur ce poste pour l'instant. Connectez-vous avec Windows Hello ou contactez le service informatique.";
 
 // ── Échecs du code TOTP (décisions utilisateur du 15/12/2026) ────────────────
 // Chaque tentative augmente d'abord le compteur monotone du TPM (`compteur_tpm.rs`), AVANT la
@@ -368,7 +372,12 @@ impl CompteurEchecs {
             Some(b) if b <= actuel => b,
             // Code configuré : référence supprimée, abîmée ou fabriquée → attente la plus longue.
             _ if code_configure(&self.dir) => {
-                let b = actuel.saturating_sub(u64::from(ECHECS_SI_INCONNU));
+                // Compteur encore bas (TPM neuf) : augmenté jusqu'à pouvoir compter les 9 échecs.
+                let mut actuel = actuel;
+                while actuel < u64::from(ECHECS_SI_INCONNU) {
+                    actuel = p.compteur_augmenter().map_err(compteur_indisponible)?;
+                }
+                let b = actuel - u64::from(ECHECS_SI_INCONNU);
                 ecrire_base(&self.dir, p, b).map_err(|_| MESSAGE_ECHECS_NON_ENREGISTRES.to_string())?;
                 b
             }
@@ -387,6 +396,9 @@ impl CompteurEchecs {
 /// est journalisé pour le diagnostic.
 fn compteur_indisponible(e: crate::protection_cle::ErreurProtection) -> String {
     eprintln!("[totp] compteur du TPM indisponible : {}", e.0);
+    if crate::compteur_tpm::bloque_par_windows(&e) {
+        return MESSAGE_COMPTEUR_BLOQUE.to_string();
+    }
     MESSAGE_COMPTEUR_INDISPONIBLE.to_string()
 }
 
@@ -429,6 +441,28 @@ pub(crate) fn ecrire_base(dir: &std::path::Path, p: &dyn crate::protection_cle::
         let _ = std::fs::remove_file(&tmp);
     }
     r
+}
+
+/// Migration du code TOTP du lot W1 (`protection_cle::migrer_au_demarrage`) : référence posée
+/// à la valeur actuelle du compteur si elle n'existe pas encore (aucun échec). Sans effet si
+/// le compteur est indisponible (la première tentative le signalera).
+pub(crate) fn poser_reference_si_absente(dir: &std::path::Path, p: &dyn crate::protection_cle::ProtecteurCle) {
+    if std::fs::symlink_metadata(dir.join(FICHIER_ECHECS_TOTP)).is_ok() {
+        return;
+    }
+    let actuel = match p.compteur_lire() {
+        Ok(Some(v)) => Ok(v),
+        Ok(None) => p.compteur_augmenter(),
+        Err(e) => Err(e),
+    };
+    match actuel {
+        Ok(v) => {
+            if ecrire_base(dir, p, v).is_err() {
+                eprintln!("[totp] référence des échecs non enregistrée");
+            }
+        }
+        Err(e) => eprintln!("[totp] compteur du TPM indisponible : {}", e.0),
+    }
 }
 
 /// Démarrage : retient le dossier et le TPM. Aucune lecture ici (fil principal) : la référence
@@ -1008,6 +1042,64 @@ mod tests {
     }
 
     #[test]
+    fn engager_tentative_reference_supprimee_compteur_neuf_attente_maximale() {
+        // TPM neuf : compteur encore sous 9 quand la référence disparaît.
+        let poste = Poste::new(true);
+        poste.p.compteur_augmenter().unwrap();
+        poste.p.compteur_augmenter().unwrap();
+        let session = poste.lancer();
+
+        let r = engager_tentative(&session);
+
+        assert_eq!(r, Err(MESSAGE_ATTENTE.to_string()));
+        assert_eq!(*session.failed_totp.lock(), 9);
+        let restant = session.locked_until.lock().unwrap().saturating_duration_since(Instant::now());
+        assert!(restant.as_secs() >= 299, "attente la plus longue");
+    }
+
+    #[test]
+    fn poser_reference_si_absente_absente_aucun_echec_a_la_premiere_connexion() {
+        let poste = Poste::new(true);
+        poste.p.compteur_augmenter().unwrap();
+
+        poser_reference_si_absente(poste.dir.path(), poste.p.as_ref());
+
+        let session = poste.lancer();
+        engager_tentative(&session).unwrap();
+        assert_eq!(*session.failed_totp.lock(), 1);
+    }
+
+    #[test]
+    fn poser_reference_si_absente_index_inexistant_cree_le_compteur() {
+        let poste = Poste::new(true);
+
+        poser_reference_si_absente(poste.dir.path(), poste.p.as_ref());
+
+        assert_eq!(lire_base(poste.dir.path(), poste.p.as_ref()), Some(poste.compteur()));
+    }
+
+    #[test]
+    fn poser_reference_si_absente_presente_ne_la_remplace_pas() {
+        let poste = Poste::new(true);
+        poste.avec_echecs(3);
+        let avant = std::fs::read(poste.reference()).unwrap();
+
+        poser_reference_si_absente(poste.dir.path(), poste.p.as_ref());
+
+        assert_eq!(std::fs::read(poste.reference()).unwrap(), avant);
+    }
+
+    #[test]
+    fn poser_reference_si_absente_compteur_indisponible_aucun_fichier() {
+        let poste = Poste::new(true);
+        poste.p.refuser_compteur.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        poser_reference_si_absente(poste.dir.path(), poste.p.as_ref());
+
+        assert!(!poste.reference().exists());
+    }
+
+    #[test]
     fn engager_tentative_reference_abimee_code_configure_attente_maximale() {
         let poste = Poste::new(true);
         poste.avec_echecs(0);
@@ -1104,6 +1196,13 @@ mod tests {
 
         assert_eq!(r, Err(MESSAGE_COMPTEUR_INDISPONIBLE.to_string()));
         assert_eq!(*session.failed_totp.lock(), 0);
+    }
+
+    #[test]
+    fn compteur_indisponible_bloque_par_windows_message_sans_redemarrage() {
+        let e = crate::protection_cle::ErreurProtection("création du compteur (code TPM 0x80280400)".into());
+
+        assert_eq!(compteur_indisponible(e), MESSAGE_COMPTEUR_BLOQUE);
     }
 
     #[test]
