@@ -17,14 +17,18 @@ pub(crate) fn resolve_safe_document_path(base: &Path, chemin_relatif: &str) -> R
     let path = Path::new(chemin_relatif);
     let composants: Vec<std::path::Component> = path.components().collect();
     let nom_valide = |c: &std::path::Component| matches!(c, std::path::Component::Normal(n) if !n.to_string_lossy().starts_with('.'));
-    match composants.as_slice() {
-        [std::path::Component::Normal(dossier), fichier] if dossier.to_string_lossy() == "documents" && nom_valide(fichier) => {}
+    let fichier = match composants.as_slice() {
+        [std::path::Component::Normal(dossier), fichier] if dossier.to_string_lossy() == "documents" && nom_valide(fichier) => {
+            fichier.as_os_str()
+        }
         _ => return Err(INVALIDE.to_string()),
-    }
+    };
     if dossier_documents_lien(base) {
         return Err(INVALIDE.to_string());
     }
-    let abs = base.join(path);
+    // Reconstruit composant par composant : séparateurs natifs (`\\` sous Windows), jamais le
+    // `/` enregistré, que l'explorateur Windows pourrait mal interpréter.
+    let abs = base.join("documents").join(fichier);
     if std::fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(INVALIDE.to_string());
     }
@@ -220,8 +224,8 @@ fn copier_et_enregistrer(
     ext: &str,
 ) -> Result<Document, String> {
     let (entity_type, entity_id, type_document) = cible;
-    if let Err(e) = std::fs::copy(source, dest_path) {
-        eprintln!("[ERR] copie document: {}", e);
+    if let Err(e) = copier_document_prive(source, dest_path) {
+        eprintln!("[ERR] copie document: {:?}", e.kind());
         // Fichier peut-être partiellement copié.
         let _ = std::fs::remove_file(dest_path);
         return Err("Impossible de copier le fichier dans l'application. Vérifiez qu'il n'est pas ouvert dans un autre logiciel et qu'il reste de l'espace disque.".to_string());
@@ -253,6 +257,17 @@ fn copier_et_enregistrer(
             Err(e)
         }
     }
+}
+
+/// Copie `source` dans `dest`, fichier neuf privé (Unix 0600, Windows DACL protégée posée à la
+/// création, sans suivre un lien à son nom) rendu durable (`sync_all`, soit `FlushFileBuffers` sous
+/// Windows) avant l'enregistrement en base : après une coupure de courant, jamais une ligne
+/// `document` vers un fichier vide ou tronqué.
+fn copier_document_prive(source: &Path, dest: &Path) -> std::io::Result<()> {
+    let mut entree = std::fs::File::open(source)?;
+    let mut sortie = crate::fichiers_prives::creer_fichier_prive(dest)?;
+    std::io::copy(&mut entree, &mut sortie)?;
+    sortie.sync_all()
 }
 
 /// Préfixe des marqueurs d'écriture de documents non encore validée en base.
@@ -287,6 +302,8 @@ impl EcrituresEnCours {
         if dossier_documents_lien(base) {
             return Err(std::io::Error::other("dossier des documents invalide"));
         }
+        // Documents en clair : dossier privé (Windows : DACL protégée héritée par chaque fichier).
+        crate::fichiers_prives::proteger_dossier_ou_journaliser(&dossier, "des documents");
         let nom = std::ffi::OsString::from(format!("{PREFIXE_MARQUEUR}{}", Uuid::new_v4()));
         let marqueur = dossier.join(&nom);
         // Tenu AVANT sa création : un nettoyage concurrent ne le voit jamais sans protection
@@ -755,14 +772,46 @@ fn verifier_ouvrable(chemin: &Path) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn open_with_system_default(path: &std::path::Path) -> Result<(), String> {
-    std::process::Command::new("cmd")
-        .arg("/c")
-        .arg("start")
-        .arg("")
-        .arg(path)
+    // `explorer.exe` ouvre le fichier avec l'application par défaut, sans passer par `cmd.exe`
+    // (`&`, `^` ou `%` d'un chemin n'y sont jamais interprétés). Chemin absolu de l'exécutable
+    // (jamais un `explorer.exe` posé à côté de l'application) ; argument construit depuis le
+    // `OsStr` (sans perte) et toujours entre guillemets (un chemin Windows n'en contient jamais) :
+    // une virgule n'y est pas un séparateur.
+    use std::os::windows::process::CommandExt;
+    let explorateur = explorateur_systeme().ok_or_else(|| "Impossible d'ouvrir le fichier : dossier Windows introuvable.".to_string())?;
+    std::process::Command::new(explorateur)
+        .raw_arg(argument_entre_guillemets(path)?)
         .spawn()
         .map_err(|e| format!("Impossible d'ouvrir le fichier : {}", e))?;
     Ok(())
+}
+
+/// `<dossier Windows du système>\explorer.exe` (`GetSystemWindowsDirectoryW` : jamais le dossier
+/// Windows privé d'une session Bureau à distance, ni une variable d'environnement, ni le `PATH`).
+#[cfg(target_os = "windows")]
+fn explorateur_systeme() -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let mut tampon = vec![0u16; 1024];
+    // SAFETY: tampon de la taille annoncée.
+    let n = unsafe { windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW(Some(&mut tampon)) } as usize;
+    if n == 0 || n >= tampon.len() {
+        return None;
+    }
+    let dossier = std::path::PathBuf::from(std::ffi::OsString::from_wide(&tampon[..n]));
+    dossier.is_absolute().then(|| dossier.join("explorer.exe"))
+}
+
+/// `"<chemin>"` construit depuis le `OsStr` ; un guillemet dans le chemin est refusé.
+#[cfg(target_os = "windows")]
+fn argument_entre_guillemets(path: &std::path::Path) -> Result<std::ffi::OsString, String> {
+    use std::os::windows::ffi::OsStrExt;
+    if path.as_os_str().encode_wide().any(|c| c == u16::from(b'"')) {
+        return Err("Impossible d'ouvrir le fichier : chemin invalide.".to_string());
+    }
+    let mut argument = std::ffi::OsString::from("\"");
+    argument.push(path.as_os_str());
+    argument.push("\"");
+    Ok(argument)
 }
 
 #[cfg(target_os = "macos")]
@@ -782,6 +831,39 @@ fn open_with_system_default(_path: &std::path::Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_explorateur_par_chemin_absolu_du_systeme() {
+        let e = explorateur_systeme().unwrap();
+        assert!(e.is_absolute(), "{e:?}");
+        assert!(e.ends_with("explorer.exe"));
+        assert!(e.is_file(), "{e:?}");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_argument_entre_guillemets_sans_perte() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let a = argument_entre_guillemets(std::path::Path::new(r"C:\Doc s\a&b,c^%x%.pdf")).unwrap();
+        assert_eq!(a, std::ffi::OsString::from("\"C:\\Doc s\\a&b,c^%x%.pdf\""));
+        // Demi-paire UTF-16 isolée gardée telle quelle (jamais remplacée comme par `display()`).
+        let mut large: Vec<u16> = std::ffi::OsStr::new(r"C:\d\").encode_wide().collect();
+        large.push(0xD800);
+        let chemin = std::path::PathBuf::from(std::ffi::OsString::from_wide(&large));
+        let a = argument_entre_guillemets(&chemin).unwrap();
+        assert!(a.encode_wide().any(|c| c == 0xD800));
+        assert!(argument_entre_guillemets(std::path::Path::new("C:\\a\"b")).is_err());
+    }
+
+    #[test]
+    fn resolve_safe_document_path_separateurs_natifs() {
+        let base = std::path::Path::new("base");
+        let abs = resolve_safe_document_path(base, "documents/a.pdf").unwrap();
+        assert_eq!(abs, base.join("documents").join("a.pdf"));
+        #[cfg(target_os = "windows")]
+        assert!(!abs.as_os_str().to_string_lossy().contains('/'), "{abs:?}");
+    }
 
     fn db_documents() -> rusqlite::Connection {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
@@ -863,6 +945,18 @@ mod tests {
         let doc = importer_fichier_document(base.path(), &mut conn, &source, ("etablissement", 1, "enregistrement"), "source.pdf", Some(ancien)).unwrap();
         assert!(!base.path().join("documents/ancien.pdf").exists());
         assert!(base.path().join(&doc.chemin_relatif).exists());
+        assert_eq!(std::fs::read(base.path().join(&doc.chemin_relatif)).unwrap(), b"%PDF-1.4 b");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let m = std::fs::metadata(base.path().join(&doc.chemin_relatif)).unwrap();
+            assert_eq!(m.permissions().mode() & 0o777, 0o600);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            assert!(crate::fichiers_prives::fichier_prive_pour_test(&base.path().join(&doc.chemin_relatif)));
+            assert!(crate::fichiers_prives::dossier_prive_pour_test(&base.path().join("documents")));
+        }
         assert_eq!(nb_documents(&conn), 1);
     }
 
@@ -1053,7 +1147,7 @@ mod tests {
         let result = resolve_safe_document_path(&base, "documents/abc.pdf");
         assert!(result.is_ok());
         let resolved = result.unwrap();
-        assert!(resolved.to_string_lossy().contains("documents/abc.pdf"));
+        assert_eq!(resolved, base.join("documents").join("abc.pdf"));
     }
 
     #[test]
@@ -1276,36 +1370,33 @@ mod tests {
         assert_eq!(marqueurs(base.path()), 1);
     }
 
-    #[cfg(unix)]
     #[test]
     fn resolve_safe_document_path_dossier_documents_lien_refuse() {
         let base = tempfile::tempdir().unwrap();
         let ailleurs = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(ailleurs.path(), base.path().join("documents")).unwrap();
+        crate::fichiers_prives::lien_dossier_pour_test(&base.path().join("documents"), ailleurs.path());
 
         assert!(resolve_safe_document_path(base.path(), "documents/a.pdf").is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn nettoyer_ecritures_interrompues_dossier_lien_rien_supprime() {
         let base = tempfile::tempdir().unwrap();
         let ailleurs = tempfile::tempdir().unwrap();
         std::fs::write(ailleurs.path().join(format!("{PREFIXE_MARQUEUR}x")), "documents/a.pdf").unwrap();
         std::fs::write(ailleurs.path().join("a.pdf"), b"%PDF-").unwrap();
-        std::os::unix::fs::symlink(ailleurs.path(), base.path().join("documents")).unwrap();
+        crate::fichiers_prives::lien_dossier_pour_test(&base.path().join("documents"), ailleurs.path());
 
         nettoyer_ecritures_interrompues(base.path(), &db_documents());
 
         assert!(ailleurs.path().join("a.pdf").exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn ecritures_en_cours_commencer_dossier_lien_erreur() {
         let base = tempfile::tempdir().unwrap();
         let ailleurs = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(ailleurs.path(), base.path().join("documents")).unwrap();
+        crate::fichiers_prives::lien_dossier_pour_test(&base.path().join("documents"), ailleurs.path());
 
         assert!(EcrituresEnCours::commencer(base.path(), &["documents/a.pdf".to_string()]).is_err());
         assert_eq!(std::fs::read_dir(ailleurs.path()).unwrap().count(), 0);

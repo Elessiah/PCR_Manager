@@ -125,6 +125,13 @@ fn supprimer(path: &Path) -> std::io::Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
         Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
+        // Sous Windows, un lien vers un dossier ou une jonction (attribut dossier) s'efface comme
+        // un dossier vide (`remove_dir` retire le lien seul, sans suivre sa cible) ; un lien vers
+        // un fichier par `remove_file`, dont l'erreur est rendue telle quelle.
+        #[cfg(target_os = "windows")]
+        Ok(m) if m.is_symlink() && std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x10 != 0 => {
+            std::fs::remove_dir(path)
+        }
         Ok(_) => std::fs::remove_file(path),
     }
 }
@@ -198,6 +205,9 @@ pub fn effacer_tout(
     supprimer_cle_se: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     poser_marqueur(dir)?;
+    // Protection des dossiers du démarrage terminée (dossier tenu ouvert sans partage de
+    // suppression pendant celle-ci), et aucune autre pendant l'effacement.
+    let _protection = crate::fichiers_prives::sans_protection_en_cours();
 
     const ECHEC_DOCUMENTS: &str = "documents joints (dossier « documents », stockés en clair)";
     const ECHEC_BASE: &str = "base de données (fichiers « pcr.db »)";
@@ -481,18 +491,37 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn lien_documents_supprime_sans_toucher_sa_cible() {
         let dir = tempfile::tempdir().unwrap();
         let ailleurs = tempfile::tempdir().unwrap();
         std::fs::write(ailleurs.path().join("a.pdf"), b"%PDF-").unwrap();
-        std::os::unix::fs::symlink(ailleurs.path(), dir.path().join("documents")).unwrap();
+        crate::fichiers_prives::lien_dossier_pour_test(&dir.path().join("documents"), ailleurs.path());
         let store = FakeStore::with(&[]);
         let kc = keychain(&store, dir.path());
         effacer_tout(dir.path(), &kc, || Ok(())).unwrap();
         assert!(std::fs::symlink_metadata(dir.path().join("documents")).is_err());
         assert!(ailleurs.path().join("a.pdf").exists());
+    }
+
+    /// Lien symbolique de fichier à la place de `pcr.db` : le lien seul est supprimé (sa cible
+    /// reste) ; sous Windows, sans repli sur `remove_dir` (réservé aux liens de dossier).
+    #[test]
+    fn lien_de_fichier_supprime_sans_toucher_sa_cible() {
+        let dir = tempfile::tempdir().unwrap();
+        let ailleurs = tempfile::tempdir().unwrap();
+        let cible = ailleurs.path().join("autre.db");
+        std::fs::write(&cible, b"garde").unwrap();
+        #[cfg(unix)]
+        let cree = std::os::unix::fs::symlink(&cible, dir.path().join("pcr.db")).is_ok();
+        #[cfg(target_os = "windows")]
+        let cree = std::os::windows::fs::symlink_file(&cible, dir.path().join("pcr.db")).is_ok();
+        if !cree {
+            return; // Windows sans mode développeur : liens de fichier non autorisés.
+        }
+        supprimer(&dir.path().join("pcr.db")).unwrap();
+        assert!(std::fs::symlink_metadata(dir.path().join("pcr.db")).is_err());
+        assert_eq!(std::fs::read(&cible).unwrap(), b"garde");
     }
 
     #[test]

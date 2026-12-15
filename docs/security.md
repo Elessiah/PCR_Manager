@@ -236,10 +236,87 @@ une ancienne clé refusée garde toujours la connexion bloquée (décision du lo
 
 ## Stockage des fichiers
 
-- **Base de données** : fichier `pcr.db` dans le répertoire de données de l'application (`app_local_data_dir()` déterminé via la crate `directories`), typiquement `%APPDATA%/PCR Manager/` sous Windows ou `~/Library/Application Support/PCR Manager/` sous macOS.
+- **Base de données** : fichier `pcr.db` dans le répertoire de données de l'application (`app_local_data_dir()` déterminé via la crate `directories`), soit `%LOCALAPPDATA%\PCRManager\` sous Windows (dossier local, jamais itinérant : décision du 15/12/2026) ou `~/Library/Application Support/PCRManager/` sous macOS. Sous Windows, ce dossier et `documents/` sont privés (voir « Fichiers et dossiers privés sous Windows »).
 - **Documents** (K-Bis, PDFs) : stockés dans un sous-dossier `documents/` du même répertoire. La base de données conserve uniquement le chemin relatif de chaque document.
 - **Rapports des contrôles et maintenances (lot H)** : les rapports PDF des contrôles qualité, des vérifications techniques, des pannes (bon d'intervention) et des maintenances préventives sont stockés **en clair** dans `documents/`, comme le K-bis. Décision confirmée explicitement par l'utilisateur (05/12/2026). Ils ne quittent le poste que par la sauvegarde chiffrée (format v4, tous les documents inclus) ou par « Enregistrer sous… », à l'endroit choisi par l'utilisateur. Le PDF de la grille de VT interne est généré en mémoire et enregistré seulement là où l'utilisateur le choisit (aucun fichier temporaire).
 - **Contrôles des documents joints** : un rapport de contrôle ou de maintenance est uniquement un PDF (extension `.pdf` et signature `%PDF-`) ; tout autre document doit commencer par la signature de son format (PDF, JPG, PNG, DOC, DOCX), à l'ajout comme à l'import d'une sauvegarde (contrôle fait sur la copie dans `documents/`). Un chemin enregistré n'est accepté que sous la forme exacte `documents/<nom>` (ni sous-dossier, ni `..`, ni lien symbolique, ni dossier `documents/` remplacé par un lien) ; seul un fichier ordinaire PDF, JPG, PNG, DOC ou DOCX est ouvert avec l'application par défaut (jamais un exécutable ni un paquet d'application) ; un fichier source qui n'est pas un fichier ordinaire est refusé et la taille (50 Mo) est vérifiée aussi sur la copie. Les fichiers écrits avant la validation d'une transaction (import, ajout), comme ceux à supprimer après la validation (suppression ou remplacement d'un document, d'un travailleur, d'un établissement, d'un appareil, d'un contrôle ou d'une maintenance), sont notés dans un marqueur `documents/.ecritures-en-cours-<uuid>` (noms aléatoires seulement) : après un arrêt brutal, les fichiers notés qui ne sont plus référencés en base sont supprimés à l'ouverture suivante de la base (jamais pendant qu'une base est déjà ouverte). Les textes d'une vérification importée ne complètent une vérification de ce poste que s'ils respectent les bornes de la saisie ; une sauvegarde que l'import refuserait (taille, nombre de lignes ou de documents) n'est jamais exportée. La suppression d'un travailleur ou d'un établissement supprime aussi ses documents (lignes et fichiers).
+
+## Fichiers et dossiers privés sous Windows (lot W1, 15/12/2026)
+
+Module `src-tauri/src/fichiers_prives.rs` (crate `windows`, API Win32 ; décisions de
+l'utilisateur du 15/12/2026, « le plus moderne, le plus sécurisé »).
+
+- **Dossier de l'application et `documents/`** : DACL **protégée** (l'héritage de
+  `%LOCALAPPDATA%` est coupé) avec deux entrées seulement, contrôle total pour l'utilisateur
+  courant (SID du jeton du processus) et pour `SYSTEM` (sauvegarde, BitLocker, antivirus) ; le
+  groupe Administrateurs n'y figure plus. Posée au démarrage (`setup`), à la création du dossier
+  avant l'ouverture de la base, et sur `documents/` et `sauvegardes-en-cours/` quand on y écrit.
+  Héritée par tout fichier créé dedans (base SQLCipher, journaux SQLite, documents) et propagée
+  au contenu existant par le système (entrées héritées remplacées). Déjà en place : rien n'est
+  modifié. La DACL du dossier est posée d'un bloc (si cette pose échoue, rien n'est changé et
+  l'échec est journalisé sans chemin) ; pendant la pose, le dossier est ouvert sans partage de
+  suppression (ni renommé ni remplacé par une jonction avant la lecture de son contenu). La
+  propagation du système ne traverse pas une jonction du contenu (vérifié par test). Si elle
+  n'atteint pas un fichier (verrouillé, entrée de refus), elle est reprise au démarrage suivant :
+  un fichier direct qui hérite encore d'un autre compte reçoit les droits du dossier (pas à chaque
+  écriture, qui ouvrirait sinon tous les documents). Au démarrage, elle tourne dans un fil à part (la première
+  propagation sur une installation existante ne retarde pas la fenêtre). Un
+  administrateur peut toujours prendre possession du dossier : la protection vise les autres
+  comptes standard et les processus d'autres utilisateurs.
+- **Fichiers sensibles, temporaires ou « en cours »** du dossier de l'application (là où macOS crée en `0600`) : la même
+  DACL privée (non héritable) est posée **par `CreateFileW` à la création** (aucun instant avec
+  les droits hérités du dossier), en `CREATE_NEW` avec `FILE_FLAG_OPEN_REPARSE_POINT` (un
+  fichier ou un lien déjà présent fait échouer la création). Concerne : documents écrits par
+  l'import d'une sauvegarde et par l'ajout d'un document, sauvegardes en cours.
+- **Liens et jonctions** (équivalent de `O_NOFOLLOW`) : les vérifications existantes
+  (`symlink_metadata`) voient aussi les jonctions sous Windows ; à l'ouverture, les fichiers en
+  cours et les documents relus pour l'export sont ouverts avec `FILE_FLAG_OPEN_REPARSE_POINT`
+  puis refusés si l'objet ouvert est un lien ou une jonction (étiquette « substitut de nom ») ;
+  un autre point d'analyse (déduplication, WOF, fichier d'un fournisseur cloud) est rouvert et
+  accepté s'il s'agit du même fichier. La pose de la DACL d'un dossier refuse aussi un dossier remplacé
+  par une jonction (jamais de DACL posée sur la cible).
+- **Durabilité** : `File::sync_all` appelle `FlushFileBuffers` sous Windows (`F_FULLFSYNC` sous
+  macOS) ; un document ajouté est maintenant synchronisé avant son enregistrement en base, comme
+  ceux de l'import. La sauvegarde enregistrée est écrite dans un temporaire synchronisé puis
+  renommée par `MoveFileExW` avec `MOVEFILE_WRITE_THROUGH` (rendu une fois le renommage écrit
+  sur le disque) ; sous Unix, le dossier parent est synchronisé.
+- **Ouverture d'un document** : `<dossier Windows>\explorer.exe "<chemin>"` (application par
+  défaut ; chemin absolu de l'exécutable par `GetSystemWindowsDirectoryW` (jamais le dossier Windows
+  privé d'une session Bureau à distance), chemin reconstruit avec des `\` ; jamais un `explorer.exe`
+  posé à côté de l'application ; argument construit sans perte depuis le chemin), jamais
+  `cmd /c start` (un `&`, `^` ou `%` du chemin serait interprété par `cmd.exe`).
+- **Secrets** (`secrets.rs`) : sous Windows, Gestionnaire d'identifiants (identifiant générique
+  `secrets_v2.PCRManager`, DPAPI de la session), choisi explicitement, écrit en persistance
+  **locale** (`CRED_PERSIST_LOCAL_MACHINE`) : jamais recopié par un profil itinérant ni vers un
+  autre poste du domaine (`keyring` écrit en `CRED_PERSIST_ENTERPRISE`, itinérant) ; un
+  identifiant déjà écrit en itinérant passe en local à sa première lecture, **sans réécrire son
+  secret** (`CRED_PRESERVE_CREDENTIAL_BLOB` : une valeur plus récente écrite par une autre instance
+  n'est jamais remplacée ; un échec laisse l'identifiant intact) ; jamais pendant la relecture de
+  contrôle d'une réinitialisation (qui ne fait qu'effacer). Le secret lu est effacé de la mémoire
+  rendue par le système avant sa libération, et un contenu au-delà de 2 560 octets est refusé avec
+  une erreur claire. Limite acceptée : un profil itinérant partagé par deux postes n'a jamais été un
+  usage prévu (une seule base par poste, transfert par sauvegarde chiffrée) ; avec l'ancienne
+  persistance, chaque poste remplaçait déjà la clé de l'autre. Ce n'est **pas** la
+  protection finale : le lot W2 enveloppe la clé de la base par le TPM avec Windows Hello ou le
+  code TOTP, branché sur le même trait `SecretStore`.
+- **Limites acceptées (W1)** : le refus des liens et jonctions porte sur le dernier nom du
+  chemin ; un dossier parent (`documents/`, `sauvegardes-en-cours/`) remplacé par une jonction
+  entre sa vérification et l'ouverture serait suivi (comme `O_NOFOLLOW` sous macOS). Il faut
+  pour cela un programme qui tourne déjà sous le compte de l'utilisateur, seul autorisé par la
+  DACL à modifier le dossier. La sauvegarde chiffrée enregistrée par l'utilisateur garde les
+  droits du dossier choisi (pas de DACL privée), pour rester importable depuis un autre poste ; les fichiers enregistrés par l'utilisateur à l'emplacement de son
+  choix (PDF, « Enregistrer sous… », modèle Excel) gardent les droits du dossier choisi ; un
+  partage réseau ou une clé FAT/exFAT peut ignorer la DACL du temporaire de sauvegarde (contenu
+  toujours chiffré). Les DACL nomment le SID du compte : si le profil Windows est recréé (nouveau
+  SID) ou si le dossier est recopié tel quel vers un autre compte ou un autre poste, l'application
+  ne peut plus le lire ; un administrateur le récupère (`takeown /r` puis `icacls /reset /t`).
+  Le seul transfert prévu entre postes reste la sauvegarde chiffrée. Durcissement complémentaire
+  (indexation, vidages mémoire) : lot W5.
+  Si la DACL d'un dossier ne peut pas être posée (par exemple dossier dont un administrateur est
+  propriétaire), l'application continue avec les droits existants (hérités de
+  `%LOCALAPPDATA%`, déjà réservé au compte) et seul le journal le signale, sans chemin
+  (décision utilisateur W1-Q2 : rien n'est changé si la pose échoue) ; l'utilisateur n'est pas
+  prévenu à l'écran.
 
 ## Surface IPC
 
@@ -388,7 +465,7 @@ inversement).
 - **Import tout ou rien** : le contenu d'un document n'est écrit qu'une fois son morceau
   authentifié, et il n'est utilisé (référencé en base) qu'après l'authentification du dernier
   morceau, la validation de tout le contenu et celle de la transaction. Pendant la lecture, les
-  documents sont écrits dans `documents/` (droits `0600`, noms aléatoires que rien ne
+  documents sont écrits dans `documents/` (droits `0600`, sous Windows DACL privée, noms aléatoires que rien ne
   référence), sous un marqueur d'écritures en cours (`.ecritures-en-cours-*`) noté sur le disque
   avant chaque fichier, et supprimés si la suite du fichier est refusée, si l'import échoue, en
   cas de déconnexion ou de panique (suppression dans `Drop`). Après un arrêt brutal, ils sont
@@ -401,8 +478,9 @@ inversement).
   le fichier sans rien écrire.
 - **Fichiers en cours** : la sauvegarde préparée à l'export et le fichier transmis par la fenêtre
   à l'import sont dans `sauvegardes-en-cours/` du dossier de l'application (droits `0700` /
-  `0600`, nom aléatoire de 128 bits, aucun lien suivi : vérifié avant l'ouverture, puis
-  `O_NOFOLLOW`, présent sur macOS 10.15), **toujours chiffrés** ; supprimés quand la fenêtre se ferme ou que la page est
+  `0600`, sous Windows DACL privée, nom aléatoire de 128 bits, aucun lien suivi : vérifié avant
+  l'ouverture, puis `O_NOFOLLOW` sur macOS ou `FILE_FLAG_OPEN_REPARSE_POINT` et refus d'un point
+  d'analyse sous Windows), **toujours chiffrés** ; supprimés quand la fenêtre se ferme ou que la page est
   quittée (même pendant un export ou une transmission), en cas d'échec (y compris un fil
   interrompu), à l'export ou à l'import suivant, après un import validé, au démarrage de
   l'application pour ceux d'une exécution précédente, et par la réinitialisation — jamais à une
@@ -411,7 +489,8 @@ inversement).
   documents sont déjà en clair, décision du 05/12/2026). La fenêtre n'échange que des tranches
   du fichier **chiffré** (4 Mo, en base64) et un identifiant, jamais un chemin.
 - **Enregistrement** : recopie au fil de l'eau avec l'enregistrement sûr du lot Q (temporaire
-  `O_EXCL` `0600`, synchronisation `F_FULLFSYNC` avec repli, renommage, fichier en lecture seule
+  `O_EXCL` `0600` (sous Windows, droits hérités du dossier choisi), synchronisation `F_FULLFSYNC` avec repli ou
+  `FlushFileBuffers`, renommage, fichier en lecture seule
   refusé).
 - **Session** : revérifiée, à l'export comme à l'import et à l'analyse, après la dérivation,
   avant chaque document et tous les 16 Mio de documents ; à l'export, encore une fois après
@@ -488,7 +567,9 @@ inversement).
   devra donc venir de crates Rust embarquées (maintenues, vecteurs officiels FIPS 203 en tests,
   MSRV et compilation pour macOS 10.15 vérifiées, `cargo audit` propre).
 - **Trousseau de macOS** : algorithmes choisis par macOS, hors de portée de l'application.
-- **Documents joints en clair** (décision du 05/12/2026) : seul FileVault les protège sur le disque.
+- **Documents joints en clair** (décision du 05/12/2026) : seul le chiffrement du disque les
+  protège (FileVault sur macOS, BitLocker sous Windows, lot W0) ; sous Windows, la DACL privée
+  de `documents/` les ferme aux autres comptes standard.
 - **Anciennes sauvegardes** : une sauvegarde déjà écrite garde sa protection d'origine. Une
   sauvegarde `PCREXP01`, ou `PCREXP02` avec un code de 10 caractères (≈ 49,5 bits), est bien moins
   résistante à une recherche exhaustive hors ligne qu'une nouvelle (16 caractères, ≈ 79 bits) ;

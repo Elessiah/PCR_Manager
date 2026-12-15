@@ -191,6 +191,14 @@ depuis le tag et remplace les fichiers de la release.
 
 ### Builds intermédiaires
 
+Windows (lot W1) : le job **Rust · Windows** (`windows-latest`) lance clippy (`-D warnings`),
+`cargo test` (dont les tests des DACL et des jonctions) puis construit un installeur NSIS **non
+signé** (artefact `pcr-manager-windows-nsis`, 14 jours ; la signature arrive au lot W5).
+OpenSSL se compile avec le Strawberry Perl du runner (`PERL`), sans NASM (`no-asm`). Le fuseau
+du runner est mis sur Europe/Paris (`tzutil`). La CI Rust macOS (clippy, tests) est retirée ;
+les tests Rust tournent aussi sous Linux, et le `.dmg` ci-dessous est encore construit
+jusqu'au lot W5 / W7.
+
 Chaque exécution de la CI (PR et `main`) qui touche du code produit aussi un `.dmg` **non signé**
 téléchargeable dans les artefacts du run (*Actions → CI → run → Artifacts*, conservé 90 jours).
 
