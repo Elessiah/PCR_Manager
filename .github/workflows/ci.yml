@@ -308,6 +308,8 @@ jobs:
           shared-key: linux-debug
       - name: Dépendances système Linux (WebKitGTK…)
         run: |
+          # Dépôt Microsoft de l'image (inutile ici) : il répond parfois 403 et fait échouer apt-get update.
+          sudo grep -l -s packages.microsoft.com /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf
       - run: mkdir -p dist
