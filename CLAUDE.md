@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Platform
 
-**Windows 11 (Dell Vostro 16 5630).** Code macOS conservé, inactif, jusqu'à W7 (décision utilisateur du 15/12/2026, lot W : `docs/plan-migration-windows.md`). Le code propre à Windows va derrière `#[cfg(target_os = "windows")]` ; le code macOS reste derrière `#[cfg(target_os = "macos")]` jusqu'à son retrait au lot W7. Les règles « Frontend compatible avec le WebKit des Mac anciens » restent en vigueur jusqu'au lot W4.
+**Windows 11 (Dell Vostro 16 5630).** Code macOS conservé, inactif, jusqu'à W7 (décision utilisateur du 15/12/2026, lot W : `docs/plan-migration-windows.md`). Le code propre à Windows va derrière `#[cfg(target_os = "windows")]` ; le code macOS reste derrière `#[cfg(target_os = "macos")]` jusqu'à son retrait au lot W7. Le frontend cible WebView2 depuis le lot W4 (voir « Frontend pour WebView2 »).
 
 ## Données ultra sensibles — protection absolue
 
