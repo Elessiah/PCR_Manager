@@ -1087,7 +1087,7 @@ pub(crate) fn ecrire_documents(base: &Path, payload: &ExportPayload, a_ecrire: &
             .and_then(contenu_document)
             .and_then(|octets| {
                 let abs = crate::commands::document::resolve_safe_document_path(base, &d.chemin_relatif).ok()?;
-                // Document en clair : privé dès sa création, jamais à travers un lien, durable
+                // Document en clair : privé dès sa création, sans suivre un lien à son nom, durable
                 // avant la validation de l'import.
                 crate::fichiers_prives::ecrire_fichier_prive(&abs, &octets).ok()
             })
@@ -1423,7 +1423,7 @@ mod tests {
             let m = std::fs::metadata(dir.path().join(&ecrits[0])).unwrap();
             assert_eq!(m.permissions().mode() & 0o777, 0o600);
         }
-        #[cfg(windows)]
+        #[cfg(target_os = "windows")]
         assert!(crate::fichiers_prives::fichier_prive_pour_test(&dir.path().join(&ecrits[0])));
     }
 

@@ -853,7 +853,7 @@ impl DocumentsPrepares {
         let chemin = self.chemin_reserve(ext)?;
         let abs = crate::commands::document::resolve_safe_document_path(&self.base, &chemin).map_err(io::Error::other)?;
         // Document en clair : lisible par le seul utilisateur dès sa création (Unix 0600, Windows
-        // DACL privée), jamais à travers un lien.
+        // DACL privée), sans suivre un lien à son nom.
         let f = crate::fichiers_prives::creer_fichier_prive(&abs)?;
         self.chemins.push(chemin.clone());
         self.courant = Some((f, chemin));
@@ -1648,7 +1648,7 @@ mod tests {
         assert!(descriptions_dans_les_bornes(&[juste]));
     }
 
-    /// Fichier en cours ouvert sans suivre de lien ; jamais créé par l'ouverture.
+    /// Fichier en cours ouvert sans suivre un lien à son nom ; jamais créé par l'ouverture.
     #[test]
     fn fichier_en_cours_ouvert_sans_creation_ni_lien() {
         let dir = tempfile::tempdir().unwrap();
@@ -1765,9 +1765,9 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(fs::metadata(dir.path().join(&a.chemin_relatif)).unwrap().permissions().mode() & 0o777, 0o600);
         }
-        #[cfg(windows)]
+        #[cfg(target_os = "windows")]
         assert!(crate::fichiers_prives::fichier_prive_pour_test(&dir.path().join(&a.chemin_relatif)));
-        #[cfg(windows)]
+        #[cfg(target_os = "windows")]
         assert!(crate::fichiers_prives::dossier_prive_pour_test(&dir.path().join("documents")));
         // Import validé avec le seul document A : C supprimé, marqueur retiré.
         prep.garder(std::slice::from_ref(&a.chemin_relatif));
@@ -1873,7 +1873,7 @@ mod tests {
             let m = fs::metadata(chemin_en_cours(dir.path(), Sens::Export, &j).unwrap()).unwrap();
             assert_eq!(m.permissions().mode() & 0o777, 0o600);
         }
-        #[cfg(windows)]
+        #[cfg(target_os = "windows")]
         {
             assert!(crate::fichiers_prives::fichier_prive_pour_test(&chemin_en_cours(dir.path(), Sens::Export, &j).unwrap()));
             assert!(crate::fichiers_prives::dossier_prive_pour_test(&dir.path().join(DOSSIER_EN_COURS)));
@@ -1907,7 +1907,7 @@ mod tests {
     /// Windows : un lien symbolique posé à la place du fichier en cours APRÈS la vérification
     /// du chemin n'est pas suivi à l'ouverture (`FILE_FLAG_OPEN_REPARSE_POINT` puis refus). Lien
     /// impossible à créer sans le mode développeur : test limité à la vérification du chemin.
-    #[cfg(windows)]
+    #[cfg(target_os = "windows")]
     #[test]
     fn windows_fichier_en_cours_lien_refuse() {
         let dir = tempfile::tempdir().unwrap();

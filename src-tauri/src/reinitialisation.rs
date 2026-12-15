@@ -127,7 +127,7 @@ fn supprimer(path: &Path) -> std::io::Result<()> {
         Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
         // Sous Windows, un lien vers un dossier ou une jonction s'efface comme un dossier vide
         // (`remove_dir` retire le lien seul, sans suivre sa cible) ; `remove_file` y échoue.
-        #[cfg(windows)]
+        #[cfg(target_os = "windows")]
         Ok(m) if m.is_symlink() => std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path)),
         Ok(_) => std::fs::remove_file(path),
     }

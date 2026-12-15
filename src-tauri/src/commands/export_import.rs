@@ -4268,9 +4268,14 @@ fn ecrire_fichier_atomique_depuis(dest: &std::path::Path, source: &mut dyn Read)
     nom_tmp.push(format!(".{}.tmp", suffixe));
     let tmp = dest.with_file_name(nom_tmp);
 
-    // Temporaire créé lisible par le seul utilisateur (Unix : 0600 ; Windows : DACL protégée
-    // utilisateur + SYSTEM posée à la création), sans suivre de lien (`create_new`).
-    let mut f = match crate::fichiers_prives::creer_fichier_prive(&tmp) {
+    // Temporaire créé sans suivre de lien (`create_new`). Unix : lisible par le seul utilisateur
+    // (0600). Windows : droits hérités du dossier choisi, sans DACL privée : la sauvegarde est
+    // chiffrée et doit rester lisible sur le poste qui l'importe (clé USB, partage réseau).
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut f = match options.open(&tmp) {
         Ok(f) => f,
         // Aucune entrée ne peut être créée dans ce dossier : écriture directe, comme avant
         // (refusée à son tour si le fichier lui-même n'est pas modifiable).
@@ -4278,8 +4283,8 @@ fn ecrire_fichier_atomique_depuis(dest: &std::path::Path, source: &mut dyn Read)
         Err(e) => return Err(e),
     };
     // Fichier remplacé : ses droits Unix (et, sous Windows, son attribut lecture seule) sont
-    // gardés, comme avec `fs::write` ; sa DACL Windows devient la DACL privée. Nouveau fichier :
-    // privé. `synchroniser` : `FlushFileBuffers` sous Windows, `F_FULLFSYNC` sous macOS.
+    // gardés, comme avec `fs::write` ; nouveau fichier : 0600 sous Unix. `synchroniser` :
+    // `FlushFileBuffers` sous Windows, `F_FULLFSYNC` sous macOS.
     let resultat = std::io::copy(source, &mut f)
         .and_then(|_| match &existant {
             Some(m) => f.set_permissions(m.permissions()),
@@ -5155,14 +5160,12 @@ mod tests {
         ecrire_fichier_atomique_depuis(&dest, &mut std::io::Cursor::new(&contenu)).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), contenu);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
-        // Windows : le fichier remplacé porte la DACL privée posée à la création du temporaire.
-        #[cfg(windows)]
-        assert!(crate::fichiers_prives::fichier_prive_pour_test(&dest));
     }
 
-    /// Nouveau fichier : privé (Unix 0600 ; Windows DACL utilisateur + SYSTEM protégée).
+    /// Nouveau fichier : 0600 sous Unix ; sous Windows, droits hérités du dossier choisi (pas de
+    /// DACL privée : la sauvegarde chiffrée doit pouvoir être importée depuis un autre compte).
     #[test]
-    fn ecriture_atomique_nouveau_fichier_prive() {
+    fn ecriture_atomique_nouveau_fichier_droits_selon_la_plateforme() {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("nouvelle.pcrexp");
         ecrire_fichier_atomique(&dest, b"chiffre").unwrap();
@@ -5172,8 +5175,8 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(fs::metadata(&dest).unwrap().permissions().mode() & 0o777, 0o600);
         }
-        #[cfg(windows)]
-        assert!(crate::fichiers_prives::fichier_prive_pour_test(&dest));
+        #[cfg(target_os = "windows")]
+        assert!(!crate::fichiers_prives::fichier_prive_pour_test(&dest));
     }
 
     #[test]

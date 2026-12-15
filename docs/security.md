@@ -256,17 +256,17 @@ l'utilisateur du 15/12/2026, « le plus moderne, le plus sécurisé »).
   modifié. Si la pose échoue, rien n'est changé et l'échec est journalisé sans chemin. Un
   administrateur peut toujours prendre possession du dossier : la protection vise les autres
   comptes standard et les processus d'autres utilisateurs.
-- **Fichiers sensibles, temporaires ou « en cours »** (là où macOS crée en `0600`) : la même
+- **Fichiers sensibles, temporaires ou « en cours »** du dossier de l'application (là où macOS crée en `0600`) : la même
   DACL privée (non héritable) est posée **par `CreateFileW` à la création** (aucun instant avec
   les droits hérités du dossier), en `CREATE_NEW` avec `FILE_FLAG_OPEN_REPARSE_POINT` (un
   fichier ou un lien déjà présent fait échouer la création). Concerne : documents écrits par
-  l'import d'une sauvegarde et par l'ajout d'un document, sauvegardes en cours, temporaire de
-  l'enregistrement d'une sauvegarde (le fichier remplacé prend alors la DACL privée).
+  l'import d'une sauvegarde et par l'ajout d'un document, sauvegardes en cours.
 - **Liens et jonctions** (équivalent de `O_NOFOLLOW`) : les vérifications existantes
   (`symlink_metadata`) voient aussi les jonctions sous Windows ; à l'ouverture, les fichiers en
   cours et les documents relus pour l'export sont ouverts avec `FILE_FLAG_OPEN_REPARSE_POINT`
-  puis refusés si l'objet ouvert est un point d'analyse : aucun lien posé entre la vérification
-  et l'ouverture n'est suivi. La pose de la DACL d'un dossier refuse aussi un dossier remplacé
+  puis refusés si l'objet ouvert est un lien ou une jonction (étiquette « substitut de nom ») ;
+  un autre point d'analyse (déduplication, WOF, fichier d'un fournisseur cloud) est rouvert et
+  accepté s'il s'agit du même fichier. La pose de la DACL d'un dossier refuse aussi un dossier remplacé
   par une jonction (jamais de DACL posée sur la cible).
 - **Durabilité** : `File::sync_all` appelle `FlushFileBuffers` sous Windows (`F_FULLFSYNC` sous
   macOS) ; un document ajouté est maintenant synchronisé avant son enregistrement en base, comme
@@ -276,7 +276,12 @@ l'utilisateur du 15/12/2026, « le plus moderne, le plus sécurisé »).
   `secrets_v2.PCRManager`, DPAPI de la session), choisi explicitement. Ce n'est **pas** la
   protection finale : le lot W2 enveloppe la clé de la base par le TPM avec Windows Hello ou le
   code TOTP, branché sur le même trait `SecretStore`.
-- **Limites acceptées (W1)** : les fichiers enregistrés par l'utilisateur à l'emplacement de son
+- **Limites acceptées (W1)** : le refus des liens et jonctions porte sur le dernier nom du
+  chemin ; un dossier parent (`documents/`, `sauvegardes-en-cours/`) remplacé par une jonction
+  entre sa vérification et l'ouverture serait suivi (comme `O_NOFOLLOW` sous macOS). Il faut
+  pour cela un programme qui tourne déjà sous le compte de l'utilisateur, seul autorisé par la
+  DACL à modifier le dossier. La sauvegarde chiffrée enregistrée par l'utilisateur garde les
+  droits du dossier choisi (pas de DACL privée), pour rester importable depuis un autre poste ; les fichiers enregistrés par l'utilisateur à l'emplacement de son
   choix (PDF, « Enregistrer sous… », modèle Excel) gardent les droits du dossier choisi ; un
   partage réseau ou une clé FAT/exFAT peut ignorer la DACL du temporaire de sauvegarde (contenu
   toujours chiffré). Durcissement complémentaire (indexation, vidages mémoire) : lot W5.
@@ -452,7 +457,7 @@ inversement).
   documents sont déjà en clair, décision du 05/12/2026). La fenêtre n'échange que des tranches
   du fichier **chiffré** (4 Mo, en base64) et un identifiant, jamais un chemin.
 - **Enregistrement** : recopie au fil de l'eau avec l'enregistrement sûr du lot Q (temporaire
-  `O_EXCL` `0600` ou DACL privée sous Windows, synchronisation `F_FULLFSYNC` avec repli ou
+  `O_EXCL` `0600` (sous Windows, droits hérités du dossier choisi), synchronisation `F_FULLFSYNC` avec repli ou
   `FlushFileBuffers`, renommage, fichier en lecture seule
   refusé).
 - **Session** : revérifiée, à l'export comme à l'import et à l'analyse, après la dérivation,

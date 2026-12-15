@@ -5,8 +5,11 @@
 //!   Administrateurs. Posée au démarrage sur le dossier de l'application (`%LOCALAPPDATA%\PCRManager`)
 //!   et sur `documents/` (héritée par leur contenu), et posée **à la création** (aucun instant
 //!   où le fichier aurait les droits hérités) sur chaque fichier sensible, temporaire ou « en
-//!   cours ». Un point d'analyse (lien symbolique, jonction) n'est jamais suivi : ouverture avec
-//!   `FILE_FLAG_OPEN_REPARSE_POINT` puis refus si l'objet ouvert en est un.
+//!   cours ». Un lien symbolique ou une jonction au **dernier** nom du chemin n'est jamais
+//!   suivi : ouverture avec `FILE_FLAG_OPEN_REPARSE_POINT` puis refus si l'objet ouvert en est
+//!   un (comme `O_NOFOLLOW`). Les dossiers parents sont vérifiés par les appelants avant
+//!   l'ouverture (`symlink_metadata`), sans garantie contre un échange entre la vérification et
+//!   l'ouverture : limite acceptée, documentée dans `docs/security.md`.
 //! - **Unix** : fichiers créés en 0600, dossiers en 0700, `O_NOFOLLOW` sur macOS (comme avant).
 //!
 //! Aucun chemin ni aucune donnée n'est journalisé : seulement la nature de l'erreur.
@@ -19,11 +22,11 @@ use std::path::Path;
 /// lecture et écriture, lisible par le seul utilisateur (Windows : DACL protégée utilisateur +
 /// SYSTEM posée à la création ; Unix : 0600).
 pub(crate) fn creer_fichier_prive(chemin: &Path) -> io::Result<File> {
-    #[cfg(windows)]
+    #[cfg(target_os = "windows")]
     {
         windows_acl::creer_fichier_prive(chemin)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(target_os = "windows"))]
     {
         let mut options = OpenOptions::new();
         options.read(true).write(true).create_new(true);
@@ -50,7 +53,7 @@ pub(crate) fn ecrire_fichier_prive(chemin: &Path, octets: &[u8]) -> io::Result<(
 /// (`FILE_FLAG_OPEN_REPARSE_POINT`, puis refus d'un point d'analyse), macOS (`O_NOFOLLOW`).
 /// Ailleurs (Linux, CI seulement), la vérification préalable de l'appelant s'applique seule.
 pub(crate) fn ouvrir_sans_lien(options: &mut OpenOptions, chemin: &Path) -> io::Result<File> {
-    #[cfg(windows)]
+    #[cfg(target_os = "windows")]
     {
         windows_acl::ouvrir_sans_lien_avec(options, chemin, 0)
     }
@@ -59,7 +62,7 @@ pub(crate) fn ouvrir_sans_lien(options: &mut OpenOptions, chemin: &Path) -> io::
         std::os::unix::fs::OpenOptionsExt::custom_flags(options, libc::O_NOFOLLOW);
         options.open(chemin)
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         options.open(chemin)
     }
@@ -69,7 +72,7 @@ pub(crate) fn ouvrir_sans_lien(options: &mut OpenOptions, chemin: &Path) -> io::
 /// contenu (rien n'est modifié si elle est déjà en place, ni si la pose échoue) ; Unix, 0700.
 /// Un dossier qui est un lien ou une jonction est refusé (jamais protégé à travers le lien).
 pub(crate) fn proteger_dossier(dossier: &Path) -> io::Result<()> {
-    #[cfg(windows)]
+    #[cfg(target_os = "windows")]
     {
         windows_acl::proteger_dossier(dossier)
     }
@@ -81,7 +84,7 @@ pub(crate) fn proteger_dossier(dossier: &Path) -> io::Result<()> {
         }
         std::fs::set_permissions(dossier, std::fs::Permissions::from_mode(0o700))
     }
-    #[cfg(not(any(windows, unix)))]
+    #[cfg(not(any(target_os = "windows", unix)))]
     {
         let _ = dossier;
         Ok(())
@@ -111,7 +114,7 @@ pub(crate) fn proteger_au_demarrage(base: Option<&Path>) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "windows")]
 pub(crate) mod windows_acl {
     //! DACL privées et refus des points d'analyse (API Win32, crate `windows`).
 
@@ -134,9 +137,10 @@ pub(crate) mod windows_acl {
         SetSecurityDescriptorControl, SetSecurityDescriptorDacl, TOKEN_QUERY, TOKEN_USER, TokenUser, WinLocalSystemSid,
     };
     use windows::Win32::Storage::FileSystem::{
-        CREATE_NEW, CreateFileW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        READ_CONTROL, WRITE_DAC,
+        BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo, GetFileInformationByHandle,
+        GetFileInformationByHandleEx, READ_CONTROL, WRITE_DAC,
     };
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     use windows::core::PCWSTR;
@@ -330,13 +334,60 @@ pub(crate) mod windows_acl {
 
     /// `ouvrir_sans_lien` avec des drapeaux d'ouverture supplémentaires
     /// (`FILE_FLAG_BACKUP_SEMANTICS` pour un dossier).
+    ///
+    /// Seuls les liens et jonctions (étiquettes « substitut de nom » : lien symbolique, point de
+    /// montage) sont refusés. Un autre point d'analyse (fichier dédupliqué, compressé par WOF,
+    /// espace réservé d'un fournisseur de fichiers) est rouvert normalement, puis accepté s'il
+    /// s'agit bien du même fichier (volume et index) : un lien posé entre les deux ouvertures
+    /// mènerait ailleurs et serait refusé.
     pub(crate) fn ouvrir_sans_lien_avec(options: &mut OpenOptions, chemin: &Path, drapeaux: u32) -> io::Result<File> {
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | drapeaux);
         let f = options.open(chemin)?;
-        if f.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "lien ou jonction refusé"));
+        if f.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 {
+            return Ok(f);
         }
-        Ok(f)
+        if etiquette_est_un_lien(etiquette_point_analyse(&f)?) {
+            return Err(refus_lien());
+        }
+        options.custom_flags(drapeaux);
+        let suivi = options.open(chemin)?;
+        if identite(&suivi)? != identite(&f)? {
+            return Err(refus_lien());
+        }
+        Ok(suivi)
+    }
+
+    fn refus_lien() -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidInput, "lien ou jonction refusé")
+    }
+
+    /// Bit « substitut de nom » d'une étiquette de point d'analyse (`IsReparseTagNameSurrogate`) :
+    /// présent sur les liens symboliques et les jonctions, qui désignent un autre emplacement.
+    pub(crate) fn etiquette_est_un_lien(etiquette: u32) -> bool {
+        etiquette & 0x2000_0000 != 0
+    }
+
+    fn etiquette_point_analyse(f: &File) -> io::Result<u32> {
+        let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
+        // SAFETY: poignée valide ; `info` est un tampon de la taille annoncée.
+        unsafe {
+            GetFileInformationByHandleEx(
+                HANDLE(f.as_raw_handle()),
+                FileAttributeTagInfo,
+                (&mut info as *mut FILE_ATTRIBUTE_TAG_INFO).cast::<c_void>(),
+                std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+            )
+        }
+        .map_err(erreur_io)?;
+        Ok(info.ReparseTag)
+    }
+
+    /// Volume et index du fichier ouvert.
+    fn identite(f: &File) -> io::Result<(u32, u32, u32)> {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: poignée valide ; `info` est une structure de sortie.
+        unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info) }.map_err(erreur_io)?;
+        Ok((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
     }
 
     /// DACL actuelle de `chemin` (jamais à travers un lien).
@@ -465,7 +516,7 @@ pub(crate) mod windows_acl {
 pub(crate) fn lien_dossier_pour_test(lien: &Path, cible: &Path) {
     #[cfg(unix)]
     std::os::unix::fs::symlink(cible, lien).unwrap();
-    #[cfg(windows)]
+    #[cfg(target_os = "windows")]
     {
         let sortie = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(lien).arg(cible).output().unwrap();
         assert!(sortie.status.success(), "mklink /J a échoué");
@@ -474,13 +525,13 @@ pub(crate) fn lien_dossier_pour_test(lien: &Path, cible: &Path) {
 
 /// Tests Windows : `chemin` porte exactement la DACL privée d'un fichier (utilisateur + SYSTEM,
 /// protégée, non héritable).
-#[cfg(all(test, windows))]
+#[cfg(all(test, target_os = "windows"))]
 pub(crate) fn fichier_prive_pour_test(chemin: &Path) -> bool {
     windows_acl::lire_dacl(chemin).unwrap().est_privee(false).unwrap()
 }
 
 /// Tests Windows : `chemin` porte la DACL privée héritable d'un dossier.
-#[cfg(all(test, windows))]
+#[cfg(all(test, target_os = "windows"))]
 pub(crate) fn dossier_prive_pour_test(chemin: &Path) -> bool {
     windows_acl::lire_dacl(chemin).unwrap().est_privee(true).unwrap()
 }
@@ -631,7 +682,7 @@ mod tests {
         assert!(!cible.exists(), "la cible du lien n'est jamais créée");
     }
 
-    #[cfg(windows)]
+    #[cfg(target_os = "windows")]
     mod windows {
         use super::super::windows_acl::{lire_dacl, ouvrir_sans_lien_avec};
         use super::super::*;
@@ -709,6 +760,21 @@ mod tests {
             let avant = lire_dacl(&f).unwrap();
             assert!(proteger_dossier(&f).is_err());
             assert_eq!(lire_dacl(&f).unwrap(), avant);
+        }
+
+        #[test]
+        fn windows_etiquette_lien_et_jonction_refusees_autres_points_d_analyse_acceptes() {
+            const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+            const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+            const IO_REPARSE_TAG_DEDUP: u32 = 0x8000_0013;
+            const IO_REPARSE_TAG_WOF: u32 = 0x8000_0017;
+            const IO_REPARSE_TAG_CLOUD: u32 = 0x9000_001A;
+
+            assert!(windows_acl::etiquette_est_un_lien(IO_REPARSE_TAG_SYMLINK));
+            assert!(windows_acl::etiquette_est_un_lien(IO_REPARSE_TAG_MOUNT_POINT));
+            assert!(!windows_acl::etiquette_est_un_lien(IO_REPARSE_TAG_DEDUP));
+            assert!(!windows_acl::etiquette_est_un_lien(IO_REPARSE_TAG_WOF));
+            assert!(!windows_acl::etiquette_est_un_lien(IO_REPARSE_TAG_CLOUD));
         }
 
         /// Entrée ajoutée après coup (ici « Tout le monde » en lecture, posée par `icacls` sur le

@@ -256,7 +256,7 @@ fn copier_et_enregistrer(
 }
 
 /// Copie `source` dans `dest`, fichier neuf privé (Unix 0600, Windows DACL protégée posée à la
-/// création, jamais à travers un lien) rendu durable (`sync_all`, soit `FlushFileBuffers` sous
+/// création, sans suivre un lien à son nom) rendu durable (`sync_all`, soit `FlushFileBuffers` sous
 /// Windows) avant l'enregistrement en base : après une coupure de courant, jamais une ligne
 /// `document` vers un fichier vide ou tronqué.
 fn copier_document_prive(source: &Path, dest: &Path) -> std::io::Result<()> {
@@ -883,7 +883,7 @@ mod tests {
             let m = std::fs::metadata(base.path().join(&doc.chemin_relatif)).unwrap();
             assert_eq!(m.permissions().mode() & 0o777, 0o600);
         }
-        #[cfg(windows)]
+        #[cfg(target_os = "windows")]
         {
             assert!(crate::fichiers_prives::fichier_prive_pour_test(&base.path().join(&doc.chemin_relatif)));
             assert!(crate::fichiers_prives::dossier_prive_pour_test(&base.path().join("documents")));
