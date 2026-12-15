@@ -4351,6 +4351,7 @@ fn synchroniser_avec(
 pub async fn save_export_file(
     app_handle: tauri::AppHandle,
     session: tauri::State<'_, auth_totp::SessionState>,
+    state: tauri::State<'_, DbState>,
     fichier: String,
     dest_path: String,
 ) -> Result<String, String> {
@@ -4378,6 +4379,11 @@ pub async fn save_export_file(
             eprintln!("[export] écriture {}: {}", dest_path, e);
             "Impossible d'enregistrer le fichier à cet emplacement. Vérifiez que vous avez les droits d'écriture sur ce dossier (ex. Documents ou Bureau) et qu'il reste de l'espace disque.".to_string()
         })?;
+    // Rappel de sauvegarde (lot W2) : sauvegarde enregistrée, compteur remis à zéro. Un échec
+    // ici ne remet pas en cause la sauvegarde écrite (le rappel restera affiché).
+    if let Ok(conn) = state.get() {
+        let _ = crate::commands::parametres::noter_sauvegarde(&conn);
+    }
     Ok(dest_path)
 }
 

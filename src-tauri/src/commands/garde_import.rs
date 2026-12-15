@@ -55,7 +55,7 @@ pub(crate) const TABLES_GARDEES: &[(&str, &[(&str, &str)])] = &[
 /// Toute table de la base doit figurer ici ou dans `TABLES_GARDEES` (test de garde).
 #[cfg(test)]
 pub(crate) const TABLES_SANS_ETABLISSEMENT: &[&str] =
-    &["habilitation_config", "journal_acces", "registre_traitement", "cq_generation_suspendue"];
+    &["habilitation_config", "journal_acces", "registre_traitement", "cq_generation_suspendue", "sauvegarde_suivi"];
 
 /// Établissement d'un document, selon l'élément auquel il est joint.
 fn etab_document(ligne: &str) -> String {

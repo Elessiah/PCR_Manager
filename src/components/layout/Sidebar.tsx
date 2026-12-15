@@ -1,4 +1,4 @@
-import { LayoutDashboard, Building2, Users, Wrench, ListChecks, BookOpen, History, LogOut } from 'lucide-react';
+import { LayoutDashboard, Building2, Users, Wrench, ListChecks, BookOpen, History, LogOut, Settings } from 'lucide-react';
 import { NavLink, useNavigate } from 'react-router';
 import { useQuery, useQueries } from '@tanstack/react-query';
 import { useAuth } from '../../context/AuthContext';
@@ -219,6 +219,19 @@ export default function Sidebar() {
         {/* Établissement actif et changement rapide (lot T) */}
         <EtablissementSelecteur etablissement={etablissement} />
       </nav>
+
+      {/* Paramètres (lot W2), près de la déconnexion */}
+      <div className="px-2.5 pb-2">
+        <NavLink
+          to="/parametres"
+          className={({ isActive }) => `flex items-center gap-2.5 px-2.5 py-[7px] rounded text-[13.5px] font-medium ${
+            isActive ? 'bg-accentSoft text-accent' : 'text-textMuted hover:bg-surfaceHover hover:text-text'
+          }`}
+        >
+          <span className="flex-shrink-0"><Settings size={16} strokeWidth={1.75} /></span>
+          <span className="flex-1">Paramètres</span>
+        </NavLink>
+      </div>
 
       {/* Footer */}
       <div className="flex items-center gap-2.5 px-3 py-3 border-t border-border">

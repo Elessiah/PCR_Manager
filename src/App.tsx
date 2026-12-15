@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { Routes, Route, Navigate } from 'react-router';
 import { useAuth } from './context/AuthContext';
 import AppShell from './components/layout/AppShell';
@@ -14,12 +15,36 @@ import EvaluationForm from './modules/evaluations/EvaluationForm';
 import LoginPage from './modules/auth/LoginPage';
 import TotpSetupPage from './modules/auth/TotpSetupPage';
 import StartupScreen from './components/StartupScreen';
+import EcranVerrouillage from './modules/auth/EcranVerrouillage';
+import ParametresPage from './modules/parametres/ParametresPage';
 
-function RequireAuth({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, isAuthLoading } = useAuth();
+export function RequireAuth({ children }: { children: React.ReactNode }) {
+  const { isAuthenticated, isAuthLoading, isLocked } = useAuth();
+  const contenuRef = useRef<HTMLDivElement>(null);
+  // `inert` (pas encore typé par React 18) : rien de cliquable ni de focalisable derrière l'écran.
+  useEffect(() => {
+    const el = contenuRef.current;
+    if (!el) return;
+    if (isLocked) el.setAttribute('inert', '');
+    else el.removeAttribute('inert');
+  }, [isLocked]);
   if (isAuthLoading) return null;
-  if (!isAuthenticated) return <Navigate to="/login" replace />;
-  return <>{children}</>;
+  if (!isAuthenticated && !isLocked) return <Navigate to="/login" replace />;
+  // Verrouillée (lot W2) : l'application reste montée (même arbre, pour ne rien démonter) mais
+  // cachée, afin de retrouver une saisie en cours (gardée en mémoire seulement) après la reconnexion.
+  return (
+    <>
+      <div
+        ref={contenuRef}
+        data-testid="contenu-application"
+        aria-hidden={isLocked ? true : undefined}
+        style={isLocked ? { display: 'none' } : undefined}
+      >
+        {children}
+      </div>
+      {isLocked && <EcranVerrouillage />}
+    </>
+  );
 }
 
 function App() {
@@ -51,6 +76,7 @@ function App() {
         <Route path="evaluations/:id/modifier" element={<EvaluationForm />} />
         <Route path="actions" element={<Actions />} />
         <Route path="historique" element={<HistoriquePage />} />
+        <Route path="parametres" element={<ParametresPage />} />
       </Route>
     </Routes>
   );

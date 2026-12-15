@@ -56,3 +56,15 @@ export function macAuthErrorMessage(err: unknown, context: 'unlock' | 'activate'
 export function sanitizeTotp(value: string): string {
   return value.replace(/\D/g, '').slice(0, 6);
 }
+
+/** Erreur de Windows Hello / du TPM (connexion, activation, confirmation) — lot W2. */
+export function helloErrorMessage(err: unknown): string {
+  const m = rawMessage(err);
+  if (/annul/i.test(m)) {
+    return 'Windows Hello a été annulé. Cliquez à nouveau sur le bouton, puis saisissez votre code PIN Windows (ou utilisez votre visage ou votre empreinte).';
+  }
+  if (/EFFACER|ne peut plus être déchiffrée|logicielle|TPM|au moins une méthode|Confirmez/i.test(m)) {
+    return m;
+  }
+  return getErrorMessage(err, 'Windows Hello a échoué');
+}

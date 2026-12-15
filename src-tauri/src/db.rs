@@ -679,6 +679,23 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
         tx.commit().context("Migration 11 : commit")?;
     }
 
+    if user_version < 12 {
+        // Migration 12 (lot W2) : rappel de sauvegarde. La table `sauvegarde_suivi` et son
+        // déclencheur sur `journal_acces` sont créés par schema.sql ; aucune donnée existante
+        // n'est modifiée (aucune sauvegarde connue : rappel affiché jusqu'à la première).
+        let tx = conn.transaction().context("Migration 12 : begin")?;
+        tx.execute("INSERT OR IGNORE INTO sauvegarde_suivi (id, derniere_sauvegarde, modifications) VALUES (1, NULL, 0)", [])
+            .context("Migration 12 : suivi des sauvegardes")?;
+        let version_courante: i64 = tx
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .context("Migration 12 : lecture de user_version")?;
+        if version_courante >= 11 {
+            tx.pragma_update(None, "user_version", 12i64)
+                .context("Migration 12 : user_version")?;
+        }
+        tx.commit().context("Migration 12 : commit")?;
+    }
+
     // Production : garantit un premier établissement (id=1) sur une base vide (requis par
     // FirstSetupModal). Lot T : seulement si la base n'en a aucun ; sinon un établissement n°1
     // supprimé reviendrait, vide, au lancement suivant.
@@ -867,6 +884,7 @@ mod tests {
             "maintenance_preventive",
             "panne",
             "registre_traitement",
+            "sauvegarde_suivi",
             "travailleur",
             "travailleur_appareil",
             "verification_technique",
@@ -955,7 +973,7 @@ mod tests {
     }
 
     /// Version finale après `run_migrations` : migration 4 (lot A), 5 (lot D), 6 (lot B) puis 7 (lot E).
-    const VERSION_ATTENDUE: i64 = 11;
+    const VERSION_ATTENDUE: i64 = 12;
 
     /// Base antérieure au lot D : table `etablissement` sans les colonnes de la migration 5.
     fn base_v3_sans_colonnes_lot_d(conn: &mut Connection) {
@@ -1940,6 +1958,45 @@ mod tests {
         let naissance: String =
             conn.query_row("SELECT date_naissance FROM travailleur WHERE id = 900", [], |r| r.get(0)).unwrap();
         assert_eq!(naissance, "2016-11-02");
+    }
+
+    #[test]
+    fn test_migration_12_depuis_une_base_v11_cree_le_suivi_sans_toucher_aux_donnees() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("première exécution");
+        // Base v11 : pas encore de suivi des sauvegardes.
+        conn.execute_batch(
+            "DROP TRIGGER trg_sauvegarde_suivi_modification;
+             DROP TABLE sauvegarde_suivi;
+             INSERT INTO journal_acces (operation, entite) VALUES ('CREATION', 'travailleur');
+             PRAGMA user_version = 11;",
+        )
+        .unwrap();
+        let journal_avant = compte_sql(&conn, "SELECT COUNT(*) FROM journal_acces");
+
+        run_migrations(&mut conn).expect("migration 12");
+
+        assert_eq!(compte_sql(&conn, "PRAGMA user_version"), VERSION_ATTENDUE);
+        assert_eq!(compte_sql(&conn, "SELECT COUNT(*) FROM journal_acces"), journal_avant);
+        assert_eq!(compte_sql(&conn, "SELECT modifications FROM sauvegarde_suivi WHERE id = 1"), 0);
+        assert_eq!(compte_sql(&conn, "SELECT COUNT(*) FROM sauvegarde_suivi WHERE derniere_sauvegarde IS NULL"), 1);
+    }
+
+    #[test]
+    fn test_migration_12_idempotente_et_compte_les_seules_ecritures() {
+        let (mut conn, _dir) = create_test_db().expect("Failed to create test DB");
+        run_migrations(&mut conn).expect("première exécution");
+        run_migrations(&mut conn).expect("deuxième exécution");
+        assert_eq!(compte_sql(&conn, "SELECT COUNT(*) FROM sauvegarde_suivi"), 1);
+        let avant = compte_sql(&conn, "SELECT modifications FROM sauvegarde_suivi WHERE id = 1");
+        conn.execute_batch(
+            "INSERT INTO journal_acces (operation, entite) VALUES ('LECTURE', 'travailleur');
+             INSERT INTO journal_acces (operation, entite) VALUES ('CREATION', 'travailleur');
+             INSERT INTO journal_acces (operation, entite) VALUES ('MODIFICATION', 'appareil');
+             INSERT INTO journal_acces (operation, entite) VALUES ('SUPPRESSION', 'appareil');",
+        )
+        .unwrap();
+        assert_eq!(compte_sql(&conn, "SELECT modifications FROM sauvegarde_suivi WHERE id = 1"), avant + 3);
     }
 
     #[test]

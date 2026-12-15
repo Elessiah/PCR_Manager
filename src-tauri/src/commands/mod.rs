@@ -19,6 +19,7 @@ pub mod garde_import;
 pub mod sauvegarde_flux;
 
 pub mod historique;
+pub mod parametres;
 pub mod import_travailleurs_excel;
 pub(crate) mod xlsx_ecriture;
 

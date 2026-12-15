@@ -1336,6 +1336,11 @@ function analyserClasseurFictif(etablissementId: number): { apercu: LigneApercuI
   return { apercu, aImporter };
 }
 
+/** Méthodes de connexion actives du mock (lot W2) : Windows Hello actif par défaut. */
+const connexionMock = { hello: true, totp: false };
+/** Date (AAAA-MM-JJ) de la dernière sauvegarde enregistrée dans le mock (rappel de sauvegarde). */
+const sauvegardeMock: { derniere: string | null } = { derniere: null };
+
 async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
   const a = args as Record<string, unknown> | undefined;
   await new Promise(r => setTimeout(r, 20));
@@ -1354,7 +1359,36 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'logout':              return undefined as T;
     case 'totp_setup_start':
       return 'otpauth://totp/PCRManager:dev@dev.local?secret=JBSWY3DPEHPK3PXP&issuer=PCRManager' as T;
-    case 'totp_setup_confirm':  return undefined as T;
+    case 'totp_setup_confirm':
+      connexionMock.totp = true;
+      return undefined as T;
+    // ── Connexion Windows (lot W2) ──────────────────────────────────────────
+    case 'methodes_connexion':
+      return { ...connexionMock, hello_disponible: true, tpm_disponible: true } as T;
+    case 'hello_login':         return undefined as T;
+    case 'connexion_confirmer': {
+      const methode = String(a?.methode ?? '');
+      if (methode === 'totp' && !/^[0-9]{6}$/.test(String(a?.code ?? ''))) fail('Code TOTP invalide');
+      if (!(methode === 'hello' ? connexionMock.hello : methode === 'totp' ? connexionMock.totp : false)) {
+        fail('Méthode de confirmation non active');
+      }
+      return undefined as T;
+    }
+    case 'hello_activer':
+      connexionMock.hello = true;
+      return false as T;
+    case 'hello_retirer':
+      if (!connexionMock.totp) fail('Impossible : il doit toujours rester au moins une méthode de connexion active.');
+      connexionMock.hello = false;
+      return undefined as T;
+    case 'totp_revoke':
+      if (!connexionMock.hello) fail('Impossible : il doit toujours rester au moins une méthode de connexion active.');
+      connexionMock.totp = false;
+      return undefined as T;
+    case 'sauvegarde_etat':
+      return (sauvegardeMock.derniere
+        ? { derniere_sauvegarde: sauvegardeMock.derniere, jours: 0, modifications: 0, rappel: false }
+        : { derniere_sauvegarde: null, jours: null, modifications: 0, rappel: true }) as T;
     case 'reinitialiser_application':
       // Même contrôle que le backend : mot EFFACER exigé, aucune donnée renvoyée.
       if (!confirmationValide(String(a?.confirmation ?? ''))) {
@@ -2435,6 +2469,7 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     case 'data_export_abandonner':
       return undefined as T;
     case 'save_export_file':
+      sauvegardeMock.derniere = new Date().toISOString().slice(0, 10);
       return String(a?.destPath ?? '') as T;
     // Transmission par morceaux du fichier à importer (lot S).
     case 'data_import_fichier_debut': {

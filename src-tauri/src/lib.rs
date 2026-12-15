@@ -149,6 +149,7 @@ pub fn run() {
             commands::import_etablissement::data_import_analyser,
             commands::export_import::choose_save_path,
             commands::export_import::save_export_file,
+            commands::parametres::sauvegarde_etat,
             commands::export_import::data_export_abandonner,
             commands::export_import::data_import_fichier_debut,
             commands::export_import::data_import_fichier_ajouter,

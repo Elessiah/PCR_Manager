@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import { api } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 import { QrCode } from '../../components/ui/QrCode';
@@ -10,6 +10,8 @@ type Step = 'loading' | 'scan' | 'confirm' | 'error';
 export default function TotpSetupPage() {
   const navigate = useNavigate();
   const { confirmAuth } = useAuth();
+  // Ouverte depuis les Paramètres (ajout ou reconfiguration du code) : retour aux Paramètres.
+  const retour = (useLocation().state as { retour?: string } | null)?.retour;
 
   const [step, setStep]       = useState<Step>('loading');
   const [qrUri, setQrUri]     = useState('');
@@ -31,7 +33,7 @@ export default function TotpSetupPage() {
     try {
       await api.totpAuth.setupConfirm(codeValue);
       const ok = await confirmAuth();
-      if (ok) navigate('/', { replace: true });
+      if (ok) navigate(retour ?? '/', { replace: true });
       else navigate('/login', { replace: true });
     } catch (e) {
       setError(totpErrorMessage(e, 'setup'));
@@ -39,7 +41,7 @@ export default function TotpSetupPage() {
     } finally {
       setVerifying(false);
     }
-  }, [confirmAuth, navigate]);
+  }, [confirmAuth, navigate, retour]);
 
   const handleCodeInput = useCallback((value: string) => {
     const digits = sanitizeTotp(value);
@@ -67,7 +69,7 @@ export default function TotpSetupPage() {
         <div className="bg-surface border border-border rounded-xl shadow-xl w-full max-w-sm p-8 space-y-4 text-center">
           <p className="text-danger text-sm">{error}</p>
           <button
-            onClick={() => navigate('/login', { replace: true })}
+            onClick={() => navigate(retour ?? '/login', { replace: true })}
             className="w-full py-2 text-sm text-textSoft hover:text-text transition-colors"
           >
             Retour

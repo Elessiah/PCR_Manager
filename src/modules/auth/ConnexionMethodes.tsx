@@ -1,0 +1,127 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, type MethodesConnexion } from '../../lib/api';
+import { helloErrorMessage, sanitizeTotp, totpErrorMessage } from './authErrors';
+
+interface Props {
+  methodes: MethodesConnexion;
+  /** Appelé après une connexion réussie (session ouverte côté Rust). */
+  onSucces: () => void | Promise<void>;
+}
+
+/**
+ * Connexion par les méthodes actives (lot W2) : bouton Windows Hello et / ou code TOTP. Sert à
+ * l'écran de connexion et à l'écran de verrouillage.
+ */
+export default function ConnexionMethodes({ methodes, onSucces }: Props) {
+  const [error, setError] = useState<string | null>(null);
+  const [helloEnCours, setHelloEnCours] = useState(false);
+  const [code, setCode] = useState('');
+  const [totpEnCours, setTotpEnCours] = useState(false);
+  const enCoursRef = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const connexionHello = useCallback(async () => {
+    if (enCoursRef.current) return;
+    enCoursRef.current = true;
+    setHelloEnCours(true);
+    setError(null);
+    try {
+      await api.connexion.helloLogin();
+      await onSucces();
+    } catch (e) {
+      setError(helloErrorMessage(e));
+    } finally {
+      enCoursRef.current = false;
+      setHelloEnCours(false);
+    }
+  }, [onSucces]);
+
+  const envoyerCode = useCallback(async (valeur: string) => {
+    if (valeur.length !== 6 || enCoursRef.current) return;
+    enCoursRef.current = true;
+    setTotpEnCours(true);
+    setError(null);
+    try {
+      await api.totpAuth.login(valeur);
+      await onSucces();
+    } catch (e) {
+      setError(totpErrorMessage(e, 'login'));
+      setCode('');
+    } finally {
+      enCoursRef.current = false;
+      setTotpEnCours(false);
+    }
+  }, [onSucces]);
+
+  useEffect(() => {
+    if (!totpEnCours && methodes.totp && !methodes.hello) inputRef.current?.focus();
+  }, [totpEnCours, methodes.totp, methodes.hello]);
+
+  return (
+    <div className="space-y-4">
+      {error && <p role="alert" className="text-danger text-sm text-center">{error}</p>}
+
+      {methodes.hello && (
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={connexionHello}
+            disabled={helloEnCours || totpEnCours}
+            className="w-full py-3 rounded-lg bg-accent text-white font-semibold text-sm hover:bg-accent/90 transition-colors disabled:opacity-60"
+          >
+            {helloEnCours ? 'Windows Hello en cours…' : 'Se connecter avec Windows Hello'}
+          </button>
+          <p className="text-xs text-textSoft text-center">
+            Votre code PIN, votre visage ou votre empreinte Windows vous seront demandés.
+          </p>
+        </div>
+      )}
+
+      {methodes.hello && methodes.totp && (
+        <div className="text-center text-xs text-textSoft">ou</div>
+      )}
+
+      {methodes.totp && (
+        <div className="space-y-2">
+          <p className="text-sm text-textSoft text-center">
+            Saisissez le code à 6 chiffres affiché dans Google Authenticator ou Authy.
+          </p>
+          <input
+            ref={inputRef}
+            type="text"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            pattern="[0-9]*"
+            aria-label="Code à 6 chiffres"
+            aria-invalid={error ? true : undefined}
+            aria-describedby="totp-login-hint"
+            value={code}
+            onChange={e => {
+              const chiffres = sanitizeTotp(e.target.value);
+              setCode(chiffres);
+              if (chiffres.length > 0) setError(null);
+              if (chiffres.length === 6) envoyerCode(chiffres);
+            }}
+            onKeyDown={e => {
+              if (e.key !== 'Enter') return;
+              if (code.length < 6) setError('Le code doit comporter 6 chiffres (ex. 482913).');
+              else envoyerCode(code);
+            }}
+            disabled={totpEnCours || helloEnCours}
+            placeholder="123456"
+            autoFocus={!methodes.hello}
+            className={`w-full text-center text-3xl tracking-[0.5em] font-mono py-3 px-4 rounded-lg bg-surface2 border text-text placeholder:text-textSoft/50 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-accent/50 ${error ? 'border-danger' : 'border-border'}`}
+          />
+          <p id="totp-login-hint" className="text-xs text-textSoft text-center">
+            {code.length > 0 && code.length < 6
+              ? `${code.length}/6 chiffres — la vérification démarre automatiquement au 6e.`
+              : 'Uniquement des chiffres (ex. 482913) ; vous pouvez aussi coller le code.'}
+          </p>
+          {totpEnCours && (
+            <div className="text-center text-textSoft text-sm animate-pulse">Vérification…</div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

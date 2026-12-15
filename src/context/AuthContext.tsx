@@ -1,16 +1,27 @@
-import { createContext, useContext, useState, useCallback, useEffect, type ReactNode } from 'react';
+import { createContext, useContext, useState, useCallback, useEffect, useRef, type ReactNode } from 'react';
+import { focusManager, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
-import { useAutoLogout } from '../hooks/useAutoLogout';
+import { useVerrouillageAuto } from '../hooks/useAutoLogout';
 import { splashFinish, splashStep } from '../lib/splash';
 
 interface AuthContextValue {
   isAuthenticated: boolean;
   isAuthLoading: boolean;
+  /**
+   * Session verrouillée (lot W2 : veille, Win+L, inactivité, application réduite) : l'application
+   * reste montée mais cachée derrière l'écran de verrouillage, une saisie en cours est gardée en
+   * mémoire et retrouvée après la reconnexion.
+   */
+  isLocked: boolean;
   /** Échec de l'ouverture de la base au démarrage (ex. accès au trousseau refusé). */
   startupError: string | null;
   retryStartup: () => void;
   confirmAuth: () => Promise<boolean>;
   logout: () => void;
+  /** Verrouille la session (base fermée et secrets effacés côté Rust). */
+  lock: () => void;
+  /** Après une reconnexion réussie sur l'écran de verrouillage. */
+  unlock: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -22,10 +33,13 @@ function errorText(e: unknown): string {
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const queryClient = useQueryClient();
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
+  const [isLocked, setIsLocked] = useState(false);
   const [startupError, setStartupError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const lockedRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -75,14 +89,54 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(() => {
     api.totpAuth.logout().catch(() => {});
+    lockedRef.current = false;
+    setIsLocked(false);
+    focusManager.setFocused(undefined);
     setIsAuthenticated(false);
   }, []);
 
-  useAutoLogout(logout, isAuthenticated);
+  const lock = useCallback(() => {
+    if (lockedRef.current) return;
+    (async () => {
+      // Sans méthode de connexion active (premier lancement), rien à protéger ni à reconnecter.
+      const m = await api.connexion.methodes().catch(() => null);
+      if (m && !m.hello && !m.totp) return;
+      if (lockedRef.current) return;
+      lockedRef.current = true;
+      // Plus aucun rechargement des données pendant le verrouillage (base fermée).
+      focusManager.setFocused(false);
+      void queryClient.cancelQueries();
+      setIsLocked(true);
+      setIsAuthenticated(false);
+      api.totpAuth.logout().catch(() => {});
+    })();
+  }, [queryClient]);
+
+  const unlock = useCallback(async () => {
+    const ok = await confirmAuth();
+    if (!ok) return;
+    lockedRef.current = false;
+    setIsLocked(false);
+    focusManager.setFocused(undefined);
+    void queryClient.invalidateQueries();
+  }, [confirmAuth, queryClient]);
+
+  // Verrouillage par le système (veille, Win+L) : événement envoyé par le backend.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let actif = true;
+    import('@tauri-apps/api/event')
+      .then(({ listen }) => listen('session-verrouillee', () => lock()))
+      .then(fn => { if (actif) unlisten = fn; else fn(); })
+      .catch(() => { /* Mode navigateur (aperçu) : pas d'événement natif. */ });
+    return () => { actif = false; unlisten?.(); };
+  }, [lock]);
+
+  useVerrouillageAuto(lock, isAuthenticated && !isLocked);
 
   return (
     <AuthContext.Provider
-      value={{ isAuthenticated, isAuthLoading, startupError, retryStartup, confirmAuth, logout }}
+      value={{ isAuthenticated, isAuthLoading, isLocked, startupError, retryStartup, confirmAuth, logout, lock, unlock }}
     >
       {children}
     </AuthContext.Provider>

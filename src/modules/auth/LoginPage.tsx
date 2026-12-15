@@ -1,111 +1,57 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router';
-import { api } from '../../lib/api';
+import { api, type MethodesConnexion } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
-import { macAuthErrorMessage, sanitizeTotp, totpErrorMessage } from './authErrors';
+import { helloErrorMessage } from './authErrors';
+import ConnexionMethodes from './ConnexionMethodes';
 import ReinitialisationApplication from './ReinitialisationApplication';
 
-type Mode = 'loading' | 'mac' | 'totp' | 'setup';
-type MacStep = 'idle' | 'waiting' | 'failed';
+type Mode = 'loading' | 'connexion' | 'setup' | 'erreur';
 
+/**
+ * Connexion (lot W2, Windows) : Windows Hello et / ou code TOTP selon les méthodes actives.
+ * Premier lancement (aucune méthode) : choix « Windows Hello (recommandé) » puis « Code TOTP » ;
+ * sans Windows Hello utilisable, explication et code TOTP seul.
+ */
 export default function LoginPage() {
   const navigate = useNavigate();
   const { confirmAuth } = useAuth();
 
-  const [mode, setMode]   = useState<Mode>('loading');
+  const [mode, setMode] = useState<Mode>('loading');
+  const [methodes, setMethodes] = useState<MethodesConnexion | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  // Mac auth
-  const [macStep, setMacStep] = useState<MacStep>('idle');
-
-  // TOTP auth
-  const [totpCode, setTotpCode]       = useState('');
-  const [totpLoading, setTotpLoading] = useState(false);
-  const totpInputRef = useRef<HTMLInputElement>(null);
-  // Vérification en cours : empêche une 2e tentative (ex. Entrée juste après le 6e chiffre,
-  // qui a déjà lancé la vérification automatique) avant que le champ ne soit désactivé.
-  const totpInFlightRef = useRef(false);
-
-  // First-time setup
   const [activating, setActivating] = useState(false);
+  const [avertissement, setAvertissement] = useState<string | null>(null);
 
   useEffect(() => {
-    const detect = async () => {
-      const [macAvail, totpAvail] = await Promise.all([
-        api.macAuth.available().catch(() => false),
-        api.totpAuth.available().catch(() => false),
-      ]);
-      if (macAvail)       setMode('mac');
-      else if (totpAvail) setMode('totp');
-      else                setMode('setup');
-    };
-    detect();
+    api.connexion.methodes()
+      .then(m => {
+        setMethodes(m);
+        setMode(m.hello || m.totp ? 'connexion' : 'setup');
+      })
+      .catch(() => setMode('erreur'));
   }, []);
 
-  // ── Mac Keychain auth ──────────────────────────────────────────────────────
-
-  const startMacAuth = useCallback(async () => {
-    setMacStep('waiting');
-    setError(null);
-    try {
-      await api.macAuth.start();
-      const ok = await confirmAuth();
-      if (ok) navigate('/', { replace: true });
-    } catch (e) {
-      setError(macAuthErrorMessage(e, 'unlock'));
-      setMacStep('failed');
-    }
+  const apresConnexion = useCallback(async () => {
+    const ok = await confirmAuth();
+    if (ok) navigate('/', { replace: true });
   }, [confirmAuth, navigate]);
 
-  // ── TOTP auth ──────────────────────────────────────────────────────────────
-
-  const submitTotpCode = useCallback(async (code: string) => {
-    if (code.length !== 6 || totpInFlightRef.current) return;
-    totpInFlightRef.current = true;
-    setTotpLoading(true);
-    setError(null);
-    try {
-      await api.totpAuth.login(code);
-      const ok = await confirmAuth();
-      if (ok) navigate('/', { replace: true });
-    } catch (e) {
-      setError(totpErrorMessage(e, 'login'));
-      setTotpCode('');
-    } finally {
-      totpInFlightRef.current = false;
-      setTotpLoading(false);
-    }
-  }, [confirmAuth, navigate]);
-
-  const handleTotpInput = useCallback((value: string) => {
-    const digits = sanitizeTotp(value);
-    setTotpCode(digits);
-    if (digits.length > 0) setError(null);
-    if (digits.length === 6) submitTotpCode(digits);
-  }, [submitTotpCode]);
-
-  // Après une erreur, le champ (désactivé pendant la vérification) reprend le focus.
-  useEffect(() => {
-    if (!totpLoading && mode === 'totp') totpInputRef.current?.focus();
-  }, [totpLoading, mode]);
-
-  // ── First-time setup ───────────────────────────────────────────────────────
-
-  const activateMacAuth = useCallback(async () => {
+  const activerHello = useCallback(async () => {
     setActivating(true);
     setError(null);
     try {
-      await api.macAuth.activate();
-      setActivating(false);
-      setMode('mac');
-      setMacStep('idle');
+      const nonAtteste = await api.connexion.helloActiver();
+      if (nonAtteste) {
+        setAvertissement("Windows Hello est activé. L'attestation de la clé par la puce de sécurité n'a pas pu être vérifiée ; la clé de la base reste aussi protégée par le TPM.");
+      }
+      await apresConnexion();
     } catch (e) {
-      setError(macAuthErrorMessage(e, 'activate'));
+      setError(helloErrorMessage(e));
+    } finally {
       setActivating(false);
     }
-  }, []);
-
-  // ── Render ─────────────────────────────────────────────────────────────────
+  }, [apresConnexion]);
 
   if (mode === 'loading') {
     return (
@@ -115,6 +61,8 @@ export default function LoginPage() {
     );
   }
 
+  const helloPossible = !!methodes && methodes.hello_disponible && methodes.tpm_disponible;
+
   return (
     <div className="min-h-screen bg-bg flex items-center justify-center p-4">
       <div className="bg-surface border border-border rounded-xl shadow-xl w-full max-w-sm p-8 space-y-6">
@@ -122,83 +70,25 @@ export default function LoginPage() {
         <div className="text-center space-y-1">
           <div className="text-2xl font-bold text-text">PCR Manager</div>
           <div className="text-textSoft text-sm">
-            {mode === 'mac'  ? 'Déverrouillage requis' :
-             mode === 'totp' ? 'Code d\'authentification' :
-             'Configuration initiale'}
+            {mode === 'setup' ? 'Configuration initiale' : 'Connexion'}
           </div>
         </div>
 
-        {/* ── Mac Keychain ── */}
-        {mode === 'mac' && (
-          <div className="space-y-4">
-            {macStep === 'waiting' ? (
-              <div className="text-center py-4 text-textSoft text-sm animate-pulse">
-                Vérification en cours…
-              </div>
-            ) : (
-              <>
-                {error && <p role="alert" className="text-danger text-sm text-center">{error}</p>}
-                <button
-                  onClick={startMacAuth}
-                  className="w-full py-3 rounded-lg bg-accent text-white font-semibold text-sm hover:bg-accent/90 transition-colors flex items-center justify-center gap-2"
-                >
-                  🔐 Déverrouiller PCR Manager
-                </button>
-                <p className="text-xs text-textSoft text-center">
-                  Votre mot de passe macOS vous sera demandé.
-                </p>
-              </>
-            )}
-          </div>
+        {mode === 'erreur' && (
+          <p role="alert" className="text-danger text-sm text-center">
+            Impossible de connaître les méthodes de connexion. Relancez PCR Manager.
+          </p>
         )}
 
-        {/* ── TOTP ── */}
-        {mode === 'totp' && (
-          <div className="space-y-4">
-            <p className="text-sm text-textSoft text-center">
-              Saisissez le code à 6 chiffres affiché dans Google Authenticator ou Authy.
-            </p>
-            {error && <p role="alert" className="text-danger text-sm text-center">{error}</p>}
-            <input
-              ref={totpInputRef}
-              type="text"
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              pattern="[0-9]*"
-              aria-label="Code à 6 chiffres"
-              aria-invalid={error ? true : undefined}
-              aria-describedby="totp-login-hint"
-              value={totpCode}
-              onChange={e => handleTotpInput(e.target.value)}
-              onKeyDown={e => {
-                if (e.key !== 'Enter') return;
-                if (totpCode.length < 6) setError('Le code doit comporter 6 chiffres (ex. 482913).');
-                else submitTotpCode(totpCode);
-              }}
-              disabled={totpLoading}
-              placeholder="123456"
-              autoFocus
-              className={`w-full text-center text-3xl tracking-[0.5em] font-mono py-3 px-4 rounded-lg bg-surface2 border text-text placeholder:text-textSoft/50 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-accent/50 ${error ? 'border-danger' : 'border-border'}`}
-            />
-            <p id="totp-login-hint" className="text-xs text-textSoft text-center">
-              {totpCode.length > 0 && totpCode.length < 6
-                ? `${totpCode.length}/6 chiffres — la vérification démarre automatiquement au 6e.`
-                : 'Uniquement des chiffres (ex. 482913) ; vous pouvez aussi coller le code.'}
-            </p>
-            {totpLoading && (
-              <div className="text-center text-textSoft text-sm animate-pulse">
-                Vérification…
-              </div>
-            )}
-          </div>
+        {mode === 'connexion' && methodes && (
+          <ConnexionMethodes methodes={methodes} onSucces={apresConnexion} />
         )}
 
-        {/* ── Première installation ── */}
-        {mode === 'setup' && (
+        {mode === 'setup' && methodes && (
           <div className="space-y-4">
             {activating ? (
               <div className="text-center py-4 text-textSoft text-sm animate-pulse">
-                Activation en cours…
+                Activation de Windows Hello en cours…
               </div>
             ) : (
               <>
@@ -206,21 +96,34 @@ export default function LoginPage() {
                   Choisissez comment protéger l'accès à vos données.
                 </p>
                 {error && <p role="alert" className="text-danger text-sm text-center">{error}</p>}
-                <button
-                  onClick={activateMacAuth}
-                  className="w-full py-3 rounded-lg bg-accent text-white font-semibold text-sm hover:bg-accent/90 transition-colors flex items-center justify-center gap-2"
-                >
-                  🔐 Protéger avec le Keychain macOS
-                </button>
-                <p className="text-xs text-textSoft text-center -mt-2">
-                  Votre mot de passe macOS (ou Touch ID si disponible) sera demandé à chaque ouverture.
-                </p>
-                <button
-                  onClick={() => navigate('/totp-setup')}
-                  className="w-full py-2 text-sm text-textSoft hover:text-text transition-colors border border-border rounded-lg"
-                >
-                  Configurer avec Google Authenticator / Authy
-                </button>
+                {avertissement && <p role="status" className="text-warn text-sm text-center">{avertissement}</p>}
+                {helloPossible ? (
+                  <>
+                    <button
+                      onClick={activerHello}
+                      className="w-full py-3 rounded-lg bg-accent text-white font-semibold text-sm hover:bg-accent/90 transition-colors"
+                    >
+                      Windows Hello (recommandé)
+                    </button>
+                    <p className="text-xs text-textSoft text-center -mt-2">
+                      Votre code PIN, votre visage ou votre empreinte Windows seront demandés à chaque ouverture.
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-sm text-warn text-center">
+                    {methodes.tpm_disponible
+                      ? "Windows Hello n'est pas configuré sur ce poste (Paramètres Windows › Comptes › Options de connexion). Vous pouvez utiliser le code TOTP."
+                      : "Ce poste n'a pas de puce de sécurité (TPM) utilisable : ni Windows Hello ni le code TOTP ne peuvent protéger la clé de la base. Activez le TPM dans le BIOS ou contactez le service informatique."}
+                  </p>
+                )}
+                {methodes.tpm_disponible && (
+                  <button
+                    onClick={() => navigate('/totp-setup')}
+                    className="w-full py-2 text-sm text-textSoft hover:text-text transition-colors border border-border rounded-lg"
+                  >
+                    Code TOTP (Google Authenticator / Authy)
+                  </button>
+                )}
               </>
             )}
           </div>
