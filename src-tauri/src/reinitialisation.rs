@@ -53,6 +53,9 @@ pub const FICHIERS_ETAT: &[&str] = &[
     "cle_totp.bin.tmp",
     "cle_hello.bin.tmp",
     "base_sans_methode",
+    // Échecs de code TOTP gardés entre deux lancements (décision utilisateur du 15/12/2026).
+    crate::auth_totp::FICHIER_ECHECS_TOTP,
+    crate::auth_totp::FICHIER_ECHECS_TOTP_TMP,
 ];
 
 /// Message affiché au démarrage (et à toute ouverture de la base) tant que la réinitialisation
@@ -363,6 +366,12 @@ mod tests {
             .collect();
         v.sort();
         v
+    }
+
+    #[test]
+    fn fichiers_etat_comprennent_les_echecs_totp() {
+        assert!(FICHIERS_ETAT.contains(&crate::auth_totp::FICHIER_ECHECS_TOTP));
+        assert!(FICHIERS_ETAT.contains(&crate::auth_totp::FICHIER_ECHECS_TOTP_TMP));
     }
 
     #[test]

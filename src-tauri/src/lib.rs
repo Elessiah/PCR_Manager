@@ -31,7 +31,10 @@ pub fn run() {
                 conn: parking_lot::Mutex::new(None),
             });
             app.manage(db::StartupLock::default());
-            app.manage(auth_totp::SessionState::new());
+            let session = auth_totp::SessionState::new();
+            // Échecs de code TOTP enregistrés : un redémarrage ne remet pas le compteur à zéro.
+            auth_totp::charger_echecs(&session, app.path().app_local_data_dir().ok().as_deref());
+            app.manage(session);
             app.manage(commands::import_travailleurs_excel::ImportExcelState::default());
             // Construction sans lecture : le trousseau n'est lu qu'au premier besoin.
             // Dossier de données inconnu : jamais le dossier courant (trousseau ni lu ni écrit).

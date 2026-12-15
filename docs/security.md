@@ -375,8 +375,16 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
 - **Fournisseur logiciel** : le fournisseur CNG logiciel (« Microsoft Software Key Storage
   Provider ») n'est utilisé qu'en développement (`debug_assertions`, poste sans TPM) ; un test
   vérifie qu'il ne peut pas servir en version publiée.
-- **Compteur d'échecs TOTP** : gardé en mémoire (pas persisté) ; un redémarrage le remet à zéro,
-  mais le blocage temporaire et la durée de vie de 30 s du code limitent les essais.
+- **Compteur d'échecs TOTP** (décision utilisateur du 15/12/2026) : persisté dans
+  `echecs_totp.json` (dossier privé de l'application, DACL utilisateur + SYSTEM du lot W1,
+  écriture d'un fichier temporaire privé puis renommage durable). Contenu : version, nombre
+  d'échecs, fin de l'attente (secondes Unix) — aucune donnée personnelle. À partir de 5 échecs,
+  attente de 30 s doublée jusqu'à 300 s, gardée après un redémarrage. Remis à zéro (fichier
+  réécrit, pas supprimé) après une connexion réussie ; effacé par « EFFACER ». Un fichier
+  absent alors que le code TOTP est configuré, illisible, corrompu ou d'une autre version
+  compte comme 5 échecs : le supprimer ne remet pas le compteur à zéro. Limites acceptées : un
+  administrateur ou le même compte peut réécrire le fichier ; avancer l'horloge raccourcit
+  l'attente ; une attente lue n'excède jamais 300 s (horloge reculée).
 
 ## Surface IPC
 
