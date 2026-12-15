@@ -4,6 +4,10 @@ mod auth_mac;
 mod keychain;
 mod fichiers_prives;
 mod secrets;
+mod protection_cle;
+#[cfg(target_os = "windows")]
+mod protection_windows;
+mod auth_windows;
 mod models;
 mod commands;
 mod validators;
@@ -31,11 +35,22 @@ pub fn run() {
             app.manage(commands::import_travailleurs_excel::ImportExcelState::default());
             // Construction sans lecture : le trousseau n'est lu qu'au premier besoin.
             // Dossier de données inconnu : jamais le dossier courant (trousseau ni lu ni écrit).
-            app.manage(keychain::Keychain::pour_dossier(
+            // Lot W2 : l'élément combiné est enveloppé par Windows Hello et / ou le TPM
+            // (`protection_cle.rs`), en décorateur du magasin du système.
+            let magasin = std::sync::Arc::new(protection_cle::MagasinProtege::new(
                 secrets::magasin_systeme(),
+                secrets::protecteur_systeme(),
                 app.path().app_local_data_dir().ok(),
                 Box::new(db::key_opens_db),
             ));
+            app.manage(magasin.clone());
+            app.manage(keychain::Keychain::pour_dossier(
+                Box::new(protection_cle::Partage(magasin)),
+                app.path().app_local_data_dir().ok(),
+                Box::new(db::key_opens_db),
+            ));
+            // Verrouillage immédiat à la mise en veille et au verrouillage de session (Win+L).
+            auth_windows::surveiller_verrouillage(app.handle().clone());
             // Dossier de l'application et `documents/` privés (Windows : DACL protégée utilisateur +
             // SYSTEM ; échec journalisé sans chemin). Fil à part : la première pose propage les
             // droits à tous les fichiers existants et ne doit pas retarder la fenêtre.
@@ -58,6 +73,11 @@ pub fn run() {
             auth_totp::totp_setup_confirm,
             auth_totp::totp_login,
             auth_totp::totp_revoke,
+            auth_windows::methodes_connexion,
+            auth_windows::hello_login,
+            auth_windows::connexion_confirmer,
+            auth_windows::hello_activer,
+            auth_windows::hello_retirer,
             auth_mac::mac_auth_available,
             auth_mac::mac_auth_start,
             auth_mac::mac_se_activate,

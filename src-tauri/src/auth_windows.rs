@@ -1,0 +1,300 @@
+//! Connexion sous Windows (lot W2) : Windows Hello, gestion des méthodes (page « Paramètres »)
+//! et verrouillage immédiat à la mise en veille et au verrouillage de la session Windows.
+//!
+//! Les fichiers enveloppés et les appels Hello / TPM sont dans `protection_cle.rs` ; le code TOTP
+//! garde ses commandes (`auth_totp.rs`). Ajouter, retirer ou reconfigurer une méthode quand une
+//! protection existe exige une confirmation récente par une méthode active
+//! (`connexion_confirmer`, valable `DUREE_CONFIRMATION`, consommée par l'opération).
+
+use crate::auth_totp::{blocking, ensure_authenticated, SessionState};
+use crate::keychain::{Creation, Keychain};
+use crate::protection_cle::{MagasinProtege, Methodes};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tauri::{Emitter, Manager};
+
+/// Durée de validité d'une confirmation par une méthode active.
+pub const DUREE_CONFIRMATION: Duration = Duration::from_secs(120);
+
+/// Événement envoyé au frontend quand la session est verrouillée par le système (veille, Win+L).
+pub const EVENEMENT_VERROUILLAGE: &str = "session-verrouillee";
+
+#[derive(serde::Serialize)]
+pub struct EtatConnexion {
+    pub hello: bool,
+    pub totp: bool,
+    pub hello_disponible: bool,
+    pub tpm_disponible: bool,
+}
+
+fn magasin(app: &tauri::AppHandle) -> Arc<MagasinProtege> {
+    app.state::<Arc<MagasinProtege>>().inner().clone()
+}
+
+/// Méthodes actives et disponibles (aucune donnée, aucune lecture de secret) : écran de
+/// connexion, première configuration, Paramètres.
+#[tauri::command]
+pub async fn methodes_connexion(app: tauri::AppHandle) -> Result<EtatConnexion, String> {
+    let m = magasin(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let Methodes { hello, totp } = m.methodes();
+        EtatConnexion {
+            hello,
+            totp,
+            hello_disponible: m.protecteur().hello_disponible(),
+            tpm_disponible: m.protecteur().tpm_disponible(),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Connexion par Windows Hello : signature (demande Hello), déchiffrement, ouverture de la base.
+#[tauri::command]
+pub async fn hello_login(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, SessionState>,
+    db: tauri::State<'_, crate::db::DbState>,
+    lock: tauri::State<'_, crate::db::StartupLock>,
+) -> Result<(), String> {
+    let _guard = lock.0.lock().await;
+    crate::reinitialisation::refuser_si_inachevee(&app)?;
+    let m = magasin(&app);
+    blocking(&app, move |kc| deverrouiller_par_hello(kc, &m)).await??;
+    if db.conn.lock().is_none() {
+        let conn = crate::db::open_and_migrate(&app, None).map_err(|e| e.to_string())?;
+        *db.conn.lock() = Some(conn);
+    }
+    *session.authenticated.lock() = true;
+    Ok(())
+}
+
+/// Lit les secrets par Windows Hello et les garde en mémoire (`Keychain`).
+pub(crate) fn deverrouiller_par_hello(kc: &Keychain, m: &MagasinProtege) -> Result<(), String> {
+    if !m.methodes().hello {
+        return Err("Windows Hello n'est pas activé sur ce poste.".into());
+    }
+    // Mémoire vidée d'abord : la lecture suivante rend le contenu déchiffré par Hello.
+    kc.forget();
+    m.deverrouiller_hello().map_err(|e| e.0)?;
+    kc.with_secrets(Creation::MustExist, |_| ()).map_err(|e| e.message())
+}
+
+/// Confirmation par une méthode active (Paramètres) : `methode` = "hello" ou "totp" (avec
+/// `code`). Valable `DUREE_CONFIRMATION` pour une seule opération.
+#[tauri::command]
+pub async fn connexion_confirmer(
+    methode: String,
+    code: Option<String>,
+    app: tauri::AppHandle,
+    session: tauri::State<'_, SessionState>,
+) -> Result<(), String> {
+    ensure_authenticated(&session)?;
+    crate::auth_totp::check_lockout(&session)?;
+    let m = magasin(&app);
+    let actives = m.methodes();
+    match methode.as_str() {
+        "hello" if actives.hello => {
+            let m2 = m.clone();
+            blocking(&app, move |kc| deverrouiller_par_hello(kc, &m2)).await??;
+        }
+        "totp" if actives.totp => {
+            let code = code.unwrap_or_default();
+            if !blocking(&app, move |kc| crate::auth_totp::check_code(kc, &code)).await?? {
+                crate::auth_totp::record_failure(&session);
+                return Err("Code TOTP invalide".into());
+            }
+            crate::auth_totp::reset_failures(&session);
+        }
+        _ => return Err("Méthode de confirmation non active".into()),
+    }
+    *session.confirme_jusqu_a.lock() = Some(Instant::now() + DUREE_CONFIRMATION);
+    Ok(())
+}
+
+/// Vrai (et consommée) si une confirmation récente existe.
+pub(crate) fn consommer_confirmation(session: &SessionState) -> bool {
+    let mut c = session.confirme_jusqu_a.lock();
+    let valide = c.is_some_and(|t| Instant::now() < t);
+    *c = None;
+    valide
+}
+
+/// Vrai si une confirmation récente existe (sans la consommer).
+pub(crate) fn confirmation_valide(session: &SessionState) -> bool {
+    session.confirme_jusqu_a.lock().is_some_and(|t| Instant::now() < t)
+}
+
+pub(crate) const MESSAGE_CONFIRMATION: &str =
+    "Confirmez d'abord votre identité avec une méthode de connexion active.";
+
+/// Active Windows Hello. Première configuration (aucune méthode active) : sans session ; sinon
+/// session ouverte et confirmation récente exigées. Rend vrai si l'attestation de la clé Hello
+/// n'a pas pu être vérifiée (avertissement).
+#[tauri::command]
+pub async fn hello_activer(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, SessionState>,
+    lock: tauri::State<'_, crate::db::StartupLock>,
+) -> Result<bool, String> {
+    let _guard = lock.0.lock().await;
+    crate::reinitialisation::refuser_si_inachevee(&app)?;
+    let m = magasin(&app);
+    let actives = m.methodes();
+    let protege = actives.hello || actives.totp || crate::db::has_mac_wrapped_key(&app);
+    if protege {
+        ensure_authenticated(&session)?;
+        if !consommer_confirmation(&session) {
+            return Err(MESSAGE_CONFIRMATION.into());
+        }
+    }
+    let m2 = m.clone();
+    let avertir = blocking(&app, move |kc| -> Result<bool, String> {
+        let json = kc.json_actuel(Creation::CreateIfMissing).map_err(|e| e.message())?;
+        m2.activer_hello(&json).map_err(|e| e.0)
+    })
+    .await??;
+    *session.authenticated.lock() = true;
+    Ok(avertir)
+}
+
+/// Retire Windows Hello (le code TOTP doit rester actif). Confirmation récente exigée.
+#[tauri::command]
+pub async fn hello_retirer(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, SessionState>,
+    lock: tauri::State<'_, crate::db::StartupLock>,
+) -> Result<(), String> {
+    let _guard = lock.0.lock().await;
+    ensure_authenticated(&session)?;
+    if !consommer_confirmation(&session) {
+        return Err(MESSAGE_CONFIRMATION.into());
+    }
+    let m = magasin(&app);
+    tauri::async_runtime::spawn_blocking(move || m.retirer_hello().map_err(|e| e.0))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Verrouille la session : base fermée, secrets effacés de la mémoire, frontend prévenu. Sans
+/// méthode active (premier lancement), rien à verrouiller.
+pub fn verrouiller(app: &tauri::AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let protege = {
+            let m = magasin(&app);
+            let a = m.methodes();
+            a.hello || a.totp || crate::db::has_mac_wrapped_key(&app)
+        };
+        if !protege {
+            return;
+        }
+        let session = app.state::<SessionState>();
+        *session.authenticated.lock() = false;
+        *session.pending_totp.lock() = None;
+        *session.confirme_jusqu_a.lock() = None;
+        crate::commands::import_travailleurs_excel::oublier_analyse(&app);
+        *app.state::<crate::db::DbState>().conn.lock() = None;
+        app.state::<Keychain>().forget();
+        let _ = app.emit(EVENEMENT_VERROUILLAGE, ());
+    });
+}
+
+/// Surveille le verrouillage de la session Windows (Win+L) et la mise en veille : fenêtre
+/// cachée (jamais affichée) dans un fil dédié, qui reçoit `WM_WTSSESSION_CHANGE` et
+/// `WM_POWERBROADCAST`.
+#[cfg(target_os = "windows")]
+pub fn surveiller_verrouillage(app: tauri::AppHandle) {
+    use std::sync::OnceLock;
+    use windows::core::w;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW, TranslateMessage,
+        MSG, PBT_APMSUSPEND, WINDOW_EX_STYLE, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WNDCLASSW,
+        WS_OVERLAPPED, WTS_SESSION_LOCK,
+    };
+
+    static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+    if APP.set(app).is_err() {
+        return;
+    }
+
+    unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        let verrou = (msg == WM_WTSSESSION_CHANGE && w.0 as u32 == WTS_SESSION_LOCK)
+            || (msg == WM_POWERBROADCAST && w.0 as u32 == PBT_APMSUSPEND);
+        if verrou && let Some(app) = APP.get() {
+            verrouiller(app);
+        }
+        unsafe { DefWindowProcW(h, msg, w, l) }
+    }
+
+    std::thread::spawn(|| unsafe {
+        let instance = match GetModuleHandleW(None) {
+            Ok(i) => i,
+            Err(_) => return,
+        };
+        let classe = WNDCLASSW {
+            lpfnWndProc: Some(procedure),
+            hInstance: instance.into(),
+            lpszClassName: w!("PCRManagerVerrouillage"),
+            ..Default::default()
+        };
+        if RegisterClassW(&classe) == 0 {
+            eprintln!("PCR Manager : surveillance du verrouillage indisponible");
+            return;
+        }
+        let Ok(fenetre) = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("PCRManagerVerrouillage"),
+            w!(""),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        ) else {
+            eprintln!("PCR Manager : surveillance du verrouillage indisponible");
+            return;
+        };
+        if WTSRegisterSessionNotification(fenetre, NOTIFY_FOR_THIS_SESSION).is_err() {
+            eprintln!("PCR Manager : notification de verrouillage de session indisponible");
+        }
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn surveiller_verrouillage(_app: tauri::AppHandle) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirmation_consommee_une_seule_fois() {
+        let s = SessionState::new();
+        assert!(!consommer_confirmation(&s));
+        *s.confirme_jusqu_a.lock() = Some(Instant::now() + DUREE_CONFIRMATION);
+        assert!(confirmation_valide(&s));
+        assert!(consommer_confirmation(&s));
+        assert!(!consommer_confirmation(&s), "une confirmation ne sert qu'une fois");
+    }
+
+    #[test]
+    fn confirmation_expiree_refusee() {
+        let s = SessionState::new();
+        *s.confirme_jusqu_a.lock() = Some(Instant::now() - Duration::from_secs(1));
+        assert!(!confirmation_valide(&s));
+        assert!(!consommer_confirmation(&s));
+    }
+}

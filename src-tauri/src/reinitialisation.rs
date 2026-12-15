@@ -47,6 +47,11 @@ pub const FICHIERS_ETAT: &[&str] = &[
     "wrapped_db_key.bin",
     "wrapped_db_key.bin.tmp",
     "pairings_meta.json",
+    // Lot W2 : fichiers enveloppés des méthodes de connexion (aussi supprimés par le magasin).
+    "cle_totp.bin",
+    "cle_hello.bin",
+    "cle_totp.bin.tmp",
+    "cle_hello.bin.tmp",
 ];
 
 /// Message affiché au démarrage (et à toute ouverture de la base) tant que la réinitialisation

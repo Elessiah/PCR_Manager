@@ -780,6 +780,7 @@ pub async fn startup_open_db(
         // lecture non plus (le trousseau sera lu une fois, à la saisie du code).
         // Refus d'accès ou contenu illisible : erreur affichée avec « Réessayer », base fermée.
         let protected = has_mac_wrapped_key(&handle)
+            || handle.state::<crate::keychain::Keychain>().hello_actif()
             || crate::auth_totp::has_totp_checked(&handle.state::<crate::keychain::Keychain>())
                 .map_err(|e| e.message())?;
         if !should_open_at_startup(protected, false) {

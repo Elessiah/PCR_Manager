@@ -16,6 +16,8 @@ pub struct SessionState {
     pub locked_until: Mutex<Option<Instant>>,
     /// Secret TOTP généré par `totp_setup_start`, en attente de confirmation (jamais sur disque).
     pub pending_totp: Mutex<Option<Zeroizing<String>>>,
+    /// Confirmation récente par une méthode active (lot W2, Paramètres) : jusqu'à cet instant.
+    pub confirme_jusqu_a: Mutex<Option<Instant>>,
 }
 
 impl SessionState {
@@ -25,6 +27,7 @@ impl SessionState {
             failed_totp: Mutex::new(0),
             locked_until: Mutex::new(None),
             pending_totp: Mutex::new(None),
+            confirme_jusqu_a: Mutex::new(None),
         }
     }
 }
@@ -61,12 +64,15 @@ pub async fn logout(
 ) -> Result<(), String> {
     *session.authenticated.lock() = false;
     *session.pending_totp.lock() = None;
+    *session.confirme_jusqu_a.lock() = None;
     // Analyse d'un import Excel non confirmée (lot V) : effacée avec la session.
     crate::commands::import_travailleurs_excel::oublier_analyse(&app);
     let mac = crate::db::has_mac_wrapped_key(&app);
     // Vérification impossible (tâche interrompue) : on considère le mode protégé, la base est
     // fermée et la mémoire vidée (jamais une déconnexion qui laisse la base ouverte).
-    let protected = mac || blocking(&app, has_totp).await.unwrap_or(true);
+    let protected = mac
+        || app.state::<Keychain>().hello_actif()
+        || blocking(&app, has_totp).await.unwrap_or(true);
     if protected {
         *db.conn.lock() = None;
         app.state::<Keychain>().forget();
@@ -113,8 +119,9 @@ pub async fn totp_setup_start(
     // Réinitialisation inachevée ou dossier invérifiable : message explicite plutôt que
     // « mode de protection déjà configuré ».
     crate::reinitialisation::refuser_si_inachevee(&app)?;
-    let already_protected =
-        crate::db::has_mac_wrapped_key(&app) || blocking(&app, has_totp).await?;
+    let already_protected = crate::db::has_mac_wrapped_key(&app)
+        || app.state::<Keychain>().hello_actif()
+        || blocking(&app, has_totp).await?;
     if already_protected && !*session.authenticated.lock() {
         return Err("Un mode de protection est déjà configuré : authentification requise pour réinitialiser".to_string());
     }
@@ -143,9 +150,15 @@ pub async fn totp_setup_confirm(
     crate::reinitialisation::refuser_si_inachevee(&app)?;
     let mac = crate::db::has_mac_wrapped_key(&app);
     let already_protected = mac || blocking(&app, has_totp).await?;
+    let already_protected = already_protected || app.state::<Keychain>().hello_actif();
     if setup_refused(already_protected, *session.authenticated.lock()) {
         *session.pending_totp.lock() = None;
         return Err("Un mode de protection est déjà configuré : authentification requise pour réinitialiser".to_string());
+    }
+    // Lot W2 : ajouter ou reconfigurer le code quand une protection existe exige une
+    // confirmation récente par une méthode active (consommée seulement si le code est valide).
+    if already_protected && !crate::auth_windows::confirmation_valide(&session) {
+        return Err(crate::auth_windows::MESSAGE_CONFIRMATION.into());
     }
     // Mode Mac : la clé de la base est protégée par le Secure Enclave, jamais une nouvelle clé
     // générée dans le trousseau (elle n'ouvrirait pas la base).
@@ -158,6 +171,9 @@ pub async fn totp_setup_confirm(
     if !verify_code(&pending, &code)? {
         record_failure(&session);
         return Err("Code TOTP invalide".into());
+    }
+    if already_protected {
+        crate::auth_windows::consommer_confirmation(&session);
     }
     blocking(&app, move |kc| enable_totp(kc, &pending, creation)).await??;
     reset_failures(&session);
@@ -214,12 +230,20 @@ pub async fn totp_revoke(
     if !*session.authenticated.lock() {
         return Err("Authentification requise pour révoquer le TOTP".to_string());
     }
+    // Lot W2 : confirmation récente exigée ; le code n'est retiré que si Windows Hello reste
+    // actif (au moins une méthode, vérifié aussi par le magasin protégé).
+    if !app.state::<Keychain>().hello_actif() {
+        return Err(crate::protection_cle::MESSAGE_DERNIERE_METHODE.into());
+    }
+    if !crate::auth_windows::consommer_confirmation(&session) {
+        return Err(crate::auth_windows::MESSAGE_CONFIRMATION.into());
+    }
     blocking(&app, revoke).await?
 }
 
 // ── Fonctions internes ────────────────────────────────────────────────────────
 
-fn check_lockout(session: &SessionState) -> Result<(), String> {
+pub(crate) fn check_lockout(session: &SessionState) -> Result<(), String> {
     let mut locked = session.locked_until.lock();
     if let Some(locked_time) = *locked {
         if Instant::now() < locked_time {
@@ -231,7 +255,7 @@ fn check_lockout(session: &SessionState) -> Result<(), String> {
 }
 
 /// Code invalide : à partir de 5 échecs, attente exponentielle min(30 s × 2^(échecs-5), 300 s).
-fn record_failure(session: &SessionState) {
+pub(crate) fn record_failure(session: &SessionState) {
     let mut failed = session.failed_totp.lock();
     *failed += 1;
     if *failed >= 5 {
@@ -247,7 +271,7 @@ fn setup_refused(already_protected: bool, authenticated: bool) -> bool {
     already_protected && !authenticated
 }
 
-fn reset_failures(session: &SessionState) {
+pub(crate) fn reset_failures(session: &SessionState) {
     *session.failed_totp.lock() = 0;
     *session.locked_until.lock() = None;
 }
@@ -300,8 +324,13 @@ pub fn has_totp_checked(kc: &Keychain) -> Result<bool, LoadError> {
         Err(m) if m == crate::reinitialisation::MESSAGE_INACHEVEE => return Ok(true),
         Err(_) => return Err(LoadError::EtatInverifiable),
     }
-    if kc.totp_marker() {
+    if kc.totp_marker() || kc.fichier_present(crate::protection_cle::FICHIER_TOTP) {
         return Ok(true);
+    }
+    // Lot W2 : Windows Hello seul (aucun fichier TOTP) : pas de code, et aucune lecture (elle
+    // exigerait Windows Hello).
+    if kc.hello_actif() {
+        return Ok(false);
     }
     // Marqueur reposé SOUS le verrou des secrets : une réinitialisation (qui prend ce verrou pour
     // vider le trousseau, puis efface les fichiers d'état) ne peut pas être suivie d'une
@@ -323,7 +352,7 @@ pub fn has_totp_checked(kc: &Keychain) -> Result<bool, LoadError> {
 
 /// Vérifie un code avec le secret du trousseau (lu au plus une fois par connexion).
 /// Secret absent alors que le marqueur l'annonçait : marqueur retiré (le trousseau fait foi).
-fn check_code(kc: &Keychain, code: &str) -> Result<bool, String> {
+pub(crate) fn check_code(kc: &Keychain, code: &str) -> Result<bool, String> {
     if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
         return Ok(false);
     }

@@ -23,6 +23,18 @@
 
 use crate::keychain::{KeyringStore, SERVICE, SecretStore, StoreError};
 
+/// Accès réel à Windows Hello et au TPM (lot W2) ; ailleurs, aucun (CI Linux, macOS inactif).
+pub(crate) fn protecteur_systeme() -> std::sync::Arc<dyn crate::protection_cle::ProtecteurCle> {
+    #[cfg(target_os = "windows")]
+    {
+        std::sync::Arc::new(crate::protection_windows::ProtecteurWindows)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::sync::Arc::new(crate::protection_cle::SansProtecteur)
+    }
+}
+
 /// Magasin réel des secrets de l'application sur cette plateforme.
 pub(crate) fn magasin_systeme() -> Box<dyn SecretStore> {
     Box::new(KeyringStore)
