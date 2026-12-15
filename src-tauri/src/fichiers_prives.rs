@@ -89,9 +89,15 @@ pub(crate) fn renommer_durable(source: &Path, dest: &Path) -> io::Result<()> {
 /// fichier direct qui hérite encore d'un autre compte relance la pose).
 /// Un dossier qui est un lien ou une jonction est refusé (jamais protégé à travers le lien).
 pub(crate) fn proteger_dossier(dossier: &Path) -> io::Result<()> {
+    proteger_dossier_avec(dossier, true)
+}
+
+/// `proteger_dossier` ; `reprendre` : reprise de la propagation sur le contenu direct (au
+/// démarrage seulement : chaque écriture ouvrirait sinon tous les fichiers du dossier).
+fn proteger_dossier_avec(dossier: &Path, reprendre: bool) -> io::Result<()> {
     #[cfg(target_os = "windows")]
     {
-        windows_acl::proteger_dossier(dossier)
+        windows_acl::proteger_dossier(dossier, reprendre)
     }
     #[cfg(unix)]
     {
@@ -103,15 +109,20 @@ pub(crate) fn proteger_dossier(dossier: &Path) -> io::Result<()> {
     }
     #[cfg(not(any(target_os = "windows", unix)))]
     {
-        let _ = dossier;
+        let _ = (dossier, reprendre);
         Ok(())
     }
 }
 
-/// `proteger_dossier` dont l'échec est seulement journalisé (sans chemin) : l'application
-/// continue avec les droits existants, jamais modifiés à moitié.
+/// `proteger_dossier` sans reprise du contenu (avant une écriture), dont l'échec est seulement
+/// journalisé (sans chemin) : l'application continue avec les droits existants, jamais modifiés
+/// à moitié (décision utilisateur W1-Q2 ; limite écrite dans `docs/security.md`).
 pub(crate) fn proteger_dossier_ou_journaliser(dossier: &Path, quoi: &str) {
-    if let Err(e) = proteger_dossier(dossier) {
+    journaliser_echec(proteger_dossier_avec(dossier, false), quoi);
+}
+
+fn journaliser_echec(resultat: io::Result<()>, quoi: &str) {
+    if let Err(e) = resultat {
         eprintln!("[acl] protection du dossier {quoi} impossible : {:?} (code {:?})", e.kind(), e.raw_os_error());
     }
 }
@@ -124,10 +135,10 @@ pub(crate) fn proteger_au_demarrage(base: Option<&Path>) {
         eprintln!("[acl] dossier de l'application impossible à créer");
         return;
     }
-    proteger_dossier_ou_journaliser(base, "de l'application");
+    journaliser_echec(proteger_dossier(base), "de l'application");
     let documents = base.join("documents");
     if std::fs::symlink_metadata(&documents).is_ok_and(|m| m.is_dir()) {
-        proteger_dossier_ou_journaliser(&documents, "des documents");
+        journaliser_echec(proteger_dossier(&documents), "des documents");
     }
 }
 
@@ -361,6 +372,23 @@ pub(crate) mod windows_acl {
         ouvrir_sans_lien_avec(&mut options, chemin, FILE_FLAG_BACKUP_SEMANTICS.0)
     }
 
+    /// `ouvrir_securite` en écriture de DACL, partagé sans `FILE_SHARE_DELETE` (dossier ni
+    /// renommé ni supprimé tant que la poignée vit).
+    fn ouvrir_securite_verrouille(chemin: &Path) -> io::Result<File> {
+        let mut options = OpenOptions::new();
+        // `FILE_LIST_DIRECTORY` : sans accès aux données, le système n'applique pas le mode de
+        // partage (une poignée READ_CONTROL / WRITE_DAC seule n'empêche pas un renommage).
+        const FILE_LIST_DIRECTORY: u32 = 0x0001;
+        options.access_mode(FILE_LIST_DIRECTORY | READ_CONTROL.0 | WRITE_DAC.0);
+        options.share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0);
+        ouvrir_sans_lien_avec(&mut options, chemin, FILE_FLAG_BACKUP_SEMANTICS.0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ouvrir_securite_verrouille_pour_test(chemin: &Path) -> io::Result<File> {
+        ouvrir_securite_verrouille(chemin)
+    }
+
     /// `ouvrir_sans_lien` avec des drapeaux d'ouverture supplémentaires
     /// (`FILE_FLAG_BACKUP_SEMANTICS` pour un dossier).
     ///
@@ -483,8 +511,10 @@ pub(crate) mod windows_acl {
     /// modifié). La pose est atomique pour le dossier ; le système la propage à son contenu
     /// (entrées héritées remplacées, entrées explicites gardées). Puis reprise d'une propagation
     /// restée incomplète (`reprendre_contenu_direct`).
-    pub(crate) fn proteger_dossier(dossier: &Path) -> io::Result<()> {
-        let f = ouvrir_securite(dossier, true)?;
+    pub(crate) fn proteger_dossier(dossier: &Path, reprendre: bool) -> io::Result<()> {
+        // Partage sans suppression : tant que la poignée est ouverte, le dossier ne peut être ni
+        // renommé ni supprimé, donc ni remplacé par une jonction avant la lecture de son contenu.
+        let f = ouvrir_securite_verrouille(dossier)?;
         if !f.metadata()?.is_dir() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "pas un dossier"));
         }
@@ -503,7 +533,11 @@ pub(crate) mod windows_acl {
                 ))?;
             }
         }
-        reprendre_contenu_direct(dossier)
+        if reprendre {
+            reprendre_contenu_direct(dossier)?;
+        }
+        drop(f);
+        Ok(())
     }
 
     /// Contenu direct de `dossier` dont la propagation n'a pas abouti (fichier verrouillé,
@@ -910,6 +944,65 @@ mod tests {
             assert!(apres.entrees.iter().all(|e| e.drapeaux & 0x10 != 0), "{apres:?}");
             assert!(lire_dacl(&base).unwrap().est_privee(true).unwrap());
             assert_eq!(std::fs::read(&doc).unwrap(), b"%PDF-", "contenu intact");
+        }
+
+        /// Avant une écriture (`proteger_dossier_ou_journaliser`), le contenu n'est pas relu : la
+        /// reprise d'une propagation incomplète est faite au démarrage.
+        #[test]
+        fn windows_reprise_du_contenu_au_demarrage_seulement() {
+            use super::super::windows_acl::poser_heritage_perime_pour_test;
+            let dir = tempfile::tempdir().unwrap();
+            let base = dir.path().join("PCRManager");
+            let documents = base.join("documents");
+            std::fs::create_dir_all(&documents).unwrap();
+            proteger_au_demarrage(Some(&base));
+            let doc = documents.join("a.pdf");
+            std::fs::write(&doc, b"%PDF-").unwrap();
+            poser_heritage_perime_pour_test(&doc);
+            let monde = |p: &Path| lire_dacl(p).unwrap().entrees.iter().any(|e| e.sid == "S-1-1-0");
+            assert!(monde(&doc));
+
+            proteger_dossier_ou_journaliser(&documents, "de test");
+            assert!(monde(&doc), "pas de reprise à chaque écriture");
+            assert!(lire_dacl(&documents).unwrap().est_privee(true).unwrap());
+
+            proteger_au_demarrage(Some(&base));
+            assert!(!monde(&doc), "reprise au démarrage");
+            assert_eq!(std::fs::read(&doc).unwrap(), b"%PDF-");
+        }
+
+        /// Première protection d'un dossier qui contient, plus bas, une jonction vers un dossier
+        /// extérieur (avec un fichier) : la propagation ne la traverse pas.
+        #[test]
+        fn windows_propagation_ne_traverse_pas_une_jonction_interieure() {
+            let dir = tempfile::tempdir().unwrap();
+            let base = dir.path().join("PCRManager");
+            let sous = base.join("documents").join("sous");
+            std::fs::create_dir_all(&sous).unwrap();
+            let ailleurs = dir.path().join("ailleurs");
+            std::fs::create_dir(&ailleurs).unwrap();
+            let fichier = ailleurs.join("autre.txt");
+            std::fs::write(&fichier, b"x").unwrap();
+            let (avant_dossier, avant_fichier) = (lire_dacl(&ailleurs).unwrap(), lire_dacl(&fichier).unwrap());
+            jonction(&sous.join("lien"), &ailleurs);
+            proteger_au_demarrage(Some(&base));
+            assert!(lire_dacl(&base).unwrap().est_privee(true).unwrap());
+            assert_eq!(lire_dacl(&ailleurs).unwrap(), avant_dossier);
+            assert_eq!(lire_dacl(&fichier).unwrap(), avant_fichier);
+        }
+
+        /// Pendant la pose, le dossier est ouvert sans partage de suppression : il ne peut pas
+        /// être renommé (donc remplacé par une jonction) ; une fois la pose finie, il le peut.
+        #[test]
+        fn windows_dossier_verrouille_pendant_la_pose() {
+            use super::super::windows_acl::ouvrir_securite_verrouille_pour_test;
+            let dir = tempfile::tempdir().unwrap();
+            let base = dir.path().join("documents");
+            std::fs::create_dir(&base).unwrap();
+            let poignee = ouvrir_securite_verrouille_pour_test(&base).unwrap();
+            assert!(std::fs::rename(&base, dir.path().join("deplace")).is_err());
+            drop(poignee);
+            std::fs::rename(&base, dir.path().join("deplace")).unwrap();
         }
 
         /// Entrée **explicite** d'un autre compte sur un fichier du dossier (posée par

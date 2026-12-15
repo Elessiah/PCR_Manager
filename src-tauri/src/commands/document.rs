@@ -769,14 +769,45 @@ fn verifier_ouvrable(chemin: &Path) -> Result<(), String> {
 #[cfg(target_os = "windows")]
 fn open_with_system_default(path: &std::path::Path) -> Result<(), String> {
     // `explorer.exe` ouvre le fichier avec l'application par défaut, sans passer par `cmd.exe`
-    // (`&`, `^` ou `%` d'un chemin n'y sont jamais interprétés). Chemin toujours entre
-    // guillemets (un chemin Windows n'en contient jamais) : une virgule n'y est pas un séparateur.
+    // (`&`, `^` ou `%` d'un chemin n'y sont jamais interprétés). Chemin absolu de l'exécutable
+    // (jamais un `explorer.exe` posé à côté de l'application) ; argument construit depuis le
+    // `OsStr` (sans perte) et toujours entre guillemets (un chemin Windows n'en contient jamais) :
+    // une virgule n'y est pas un séparateur.
     use std::os::windows::process::CommandExt;
-    std::process::Command::new("explorer.exe")
-        .raw_arg(format!("\"{}\"", path.display()))
+    let explorateur = explorateur_systeme().ok_or_else(|| "Impossible d'ouvrir le fichier : dossier Windows introuvable.".to_string())?;
+    std::process::Command::new(explorateur)
+        .raw_arg(argument_entre_guillemets(path)?)
         .spawn()
         .map_err(|e| format!("Impossible d'ouvrir le fichier : {}", e))?;
     Ok(())
+}
+
+/// `<dossier Windows>\explorer.exe` (`GetWindowsDirectoryW`, jamais une variable
+/// d'environnement ni la recherche du `PATH`).
+#[cfg(target_os = "windows")]
+fn explorateur_systeme() -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let mut tampon = vec![0u16; 1024];
+    // SAFETY: tampon de la taille annoncée.
+    let n = unsafe { windows::Win32::System::SystemInformation::GetWindowsDirectoryW(Some(&mut tampon)) } as usize;
+    if n == 0 || n >= tampon.len() {
+        return None;
+    }
+    let dossier = std::path::PathBuf::from(std::ffi::OsString::from_wide(&tampon[..n]));
+    dossier.is_absolute().then(|| dossier.join("explorer.exe"))
+}
+
+/// `"<chemin>"` construit depuis le `OsStr` ; un guillemet dans le chemin est refusé.
+#[cfg(target_os = "windows")]
+fn argument_entre_guillemets(path: &std::path::Path) -> Result<std::ffi::OsString, String> {
+    use std::os::windows::ffi::OsStrExt;
+    if path.as_os_str().encode_wide().any(|c| c == u16::from(b'"')) {
+        return Err("Impossible d'ouvrir le fichier : chemin invalide.".to_string());
+    }
+    let mut argument = std::ffi::OsString::from("\"");
+    argument.push(path.as_os_str());
+    argument.push("\"");
+    Ok(argument)
 }
 
 #[cfg(target_os = "macos")]
@@ -796,6 +827,30 @@ fn open_with_system_default(_path: &std::path::Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_explorateur_par_chemin_absolu_du_systeme() {
+        let e = explorateur_systeme().unwrap();
+        assert!(e.is_absolute(), "{e:?}");
+        assert!(e.ends_with("explorer.exe"));
+        assert!(e.is_file(), "{e:?}");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_argument_entre_guillemets_sans_perte() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let a = argument_entre_guillemets(std::path::Path::new(r"C:\Doc s\a&b,c^%x%.pdf")).unwrap();
+        assert_eq!(a, std::ffi::OsString::from("\"C:\\Doc s\\a&b,c^%x%.pdf\""));
+        // Demi-paire UTF-16 isolée gardée telle quelle (jamais remplacée comme par `display()`).
+        let mut large: Vec<u16> = std::ffi::OsStr::new(r"C:\d\").encode_wide().collect();
+        large.push(0xD800);
+        let chemin = std::path::PathBuf::from(std::ffi::OsString::from_wide(&large));
+        let a = argument_entre_guillemets(&chemin).unwrap();
+        assert!(a.encode_wide().any(|c| c == 0xD800));
+        assert!(argument_entre_guillemets(std::path::Path::new("C:\\a\"b")).is_err());
+    }
 
     fn db_documents() -> rusqlite::Connection {
         let conn = rusqlite::Connection::open_in_memory().unwrap();

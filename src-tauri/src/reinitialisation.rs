@@ -511,7 +511,7 @@ mod tests {
         std::fs::write(&cible, b"garde").unwrap();
         #[cfg(unix)]
         let cree = std::os::unix::fs::symlink(&cible, dir.path().join("pcr.db")).is_ok();
-        #[cfg(windows)]
+        #[cfg(target_os = "windows")]
         let cree = std::os::windows::fs::symlink_file(&cible, dir.path().join("pcr.db")).is_ok();
         if !cree {
             return; // Windows sans mode développeur : liens de fichier non autorisés.

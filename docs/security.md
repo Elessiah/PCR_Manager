@@ -254,9 +254,12 @@ l'utilisateur du 15/12/2026, « le plus moderne, le plus sécurisé »).
   Héritée par tout fichier créé dedans (base SQLCipher, journaux SQLite, documents) et propagée
   au contenu existant par le système (entrées héritées remplacées). Déjà en place : rien n'est
   modifié. La DACL du dossier est posée d'un bloc (si cette pose échoue, rien n'est changé et
-  l'échec est journalisé sans chemin) ; si la propagation n'atteint pas un fichier (verrouillé,
-  entrée de refus), elle est reprise à l'appel suivant : un fichier direct qui hérite encore d'un
-  autre compte relance la pose. Au démarrage, elle tourne dans un fil à part (la première
+  l'échec est journalisé sans chemin) ; pendant la pose, le dossier est ouvert sans partage de
+  suppression (ni renommé ni remplacé par une jonction avant la lecture de son contenu). La
+  propagation du système ne traverse pas une jonction du contenu (vérifié par test). Si elle
+  n'atteint pas un fichier (verrouillé, entrée de refus), elle est reprise au démarrage suivant :
+  un fichier direct qui hérite encore d'un autre compte reçoit les droits du dossier (pas à chaque
+  écriture, qui ouvrirait sinon tous les documents). Au démarrage, elle tourne dans un fil à part (la première
   propagation sur une installation existante ne retarde pas la fenêtre). Un
   administrateur peut toujours prendre possession du dossier : la protection vise les autres
   comptes standard et les processus d'autres utilisateurs.
@@ -277,10 +280,15 @@ l'utilisateur du 15/12/2026, « le plus moderne, le plus sécurisé »).
   ceux de l'import. La sauvegarde enregistrée est écrite dans un temporaire synchronisé puis
   renommée par `MoveFileExW` avec `MOVEFILE_WRITE_THROUGH` (rendu une fois le renommage écrit
   sur le disque) ; sous Unix, le dossier parent est synchronisé.
-- **Ouverture d'un document** : `explorer.exe "<chemin>"` (application par défaut), jamais
+- **Ouverture d'un document** : `<dossier Windows>\explorer.exe "<chemin>"` (application par
+  défaut ; chemin absolu de l'exécutable par `GetWindowsDirectoryW`, jamais un `explorer.exe`
+  posé à côté de l'application ; argument construit sans perte depuis le chemin), jamais
   `cmd /c start` (un `&`, `^` ou `%` du chemin serait interprété par `cmd.exe`).
 - **Secrets** (`secrets.rs`) : sous Windows, Gestionnaire d'identifiants (identifiant générique
-  `secrets_v2.PCRManager`, DPAPI de la session), choisi explicitement. Ce n'est **pas** la
+  `secrets_v2.PCRManager`, DPAPI de la session), choisi explicitement, écrit en persistance
+  **locale** (`CRED_PERSIST_LOCAL_MACHINE`) : jamais recopié par un profil itinérant ni vers un
+  autre poste du domaine (`keyring` écrit en `CRED_PERSIST_ENTERPRISE`, itinérant) ; un
+  identifiant déjà écrit en itinérant est réécrit en local à sa première lecture. Ce n'est **pas** la
   protection finale : le lot W2 enveloppe la clé de la base par le TPM avec Windows Hello ou le
   code TOTP, branché sur le même trait `SecretStore`.
 - **Limites acceptées (W1)** : le refus des liens et jonctions porte sur le dernier nom du
@@ -296,6 +304,11 @@ l'utilisateur du 15/12/2026, « le plus moderne, le plus sécurisé »).
   ne peut plus le lire ; un administrateur le récupère (`takeown /r` puis `icacls /reset /t`).
   Le seul transfert prévu entre postes reste la sauvegarde chiffrée. Durcissement complémentaire
   (indexation, vidages mémoire) : lot W5.
+  Si la DACL d'un dossier ne peut pas être posée (par exemple dossier dont un administrateur est
+  propriétaire), l'application continue avec les droits existants (hérités de
+  `%LOCALAPPDATA%`, déjà réservé au compte) et seul le journal le signale, sans chemin
+  (décision utilisateur W1-Q2 : rien n'est changé si la pose échoue) ; l'utilisateur n'est pas
+  prévenu à l'écran.
 
 ## Surface IPC
 
