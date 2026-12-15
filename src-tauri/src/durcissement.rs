@@ -21,7 +21,8 @@
 //!   jonction ; vérifié par relecture.
 //!
 //! Aucun chemin ni aucune donnée n'est journalisé : seulement la nature de l'erreur. Un échec
-//! ne bloque jamais l'application (sauf le réglage des captures, signalé à l'utilisateur).
+//! ne bloque jamais l'application, sauf : le réglage des captures (signalé à l'utilisateur),
+//! l'environnement WebView2 et les réglages de saisie automatique (arrêt de l'application).
 
 use std::io;
 use std::path::Path;
@@ -241,24 +242,45 @@ pub fn exclure_des_rapports_wer() {
     windows_impl::exclure_des_rapports_wer();
 }
 
+/// Message montré (puis arrêt de l'application) si la saisie automatique, l'enregistrement des
+/// mots de passe ou SmartScreen ne peuvent pas être désactivés : jamais de fenêtre où une saisie
+/// pourrait être gardée par WebView2 hors de la base chiffrée.
+pub const MESSAGE_REGLAGES_WEBVIEW_ECHEC: &str = "PCR Manager ne peut pas désactiver la saisie automatique \
+et l'enregistrement des mots de passe de WebView2 : l'application s'arrête. Mettez Windows à jour \
+(WebView2), puis relancez PCR Manager.";
+
+/// Échec fermé des réglages de WebView2 : en cas d'erreur, `arreter` est appelé avec le
+/// message à montrer (la nature de l'erreur est journalisée, sans donnée).
+pub fn arreter_si_reglages_en_echec(resultat: Result<(), String>, arreter: impl FnOnce(&'static str)) {
+    if let Err(e) = resultat {
+        eprintln!("[w5] réglages de WebView2 non appliqués : {e}");
+        arreter(MESSAGE_REGLAGES_WEBVIEW_ECHEC);
+    }
+}
+
 /// Démarrage : saisie automatique, mots de passe et SmartScreen désactivés sur la vue WebView2
-/// de la fenêtre principale, vérifiés par relecture (échec journalisé sans donnée).
-pub fn configurer_webview(app: &tauri::App) {
+/// de la fenêtre principale (la seule vue de l'application), vérifiés par relecture. Échec
+/// fermé : message puis arrêt de l'application. La closure s'exécute au premier tour de la
+/// boucle d'événements, juste après `setup`, donc avant toute saisie possible dans la page.
+pub fn configurer_webview(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     use tauri::Manager;
-    let Some(fenetre) = app.get_webview_window(FENETRE_PRINCIPALE) else { return };
+    let fenetre = app.get_webview_window(FENETRE_PRINCIPALE).ok_or(MESSAGE_REGLAGES_WEBVIEW_ECHEC)?;
     #[cfg(target_os = "windows")]
     {
         let resultat = fenetre.with_webview(|vue| {
-            if let Err(e) = windows_impl::configurer_reglages(&vue.controller()) {
-                eprintln!("[w5] réglages de WebView2 non appliqués : {e}");
-            }
+            arreter_si_reglages_en_echec(windows_impl::configurer_reglages(&vue.controller()), |message| {
+                windows_impl::message_erreur(message);
+                std::process::exit(1);
+            });
         });
         if resultat.is_err() {
-            eprintln!("[w5] réglages de WebView2 non appliqués : vue indisponible");
+            windows_impl::message_erreur(MESSAGE_REGLAGES_WEBVIEW_ECHEC);
+            return Err(MESSAGE_REGLAGES_WEBVIEW_ECHEC.into());
         }
     }
     #[cfg(not(target_os = "windows"))]
     let _ = fenetre;
+    Ok(())
 }
 
 /// Dossier des rapports de plantage de WebView2 dans le profil (`EBWebView`).
@@ -267,32 +289,130 @@ pub fn dossier_vidages_webview2(base: &Path) -> std::path::PathBuf {
     base.join("EBWebView").join("Crashpad").join("reports")
 }
 
-/// Supprime les vidages (`*.dmp`, fichiers ordinaires seulement, jamais à travers un lien) que
-/// WebView2 a laissés dans le profil lors d'une exécution précédente. Rend le nombre supprimé.
-/// Un fichier encore ouvert (plantage en cours de traitement) est laissé au lancement suivant.
+/// Dossiers de la base Crashpad de WebView2 (`EBWebView\Crashpad`) dont tout le contenu est
+/// supprimé : vidages en attente ou traités et leurs pièces jointes (mémoire de la page).
+pub const DOSSIERS_CRASHPAD_PURGES: [&str; 4] = ["attachments", "new", "pending", "completed"];
+
+/// Profondeur maximale parcourue dans un dossier de Crashpad (garde contre une boucle).
+const PROFONDEUR_MAX_CRASHPAD: usize = 8;
+
+/// Supprime ce que WebView2 a laissé dans le profil lors d'une exécution précédente : vidages
+/// `reports\*.dmp` et tout le contenu de `DOSSIERS_CRASHPAD_PURGES` (fichiers ordinaires
+/// seulement, jamais à travers un lien ou une jonction, dossiers vidés retirés). Rend le nombre
+/// de fichiers supprimés. Appelée sur le fil principal **avant** la création de la vue, quand
+/// aucun processus de WebView2 de l'application ne tient ces fichiers.
 #[cfg(target_os = "windows")]
 pub fn purger_vidages_webview2(base: &Path) -> usize {
-    // Aucun lien ni jonction sur le chemin, du profil jusqu'aux rapports.
-    let mut courant = base.to_path_buf();
-    for nom in ["EBWebView", "Crashpad", "reports"] {
-        courant.push(nom);
-        match std::fs::symlink_metadata(&courant) {
-            Ok(m) if m.file_type().is_dir() && !est_point_analyse(&m) => {}
-            _ => return 0,
+    // Aucun lien ni jonction sur le chemin, du profil jusqu'à Crashpad.
+    let mut crashpad = base.to_path_buf();
+    for nom in ["EBWebView", "Crashpad"] {
+        crashpad.push(nom);
+        if !est_dossier_ordinaire(&crashpad) {
+            return 0;
         }
     }
-    let Ok(entrees) = std::fs::read_dir(&courant) else { return 0 };
+    let mut supprimes = 0;
+    let rapports = crashpad.join("reports");
+    if est_dossier_ordinaire(&rapports)
+        && let Ok(entrees) = std::fs::read_dir(&rapports)
+    {
+        for entree in entrees.flatten() {
+            let chemin = entree.path();
+            let est_vidage = chemin.extension().is_some_and(|e| e.eq_ignore_ascii_case("dmp"));
+            if est_vidage && est_fichier_ordinaire(&chemin) && std::fs::remove_file(&chemin).is_ok() {
+                supprimes += 1;
+            }
+        }
+    }
+    for nom in DOSSIERS_CRASHPAD_PURGES {
+        let dossier = crashpad.join(nom);
+        if est_dossier_ordinaire(&dossier) {
+            supprimes += vider_dossier(&dossier, 0);
+        }
+    }
+    supprimes
+}
+
+/// Supprime tous les fichiers ordinaires de `dossier` et de ses sous-dossiers ordinaires (les
+/// sous-dossiers vidés sont retirés ; `dossier` lui-même est gardé). Liens et jonctions : ni
+/// suivis ni supprimés.
+#[cfg(target_os = "windows")]
+fn vider_dossier(dossier: &Path, profondeur: usize) -> usize {
+    if profondeur >= PROFONDEUR_MAX_CRASHPAD {
+        return 0;
+    }
+    let Ok(entrees) = std::fs::read_dir(dossier) else { return 0 };
     let mut supprimes = 0;
     for entree in entrees.flatten() {
         let chemin = entree.path();
-        let est_vidage = chemin.extension().is_some_and(|e| e.eq_ignore_ascii_case("dmp"));
-        let ordinaire =
-            std::fs::symlink_metadata(&chemin).is_ok_and(|m| m.file_type().is_file() && !est_point_analyse(&m));
-        if est_vidage && ordinaire && std::fs::remove_file(&chemin).is_ok() {
+        if est_fichier_ordinaire(&chemin) {
+            if std::fs::remove_file(&chemin).is_ok() {
+                supprimes += 1;
+            }
+        } else if est_dossier_ordinaire(&chemin) {
+            supprimes += vider_dossier(&chemin, profondeur + 1);
+            // Seulement s'il est vide (jamais récursif).
+            let _ = std::fs::remove_dir(&chemin);
+        }
+    }
+    supprimes
+}
+
+/// Dossier des vidages locaux de Windows (`%LOCALAPPDATA%\CrashDumps`), où WER écrirait un
+/// vidage si la clé `LocalDumps\pcr-manager.exe` de l'installeur ne suffisait pas.
+pub const DOSSIER_VIDAGES_WER: &str = "CrashDumps";
+
+/// Supprime les vidages de **cet** exécutable (`<nom_exe>.<pid>.dmp`, fichiers ordinaires) que
+/// WER aurait laissés dans `%LOCALAPPDATA%\CrashDumps` ; jamais à travers un lien, jamais ceux
+/// d'un autre programme. Rend le nombre supprimé.
+#[cfg(target_os = "windows")]
+pub fn purger_vidages_wer(dossier_local: &Path, nom_exe: &str) -> usize {
+    let dossier = dossier_local.join(DOSSIER_VIDAGES_WER);
+    if nom_exe.is_empty() || !est_dossier_ordinaire(&dossier) {
+        return 0;
+    }
+    let prefixe = format!("{}.", nom_exe.to_lowercase());
+    let Ok(entrees) = std::fs::read_dir(&dossier) else { return 0 };
+    let mut supprimes = 0;
+    for entree in entrees.flatten() {
+        let nom = entree.file_name().to_string_lossy().to_lowercase();
+        let chemin = entree.path();
+        if nom.starts_with(&prefixe)
+            && nom.ends_with(".dmp")
+            && est_fichier_ordinaire(&chemin)
+            && std::fs::remove_file(&chemin).is_ok()
+        {
             supprimes += 1;
         }
     }
     supprimes
+}
+
+/// Démarrage (fil principal, avant la création de la fenêtre) : vidages de WebView2 du profil
+/// et vidages WER de l'exécutable supprimés (Windows seulement). Journal sans chemin.
+pub fn purger_vidages_au_demarrage(base: Option<&Path>, dossier_local: Option<&Path>) {
+    #[cfg(target_os = "windows")]
+    {
+        let mut supprimes = base.map_or(0, purger_vidages_webview2);
+        if let (Some(local), Some(nom)) = (dossier_local, windows_impl::nom_executable_texte()) {
+            supprimes += purger_vidages_wer(local, &nom);
+        }
+        if supprimes > 0 {
+            eprintln!("[w5] {supprimes} fichier(s) de plantage supprimé(s)");
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (base, dossier_local);
+}
+
+#[cfg(target_os = "windows")]
+fn est_dossier_ordinaire(chemin: &Path) -> bool {
+    std::fs::symlink_metadata(chemin).is_ok_and(|m| m.file_type().is_dir() && !est_point_analyse(&m))
+}
+
+#[cfg(target_os = "windows")]
+fn est_fichier_ordinaire(chemin: &Path) -> bool {
+    std::fs::symlink_metadata(chemin).is_ok_and(|m| m.file_type().is_file() && !est_point_analyse(&m))
 }
 
 /// Vrai si l'entrée est un point d'analyse Windows (lien, jonction) ; ailleurs, un lien.
@@ -308,17 +428,11 @@ fn est_point_analyse(m: &std::fs::Metadata) -> bool {
     }
 }
 
-/// Démarrage (fil à part, après la DACL du lot W1) : vidages WebView2 supprimés, dossier de
-/// l'application et tout son contenu exclus de l'indexation Windows Search (Windows seulement).
+/// Démarrage (fil à part, après la DACL du lot W1) : dossier de l'application et tout son
+/// contenu exclus de l'indexation Windows Search (Windows seulement). Les vidages sont purgés
+/// avant, sur le fil principal (`purger_vidages_au_demarrage`).
 pub fn au_demarrage(base: Option<&Path>) {
     let Some(base) = base else { return };
-    #[cfg(target_os = "windows")]
-    {
-        let supprimes = purger_vidages_webview2(base);
-        if supprimes > 0 {
-            eprintln!("[w5] {supprimes} rapport(s) de plantage de WebView2 supprimé(s)");
-        }
-    }
     #[cfg(target_os = "windows")]
     if let Err(echecs) = windows_impl::exclure_de_l_indexation(base) {
         let (nature, code) = echecs.premier.as_ref().map_or((None, None), |e| (Some(e.kind()), e.raw_os_error()));
@@ -327,6 +441,8 @@ pub fn au_demarrage(base: Option<&Path>) {
             echecs.nombre, nature, code
         );
     }
+    #[cfg(not(target_os = "windows"))]
+    let _ = base;
 }
 
 /// Profondeur maximale parcourue sous le dossier de l'application (garde contre une boucle).
@@ -363,6 +479,21 @@ pub(crate) mod windows_impl {
         }
         large.push(0);
         Some(large)
+    }
+
+    /// Nom de l'exécutable en texte (pour reconnaître ses vidages WER).
+    pub(crate) fn nom_executable_texte() -> Option<String> {
+        let exe = std::env::current_exe().ok()?;
+        exe.file_name()?.to_str().filter(|n| !n.is_empty()).map(str::to_owned)
+    }
+
+    /// Boîte de message d'erreur (fil principal), avant un arrêt de l'application.
+    pub(crate) fn message_erreur(message: &str) {
+        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+        let texte = windows::core::HSTRING::from(message);
+        let titre = windows::core::HSTRING::from("PCR Manager");
+        // SAFETY: chaînes UTF-16 vivantes pendant l'appel ; aucune fenêtre parente.
+        unsafe { MessageBoxW(None, &texte, &titre, MB_OK | MB_ICONERROR) };
     }
 
     pub(crate) fn exclure_des_rapports_wer() {
@@ -742,13 +873,147 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "windows")]
-    fn au_demarrage_purge_les_vidages() {
+    fn purge_au_demarrage_supprime_les_vidages_webview2_et_wer() {
         let dir = tempfile::tempdir().unwrap();
-        let rapports = dossier_vidages_webview2(dir.path());
+        let base = dir.path().join("PCRManager");
+        let rapports = dossier_vidages_webview2(&base);
         std::fs::create_dir_all(&rapports).unwrap();
         std::fs::write(rapports.join("a.dmp"), b"x").unwrap();
-        au_demarrage(Some(dir.path()));
+        let wer = dir.path().join(DOSSIER_VIDAGES_WER);
+        std::fs::create_dir_all(&wer).unwrap();
+        let nom = windows_impl::nom_executable_texte().unwrap();
+        std::fs::write(wer.join(format!("{nom}.4242.dmp")), b"x").unwrap();
+        std::fs::write(wer.join("autre.exe.4242.dmp"), b"x").unwrap();
+        purger_vidages_au_demarrage(Some(&base), Some(dir.path()));
         assert!(!rapports.join("a.dmp").exists());
+        assert!(!wer.join(format!("{nom}.4242.dmp")).exists());
+        assert!(wer.join("autre.exe.4242.dmp").exists());
+    }
+
+    #[test]
+    fn purge_au_demarrage_sans_dossier_ne_fait_rien() {
+        purger_vidages_au_demarrage(None, None);
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn purge_vide_les_dossiers_crashpad_sans_les_retirer() {
+        let dir = tempfile::tempdir().unwrap();
+        let crashpad = dir.path().join("EBWebView").join("Crashpad");
+        for nom in DOSSIERS_CRASHPAD_PURGES {
+            std::fs::create_dir_all(crashpad.join(nom).join("uuid")).unwrap();
+            std::fs::write(crashpad.join(nom).join("x.meta"), b"x").unwrap();
+            std::fs::write(crashpad.join(nom).join("uuid").join("piece"), b"x").unwrap();
+        }
+        std::fs::write(crashpad.join("settings.dat"), b"x").unwrap();
+        assert_eq!(purger_vidages_webview2(dir.path()), 8);
+        for nom in DOSSIERS_CRASHPAD_PURGES {
+            assert!(crashpad.join(nom).is_dir());
+            assert_eq!(std::fs::read_dir(crashpad.join(nom)).unwrap().count(), 0);
+        }
+        assert!(crashpad.join("settings.dat").exists());
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn purge_crashpad_ne_suit_pas_une_jonction_dans_les_pieces_jointes() {
+        let dir = tempfile::tempdir().unwrap();
+        let dehors = dir.path().join("dehors");
+        std::fs::create_dir_all(&dehors).unwrap();
+        std::fs::write(dehors.join("garde"), b"x").unwrap();
+        let pieces = dir.path().join("base").join("EBWebView").join("Crashpad").join("attachments");
+        std::fs::create_dir_all(&pieces).unwrap();
+        crate::fichiers_prives::lien_dossier_pour_test(&pieces.join("lien"), &dehors);
+        assert_eq!(purger_vidages_webview2(&dir.path().join("base")), 0);
+        assert!(dehors.join("garde").exists());
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn purge_crashpad_lien_a_la_place_de_crashpad_refuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let dehors = dir.path().join("dehors");
+        std::fs::create_dir_all(dehors.join("pending")).unwrap();
+        std::fs::write(dehors.join("pending").join("a.dmp"), b"x").unwrap();
+        let profil = dir.path().join("base").join("EBWebView");
+        std::fs::create_dir_all(&profil).unwrap();
+        crate::fichiers_prives::lien_dossier_pour_test(&profil.join("Crashpad"), &dehors);
+        assert_eq!(purger_vidages_webview2(&dir.path().join("base")), 0);
+        assert!(dehors.join("pending").join("a.dmp").exists());
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn purge_crashpad_arborescence_trop_profonde_arretee_a_la_profondeur_max() {
+        let dir = tempfile::tempdir().unwrap();
+        let pieces = dir.path().join("EBWebView").join("Crashpad").join("attachments");
+        let mut profond = pieces.clone();
+        for i in 0..PROFONDEUR_MAX_CRASHPAD {
+            profond.push(format!("n{i}"));
+        }
+        std::fs::create_dir_all(&profond).unwrap();
+        std::fs::write(profond.join("trop-loin"), b"x").unwrap();
+        std::fs::write(pieces.join("n0").join("proche"), b"x").unwrap();
+        assert_eq!(purger_vidages_webview2(dir.path()), 1);
+        assert!(profond.join("trop-loin").exists());
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn purge_crashpad_profil_ebwebview_lien_rien_supprime() {
+        let dir = tempfile::tempdir().unwrap();
+        let dehors = dir.path().join("dehors");
+        std::fs::create_dir_all(dehors.join("Crashpad").join("reports")).unwrap();
+        std::fs::write(dehors.join("Crashpad").join("reports").join("a.dmp"), b"x").unwrap();
+        let base = dir.path().join("base");
+        std::fs::create_dir_all(&base).unwrap();
+        crate::fichiers_prives::lien_dossier_pour_test(&base.join("EBWebView"), &dehors);
+        assert_eq!(purger_vidages_webview2(&base), 0);
+        assert!(dehors.join("Crashpad").join("reports").join("a.dmp").exists());
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn purge_wer_seulement_les_vidages_de_l_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let wer = dir.path().join(DOSSIER_VIDAGES_WER);
+        std::fs::create_dir_all(&wer).unwrap();
+        for nom in ["pcr-manager.exe.12.dmp", "PCR-MANAGER.EXE.13.DMP", "pcr-manager.exe.log", "pcr-manager.exe2.1.dmp", "autre.exe.1.dmp"] {
+            std::fs::write(wer.join(nom), b"x").unwrap();
+        }
+        std::fs::create_dir(wer.join("pcr-manager.exe.14.dmp")).unwrap();
+        assert_eq!(purger_vidages_wer(dir.path(), "pcr-manager.exe"), 2);
+        assert!(!wer.join("pcr-manager.exe.12.dmp").exists());
+        assert!(!wer.join("PCR-MANAGER.EXE.13.DMP").exists());
+        assert!(wer.join("pcr-manager.exe.log").exists());
+        assert!(wer.join("pcr-manager.exe2.1.dmp").exists());
+        assert!(wer.join("autre.exe.1.dmp").exists());
+        assert!(wer.join("pcr-manager.exe.14.dmp").is_dir());
+        assert_eq!(purger_vidages_wer(dir.path(), ""), 0);
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn purge_wer_ne_suit_pas_un_lien_a_la_place_de_crashdumps() {
+        let dir = tempfile::tempdir().unwrap();
+        let dehors = dir.path().join("dehors");
+        std::fs::create_dir_all(&dehors).unwrap();
+        std::fs::write(dehors.join("pcr-manager.exe.1.dmp"), b"x").unwrap();
+        let local = dir.path().join("local");
+        std::fs::create_dir_all(&local).unwrap();
+        crate::fichiers_prives::lien_dossier_pour_test(&local.join(DOSSIER_VIDAGES_WER), &dehors);
+        assert_eq!(purger_vidages_wer(&local, "pcr-manager.exe"), 0);
+        assert!(dehors.join("pcr-manager.exe.1.dmp").exists());
+    }
+
+    #[test]
+    fn reglages_webview_en_echec_arretent_avec_un_message_sans_donnee() {
+        let mut message = None;
+        arreter_si_reglages_en_echec(Err("HRESULT 0x80004002".into()), |m| message = Some(m));
+        assert_eq!(message, Some(MESSAGE_REGLAGES_WEBVIEW_ECHEC));
+        let mut appele = false;
+        arreter_si_reglages_en_echec(Ok(()), |_| appele = true);
+        assert!(!appele);
     }
 
     #[cfg(target_os = "windows")]

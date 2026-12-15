@@ -108,7 +108,10 @@ Paramètres clés :
   de l'utilisateur (`%LOCALAPPDATA%\tauri\…`), sans vérifier de signature, et le réutilise à
   chaque build. Avant le build signé, `scripts/signature-windows.ps1 -Action Signer` vérifie la
   signature Authenticode de chaque copie en cache (statut `Valid`, éditeur
-  « Microsoft Corporation ») et **s'arrête** sinon, ou si le cache est vide (lot W5). Limite
+  « Microsoft Corporation ») et **s'arrête** sinon, ou si le cache est vide (lot W5). Il les
+  vérifie de nouveau **après** le build (Tauri peut télécharger une autre copie pendant le build
+  si celle qu'il attend manque) : une copie non valide supprime l'installeur signé produit et
+  arrête le script ; un cache modifié est signalé. Limite
   restante : le fichier pourrait être remplacé entre la vérification et le build (il faut alors
   déjà un programme sous le compte de l'utilisateur) ; la CI ne produit qu'un installeur non
   signé, sans cette vérification.
@@ -123,7 +126,9 @@ Paramètres clés :
   `LocalDumps\pcr-manager.exe` `DumpCount = 0` (aucun vidage mémoire local par Windows), avec
   `DumpType = 1` et un `DumpFolder` qui est un fichier vide sous `Program Files` (aucun dossier
   de vidages ne peut y être créé) ; tout est retiré à la désinstallation (avec l'exclusion
-  HKCU du compte qui désinstalle), sauf mise à jour. Désinstallation : la case
+  HKCU du compte qui désinstalle), sauf mise à jour. Si le fichier ne peut pas être créé (ou si
+  un dossier porte déjà ce nom), la clé `LocalDumps` n'est pas posée (sans elle, aucun vidage
+  local). Désinstallation : la case
   « Supprimer les données de l'application » de Tauri est gardée, **décochée par défaut**
   (décision utilisateur) ; voir `docs/security.md` (ce qu'elle efface et n'efface pas).
 
@@ -277,7 +282,8 @@ créé, importé ni signé). Le certificat, sa clé, un éventuel `.pfx` et son 
 **TPM du PC de signature** (fournisseur « Microsoft Platform Crypto Provider ») ; une clé
 matérielle (carte à puce, jeton FIDO/PIV) convient aussi. Seulement si ce PC n'a pas de TPM :
 clé logicielle exportée dans un `.pfx` chiffré (AES-256) gardé hors ligne (clé USB rangée),
-puis retirée du PC dans tous les cas, même si l'export échoue ; le mot de passe du `.pfx` est
+puis retirée du PC dans tous les cas, même si l'export échoue (retrait relu : si la clé est
+encore là, le script s'arrête en le disant, à supprimer à la main) ; le mot de passe du `.pfx` est
 tapé deux fois et fait au moins 16 caractères (sinon rien n'est exporté). Le script vérifie
 aussi que le certificat porte `basicConstraints` CA=false ; une erreur de création autre que
 « algorithme non pris en charge » par le TPM est affichée telle quelle. **Limite à vérifier** : beaucoup de TPM 2.0 (firmware Intel PTT, AMD

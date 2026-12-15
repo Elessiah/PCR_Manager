@@ -322,7 +322,8 @@ l'utilisateur du 15/12/2026, « le plus moderne, le plus sécurisé »).
 
 Code : `src-tauri/src/durcissement.rs` (appelé au démarrage dans `lib.rs`), crochets de
 l'installeur `src-tauri/windows/hooks.nsh`, configuration `tauri.conf.json`. Aucun chemin ni
-aucune donnée n'est journalisé ; un échec ne bloque jamais l'application.
+aucune donnée n'est journalisé ; un échec ne bloque pas l'application, sauf pour
+l'environnement WebView2 et les réglages de saisie automatique (échec fermé, voir plus bas).
 
 - **Rapports d'erreurs Windows (WER)** : au démarrage, `WerAddExcludedApplication` (compte
   courant, HKCU) exclut `pcr-manager.exe` des rapports, et `WerSetFlags(NOHEAP)` retire le tas
@@ -338,12 +339,22 @@ aucune donnée n'est journalisé ; un échec ne bloque jamais l'application.
   être créé par WER avec les droits hérités de `Program Files`, lisibles par tous les comptes).
   À la désinstallation (sauf mise à jour) : les deux valeurs HKLM, l'exclusion HKCU du compte
   qui désinstalle et le fichier sont retirés (l'exclusion HKCU d'un autre compte qui a lancé
-  l'application reste : une valeur sans donnée, au seul nom `pcr-manager.exe`). Effet à
-  confirmer sur le Dell (plan §5) ; s'il reste un vidage, retirer la clé (décision requise).
+  l'application reste : une valeur sans donnée, au seul nom `pcr-manager.exe` ; de même si
+  l'élévation se fait avec un autre compte administrateur, HKCU étant alors le sien). Échec
+  fermé (revue de sécurité W5, cycle 2) : si le fichier ne peut pas être créé, ou si un
+  dossier existe déjà à ce nom, la clé `LocalDumps` de l'exécutable n'est pas posée (et une
+  ancienne est retirée) : sans clé `LocalDumps`, Windows n'écrit aucun vidage local. Si WER
+  repliait malgré tout sur son dossier par défaut, l'application supprime au démarrage les
+  vidages `pcr-manager.exe.*.dmp` de `%LOCALAPPDATA%\CrashDumps` (fichiers ordinaires, jamais
+  à travers un lien, jamais ceux d'un autre programme). Effet à confirmer sur le Dell (plan
+  §5) ; s'il reste un vidage, retirer la clé (décision requise).
 - **WebView2** : remplissage automatique (`generalAutofillEnabled: false` dans la configuration,
   puis `IsGeneralAutofillEnabled`), enregistrement des mots de passe (`IsPasswordAutosaveEnabled`)
   et contrôle de réputation SmartScreen (`IsReputationCheckingRequired`, appel réseau)
-  désactivés sur la vue et vérifiés par relecture ; tous les champs texte de l'interface portent
+  désactivés sur la vue et vérifiés par relecture, au premier tour de la boucle d'événements
+  (avant toute saisie possible). **Échec fermé** (revue de sécurité W5, cycle 2) : si un réglage
+  ne peut pas être posé ou relu (WebView2 trop ancienne, par exemple), un message s'affiche et
+  l'application s'arrête ; tous les champs texte de l'interface portent
   `autocomplete="off"` (composants `Input` / `Textarea` par défaut), gardé par
   `src/test/durcissement-windows.test.ts`. Les arguments de WebView2 par défaut de Tauri
   (`msSmartScreenProtection` désactivé) sont gardés.
@@ -787,8 +798,11 @@ inversement).
   environnement ne peut pas être créé, l'application ne démarre pas (jamais de repli vers
   l'environnement par défaut). Aucun réglage connu ne désactive l'écriture locale : limite
   acceptée. Atténuation : le dossier est privé (DACL du lot W1), exclu de l'indexation, sur un
-  disque BitLocker, et les vidages `*.dmp` d'une exécution précédente sont supprimés au
-  démarrage (suppression ordinaire). À vérifier sur le Dell (plan §5).
+  disque BitLocker, et ce qu'une exécution précédente a laissé est supprimé au démarrage, sur
+  le fil principal **avant** la création de la vue (rien ne tient alors ces fichiers) :
+  `reports\*.dmp` et tout le contenu de `attachments`, `new`, `pending` et `completed`
+  (fichiers ordinaires, jamais à travers un lien ou une jonction ; suppression ordinaire).
+  À vérifier sur le Dell (plan §5).
 - **Saisie automatique de WebView2** : désactivée au lot W5 (voir « Durcissement propre à
   Windows »). Les données qu'une version antérieure du lot W aurait enregistrées dans
   `EBWebView\Default\Web Data` restent jusqu'à « EFFACER » (aucune version publiée avant la fin

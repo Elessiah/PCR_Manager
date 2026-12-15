@@ -138,6 +138,22 @@ function Read-MotDePassePfx {
     return $premier
 }
 
+# Retire chaque certificat (et sa clé) de Cert:\CurrentUser\My, en continuant après un échec ;
+# rend les empreintes encore présentes après coup (relues, jamais supposées retirées).
+function Remove-CertificatsDuMagasin([string[]]$empreintes) {
+    $restants = @()
+    foreach ($e in $empreintes) {
+        $chemin = "Cert:\CurrentUser\My\$e"
+        try {
+            if (Test-Path $chemin) { Remove-Item -Path $chemin -DeleteKey -ErrorAction Stop }
+        } catch {
+            Write-Host "Retrait de $e en échec : $($_.Exception.Message)" -ForegroundColor Red
+        }
+        if (Test-Path $chemin) { $restants += $e }
+    }
+    return $restants
+}
+
 function Invoke-Creer {
     $existants = @(Get-ChildItem Cert:\CurrentUser\My | Where-Object { $_.Subject -eq $Sujet -and $_.NotAfter -gt (Get-Date) })
     if ($existants.Count -gt 0) {
@@ -193,10 +209,15 @@ function Invoke-Creer {
             Export-PfxCertificate -Cert "Cert:\CurrentUser\My\$($certificat.Thumbprint)" -FilePath $Pfx -Password $motDePasse -CryptoAlgorithmOption AES256_SHA256 | Out-Null
             $exporte = $true
         } finally {
-            Remove-Item -Path "Cert:\CurrentUser\My\$($certificat.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue
-            if (-not $exporte) { Write-Host 'Export non fait : la clé a été retirée de ce PC, relancer Creer.' -ForegroundColor Yellow }
+            # Retrait vérifié : jamais « retirée » annoncé si la clé exportable est encore là.
+            $restants = @(Remove-CertificatsDuMagasin @($certificat.Thumbprint))
+            if ($restants.Count -gt 0) {
+                Stop-Erreur ("la clé EXPORTABLE du certificat $($certificat.Thumbprint) est encore dans Cert:\CurrentUser\My : " +
+                    "la supprimer à la main (certmgr.msc, Personnel > Certificats, ou Remove-Item -DeleteKey) avant toute autre chose.")
+            }
+            if (-not $exporte) { Write-Host 'Export non fait : la clé a été retirée de ce PC (vérifié), relancer Creer.' -ForegroundColor Yellow }
         }
-        Write-Host "Clé exportée dans le .pfx chiffré puis retirée de ce PC." -ForegroundColor Green
+        Write-Host "Clé exportée dans le .pfx chiffré puis retirée de ce PC (vérifié)." -ForegroundColor Green
     }
     Write-Host "Certificat créé. Empreinte : $($certificat.Thumbprint)" -ForegroundColor Green
     Write-Host "Définir la variable d'environnement locale (utilisateur) :"
@@ -240,27 +261,39 @@ function Invoke-ImporterSurDell {
 }
 
 # Installeur WebView2 hors ligne en cache (Tauri, %LOCALAPPDATA%\tauri) : chaque copie doit
-# porter une signature Authenticode valide de Microsoft. Échec (fermé) sinon.
-function Invoke-VerifierWebView2 {
+# porter une signature Authenticode valide de Microsoft. Rend la liste des problèmes (vide :
+# tout est valide) et l'empreinte SHA-256 de chaque copie.
+function Test-WebView2EnCache {
     $cache = Join-Path $env:LOCALAPPDATA 'tauri'
     $fichiers = @()
     if (Test-Path $cache) {
         $fichiers = @(Get-ChildItem -Path $cache -Recurse -File -Filter 'MicrosoftEdgeWebView2RuntimeInstaller*.exe' -ErrorAction SilentlyContinue)
     }
+    $problemes = @()
+    $empreintes = @()
     if ($fichiers.Count -eq 0) {
-        Stop-Erreur "aucun installeur WebView2 en cache sous $cache. Lancer d'abord un build NON signé (npx tauri build --bundles nsis), qui le télécharge, puis relancer."
+        $problemes += "aucun installeur WebView2 en cache sous $cache. Lancer d'abord un build NON signé (npx tauri build --bundles nsis), qui le télécharge, puis relancer."
     }
     foreach ($f in $fichiers) {
         $signature = Get-AuthenticodeSignature -FilePath $f.FullName
-        if ($signature.Status -ne 'Valid') { Stop-Erreur "signature de $($f.Name) non valide ($($signature.Status)) : supprimer le dossier $cache puis relancer un build non signé." }
-        if ($signature.SignerCertificate.Subject -ne $EditeurWebView2) { Stop-Erreur "$($f.Name) n'est pas signé par Microsoft ($($signature.SignerCertificate.Subject))." }
-        Write-Host "WebView2 en cache : $($f.Name) signé par Microsoft, signature valide." -ForegroundColor Green
+        if ($signature.Status -ne 'Valid') { $problemes += "signature de $($f.Name) non valide ($($signature.Status)) : supprimer le dossier $cache puis relancer un build non signé." }
+        elseif ($signature.SignerCertificate.Subject -ne $EditeurWebView2) { $problemes += "$($f.Name) n'est pas signé par Microsoft ($($signature.SignerCertificate.Subject))." }
+        else { Write-Host "WebView2 en cache : $($f.Name) signé par Microsoft, signature valide." -ForegroundColor Green }
+        $empreintes += "$($f.FullName)|$((Get-FileHash -Algorithm SHA256 -LiteralPath $f.FullName).Hash)"
     }
+    return [pscustomobject]@{ Problemes = $problemes; Empreintes = (($empreintes | Sort-Object) -join ';') }
+}
+
+# Échec (fermé) si une copie en cache n'est pas valide ; rend l'état du cache.
+function Invoke-VerifierWebView2 {
+    $etat = Test-WebView2EnCache
+    if ($etat.Problemes.Count -gt 0) { Stop-Erreur ($etat.Problemes -join ' ; ') }
+    return $etat
 }
 
 function Invoke-Signer {
     $empreinte = Get-EmpreinteLocale
-    Invoke-VerifierWebView2
+    $cacheAvant = Invoke-VerifierWebView2
     $importes = @()
     $chemin = "Cert:\CurrentUser\My\$empreinte"
     if ($Pfx) {
@@ -299,10 +332,22 @@ function Invoke-Signer {
             Remove-Item $config -ErrorAction SilentlyContinue
         }
 
+        # WebView2 de nouveau vérifié APRÈS le build : si Tauri a téléchargé une autre copie
+        # pendant le build (chemin attendu absent du cache), c'est elle qui est embarquée.
+        # Copie non valide : installeur produit supprimé, échec. Cache modifié : signalé.
+        $version = (Get-Content -Raw -Encoding UTF8 (Join-Path $Racine 'src-tauri\tauri.conf.json') | ConvertFrom-Json).version
+        $cacheApres = Test-WebView2EnCache
+        if ($cacheApres.Problemes.Count -gt 0) {
+            Get-ChildItem (Join-Path $cible 'release\bundle\nsis') -Filter "*_$($version)_*-setup.exe" -ErrorAction SilentlyContinue | Remove-Item -Force
+            Stop-Erreur ("installeur WebView2 non valide après le build, installeur signé supprimé : " + ($cacheApres.Problemes -join ' ; '))
+        }
+        if ($cacheApres.Empreintes -ne $cacheAvant.Empreintes) {
+            Write-Host 'Cache WebView2 modifié pendant le build (copie téléchargée) : nouvelle copie vérifiée, signée par Microsoft.' -ForegroundColor Yellow
+        }
+
         # Contrôle : installeur de CETTE version et exécutable signés par CE certificat. Sur ce
         # PC la racine n'est pas forcément approuvée (UnknownError) ; « Valid » est exigé sur
         # le Dell.
-        $version = (Get-Content -Raw -Encoding UTF8 (Join-Path $Racine 'src-tauri\tauri.conf.json') | ConvertFrom-Json).version
         $installeurs = @(Get-ChildItem (Join-Path $cible 'release\bundle\nsis') -Filter "*_$($version)_*-setup.exe" -ErrorAction SilentlyContinue)
         if ($installeurs.Count -ne 1) { Stop-Erreur "installeur de la version $version introuvable (ou en plusieurs exemplaires) sous $cible." }
         $exe = Join-Path $cible 'release\pcr-manager.exe'
@@ -316,12 +361,15 @@ function Invoke-Signer {
             Write-Host "$(Split-Path -Leaf $f) : signé ($($signature.Status) sur ce PC ; Valid attendu sur le Dell)." -ForegroundColor Green
         }
     } finally {
-        foreach ($c in $importes) {
-            if (Test-Path "Cert:\CurrentUser\My\$($c.Thumbprint)") {
-                Remove-Item -Path "Cert:\CurrentUser\My\$($c.Thumbprint)" -DeleteKey
+        # Chaque certificat importé est retiré, même si le retrait d'un autre échoue ; ceux qui
+        # restent sont nommés.
+        if ($importes.Count -gt 0) {
+            $restants = @(Remove-CertificatsDuMagasin @($importes | ForEach-Object { $_.Thumbprint }))
+            if ($restants.Count -gt 0) {
+                Stop-Erreur ("certificat(s) du .pfx encore dans Cert:\CurrentUser\My, à supprimer à la main : " + ($restants -join ', '))
             }
+            Write-Host 'Certificat(s) du .pfx retiré(s) de ce PC (vérifié).' -ForegroundColor Green
         }
-        if ($importes.Count -gt 0) { Write-Host 'Certificat(s) du .pfx retiré(s) de ce PC.' -ForegroundColor Green }
     }
 }
 
@@ -329,6 +377,6 @@ switch ($Action) {
     'Creer' { Invoke-Creer }
     'ExporterPublic' { Invoke-ExporterPublic }
     'ImporterSurDell' { Invoke-ImporterSurDell }
-    'VerifierWebView2' { Invoke-VerifierWebView2 }
+    'VerifierWebView2' { Invoke-VerifierWebView2 | Out-Null }
     'Signer' { Invoke-Signer }
 }

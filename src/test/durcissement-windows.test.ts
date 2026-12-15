@@ -89,9 +89,29 @@ describe('crochets NSIS (lot W5)', () => {
     expect(postInstall).toContain('LocalDumps\\pcr-manager.exe" "DumpFolder" "$INSTDIR\\vidages-desactives"');
     // Un FICHIER vide occupe le chemin, posé avant la clé : aucun dossier de vidages ne peut y
     // être créé (pas même par le service WER).
-    expect(postInstall).toMatch(/FileOpen \$0 "\$INSTDIR\\vidages-desactives" w\s+FileClose \$0/);
+    expect(postInstall).toMatch(/FileOpen \$0 "\$INSTDIR\\vidages-desactives" w\s+\$\{IfNot\} \$\{Errors\}\s+FileClose \$0/);
     expect(postInstall.indexOf('FileOpen')).toBeLessThan(postInstall.indexOf('"DumpFolder"'));
     expect(HOOKS).not.toMatch(/CreateDirectory/i);
+  });
+
+  it('hooks_fichierImpossibleOuDossierExistant_cleLocalDumpsNonPoseeEtRetiree', () => {
+    const postInstall = HOOKS.slice(HOOKS.indexOf('!macro NSIS_HOOK_POSTINSTALL'), HOOKS.indexOf('!macro NSIS_HOOK_POSTUNINSTALL'));
+    const cle = 'HKLM "SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps\\pcr-manager.exe"';
+    // Dossier déjà présent à ce nom : aucun FileOpen (le chemin resterait un dossier).
+    expect(postInstall).toMatch(/\$\{IfNot\} \$\{FileExists\} "\$INSTDIR\\vidages-desactives\\\*\.\*"\s+ClearErrors\s+FileOpen/);
+    // « fichier » noté seulement après un FileOpen réussi ; état gardé dans $1 (IfErrors efface
+    // le drapeau d'erreur), $1 sauvegardé puis rendu.
+    expect(postInstall).toMatch(/StrCpy \$1 "echec"[\s\S]*FileClose \$0\s+StrCpy \$1 "fichier"/);
+    expect(postInstall).toMatch(/Push \$1[\s\S]*Pop \$1\s+!macroend/);
+    // Sinon : clé retirée, jamais posée.
+    const echec = postInstall.slice(postInstall.indexOf('${If} $1 != "fichier"'), postInstall.indexOf('${Else}', postInstall.indexOf('${If} $1 != "fichier"')));
+    expect(echec).toContain(`DeleteRegKey ${cle}`);
+    expect(echec).not.toMatch(/WriteReg/);
+    const succes = postInstall.slice(postInstall.indexOf('${Else}', postInstall.indexOf('${If} $1 != "fichier"')));
+    for (const valeur of ['"DumpCount" 0', '"DumpType" 1', '"DumpFolder"']) expect(succes).toContain(valeur);
+    // Aucune écriture LocalDumps hors de la branche « fichier ».
+    const avant = postInstall.slice(0, postInstall.indexOf('${If} $1 != "fichier"'));
+    expect(avant.split('\n').filter((l) => !l.trim().startsWith(';')).join('\n')).not.toContain('LocalDumps');
   });
 
   it('hooks_exclusionWerDeTousLesComptesPoseeEtRetiree', () => {
@@ -189,7 +209,11 @@ describe('scripts/signature-windows.ps1 (lot W5)', () => {
     expect(SCRIPT).toContain("if (-not $identiques) { Stop-Erreur");
     expect(SCRIPT).toContain('ZeroFreeGlobalAllocUnicode($a)');
     // Export dans un try, clé logicielle retirée dans le finally quoi qu'il arrive.
-    expect(creer).toMatch(/try \{\s+\$motDePasse = Read-MotDePassePfx\s+Export-PfxCertificate[\s\S]*?\} finally \{\s+Remove-Item -Path "Cert:\\CurrentUser\\My\\\$\(\$certificat\.Thumbprint\)" -DeleteKey/);
+    expect(creer).toMatch(/try \{\s+\$motDePasse = Read-MotDePassePfx\s+Export-PfxCertificate[\s\S]*?\} finally \{[\s\S]*?\$restants = @\(Remove-CertificatsDuMagasin @\(\$certificat\.Thumbprint\)\)/);
+    // Retrait vérifié : clé encore là -> erreur, jamais « retirée » annoncé.
+    const fin = creer.slice(creer.indexOf('} finally {'));
+    expect(fin.indexOf('if ($restants.Count -gt 0)')).toBeLessThan(fin.indexOf('retirée de ce PC'));
+    expect(fin).toContain('Stop-Erreur ("la clé EXPORTABLE');
     expect(creer).not.toMatch(/Read-Host -AsSecureString/);
   });
 
@@ -203,7 +227,32 @@ describe('scripts/signature-windows.ps1 (lot W5)', () => {
 
   it('script_pfxImporteRetireParSesPropresEmpreintes', () => {
     expect(SCRIPT).toContain('$importes = @(Import-PfxCertificate');
-    expect(SCRIPT).toContain('foreach ($c in $importes)');
+    expect(SCRIPT).toContain('$restants = @(Remove-CertificatsDuMagasin @($importes | ForEach-Object { $_.Thumbprint }))');
+    expect(SCRIPT).toContain('Stop-Erreur ("certificat(s) du .pfx encore dans');
+  });
+
+  it('script_retraitDesCertificats_continueApresUnEchecEtRelitLeMagasin', () => {
+    const retrait = SCRIPT.slice(SCRIPT.indexOf('function Remove-CertificatsDuMagasin'), SCRIPT.indexOf('function Invoke-Creer'));
+    expect(retrait).toMatch(/foreach \(\$e in \$empreintes\) \{\s+\$chemin = [^\n]+\s+try \{[\s\S]*Remove-Item -Path \$chemin -DeleteKey -ErrorAction Stop \}\s+\} catch \{/);
+    expect(retrait).toContain('if (Test-Path $chemin) { $restants += $e }');
+    // Aucun retrait de clé dont l'échec serait masqué.
+    expect(SCRIPT).not.toMatch(/-DeleteKey -ErrorAction SilentlyContinue/);
+  });
+
+  it('script_webView2VerifieDeNouveauApresLeBuild_installeurSupprimeSiNonValide', () => {
+    const signer = SCRIPT.slice(SCRIPT.indexOf('function Invoke-Signer'));
+    const build = signer.indexOf('npx tauri build');
+    const apres = signer.indexOf('$cacheApres = Test-WebView2EnCache');
+    expect(apres).toBeGreaterThan(build);
+    expect(apres).toBeLessThan(signer.indexOf('Get-AuthenticodeSignature -FilePath $f'));
+    const controle = signer.slice(apres, signer.indexOf('# Contrôle : installeur de CETTE version'));
+    expect(controle).toMatch(/if \(\$cacheApres\.Problemes\.Count -gt 0\) \{\s+Get-ChildItem[^\n]+-setup\.exe"[^\n]+\| Remove-Item -Force\s+Stop-Erreur/);
+    expect(controle).toContain('$cacheApres.Empreintes -ne $cacheAvant.Empreintes');
+    // Chaque copie : signature Authenticode valide ET éditeur Microsoft, sinon problème.
+    const test = SCRIPT.slice(SCRIPT.indexOf('function Test-WebView2EnCache'), SCRIPT.indexOf('function Invoke-VerifierWebView2'));
+    expect(test).toContain("if ($signature.Status -ne 'Valid') { $problemes +=");
+    expect(test).toContain('elseif ($signature.SignerCertificate.Subject -ne $EditeurWebView2) { $problemes +=');
+    expect(test).toContain("if ($fichiers.Count -eq 0) {");
   });
 
   it('script_pfxRelatifResoluAvantLeControleDuDepot', () => {
