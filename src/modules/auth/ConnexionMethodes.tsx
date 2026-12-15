@@ -4,9 +4,14 @@ import { helloErrorMessage, sanitizeTotp, totpErrorMessage } from './authErrors'
 
 interface Props {
   methodes: MethodesConnexion;
-  /** Appelé après une connexion réussie (session ouverte côté Rust). */
-  onSucces: () => void | Promise<void>;
+  /**
+   * Appelé après une connexion réussie (session ouverte côté Rust). Renvoie `false` si la session
+   * n'est finalement pas ouverte (message affiché).
+   */
+  onSucces: () => void | boolean | Promise<void | boolean>;
 }
+
+const MESSAGE_SESSION = "La session n'a pas pu être ouverte. Réessayez ; si l'erreur persiste, relancez PCR Manager.";
 
 /**
  * Connexion par les méthodes actives (lot W2) : bouton Windows Hello et / ou code TOTP. Sert à
@@ -19,31 +24,44 @@ export default function ConnexionMethodes({ methodes, onSucces }: Props) {
   const [totpEnCours, setTotpEnCours] = useState(false);
   const enCoursRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const helloRef = useRef<HTMLButtonElement>(null);
+  const derniereMethodeRef = useRef<'hello' | 'totp' | null>(null);
+
+  const finaliser = useCallback(async (): Promise<void> => {
+    try {
+      const ok = await onSucces();
+      if (ok === false) setError(MESSAGE_SESSION);
+    } catch {
+      setError(MESSAGE_SESSION);
+    }
+  }, [onSucces]);
 
   const connexionHello = useCallback(async () => {
     if (enCoursRef.current) return;
     enCoursRef.current = true;
     setHelloEnCours(true);
     setError(null);
+    derniereMethodeRef.current = 'hello';
     try {
       await api.connexion.helloLogin();
-      await onSucces();
+      await finaliser();
     } catch (e) {
       setError(helloErrorMessage(e));
     } finally {
       enCoursRef.current = false;
       setHelloEnCours(false);
     }
-  }, [onSucces]);
+  }, [finaliser]);
 
   const envoyerCode = useCallback(async (valeur: string) => {
     if (valeur.length !== 6 || enCoursRef.current) return;
     enCoursRef.current = true;
     setTotpEnCours(true);
     setError(null);
+    derniereMethodeRef.current = 'totp';
     try {
       await api.totpAuth.login(valeur);
-      await onSucces();
+      await finaliser();
     } catch (e) {
       setError(totpErrorMessage(e, 'login'));
       setCode('');
@@ -51,11 +69,17 @@ export default function ConnexionMethodes({ methodes, onSucces }: Props) {
       enCoursRef.current = false;
       setTotpEnCours(false);
     }
-  }, [onSucces]);
+  }, [finaliser]);
 
+  // Focus clavier : Windows Hello si actif, sinon le champ du code ; après un échec, la méthode
+  // qui vient d'être utilisée (le champ est désactivé pendant la vérification et perd le focus).
   useEffect(() => {
-    if (!totpEnCours && methodes.totp && !methodes.hello) inputRef.current?.focus();
-  }, [totpEnCours, methodes.totp, methodes.hello]);
+    if (totpEnCours || helloEnCours) return;
+    const cible = derniereMethodeRef.current === 'totp' && methodes.totp
+      ? inputRef.current
+      : (methodes.hello ? helloRef.current : inputRef.current);
+    cible?.focus();
+  }, [totpEnCours, helloEnCours, methodes.totp, methodes.hello]);
 
   return (
     <div className="space-y-4">
@@ -64,6 +88,7 @@ export default function ConnexionMethodes({ methodes, onSucces }: Props) {
       {methodes.hello && (
         <div className="space-y-2">
           <button
+            ref={helloRef}
             type="button"
             onClick={connexionHello}
             disabled={helloEnCours || totpEnCours}
@@ -109,7 +134,6 @@ export default function ConnexionMethodes({ methodes, onSucces }: Props) {
             }}
             disabled={totpEnCours || helloEnCours}
             placeholder="123456"
-            autoFocus={!methodes.hello}
             className={`w-full text-center text-3xl tracking-[0.5em] font-mono py-3 px-4 rounded-lg bg-surface2 border text-text placeholder:text-textSoft/50 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-accent/50 ${error ? 'border-danger' : 'border-border'}`}
           />
           <p id="totp-login-hint" className="text-xs text-textSoft text-center">

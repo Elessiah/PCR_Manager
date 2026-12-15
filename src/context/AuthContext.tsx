@@ -21,7 +21,7 @@ interface AuthContextValue {
   /** Verrouille la session (base fermée et secrets effacés côté Rust). */
   lock: () => void;
   /** Après une reconnexion réussie sur l'écran de verrouillage. */
-  unlock: () => Promise<void>;
+  unlock: () => Promise<boolean>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -115,13 +115,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     })();
   }, [queryClient]);
 
-  const unlock = useCallback(async () => {
+  const unlock = useCallback(async (): Promise<boolean> => {
     const ok = await confirmAuth();
-    if (!ok) return;
+    if (!ok) return false;
     lockedRef.current = false;
     setIsLocked(false);
     focusManager.setFocused(undefined);
     void queryClient.invalidateQueries();
+    return true;
   }, [confirmAuth, queryClient]);
 
   // Verrouillage par le système (veille, Win+L) : événement envoyé par le backend.

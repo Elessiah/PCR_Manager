@@ -13,7 +13,7 @@ function rawMessage(err: unknown): string {
 
 export const TOTP_INVALID_MESSAGE =
   'Code incorrect ou expiré. Le code change toutes les 30 secondes : saisissez celui affiché en ce moment dans '
-  + 'Google Authenticator / Authy. Si l\'erreur se répète, vérifiez que la date et l\'heure du Mac sont réglées automatiquement.';
+  + 'Google Authenticator / Authy. Si l\'erreur se répète, vérifiez que la date et l\'heure de ce poste sont réglées automatiquement (Paramètres Windows › Heure et langue).';
 
 /** Erreur de saisie d'un code TOTP (connexion ou confirmation de configuration). */
 export function totpErrorMessage(err: unknown, context: 'login' | 'setup' = 'login'): string {
@@ -30,7 +30,7 @@ export function totpErrorMessage(err: unknown, context: 'login' | 'setup' = 'log
     return 'La configuration Google Authenticator / Authy est introuvable ou endommagée. Revenez à l\'écran précédent et reconfigurez-la en scannant un nouveau QR code.';
   }
   if (/déjà configuré/i.test(m)) {
-    return 'Une protection est déjà configurée sur ce Mac. Revenez à l\'écran de connexion et déverrouillez l\'application avec la méthode existante.';
+    return 'Une protection est déjà configurée sur ce poste. Revenez à l\'écran de connexion et déverrouillez l\'application avec la méthode existante.';
   }
   return getErrorMessage(err, context === 'setup' ? 'La configuration a échoué' : 'La connexion a échoué');
 }

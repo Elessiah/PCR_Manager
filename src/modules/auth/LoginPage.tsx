@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router';
+import { toast } from 'sonner';
 import { api, type MethodesConnexion } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 import { helloErrorMessage } from './authErrors';
@@ -21,7 +22,6 @@ export default function LoginPage() {
   const [methodes, setMethodes] = useState<MethodesConnexion | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [activating, setActivating] = useState(false);
-  const [avertissement, setAvertissement] = useState<string | null>(null);
 
   useEffect(() => {
     api.connexion.methodes()
@@ -32,22 +32,30 @@ export default function LoginPage() {
       .catch(() => setMode('erreur'));
   }, []);
 
-  const apresConnexion = useCallback(async () => {
+  const apresConnexion = useCallback(async (): Promise<boolean> => {
     const ok = await confirmAuth();
     if (ok) navigate('/', { replace: true });
+    return ok;
   }, [confirmAuth, navigate]);
 
   const activerHello = useCallback(async () => {
     setActivating(true);
     setError(null);
+    let active = false;
     try {
       const nonAtteste = await api.connexion.helloActiver();
+      active = true;
       if (nonAtteste) {
-        setAvertissement("Windows Hello est activé. L'attestation de la clé par la puce de sécurité n'a pas pu être vérifiée ; la clé de la base reste aussi protégée par le TPM.");
+        // Toast : la page se ferme juste après, un message local ne serait jamais vu.
+        toast.warning("Windows Hello est activé, mais l'attestation de la clé par la puce de sécurité n'a pas pu être vérifiée ; la clé de la base reste aussi protégée par le TPM.");
       }
-      await apresConnexion();
+      if (!(await apresConnexion())) {
+        setError("Windows Hello est activé, mais la session n'a pas pu être ouverte. Relancez PCR Manager et connectez-vous avec Windows Hello.");
+      }
     } catch (e) {
-      setError(helloErrorMessage(e));
+      setError(active
+        ? "Windows Hello est activé, mais la session n'a pas pu être ouverte. Relancez PCR Manager et connectez-vous avec Windows Hello."
+        : helloErrorMessage(e));
     } finally {
       setActivating(false);
     }
@@ -96,7 +104,6 @@ export default function LoginPage() {
                   Choisissez comment protéger l'accès à vos données.
                 </p>
                 {error && <p role="alert" className="text-danger text-sm text-center">{error}</p>}
-                {avertissement && <p role="status" className="text-warn text-sm text-center">{avertissement}</p>}
                 {helloPossible ? (
                   <>
                     <button

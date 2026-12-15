@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders, screen, waitFor, fireEvent } from '../../../test/test-utils';
 import { invoke } from '@tauri-apps/api/core';
-import ParametresPage, { texteDerniereSauvegarde } from '../ParametresPage';
+import ParametresPage, { texteDerniereSauvegarde, texteModifications } from '../ParametresPage';
 import type { EtatSauvegarde, MethodesConnexion } from '../../../lib/api';
 
 const SAUVEGARDE_RECENTE: EtatSauvegarde = { derniere_sauvegarde: '2026-12-10', jours: 5, modifications: 3, rappel: false };
@@ -36,11 +36,76 @@ describe('texteDerniereSauvegarde', () => {
   });
 });
 
+describe('texteModifications', () => {
+  it('texteModifications_compteur_singulierPlurielEtAucune', () => {
+    expect(texteModifications(0)).toBe('Aucune modification depuis la dernière sauvegarde.');
+    expect(texteModifications(1)).toBe('1 modification depuis la dernière sauvegarde.');
+    expect(texteModifications(47)).toBe('47 modifications depuis la dernière sauvegarde.');
+  });
+  it('texteDerniereSauvegarde_dateFuture_signaleHorloge', () => {
+    expect(texteDerniereSauvegarde({ ...SAUVEGARDE_RECENTE, jours: -3 }))
+      .toBe("Dernière sauvegarde : le 10/12/2026 (postérieure à la date de ce poste : vérifiez l'horloge)");
+  });
+});
+
 describe('ParametresPage', () => {
+  it('ParametresPage_confirmation_focusInitialEchapAnnuleEtFocusRevient', async () => {
+    preparer({ hello: true, totp: true });
+    const user = userEvent.setup();
+    renderWithProviders(<ParametresPage />, { route: '/parametres' });
+    const declencheur = await screen.findByRole('button', { name: 'Retirer le code TOTP' });
+    declencheur.focus();
+    await user.click(declencheur);
+    expect(screen.getByRole('button', { name: 'Confirmer avec Windows Hello' })).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(declencheur).toHaveFocus();
+  });
+
+  it('ParametresPage_confirmation_tabResteDansLaFenetre', async () => {
+    preparer({ hello: true, totp: true });
+    const user = userEvent.setup();
+    renderWithProviders(<ParametresPage />, { route: '/parametres' });
+    await user.click(await screen.findByRole('button', { name: 'Retirer le code TOTP' }));
+    const dialog = screen.getByRole('dialog');
+    for (let i = 0; i < 6; i++) {
+      await user.tab();
+      expect(dialog.contains(document.activeElement)).toBe(true);
+    }
+    await user.tab({ shift: true });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+  });
+
+  it('ParametresPage_codeFaux_refocusLeChampDuCode', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'methodes_connexion') return { hello: false, totp: true, hello_disponible: true, tpm_disponible: true };
+      if (cmd === 'sauvegarde_etat') return SAUVEGARDE_RECENTE;
+      if (cmd === 'connexion_confirmer') throw 'Code TOTP invalide';
+      return undefined;
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<ParametresPage />, { route: '/parametres' });
+    await user.click(await screen.findByRole('button', { name: 'Reconfigurer le code TOTP' }));
+    const champ = screen.getByLabelText('Code TOTP à 6 chiffres');
+    expect(champ).toHaveFocus();
+    fireEvent.change(champ, { target: { value: '123456' } });
+    await screen.findByRole('alert');
+    await waitFor(() => expect(screen.getByLabelText('Code TOTP à 6 chiffres')).toHaveFocus());
+  });
+
+  it('ParametresPage_sauvegarde_afficheCompteurEtLienTableauDeBord', async () => {
+    preparer({ hello: true }, { derniere_sauvegarde: '2026-12-10', jours: 3, modifications: 52, rappel: true });
+    const user = userEvent.setup();
+    renderWithProviders(<ParametresPage />, { route: '/parametres' });
+    expect(await screen.findByText('52 modifications depuis la dernière sauvegarde.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Aller au tableau de bord' }));
+  });
+
   it('ParametresPage_seuleMethodeHello_retirerDesactive', async () => {
     preparer({ hello: true });
     renderWithProviders(<ParametresPage />, { route: '/parametres' });
-    expect(await screen.findByRole('button', { name: 'Retirer' })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: 'Retirer Windows Hello' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Retirer Windows Hello' })).toHaveAccessibleDescription(/La dernière méthode active ne peut pas être retirée/);
     expect(screen.getByText(/La dernière méthode active ne peut pas être retirée/)).toBeInTheDocument();
   });
 
@@ -48,8 +113,7 @@ describe('ParametresPage', () => {
     preparer({ hello: true, totp: true });
     const user = userEvent.setup();
     renderWithProviders(<ParametresPage />, { route: '/parametres' });
-    const retirer = await screen.findAllByRole('button', { name: 'Retirer' });
-    await user.click(retirer[1]);
+    await user.click(await screen.findByRole('button', { name: 'Retirer le code TOTP' }));
     await user.click(screen.getByRole('button', { name: 'Confirmer avec Windows Hello' }));
     await waitFor(() => expect(appels('totp_revoke')).toHaveLength(1));
     expect(appels('connexion_confirmer')[0][1]).toEqual({ methode: 'hello', code: null });
@@ -65,7 +129,7 @@ describe('ParametresPage', () => {
     });
     const user = userEvent.setup();
     renderWithProviders(<ParametresPage />, { route: '/parametres' });
-    await user.click((await screen.findAllByRole('button', { name: 'Retirer' }))[0]);
+    await user.click(await screen.findByRole('button', { name: 'Retirer Windows Hello' }));
     fireEvent.change(screen.getByLabelText('Code TOTP à 6 chiffres'), { target: { value: '123456' } });
     expect(await screen.findByRole('alert')).toHaveTextContent(/Code incorrect ou expiré/);
     expect(appels('hello_retirer')).toHaveLength(0);
@@ -75,7 +139,7 @@ describe('ParametresPage', () => {
     preparer({ totp: true });
     const user = userEvent.setup();
     renderWithProviders(<ParametresPage />, { route: '/parametres' });
-    await user.click(await screen.findByRole('button', { name: 'Activer' }));
+    await user.click(await screen.findByRole('button', { name: 'Activer Windows Hello' }));
     fireEvent.change(screen.getByLabelText('Code TOTP à 6 chiffres'), { target: { value: '654321' } });
     await waitFor(() => expect(appels('hello_activer')).toHaveLength(1));
     expect(appels('connexion_confirmer')[0][1]).toEqual({ methode: 'totp', code: '654321' });

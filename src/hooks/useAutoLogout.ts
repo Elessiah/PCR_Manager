@@ -32,9 +32,12 @@ export function useVerrouillageAuto(lock: () => void, actif: boolean): void {
 
     let active = true;
 
+    // `lock` peut ne rien verrouiller (aucune méthode active, déjà verrouillée) : le minuteur reste
+    // armé, avec un nouveau délai d'inactivité, au lieu d'être désactivé jusqu'au prochain cycle.
     const doLock = () => {
       if (!active) return;
-      active = false;
+      lastActivityRef.current = Date.now();
+      minimizedAtRef.current  = null;
       lock();
     };
 

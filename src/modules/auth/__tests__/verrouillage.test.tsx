@@ -87,4 +87,45 @@ describe('Verrouillage de la session (lot W2)', () => {
     await waitFor(() => expect(appels('methodes_connexion').length).toBeGreaterThan(0));
     expect(screen.queryByRole('dialog', { name: 'Session verrouillée' })).not.toBeInTheDocument();
   });
+
+  it('EcranVerrouillage_methodesIndisponibles_boutonReessayerPuisConnexion', async () => {
+    const user = userEvent.setup();
+    await rendre();
+    // Le verrouillage lit d'abord les méthodes (réussi), l'écran les relit ensuite (échoue).
+    let n = 0;
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'session_check') return { authenticated: true };
+      if (cmd === 'methodes_connexion') {
+        n += 1;
+        if (n === 2) throw 'boom';
+        return { hello: true, totp: false, hello_disponible: true, tpm_disponible: true };
+      }
+      return undefined;
+    });
+    act(() => emettreVerrouillage!());
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Impossible de connaître les méthodes/);
+    await user.click(screen.getByRole('button', { name: 'Réessayer' }));
+    expect(await screen.findByRole('button', { name: 'Se connecter avec Windows Hello' })).toBeInTheDocument();
+  });
+
+  it('EcranVerrouillage_helloOkMaisSessionFermee_afficheUnMessageEtResteVerrouille', async () => {
+    const user = userEvent.setup();
+    await rendre();
+    act(() => emettreVerrouillage!());
+    const bouton = await screen.findByRole('button', { name: 'Se connecter avec Windows Hello' });
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'session_check') return { authenticated: false };
+      if (cmd === 'methodes_connexion') return { hello: true, totp: false, hello_disponible: true, tpm_disponible: true };
+      return undefined;
+    });
+    await user.click(bouton);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/La session n'a pas pu être ouverte/);
+    expect(screen.getByRole('dialog', { name: 'Session verrouillée' })).toBeInTheDocument();
+  });
+
+  it('EcranVerrouillage_texte_precisePerteALaFermeture', async () => {
+    await rendre();
+    act(() => emettreVerrouillage!());
+    expect(await screen.findByText(/Fermer l'application la perd/)).toBeInTheDocument();
+  });
 });

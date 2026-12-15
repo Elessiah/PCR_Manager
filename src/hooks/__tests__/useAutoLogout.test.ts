@@ -43,6 +43,16 @@ describe('useVerrouillageAuto', () => {
     expect(mockOnFocusChanged).not.toHaveBeenCalled();
   });
 
+  it('useVerrouillageAuto_verrouillageSansEffet_resteArmePourLeCycleSuivant', () => {
+    // `lock` peut ne rien verrouiller (aucune méthode active) : le minuteur ne doit pas mourir.
+    const lock = vi.fn();
+    renderHook(() => useVerrouillageAuto(lock, true));
+    vi.advanceTimersByTime(15 * MINUTE + 1000);
+    expect(lock).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(15 * MINUTE + 1000);
+    expect(lock).toHaveBeenCalledTimes(2);
+  });
+
   it('useVerrouillageAuto_15minSansActivite_verrouille', () => {
     const lock = vi.fn();
     renderHook(() => useVerrouillageAuto(lock, true));

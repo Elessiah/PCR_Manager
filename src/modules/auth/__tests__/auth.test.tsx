@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { toast } from 'sonner';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders, screen, waitFor, fireEvent } from '../../../test/test-utils';
 import { invoke } from '@tauri-apps/api/core';
@@ -189,6 +190,55 @@ describe('LoginPage — Windows Hello et premier lancement (lot W2)', () => {
     renderWithProviders(<LoginPage />, { route: '/login' });
     expect(await screen.findByRole('button', { name: 'Se connecter avec Windows Hello' })).toBeInTheDocument();
     expect(screen.getByLabelText('Code à 6 chiffres')).toBeInTheDocument();
+  });
+
+  it('LoginPage_activationHelloNonAttestee_afficheUnToastAvertissement', async () => {
+    const warning = vi.spyOn(toast, 'warning').mockImplementation(() => 1);
+    setupCmds({}, { hello_activer: () => true });
+    const user = userEvent.setup();
+    renderWithProviders(<LoginPage />, { route: '/login' });
+    await user.click(await screen.findByRole('button', { name: 'Windows Hello (recommandé)' }));
+    await waitFor(() => expect(warning).toHaveBeenCalledWith(expect.stringMatching(/attestation/)));
+    warning.mockRestore();
+  });
+
+  it('LoginPage_activationHelloPuisSessionKo_neDitPasQueHelloAEchoue', async () => {
+    setupCmds({}, { hello_activer: () => false, session_check: () => { throw 'boom'; } });
+    const user = userEvent.setup();
+    renderWithProviders(<LoginPage />, { route: '/login' });
+    await user.click(await screen.findByRole('button', { name: 'Windows Hello (recommandé)' }));
+    const alerte = await screen.findByRole('alert');
+    expect(alerte).toHaveTextContent(/Windows Hello est activé, mais la session n'a pas pu être ouverte/);
+    expect(alerte).not.toHaveTextContent(/a échoué/);
+  });
+
+  it('LoginPage_helloOkMaisSessionFermee_afficheUnMessage', async () => {
+    setupCmds({ hello: true }, { session_check: () => ({ authenticated: false }) });
+    const user = userEvent.setup();
+    renderWithProviders(<LoginPage />, { route: '/login' });
+    await user.click(await screen.findByRole('button', { name: 'Se connecter avec Windows Hello' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/La session n'a pas pu être ouverte/);
+  });
+
+  it('LoginPage_helloActif_focusSurLeBoutonHello', async () => {
+    setupCmds({ hello: true, totp: true });
+    renderWithProviders(<LoginPage />, { route: '/login' });
+    expect(await screen.findByRole('button', { name: 'Se connecter avec Windows Hello' })).toHaveFocus();
+  });
+
+  it('LoginPage_deuxMethodesCodeFaux_refocusLeChampDuCode', async () => {
+    setupCmds({ hello: true, totp: true }, { totp_login: () => { throw 'Code TOTP invalide'; } });
+    renderWithProviders(<LoginPage />, { route: '/login' });
+    const champ = await screen.findByLabelText('Code à 6 chiffres');
+    fireEvent.change(champ, { target: { value: '123456' } });
+    await screen.findByRole('alert');
+    await waitFor(() => expect(screen.getByLabelText('Code à 6 chiffres')).toHaveFocus());
+  });
+
+  it('authErrors_messagesTotp_neParlentPlusDuMac', () => {
+    expect(totpErrorMessage('Code TOTP invalide')).not.toMatch(/\bMac\b/);
+    expect(totpErrorMessage('Protection déjà configuré')).not.toMatch(/\bMac\b/);
+    expect(totpErrorMessage('Protection déjà configuré')).toMatch(/ce poste/);
   });
 
   it('helloErrorMessage_erreurInconnue_prefixeGenerique', () => {

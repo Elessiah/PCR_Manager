@@ -127,7 +127,7 @@ export default function ReinitialisationApplication({ onTerminee = recharger }: 
             </h2>
             <div id="reinit-description" className="space-y-2 text-sm text-text">
               <p>
-                <strong>Toutes les données enregistrées sur ce Mac seront effacées définitivement</strong> :
+                <strong>Toutes les données enregistrées sur ce poste seront effacées définitivement</strong> :
                 établissements, travailleurs, suivi médical et aptitudes, dosimétrie, formations et
                 évaluations, appareils, contrôles et maintenances, documents joints, ainsi que le code
                 d'accès et la protection configurés.

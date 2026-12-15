@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -21,9 +21,16 @@ const LIBELLES_ACTION: Record<Action, string> = {
 export function texteDerniereSauvegarde(etat: EtatSauvegarde): string {
   if (!etat.derniere_sauvegarde || etat.jours === null) return 'Dernière sauvegarde : aucune';
   const date = isoToFr(etat.derniere_sauvegarde);
-  if (etat.jours <= 0) return `Dernière sauvegarde : aujourd'hui (${date})`;
+  if (etat.jours < 0) return `Dernière sauvegarde : le ${date} (postérieure à la date de ce poste : vérifiez l'horloge)`;
+  if (etat.jours === 0) return `Dernière sauvegarde : aujourd'hui (${date})`;
   if (etat.jours === 1) return `Dernière sauvegarde : il y a 1 jour (${date})`;
   return `Dernière sauvegarde : il y a ${etat.jours} jours (${date})`;
+}
+
+/** Texte « N modification(s) depuis la dernière sauvegarde » (compteur du rappel des 50 écritures). */
+export function texteModifications(n: number): string {
+  if (n <= 0) return 'Aucune modification depuis la dernière sauvegarde.';
+  return n === 1 ? '1 modification depuis la dernière sauvegarde.' : `${n} modifications depuis la dernière sauvegarde.`;
 }
 
 /** Fenêtre de confirmation par une méthode active (Windows Hello ou code TOTP). */
@@ -36,11 +43,54 @@ function Confirmation({ methodes, action, onConfirme, onAnnuler }: {
   const [code, setCode] = useState('');
   const [enCours, setEnCours] = useState(false);
   const [erreur, setErreur] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const helloRef = useRef<HTMLButtonElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const derniereRef = useRef<'hello' | 'totp' | null>(null);
+  const onAnnulerRef = useRef(onAnnuler);
+  onAnnulerRef.current = onAnnuler;
+
+  // Focus initial dans la fenêtre, puis retour au bouton déclencheur à la fermeture.
+  useEffect(() => {
+    const precedent = document.activeElement as HTMLElement | null;
+    return () => { if (precedent?.isConnected) precedent.focus(); };
+  }, []);
+
+  // Focus : Windows Hello si actif, sinon le champ ; après un échec, la méthode qui vient d'être
+  // utilisée (le champ est désactivé pendant la vérification et perd le focus).
+  useEffect(() => {
+    if (enCours) return;
+    const cible = derniereRef.current === 'totp' && methodes.totp
+      ? inputRef.current
+      : (methodes.hello ? helloRef.current : inputRef.current);
+    cible?.focus();
+  }, [enCours, methodes.hello, methodes.totp]);
+
+  const surClavier = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape') {
+      if (!enCours) { e.stopPropagation(); onAnnulerRef.current(); }
+      return;
+    }
+    if (e.key !== 'Tab' || !dialogRef.current) return;
+    const focusables = Array.from(
+      dialogRef.current.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])'),
+    );
+    if (focusables.length === 0) { e.preventDefault(); return; }
+    const premier = focusables[0];
+    const dernier = focusables[focusables.length - 1];
+    const actif = document.activeElement;
+    if (e.shiftKey && (actif === premier || !dialogRef.current.contains(actif))) {
+      e.preventDefault(); dernier.focus();
+    } else if (!e.shiftKey && (actif === dernier || !dialogRef.current.contains(actif))) {
+      e.preventDefault(); premier.focus();
+    }
+  };
 
   const confirmer = useCallback(async (methode: 'hello' | 'totp', valeur?: string) => {
     if (enCours) return;
     setEnCours(true);
     setErreur(null);
+    derniereRef.current = methode;
     try {
       await api.connexion.confirmer(methode, valeur);
       await onConfirme();
@@ -54,6 +104,8 @@ function Confirmation({ methodes, action, onConfirme, onAnnuler }: {
 
   return (
     <div
+      ref={dialogRef}
+      onKeyDown={surClavier}
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirmation-titre"
@@ -67,6 +119,7 @@ function Confirmation({ methodes, action, onConfirme, onAnnuler }: {
         {erreur && <p role="alert" className="text-danger text-sm">{erreur}</p>}
         {methodes.hello && (
           <button
+            ref={helloRef}
             type="button"
             disabled={enCours}
             onClick={() => confirmer('hello')}
@@ -77,6 +130,7 @@ function Confirmation({ methodes, action, onConfirme, onAnnuler }: {
         )}
         {methodes.totp && (
           <input
+            ref={inputRef}
             type="text"
             inputMode="numeric"
             autoComplete="one-time-code"
@@ -185,6 +239,8 @@ export default function ParametresPage() {
                   <button
                     type="button"
                     disabled={derniere}
+                    aria-label="Retirer Windows Hello"
+                    aria-describedby={derniere ? 'derniere-methode' : undefined}
                     title={derniere ? 'Ajoutez d\'abord une autre méthode de connexion.' : undefined}
                     onClick={() => setAction('retirer-hello')}
                     className="text-sm px-3 py-1.5 border border-border rounded-md hover:bg-surface2 disabled:opacity-50"
@@ -194,6 +250,7 @@ export default function ParametresPage() {
                 ) : methodes.hello_disponible && methodes.tpm_disponible ? (
                   <button
                     type="button"
+                    aria-label="Activer Windows Hello"
                     onClick={() => setAction('ajouter-hello')}
                     className="text-sm px-3 py-1.5 border border-accentBorder text-accent rounded-md hover:bg-accentSoft"
                   >
@@ -220,6 +277,8 @@ export default function ParametresPage() {
                     <button
                       type="button"
                       disabled={derniere}
+                      aria-label="Retirer le code TOTP"
+                      aria-describedby={derniere ? 'derniere-methode' : undefined}
                       title={derniere ? 'Ajoutez d\'abord une autre méthode de connexion.' : undefined}
                       onClick={() => setAction('retirer-totp')}
                       className="text-sm px-3 py-1.5 border border-border rounded-md hover:bg-surface2 disabled:opacity-50"
@@ -230,6 +289,7 @@ export default function ParametresPage() {
                 ) : methodes.tpm_disponible ? (
                   <button
                     type="button"
+                    aria-label="Ajouter le code TOTP"
                     onClick={() => setAction('ajouter-totp')}
                     className="text-sm px-3 py-1.5 border border-accentBorder text-accent rounded-md hover:bg-accentSoft"
                   >
@@ -239,7 +299,7 @@ export default function ParametresPage() {
               </li>
             </ul>
             {derniere && (
-              <p className="text-xs text-textSoft">
+              <p id="derniere-methode" className="text-xs text-textSoft">
                 La dernière méthode active ne peut pas être retirée : ajoutez-en d'abord une autre.
               </p>
             )}
@@ -252,11 +312,21 @@ export default function ParametresPage() {
         {sauvegarde && (
           <>
             <p className="text-sm">{texteDerniereSauvegarde(sauvegarde)}</p>
+            <p className="text-sm text-textSoft">{texteModifications(sauvegarde.modifications)}</p>
             {sauvegarde.rappel && (
               <p role="status" className="text-sm text-warn bg-warnBg border border-warnBorder rounded-md px-3 py-2">
                 Pensez à faire une sauvegarde chiffrée (tableau de bord › « Exporter (chiffré) ») et à la
                 garder hors de ce poste : sans elle, une panne ou une perte de la clé rend les données irrécupérables.
               </p>
+            )}
+            {sauvegarde.rappel && (
+              <button
+                type="button"
+                onClick={() => navigate('/')}
+                className="text-sm px-3 py-1.5 border border-border rounded-md hover:bg-surface2"
+              >
+                Aller au tableau de bord
+              </button>
             )}
             <p className="text-xs text-textSoft">
               Rappel après 30 jours ou 50 créations, modifications ou suppressions depuis la dernière sauvegarde.

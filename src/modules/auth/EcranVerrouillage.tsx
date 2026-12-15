@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type MethodesConnexion } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 import ConnexionMethodes from './ConnexionMethodes';
@@ -14,27 +14,48 @@ export default function EcranVerrouillage() {
   const [methodes, setMethodes] = useState<MethodesConnexion | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
 
-  useEffect(() => {
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  const charger = useCallback(() => {
+    setErreur(null);
     api.connexion.methodes()
       .then(setMethodes)
-      .catch(() => setErreur('Impossible de connaître les méthodes de connexion. Relancez PCR Manager.'));
+      .catch(() => setErreur('Impossible de connaître les méthodes de connexion. Réessayez ; si l\'erreur persiste, relancez PCR Manager (la saisie non enregistrée sera perdue).'));
   }, []);
+
+  useEffect(() => {
+    dialogRef.current?.focus();
+    charger();
+  }, [charger]);
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-labelledby="verrouillage-titre"
-      className="fixed top-0 right-0 bottom-0 left-0 z-[1000] bg-bg flex items-center justify-center p-4"
+      className="fixed top-0 right-0 bottom-0 left-0 z-[1000] bg-bg flex items-center justify-center p-4 focus:outline-none"
     >
       <div className="bg-surface border border-border rounded-xl shadow-xl w-full max-w-sm p-8 space-y-6">
         <div className="text-center space-y-1">
           <h1 id="verrouillage-titre" className="text-xl font-bold text-text">Session verrouillée</h1>
           <p className="text-textSoft text-sm">
-            Reconnectez-vous pour reprendre : une saisie en cours est conservée.
+            Reconnectez-vous pour reprendre : une saisie en cours est conservée en mémoire. Fermer l'application la perd.
           </p>
         </div>
-        {erreur && <p role="alert" className="text-danger text-sm text-center">{erreur}</p>}
+        {erreur && (
+          <div className="space-y-2 text-center">
+            <p role="alert" className="text-danger text-sm">{erreur}</p>
+            <button
+              type="button"
+              onClick={charger}
+              className="px-4 py-2 text-sm border border-border rounded-lg hover:bg-surface2"
+            >
+              Réessayer
+            </button>
+          </div>
+        )}
         {methodes && <ConnexionMethodes methodes={methodes} onSucces={unlock} />}
       </div>
     </div>
