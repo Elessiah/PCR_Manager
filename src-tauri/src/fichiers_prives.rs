@@ -10,7 +10,7 @@
 //!   un (comme `O_NOFOLLOW`). Les dossiers parents sont vérifiés par les appelants avant
 //!   l'ouverture (`symlink_metadata`), sans garantie contre un échange entre la vérification et
 //!   l'ouverture : limite acceptée, documentée dans `docs/security.md`.
-//! - **Unix** : fichiers créés en 0600, dossiers en 0700, `O_NOFOLLOW` sur macOS (comme avant).
+//! - **Unix** (CI Linux seulement) : fichiers créés en 0600, dossiers en 0700.
 //!
 //! Aucun chemin ni aucune donnée n'est journalisé : seulement la nature de l'erreur.
 
@@ -37,7 +37,7 @@ pub(crate) fn creer_fichier_prive(chemin: &Path) -> io::Result<File> {
 }
 
 /// Écrit `octets` dans un fichier privé neuf (`creer_fichier_prive`), rendu durable
-/// (`sync_all` : `FlushFileBuffers` sous Windows, `F_FULLFSYNC` sous macOS). En cas d'échec
+/// (`sync_all` : `FlushFileBuffers` sous Windows). En cas d'échec
 /// après la création, le fichier partiel est supprimé.
 pub(crate) fn ecrire_fichier_prive(chemin: &Path, octets: &[u8]) -> io::Result<()> {
     let mut f = creer_fichier_prive(chemin)?;
@@ -50,19 +50,14 @@ pub(crate) fn ecrire_fichier_prive(chemin: &Path, octets: &[u8]) -> io::Result<(
 }
 
 /// Ouvre un fichier existant avec `options` sans jamais suivre de lien : Windows
-/// (`FILE_FLAG_OPEN_REPARSE_POINT`, puis refus d'un point d'analyse), macOS (`O_NOFOLLOW`).
-/// Ailleurs (Linux, CI seulement), la vérification préalable de l'appelant s'applique seule.
+/// (`FILE_FLAG_OPEN_REPARSE_POINT`, puis refus d'un point d'analyse). Ailleurs (Linux, CI
+/// seulement), la vérification préalable de l'appelant s'applique seule.
 pub(crate) fn ouvrir_sans_lien(options: &mut OpenOptions, chemin: &Path) -> io::Result<File> {
     #[cfg(target_os = "windows")]
     {
         windows_acl::ouvrir_sans_lien_avec(options, chemin, 0)
     }
-    #[cfg(target_os = "macos")]
-    {
-        std::os::unix::fs::OpenOptionsExt::custom_flags(options, libc::O_NOFOLLOW);
-        options.open(chemin)
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(not(target_os = "windows"))]
     {
         options.open(chemin)
     }

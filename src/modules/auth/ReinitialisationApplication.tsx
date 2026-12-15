@@ -12,7 +12,7 @@ function recharger(): void {
 /**
  * « Code perdu ? Réinitialiser l'application » (lot L, décision du 06/12/2026) : action discrète
  * de l'écran de connexion (et de l'écran de démarrage bloqué) qui efface TOUTES les données du
- * Mac après une confirmation forte (mot EFFACER à saisir), puis revient à la première
+ * PC après une confirmation forte (mot EFFACER à saisir), puis revient à la première
  * configuration. Aucune authentification : la confirmation évite seulement une erreur.
  */
 export default function ReinitialisationApplication({ onTerminee = recharger }: { onTerminee?: () => void }) {
@@ -166,7 +166,7 @@ export default function ReinitialisationApplication({ onTerminee = recharger }: 
               )}
               {enCours && (
                 <p role="status" className="text-textSoft text-xs">
-                  Effacement en cours. macOS peut demander l'accès au trousseau : si une fenêtre est cachée, utilisez Cmd+Tab pour l'afficher.
+                  Effacement en cours. Ne fermez pas PCR Manager.
                 </p>
               )}
               {erreur && <p role="alert" className="text-danger text-sm whitespace-pre-line">{erreur}</p>}

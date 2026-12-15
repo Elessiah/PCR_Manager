@@ -13,7 +13,7 @@ Dépendances clés avec versions exactes :
 - `thiserror` 1 : derive Error pour types d'erreur
 - `directories` 5 : localisation répertoires app OS
 - `parking_lot` 0.12 : mutex performant (remplace std::sync::Mutex)
-- `webauthn-rs` 0.5 : implémentation WebAuthn/Passkey avec feature `danger-allow-state-serialisation`
+- `windows` : TPM (CNG « Microsoft Platform Crypto Provider »), Windows Hello, Gestionnaire d'identifiants, DACL (lots W1, W2, W5)
 - `uuid` 1 : identifiants uniques avec features `v4`, `serde`
 - `base64` 0.22 : encodage base64
 - `url` 2 : parsing URL
@@ -27,9 +27,14 @@ Dépendances clés avec versions exactes :
 | `db.rs` | Ouverture connexion SQLite, migrations, type `DbState` |
 | `reinitialisation.rs` | Réinitialisation complète depuis l'écran de connexion (lot L) |
 | `keychain.rs` | Secrets (clé de la base, secret TOTP) : logique commune derrière le trait `SecretStore` |
-| `secrets.rs` | Magasin réel selon la plateforme (lot W1) : Gestionnaire d'identifiants Windows, trousseau macOS ; point d'extension de W2 (TPM / Hello) |
+| `secrets.rs` | Magasin réel (lot W1) : Gestionnaire d'identifiants Windows (persistance locale) ; magasin par défaut de `keyring` pour les tests Linux de la CI |
+| `protection_cle.rs` | Enveloppe versionnée (`PCRW` v1) des secrets par Windows Hello et / ou le TPM (lot W2) |
+| `protection_windows.rs` | Appels TPM (CNG) et Windows Hello (`KeyCredentialManager`) |
+| `compteur_tpm.rs` | Compteur NV monotone du TPM pour les codes TOTP faux |
+| `durcissement.rs` | Durcissement Windows (environnement WebView2, Crashpad, saisie automatique ; lot W5) |
 | `fichiers_prives.rs` | Fichiers et dossiers privés (lot W1) : DACL protégée utilisateur + SYSTEM et refus des liens / jonctions sous Windows, `0600` / `0700` / `O_NOFOLLOW` sous Unix |
-| `auth.rs` | Passkey WebAuthn registration/authentication, état `WebauthnState` |
+| `auth_windows.rs` | Connexion Windows Hello, méthodes de connexion, verrouillage (veille, Win+L, 15 min d'inactivité) |
+| `auth_totp.rs` | Code TOTP (configuration, connexion, retrait), session, `ensure_authenticated` |
 | `models.rs` | Structs Serialize/Deserialize pour domaines (Établissement, Travailleur, Habilitation, etc.) |
 | `commands/etablissement.rs` | CRUD établissements |
 | `commands/travailleur.rs` | CRUD travailleurs |
@@ -45,26 +50,23 @@ Dépendances clés avec versions exactes :
 
 ## État partagé
 
-`DbState` enveloppe une connexion SQLite :
+`DbState` enveloppe la connexion SQLite, absente tant qu'aucune connexion (Windows Hello ou code
+TOTP) n'a déverrouillé la clé :
 
 ```rust
 pub struct DbState {
-    pub conn: Mutex<Connection>,
+    pub conn: Mutex<Option<Connection>>,
 }
 ```
 
-Type réel : `parking_lot::Mutex<rusqlite::Connection>`. Géré par `tauri::Builder::manage(DbState { ... })` dans `lib.rs::run()`.
-
-Pattern d'accès dans les commandes :
+Pattern d'accès dans les commandes (jamais `state.conn.lock()` directement) :
 ```rust
-let conn = state.conn.lock();  // acquiert verrou, retourne &Connection
-// utiliser conn...
-// drop implicite en fin de scope
+ensure_authenticated(&session)?;
+let conn = state.get()?;  // erreur si la base n'est pas ouverte
 ```
 
-État WebAuthn séparé `WebauthnState` gère défi-réponse intermédiaire en mémoire :
-- `reg_states : HashMap<String, PasskeyRegistration>` → état de registration
-- `auth_states : HashMap<String, PasskeyAuthentication>` → état d'authentification
+`SessionState` (drapeau `authenticated`, secret TOTP en cours de configuration) est un état Tauri
+séparé.
 
 ## Pattern des commandes
 
@@ -81,16 +83,15 @@ pub async fn foo(
 Toutes les commandes sont `async`. Erreurs converties en `String` :
 ```rust
 conn.execute(...).map_err(|e| e.to_string())?
-state.webauthn.start(...).map_err(|e| e.to_string())?
 ```
 
 Enregistrement dans `lib.rs` via `tauri::generate_handler![...]`.
 
-## Trousseau (`keychain.rs`, lot I)
+## Secrets (`keychain.rs`, lot I)
 
 `keychain::Keychain` (état Tauri, créé dans `setup` sans aucune lecture) détient l'accès au
-trousseau (`SecretStore`, réel : `KeyringStore`, choisi par plateforme dans `secrets.rs` :
-Gestionnaire d'identifiants sous Windows, trousseau sous macOS), le dossier de l'application et une sonde
+magasin des secrets (`SecretStore`, réel : Gestionnaire d'identifiants Windows choisi dans
+`secrets.rs`, enveloppé par `protection_cle::MagasinProtege` : Windows Hello et / ou TPM), le dossier de l'application et une sonde
 `db::key_opens_db`. Les secrets (`Secrets { db_key, totp_secret }`) sont lus au plus une fois puis
 gardés en mémoire :
 
@@ -100,24 +101,23 @@ gardés en mémoire :
 - `forget()` : efface la mémoire (déconnexion d'un mode protégé) ;
 - `totp_marker()` / `set_totp_marker()` : marqueur non secret `totp_actif`.
 
-`auth_totp::has_totp(&Keychain)` ne lit pas le trousseau si le marqueur est présent
+`auth_totp::has_totp(&Keychain)` ne lit pas le magasin si le marqueur est présent
 (`has_totp_checked` rend l'erreur, utilisée par `startup_open_db`). Les commandes lisent le
-trousseau dans `spawn_blocking`. Le secret d'une configuration TOTP en cours est gardé dans
+magasin dans `spawn_blocking`. Le secret d'une configuration TOTP en cours est gardé dans
 `SessionState.pending_totp` jusqu'à `totp_setup_confirm`.
-`db::open_db_keyring` prend la clé dans `Keychain`. Les tests utilisent un trousseau factice
-(`keychain::tests::FakeStore`, compteur de lectures) : jamais le trousseau réel.
+`db::open_db_keyring` prend la clé dans `Keychain`. Les tests utilisent un magasin factice
+(`keychain::tests::FakeStore`, compteur de lectures) : jamais le magasin réel.
 
 Commandes concernées (toutes asynchrones, hors fil principal, car elles peuvent lire le
-trousseau) : `startup_open_db`, `totp_available` (sans lecture en mode Mac Keychain),
-`totp_setup_start`, `totp_setup_confirm`, `totp_login`, `totp_revoke`, `logout`,
-`mac_se_activate`. Leurs paramètres côté frontend sont inchangés.
+magasin) : `startup_open_db`, `totp_setup_start`, `totp_setup_confirm`, `totp_login`,
+`totp_revoke`, `logout`, `hello_login`, `hello_activer`, `hello_retirer`, `connexion_confirmer`. Leurs paramètres côté frontend sont inchangés.
 
 ## Réinitialisation complète (`reinitialisation.rs`, lot L)
 
 `reinitialiser_application(confirmation: String) -> Result<(), String>` : **sans authentification**
 (code perdu), exige le mot `EFFACER` (vérifié côté Rust), efface base, copies mises de côté,
-documents, éléments du trousseau (`Keychain::effacer_elements`), clé Secure Enclave
-(`auth_mac::supprimer_cle_secure_enclave`) et fichiers d'état, derrière le marqueur
+documents, élément du Gestionnaire d'identifiants (`Keychain::effacer_elements`, avec les clés
+Windows Hello et TPM) et fichiers d'état, derrière le marqueur
 `reinitialisation_en_cours` (voir [security.md](./security.md#réinitialisation-complète-lot-l)).
 Tant que ce marqueur existe, `open_and_migrate` et `startup_open_db` refusent d'ouvrir la base.
 Wrapper frontend : `api.reinitialisation.executer(confirmation)` ; composant
@@ -132,14 +132,18 @@ Wrapper frontend : `api.reinitialisation.executer(confirmation)` ; composant
 | `ping` | — | `&'static str` ("pong") |
 | `init_db` | `state: DbState` | `Result<(), String>` |
 
-### Auth Passkey (WebAuthn)
+### Connexion (lots W2, sans session sauf mention)
 
-| Commande | Entrée | Sortie |
-|----------|--------|--------|
-| `passkey_register_start` | `state: WebauthnState` | `Result<CreationChallengeResponse, String>` |
-| `passkey_register_finish` | `reg_id: String, response: RegisterPublicKeyCredential, state: WebauthnState, db: DbState` | `Result<JsonValue, String>` |
-| `passkey_auth_start` | `state: WebauthnState, db: DbState` | `Result<RequestChallengeResponse, String>` |
-| `passkey_auth_finish` | `auth_id: String, response: PublicKeyCredential, state: WebauthnState, db: DbState` | `Result<JsonValue, String>` |
+| Commande | Rôle |
+|----------|------|
+| `session_check` | `{ authenticated }` |
+| `methodes_connexion` | Méthodes actives et disponibles (Hello, TOTP, TPM), aucun secret |
+| `hello_login` | Connexion par Windows Hello |
+| `totp_available`, `totp_login` | Code TOTP : disponibilité, connexion |
+| `hello_activer`, `totp_setup_start`, `totp_setup_confirm` | Premier lancement ; ensuite session et confirmation récente exigées |
+| `connexion_confirmer` | Confirmation par la méthode actuelle (session exigée) |
+| `hello_retirer`, `totp_revoke` | Retrait d'une méthode (session exigée, il en reste toujours une) |
+| `logout` | Ferme la session et la base |
 
 ### Établissements
 
@@ -287,27 +291,12 @@ Toutes commencent par `ensure_authenticated` ; création, modification et suppre
 | `document_upload` | `app_handle: AppHandle, entity_type: String, entity_id: i64, type_document: String, nom_fichier: String, source_path: String, state: DbState` | `Result<Document, String>` |
 | `document_delete` | `id: i64, state: DbState` | `Result<(), String>` |
 
-## Auth Passkey
-
-**Registration flow** :
-1. `passkey_register_start()` → génère défi WebAuthn, stocke état en mémoire avec UUID `reg_id`
-2. Client effectue opération biométrique/PIN
-3. `passkey_register_finish(reg_id, response)` → vérifie, sérialise credential en JSON, insère en DB table `passkey` (colonnes : `credential_id` base64, `public_key` JSON, `sign_count`, `label`)
-
-**Authentication flow** :
-1. `passkey_auth_start()` → charge credentials de DB, génère défi, stocke état avec UUID `auth_id`
-2. Client effectue opération biométrique/PIN
-3. `passkey_auth_finish(auth_id, response)` → vérifie challenge, met à jour `sign_count` et `last_used_at` en DB
-
-État intermédiaire : stocké en mémoire dans `WebauthnState` (HashMaps), généré par session WebAuthn, nettoyé après consommation.
-
 ## Gestion d'erreurs
 
 À la frontière IPC (Tauri) : `Result<T, String>` — erreurs sérialisées JSON.
 
 Internes :
 - Erreurs DB : `rusqlite::Error` → `.map_err(|e| e.to_string())`
-- Erreurs WebAuthn : `webauthn_rs::WebauthnError` → `.map_err(|e| e.to_string())`
 - Erreurs contextualisées : `anyhow::Error` (avec `.context()`)
 - Erreurs métier : `thiserror::Error` derive sur enums si besoin
 
@@ -317,4 +306,4 @@ Pas de panic en mode production — conversions String systématiques.
 
 - [database.md](./database.md) — schéma, tables, vues, migrations
 - [frontend.md](./frontend.md) — intégration API via wrapper `api.ts`
-- [security.md](./security.md) — WebAuthn, isolation d'état, SQLCipher
+- [security.md](./security.md) — Windows Hello, TPM, SQLCipher, réinitialisation

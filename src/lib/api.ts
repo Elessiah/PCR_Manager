@@ -513,19 +513,13 @@ export const api = {
     capturesEcranDefinir: (exclure: boolean) => invoke<boolean>('captures_ecran_definir', { exclure }),
   },
 
-  macAuth: {
-    available: () => invoke<boolean>('mac_auth_available'),
-    start: () => invoke<void>('mac_auth_start'),
-    activate: () => invoke<void>('mac_se_activate'),
-  },
-
   reinitialisation: {
-    /** Efface toutes les données du Mac (sans authentification) ; `confirmation` doit valoir EFFACER. */
+    /** Efface toutes les données du PC (sans authentification) ; `confirmation` doit valoir EFFACER. */
     executer: (confirmation: string) => invoke<void>('reinitialiser_application', { confirmation }),
   },
 
   startup: {
-    /** Ouvre la base au démarrage (mode legacy) ; peut attendre une demande d'accès au trousseau. */
+    /** Ouvre la base au démarrage (aucune méthode de connexion active) ; sinon ne fait rien. */
     openDb: () => invoke<void>('startup_open_db'),
   },
 

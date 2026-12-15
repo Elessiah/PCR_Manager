@@ -13,7 +13,7 @@ interface AuthContextValue {
    * mémoire et retrouvée après la reconnexion.
    */
   isLocked: boolean;
-  /** Échec de l'ouverture de la base au démarrage (ex. accès au trousseau refusé). */
+  /** Échec de l'ouverture de la base au démarrage (ex. accès au Gestionnaire d'identifiants refusé). */
   startupError: string | null;
   retryStartup: () => void;
   confirmAuth: () => Promise<boolean>;
@@ -53,8 +53,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setIsAuthLoading(true);
     setStartupError(null);
     (async () => {
-      // Ouverture de la base hors du démarrage natif : une demande d'accès au trousseau
-      // n'empêche plus la fenêtre de s'afficher, et un refus est montré à l'utilisateur.
+      // Ouverture de la base hors du démarrage natif : une lecture lente des secrets
+      // n'empêche pas la fenêtre de s'afficher, et un refus est montré à l'utilisateur.
       // L'écran de démarrage (index.html) suit ces étapes ; il est retiré une fois l'issue
       // connue, l'erreur éventuelle étant alors affichée par StartupScreen (avec « Réessayer »).
       splashStep('db');

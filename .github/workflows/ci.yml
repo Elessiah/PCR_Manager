@@ -288,8 +288,8 @@ jobs:
           retention-days: 14
 
   # ── Rust : tests Linux (garde-fou portable, sans plateforme cible) ─────────
-  # Toute la CI macOS est retirée (lots W1 et W4, décision utilisateur du 15/12/2026) : le code
-  # macOS, inactif, n'est plus compilé ni testé jusqu'à son retrait au lot W7.
+  # Toute la CI macOS est retirée (lots W1 et W4, décision utilisateur du 15/12/2026) ; le code
+  # macOS lui-même est retiré au lot W7.
   rust-tests:
     name: Rust · tests (ubuntu-latest)
     needs: changes

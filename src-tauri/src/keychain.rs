@@ -1,10 +1,11 @@
-//! Secrets de PCR Manager dans le trousseau macOS (mode legacy et mode TOTP).
+//! Secrets de PCR Manager dans le magasin des secrets du système (Gestionnaire d'identifiants
+//! Windows, choisi dans `secrets.rs`), enveloppés par Windows Hello et / ou le TPM
+//! (`protection_cle.rs`, décorateur du `SecretStore`). Le nom du module (`keychain`, « trousseau »
+//! dans les commentaires) vient de la version macOS, retirée au lot W7.
 //!
-//! Un SEUL élément de trousseau (service `PCRManager`, compte `secrets_v2`) contient la clé de la
+//! Un SEUL élément (service `PCRManager`, compte `secrets_v2`) contient la clé de la
 //! base et, si le mode TOTP est activé, le secret TOTP. Il est lu au plus une fois par connexion
 //! puis gardé en mémoire (effacé à la déconnexion / au verrouillage, et à la libération).
-//! Avant ce module, chaque connexion lisait deux éléments distincts, parfois plusieurs fois, et
-//! chaque lecture pouvait afficher une demande d'accès au trousseau.
 //!
 //! La présence du TOTP est signalée par un fichier marqueur NON secret (`totp_actif`) dans le
 //! dossier de l'application, pour savoir sans lire le trousseau qu'il faut demander le code.
@@ -40,8 +41,8 @@ pub const LEGACY_STALE_FILE: &str = "anciens_elements_perimes";
 /// Nombre de suppressions refusées des anciens éléments après lequel on arrête de réessayer.
 const MAX_CLEANUP_ATTEMPTS: u32 = 3;
 
-/// Message d'erreur quand le trousseau refuse de livrer un secret de PCR Manager.
-pub(crate) const KEYCHAIN_DENIED: &str = "Accès au trousseau macOS refusé. Quittez PCR Manager, relancez-le et, quand macOS demande l'accès au trousseau, saisissez le mot de passe de la session puis cliquez « Toujours autoriser ».";
+/// Message d'erreur quand le magasin des secrets refuse de livrer un secret de PCR Manager.
+pub(crate) const KEYCHAIN_DENIED: &str = "Accès au Gestionnaire d'identifiants Windows refusé : la base reste fermée et rien n'a été modifié. Quittez PCR Manager puis relancez-le ; si le problème persiste, redémarrez Windows.";
 
 // ── Abstraction du trousseau (remplaçable en test) ───────────────────────────
 
@@ -65,7 +66,8 @@ pub trait SecretStore: Send + Sync {
 }
 
 /// Magasin réel du système (crate `keyring`, service `PCRManager`) : Gestionnaire
-/// d'identifiants sous Windows, trousseau sous macOS. Choix de la plateforme : `secrets.rs`.
+/// d'identifiants Windows (magasin par défaut de `keyring` ailleurs, CI Linux seulement).
+/// Choix de la plateforme : `secrets.rs`.
 pub struct KeyringStore;
 
 pub(crate) fn keyring_error(e: keyring::Error) -> StoreError {
@@ -115,7 +117,7 @@ const SUPPRESSIONS_MAX: usize = 16;
 
 /// Supprime un élément jusqu'à ce qu'il soit absent : `supprimer_une_fois` rend `Ok(true)` si une
 /// copie a été supprimée, `Ok(false)` si l'élément est absent. Un seul élément est supprimé par
-/// appel au trousseau macOS : des doublons (autres trousseaux) sont supprimés jusqu'au dernier,
+/// appel au magasin du système : des doublons (autres trousseaux) sont supprimés jusqu'au dernier,
 /// avec une limite pour ne jamais boucler. Un refus en cours de route est une erreur.
 fn supprimer_jusqu_a_absence(
     mut supprimer_une_fois: impl FnMut() -> Result<bool, StoreError>,
@@ -204,15 +206,15 @@ pub enum LoadError {
 impl LoadError {
     pub fn message(&self) -> String {
         match self {
-            LoadError::NotFound => "Secret non trouvé dans le trousseau".into(),
+            LoadError::NotFound => "Secret non trouvé dans le Gestionnaire d'identifiants Windows".into(),
             LoadError::Denied(detail) => format!("{KEYCHAIN_DENIED} (détail : {detail})"),
-            LoadError::Invalid => "Le contenu du trousseau de PCR Manager est illisible : rien n'a été modifié. Restaurez une sauvegarde.".into(),
-            LoadError::LegacyKeyDenied(detail) => format!("La clé de la base de données se trouve encore dans l'ancien élément du trousseau « PCRManager » (compte « db_encryption_key »), dont l'accès est refusé : la base reste fermée et rien n'a été modifié (aucune donnée perdue). Relancez PCR Manager et cliquez « Toujours autoriser » quand macOS demande l'accès. Si la demande n'apparaît plus : ouvrez l'app Trousseau d'accès, double-cliquez sur cet élément, onglet « Contrôle d'accès », ajoutez PCR Manager, enregistrez puis relancez PCR Manager. (détail : {detail})"),
-            LoadError::TotpSecretMissing => "Le code TOTP est activé sur ce Mac, mais le secret TOTP est introuvable dans le trousseau (élément « PCRManager », compte « secrets_v2 », absent ou illisible). La base reste fermée et rien n'a été modifié (aucune donnée supprimée) : PCR Manager ne crée jamais de base sans code à la place. Restaurez le trousseau de la session depuis une sauvegarde du Mac.".into(),
-            LoadError::LegacyStale => "L'élément « PCRManager » (compte « secrets_v2 ») du trousseau est absent ou illisible, et les anciens éléments « db_encryption_key » / « totp_secret » ne correspondent plus au secret TOTP actuel : ils ne sont pas réutilisés. La base reste fermée et rien n'a été modifié (aucune donnée supprimée). Restaurez le trousseau de la session depuis une sauvegarde du Mac.".into(),
+            LoadError::Invalid => "Le contenu de l'élément de PCR Manager dans le Gestionnaire d'identifiants Windows est illisible : rien n'a été modifié. Restaurez une sauvegarde.".into(),
+            LoadError::LegacyKeyDenied(detail) => format!("La clé de la base de données se trouve encore dans l'ancien élément « PCRManager » (compte « db_encryption_key ») du Gestionnaire d'identifiants Windows, dont l'accès est refusé : la base reste fermée et rien n'a été modifié (aucune donnée perdue). Quittez PCR Manager puis relancez-le ; si le problème persiste, redémarrez Windows. (détail : {detail})"),
+            LoadError::TotpSecretMissing => "Le code TOTP est activé sur ce PC, mais le secret TOTP est introuvable dans le Gestionnaire d'identifiants Windows (élément « PCRManager », compte « secrets_v2 », absent ou illisible). La base reste fermée et rien n'a été modifié (aucune donnée supprimée) : PCR Manager ne crée jamais de base sans code à la place. Cliquez « Code perdu ? Réinitialiser l'application », puis importez votre dernière sauvegarde chiffrée.".into(),
+            LoadError::LegacyStale => "L'élément « PCRManager » (compte « secrets_v2 ») du Gestionnaire d'identifiants Windows est absent ou illisible, et les anciens éléments « db_encryption_key » / « totp_secret » ne correspondent plus au secret TOTP actuel : ils ne sont pas réutilisés. La base reste fermée et rien n'a été modifié (aucune donnée supprimée). Cliquez « Code perdu ? Réinitialiser l'application », puis importez votre dernière sauvegarde chiffrée.".into(),
             LoadError::EtatInverifiable => crate::reinitialisation::MESSAGE_ETAT_INVERIFIABLE.into(),
             LoadError::ReinitialisationInachevee => crate::reinitialisation::MESSAGE_INACHEVEE.into(),
-            LoadError::KeyConflictUnverified => "Migration du trousseau inachevée : la clé de la base enregistrée dans l'élément « secrets_v2 » diffère de celle de l'ancien élément « db_encryption_key », et la base n'a pas pu être ouverte pour savoir laquelle est la bonne (base occupée ou dossier inaccessible). La base reste fermée, rien n'a été modifié et aucune donnée n'est perdue. Fermez les autres programmes qui utilisent la base, vérifiez que le dossier de données de PCR Manager est accessible en écriture, puis relancez PCR Manager.".into(),
+            LoadError::KeyConflictUnverified => "Migration des secrets de PCR Manager inachevée : la clé de la base enregistrée dans l'élément « secrets_v2 » diffère de celle de l'ancien élément « db_encryption_key », et la base n'a pas pu être ouverte pour savoir laquelle est la bonne (base occupée ou dossier inaccessible). La base reste fermée, rien n'a été modifié et aucune donnée n'est perdue. Fermez les autres programmes qui utilisent la base, vérifiez que le dossier de données de PCR Manager est accessible en écriture, puis relancez PCR Manager.".into(),
         }
     }
 }
@@ -277,7 +279,7 @@ impl Keychain {
     }
 
     /// Comme `update`, avec la règle de création à appliquer si les secrets doivent être relus
-    /// (mode Mac : `MustExist`, jamais de clé de base générée par une relecture).
+    /// (`MustExist` : jamais de clé de base générée par une relecture).
     pub fn update_with(&self, creation: Creation, f: impl FnOnce(&mut Secrets)) -> Result<(), String> {
         let mut cache = self.cache.lock();
         if cache.is_none() {
@@ -335,7 +337,7 @@ impl Keychain {
         // survit ne doit jamais laisser annoncer une réinitialisation réussie. Avec le trousseau
         // réel, `delete` ne rend `Ok` qu'après une recherche « élément absent » dans le même
         // trousseau (`supprimer_jusqu_a_absence`) : la relecture ne trouve alors rien et ne lit
-        // aucun secret (pas de demande macOS supplémentaire). Conservée (cycle data-2/data-3).
+        // aucun secret (aucune lecture supplémentaire). Conservée (cycle data-2/data-3).
         let supprimer = |compte: &str| -> Result<(), StoreError> {
             self.store.delete(compte)?;
             match self.store.relire_apres_suppression(compte)? {
@@ -531,7 +533,7 @@ impl Keychain {
     /// Une clé combinée qui n'ouvre pas la base n'est jamais rendue tant qu'une autre clé connue
     /// n'a pas été écartée : sinon la base serait mise de côté avec une clé fausse.
     /// `known_legacy_key` : ancienne clé déjà lue dans cette même lecture (`Some`), pour ne pas
-    /// relire l'ancien élément (une demande macOS de plus) ; `None` : à lire si nécessaire.
+    /// relire l'ancien élément (une lecture de plus) ; `None` : à lire si nécessaire.
     fn finish_migration(
         &self,
         combined: Secrets,
@@ -669,7 +671,7 @@ impl Keychain {
     /// TOTP ensuite : un arrêt entre les deux ne laisse jamais un ancien TOTP absent à côté
     /// d'une ancienne clé qui servirait à reconstruire l'élément sans TOTP.
     /// Si la suppression est refusée : au plus `MAX_CLEANUP_ATTEMPTS` essais au total (premier
-    /// essai compris, une demande macOS à chaque fois), puis les anciens éléments sont laissés en
+    /// essai compris, une lecture à chaque fois), puis les anciens éléments sont laissés en
     /// place.
     fn cleanup_legacy(&self, combined: &Secrets) {
         let done = (|| -> Result<(), ()> {
@@ -715,7 +717,7 @@ pub(crate) mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Trousseau factice : jamais d'accès au trousseau réel. Compte les lectures (chaque lecture
-    /// réelle peut afficher une demande macOS).
+    /// réelle coûte un accès au magasin du système).
     #[derive(Default)]
     pub(crate) struct FakeStore {
         pub items: Mutex<HashMap<String, String>>,
@@ -1399,7 +1401,7 @@ pub(crate) mod tests {
     #[test]
     fn message_ancienne_cle_refusee_designe_l_element_sans_secret() {
         let m = LoadError::LegacyKeyDenied("refus".into()).message();
-        assert!(m.contains("db_encryption_key") && m.contains("Toujours autoriser"));
+        assert!(m.contains("db_encryption_key") && m.contains("relancez-le"));
         assert!(m.contains("aucune donnée perdue"));
     }
 
@@ -1463,7 +1465,7 @@ pub(crate) mod tests {
     #[test]
     fn migration_base_occupee_ne_relit_pas_l_ancienne_cle() {
         // Première migration, base momentanément verrouillée : l'ancienne clé vient d'être lue,
-        // elle n'est pas relue (pas de demande macOS de plus, pas de refus possible).
+        // elle n'est pas relue (pas de lecture de plus, pas de refus possible).
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("pcr.db"), b"x").unwrap();
         let store = FakeStore::with(&[(LEGACY_ACCOUNT_DB_KEY, "k"), (LEGACY_ACCOUNT_TOTP, "S")]);
@@ -1699,7 +1701,7 @@ pub(crate) mod tests {
 
     #[test]
     fn ancienne_cle_refusee_pendant_la_synchro_anciens_elements_perimes() {
-        // Lecture de l'ancienne clé refusée (demande macOS refusée) : jamais de silence, les
+        // Lecture de l'ancienne clé refusée (accès refusé) : jamais de silence, les
         // anciens éléments sont déclarés périmés.
         let dir = tempfile::tempdir().unwrap();
         make_db(dir.path(), "k");

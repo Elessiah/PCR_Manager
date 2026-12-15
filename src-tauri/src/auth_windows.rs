@@ -65,7 +65,7 @@ pub async fn hello_login(
     let m = magasin(&app);
     blocking(&app, move |kc| deverrouiller_par_hello(kc, &m)).await??;
     if db.conn.lock().is_none() {
-        let conn = crate::db::open_and_migrate(&app, None).map_err(|e| e.to_string())?;
+        let conn = crate::db::open_and_migrate(&app).map_err(|e| e.to_string())?;
         *db.conn.lock() = Some(conn);
     }
     *session.authenticated.lock() = true;
@@ -181,7 +181,7 @@ pub async fn hello_activer(
     crate::reinitialisation::refuser_si_inachevee(&app)?;
     let m = magasin(&app);
     let actives = m.methodes_effectives();
-    let protege = actives.hello || actives.totp || crate::db::has_mac_wrapped_key(&app);
+    let protege = actives.hello || actives.totp;
     // Ancien élément DPAPI (lot W1) avec un code TOTP sans marqueur ni fichier enveloppé :
     // protégé aussi (jamais d'activation sans connexion ; un doute compte comme protégé).
     let protege = protege || blocking(&app, crate::auth_totp::has_totp).await.unwrap_or(true);
@@ -238,7 +238,7 @@ pub fn verrouiller(app: &tauri::AppHandle) {
         let protege = {
             let m = magasin(&app);
             let a = m.methodes_effectives();
-            a.hello || a.totp || crate::db::has_mac_wrapped_key(&app)
+            a.hello || a.totp
         };
         if !protege {
             return;

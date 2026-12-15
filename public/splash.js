@@ -22,14 +22,7 @@
   var STEPS = [
     { id: 'html', label: 'Ouverture de la fenêtre' },
     { id: 'script', label: "Chargement de l'interface" },
-    {
-      id: 'db',
-      label: 'Ouverture de la base de données chiffrée',
-      hint:
-        "macOS demande peut-être l'accès au trousseau : la fenêtre de mot de passe peut être " +
-        'cachée derrière PCR Manager (Cmd+Tab ou Mission Control). Saisissez le mot de passe ' +
-        'de la session puis cliquez « Toujours autoriser ».',
-    },
+    { id: 'db', label: 'Ouverture de la base de données chiffrée' },
     { id: 'session', label: 'Vérification de la session' },
   ];
 
@@ -100,10 +93,9 @@
       var slow = !failed && current < STEPS.length && now - stepStartedAt >= SLOW_MS;
       slowEl.hidden = !slow;
       if (slow) {
-        var hint = STEPS[current].hint;
         slowEl.textContent =
           "Cette étape prend plus de temps que d'habitude. Tant que le compteur avance, " +
-          "l'application fonctionne : patientez." + (hint ? ' ' + hint : '');
+          "l'application fonctionne : patientez.";
       }
     }
   }

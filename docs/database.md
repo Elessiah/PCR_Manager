@@ -2,7 +2,7 @@
 
 ## Aperçu
 
-La base de données PCR Manager est une base SQLite chiffrée via **SQLCipher** avec AES-256. Le fichier `pcr.db` est stocké dans le répertoire local de l'application (`AppLocalDataDir`), résolu dynamiquement selon la plateforme (Windows : `AppData/PCR Manager/`, macOS : équivalent standard). L'accès à la connexion est synchronisé via un `Mutex`.
+La base de données PCR Manager est une base SQLite chiffrée via **SQLCipher** avec AES-256. Le fichier `pcr.db` est stocké dans le répertoire local de l'application (`AppLocalDataDir`), soit `%LOCALAPPDATA%\PCRManager\` (dossier local à DACL privée). L'accès à la connexion est synchronisé via un `Mutex`.
 
 Les PRAGMA essentiels sont activés au schéma :
 - `PRAGMA foreign_keys = ON` : applique les contraintes de clés étrangères
@@ -33,20 +33,6 @@ Les évolutions de schéma suivantes sont appliquées par `run_migrations()` (db
 | 9 | Lot G : les compétences par appareil sont remplacées par une date de formation par couple (travailleur, appareil). Tables `competence_travailleur`, `appareil_competence_ref` et `competence_ref` supprimées sans conversion (décision de l'utilisateur, 05/12/2026 : aucun poste n'a encore de données). Table `formation_appareil` créée par `schema.sql`. `user_version` passe à 9 si la base est en version 8. |
 
 ## Tables
-
-### passkey
-
-| Nom | Type | Contraintes | Description |
-|-----|------|-------------|-------------|
-| id | INTEGER | PRIMARY KEY AUTOINCREMENT | Identifiant unique |
-| credential_id | TEXT | NOT NULL UNIQUE | Identifiant WebAuthn |
-| public_key | BLOB | NOT NULL | Clé publique du credential |
-| sign_count | INTEGER | NOT NULL DEFAULT 0 | Compteur de signature |
-| label | TEXT | | Étiquette optionnelle (ex: "MacBook de papa") |
-| created_at | TEXT | NOT NULL DEFAULT (datetime('now')) | Timestamp de création |
-| last_used_at | TEXT | | Timestamp de dernière utilisation |
-
-Stocke un credential Passkey unique pour l'authentification de l'utilisateur.
 
 ### etablissement
 
@@ -345,11 +331,11 @@ CREATE TRIGGER trg_generer_cq_internes
 
 ## Chiffrement
 
-La base est sécurisée via **SQLCipher** avec AES-256. La clé est définie à l'ouverture de la connexion (`db.rs` ligne 24) via `PRAGMA key = 'CHANGEME_DEV_KEY'`. En production, cette clé doit être dérivée depuis les credentials de l'utilisateur (voir [security.md](./security.md) pour les détails d'authentification Passkey et dérivation de clé).
+La base est sécurisée via **SQLCipher** avec AES-256. La clé (32 octets aléatoires) est appliquée par `PRAGMA key` à l'ouverture (`db.rs`) ; elle est rangée dans le Gestionnaire d'identifiants Windows, enveloppée par Windows Hello et / ou le TPM (voir [security.md](./security.md), « Clé de la base sous Windows »).
 
 Les données sensibles de la table `travailleur` (SSN, numéros de dosimétrie, suivi médical) sont chiffrées au niveau du fichier `.db` par SQLCipher ; aucun chiffrement applicatif supplémentaire n'est requis.
 
 ## Liens
 
 - [backend.md](./backend.md) — Commandes Tauri et opérations de base de données
-- [security.md](./security.md) — Authentification Passkey, gestion des clés, conformité
+- [security.md](./security.md) — Windows Hello, TPM, gestion des clés, conformité

@@ -1,6 +1,5 @@
 mod db;
 mod auth_totp;
-mod auth_mac;
 mod keychain;
 mod fichiers_prives;
 mod secrets;
@@ -25,10 +24,9 @@ fn ping() -> &'static str {
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            // Aucun accès au Trousseau ni à la DB ici : `setup` bloque le fil principal, et une
-            // demande d'accès au trousseau macOS (souvent cachée derrière la fenêtre) figeait
-            // l'application sur l'écran de chargement. L'ouverture se fait dans
-            // `startup_open_db`, appelée par le frontend une fois la fenêtre affichée.
+            // Aucun accès au magasin des secrets ni à la DB ici : `setup` bloque le fil principal.
+            // L'ouverture se fait dans `startup_open_db`, appelée par le frontend une fois la
+            // fenêtre affichée.
             app.manage(db::DbState {
                 conn: parking_lot::Mutex::new(None),
             });
@@ -43,8 +41,8 @@ pub fn run() {
             // Lot W5 : rapports d'erreurs Windows exclus avant la création de la vue.
             durcissement::exclure_des_rapports_wer();
             app.manage(commands::import_travailleurs_excel::ImportExcelState::default());
-            // Construction sans lecture : le trousseau n'est lu qu'au premier besoin.
-            // Dossier de données inconnu : jamais le dossier courant (trousseau ni lu ni écrit).
+            // Construction sans lecture : le magasin des secrets n'est lu qu'au premier besoin.
+            // Dossier de données inconnu : jamais le dossier courant (secrets ni lus ni écrits).
             // Lot W2 : l'élément combiné est enveloppé par Windows Hello et / ou le TPM
             // (`protection_cle.rs`), en décorateur du magasin du système.
             let magasin = std::sync::Arc::new(protection_cle::MagasinProtege::new(
@@ -73,7 +71,7 @@ pub fn run() {
                 durcissement::au_demarrage(dossier_donnees.as_deref());
             });
             // Sauvegardes en cours d'une exécution précédente : supprimées (dossier seul, sans
-            // trousseau ni base).
+            // secrets ni base).
             commands::sauvegarde_flux::purger_au_demarrage(app.path().app_local_data_dir().ok().as_deref());
 
             // Lot W5 : fenêtre principale créée en dernier (tous les états gérés avant que la page
@@ -110,9 +108,6 @@ pub fn run() {
             auth_windows::connexion_confirmer,
             auth_windows::hello_activer,
             auth_windows::hello_retirer,
-            auth_mac::mac_auth_available,
-            auth_mac::mac_auth_start,
-            auth_mac::mac_se_activate,
             reinitialisation::reinitialiser_application,
             commands::etablissement::etablissement_list,
             commands::etablissement::etablissement_get,

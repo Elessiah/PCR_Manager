@@ -68,7 +68,7 @@ PCR Manager/
 │   │
 │   ├── context/                   # Context API
 │   │   ├── .gitkeep
-│   │   ├── AuthContext.tsx        # Contexte authentification (Passkey)
+│   │   ├── AuthContext.tsx        # Contexte authentification (Windows Hello, TOTP)
 │   │   └── EtablissementContext.tsx
 │   │
 │   ├── types/                     # Types TypeScript
@@ -94,7 +94,6 @@ PCR Manager/
     │   │   └── migrations/       # Migrations SQLite
     │   ├── commands/             # Commandes Tauri (handlers)
     │   │   ├── mod.rs
-    │   │   ├── auth.rs           # WebAuthn / Passkey
     │   │   ├── travailleurs.rs
     │   │   ├── appareils.rs
     │   │   └── etablissements.rs
@@ -140,14 +139,14 @@ Fichiers (PDFs, K-Bis)
 | **Interop** | Tauri Invoke | src/hooks/useTauriInvoke.ts |
 | **Backend** | Tauri 2 (Rust) | src-tauri/src |
 | **Base de données** | SQLite + SQLCipher | schema.sql |
-| **Auth** | WebAuthn / Passkey | src-tauri/src/commands/auth.rs |
+| **Auth** | Windows Hello et / ou code TOTP (clé de la base liée au TPM) | src-tauri/src/auth_windows.rs, auth_totp.rs |
 
 ---
 
 ## Points clés
 
 - **Pas de serveur** — application desktop locale uniquement
-- **Authentification** — Passkey/WebAuthn (biométrie, PIN système)
+- **Authentification** — Windows Hello et / ou code TOTP (clé de la base liée au TPM)
 - **Données chiffrées** — SQLCipher AES-256 (NSS, données médicales)
 - **5 modules** — Tableau de bord, Établissement, Travailleurs, Appareils, Actions
 - **Codes couleur** — Vert (valide), Orange (attention), Rouge (invalide), Gris (disabled)
@@ -179,6 +178,6 @@ npm run test             # Vitest
 1. **Créer les pages** dans `src/pages/` selon les 5 modules du CDC
 2. **Implémenter les hooks** dans `src/hooks/` pour chaque requête DB
 3. **Créer les commandes Tauri** dans `src-tauri/src/commands/` avec les handlers Rust
-4. **Gérer l'authentification** avec WebAuthn dans le contexte `AuthContext`
+4. **Gérer l'authentification** (Windows Hello, TOTP) dans le contexte `AuthContext`
 5. **Stocker les données** dans SQLite chiffré via `src-tauri/src/db/`
 6. **Exclure les fichiers sensibles** (*.db, .env) — déjà dans `.gitignore`

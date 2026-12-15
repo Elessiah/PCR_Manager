@@ -33,18 +33,9 @@ pub(crate) fn app_data_dir(app: &tauri::AppHandle) -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("."))
 }
 
-/// Chemin du bundle ECIES Mac Keychain.
-pub fn mac_wrapped_key_path(app: &tauri::AppHandle) -> PathBuf {
-    app_data_dir(app).join("mac_wrapped_db_key.bin")
-}
-
-/// Vrai si le bundle Mac Keychain existe (mode Mac Keychain activé).
-pub fn has_mac_wrapped_key(app: &tauri::AppHandle) -> bool {
-    mac_wrapped_key_path(app).exists()
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
-// Gestion de la clé DB (trousseau macOS — mode legacy et mode TOTP) : voir `keychain.rs`
+// Gestion de la clé DB (élément combiné `secrets_v2`, enveloppé par Windows Hello et / ou le
+// TPM) : voir `keychain.rs` et `protection_cle.rs`
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Essaie `key` sur la base `pcr.db` de `dir` (base absente → `Opens`).
@@ -76,7 +67,7 @@ pub fn key_opens_db(dir: &std::path::Path, key: &str) -> crate::keychain::Probe 
 // Ouverture de la connexion SQLCipher
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Ouvre la DB avec une clé explicite (mode iPhone).
+/// Ouvre la DB avec une clé explicite.
 pub fn open_db_with_key(app: &tauri::AppHandle, key: &str) -> Result<Connection> {
     let dir = app_data_dir(app);
     std::fs::create_dir_all(&dir).context("Impossible de créer le dossier AppData")?;
@@ -106,43 +97,28 @@ pub fn temp_store_en_memoire(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Ouvre la DB avec la clé stockée dans le keyring (mode legacy).
-/// La clé vient de la mémoire si le trousseau a déjà été lu pendant cette connexion.
+/// Ouvre la DB avec la clé de l'élément combiné `secrets_v2`.
+/// La clé vient de la mémoire si les secrets ont déjà été lus pendant cette connexion.
 pub fn open_db_keyring(app: &tauri::AppHandle) -> Result<Connection> {
     let kc = app.state::<crate::keychain::Keychain>();
     kc.with_secrets(crate::keychain::Creation::CreateIfMissing, |s| open_db_with_key(app, &s.db_key))
         .map_err(|e| anyhow::anyhow!(e.message()))?
 }
 
-/// Ouvre la DB et exécute les migrations en attente.
-/// `key` = None → mode legacy (keyring), Some(k) → clé déballée par le Secure Enclave.
-/// En mode keyring uniquement : si la clé ne correspond plus à la DB (SQLITE_NOTADB), la DB
-/// est mise de côté (renommée, jamais supprimée : elle reste récupérable si l'ancienne clé
-/// réapparaît) et une base vide est créée pour que l'application reste utilisable.
-/// En mode clé explicite, ne JAMAIS supprimer : la DB peut encore être déverrouillée
-/// par une autre clé (ex. activation SE interrompue, l'ancienne clé keyring existe encore).
-pub fn open_and_migrate(app: &tauri::AppHandle, key: Option<&str>) -> Result<Connection> {
+/// Ouvre la DB avec la clé de `secrets_v2` et exécute les migrations en attente.
+/// Si la clé ne correspond plus à la DB (SQLITE_NOTADB), la DB est mise de côté (renommée,
+/// jamais supprimée : elle reste récupérable si l'ancienne clé réapparaît) et une base vide est
+/// créée pour que l'application reste utilisable.
+pub fn open_and_migrate(app: &tauri::AppHandle) -> Result<Connection> {
     // Réinitialisation commencée et non terminée : aucune base n'est ouverte (ni créée).
     if let Err(m) = crate::reinitialisation::verifier_app(app) {
         return Err(anyhow::anyhow!(m));
     }
-    let mut conn = match key {
-        Some(k) => open_db_with_key(app, k)?,
-        None    => open_db_keyring(app)?,
-    };
+    let mut conn = open_db_keyring(app)?;
     if let Err(e) = run_migrations(&mut conn) {
         let is_wrong_key = e.to_string().contains("not a database")
             || e.to_string().contains("SQLITE_NOTADB");
         if is_wrong_key {
-            if key.is_some() || has_mac_wrapped_key(app) {
-                // Clé explicite erronée, ou DB re-chiffrée par le Secure Enclave alors
-                // qu'on tente une ouverture keyring : la DB reste déverrouillable par
-                // ailleurs, ne pas la détruire.
-                return Err(anyhow::anyhow!(
-                    "La clé fournie ne correspond pas à la base de données existante. \
-                     Suppression refusée : restaurez une sauvegarde ou réactivez le mode de protection."
-                ));
-            }
             // La clé du keyring ne correspond plus à la DB (credential perdu/réinitialisé).
             // On ne détruit jamais les données : la base est renommée et conservée.
             drop(conn);
@@ -150,7 +126,7 @@ pub fn open_and_migrate(app: &tauri::AppHandle, key: Option<&str>) -> Result<Con
             // Nouvelle base : aucune sauvegarde de l'ancienne n'y sera notée (lot W2).
             crate::commands::parametres::oublier_en_attente();
             eprintln!(
-                "PCR Manager : base illisible avec la clé du trousseau, conservée sous {}",
+                "PCR Manager : base illisible avec la clé enregistrée, conservée sous {}",
                 kept.display()
             );
             let mut fresh_conn = open_db_keyring(app)?;
@@ -184,20 +160,6 @@ fn set_aside_unreadable_db(dir: &std::path::Path) -> Result<PathBuf> {
     Ok(target)
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Re-keying (lors du premier appairage iPhone en mode v2)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Modifie la clé SQLCipher de la connexion ouverte.
-/// La connexion reste valide après l'appel.
-#[cfg(target_os = "macos")]
-pub fn rekey_db(conn: &Connection, new_key: &str) -> Result<()> {
-    // Clé effacée de la mémoire après usage, comme pour `PRAGMA key`.
-    let escaped = Zeroizing::new(new_key.replace('\'', "''"));
-    conn.execute_batch(&Zeroizing::new(format!("PRAGMA rekey = '{}';", escaped.as_str())))
-        .context("PRAGMA rekey échoué")?;
-    Ok(())
-}
 
 /// Génère une clé DB aléatoire (32 octets → 64 chars hex).
 pub fn generate_db_key() -> String {
@@ -884,14 +846,14 @@ pub struct StartupLock(pub tauri::async_runtime::Mutex<()>);
 
 /// Vrai s'il faut ouvrir la DB dès le démarrage : seulement en mode legacy (aucun mode de
 /// protection configuré), pour permettre l'activation, et si elle n'est pas déjà ouverte.
-/// En mode Mac Keychain ou TOTP, la DB reste fermée jusqu'à l'authentification.
+/// Avec Windows Hello ou TOTP, la DB reste fermée jusqu'à l'authentification.
 fn should_open_at_startup(protected: bool, already_open: bool) -> bool {
     !protected && !already_open
 }
 
 /// Ouvre la DB au démarrage (mode legacy) hors du fil principal.
-/// Appelée par le frontend une fois la fenêtre affichée : une demande d'accès au trousseau
-/// macOS ne fige donc plus l'interface, et un refus est affiché au lieu d'un blocage.
+/// Appelée par le frontend une fois la fenêtre affichée : une lecture lente du magasin des
+/// secrets ne fige donc pas l'interface, et un refus est affiché au lieu d'un blocage.
 /// Idempotente : ne fait rien si la DB est déjà ouverte ou si un mode protégé est actif.
 #[tauri::command]
 pub async fn startup_open_db(
@@ -908,11 +870,10 @@ pub async fn startup_open_db(
         // Réinitialisation inachevée : signalée dès le démarrage (quel que soit le mode), avec
         // la possibilité de la terminer ; rien n'est lu ni ouvert.
         crate::reinitialisation::verifier_app(&handle).map_err(String::from)?;
-        // Mode Mac Keychain : aucune lecture du trousseau. Mode TOTP avec marqueur : aucune
-        // lecture non plus (le trousseau sera lu une fois, à la saisie du code).
+        // Windows Hello, ou mode TOTP avec marqueur : aucune lecture du magasin des secrets (il
+        // sera lu une fois, à la connexion).
         // Refus d'accès ou contenu illisible : erreur affichée avec « Réessayer », base fermée.
-        let protected = has_mac_wrapped_key(&handle)
-            || handle.state::<crate::keychain::Keychain>().hello_actif()
+        let protected = handle.state::<crate::keychain::Keychain>().hello_actif()
             || crate::auth_totp::has_totp_checked(&handle.state::<crate::keychain::Keychain>())
                 .map_err(|e| e.message())?;
         if !should_open_at_startup(protected, false) {
@@ -924,7 +885,7 @@ pub async fn startup_open_db(
         if magasin.base_sans_methode_a_effacer() {
             magasin.effacer_base_sans_methode().map_err(|e| format!("Base du premier lancement : {}", e.0))?;
         }
-        open_and_migrate(&handle, None)
+        open_and_migrate(&handle)
             .map(Some)
             .map_err(|e| format!("{e:#}"))
     })

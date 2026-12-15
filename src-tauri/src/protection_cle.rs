@@ -846,7 +846,7 @@ impl SecretStore for Partage {
     }
 }
 
-/// Protecteur sans Hello ni TPM (plateformes autres que Windows : CI Linux, code macOS inactif).
+/// Protecteur sans Hello ni TPM (plateformes autres que Windows : CI Linux).
 #[cfg_attr(target_os = "windows", allow(dead_code))]
 pub struct SansProtecteur;
 

@@ -24,8 +24,8 @@ PCR Manager est une application de gestion réglementaire basée sur Tauri 2, un
 | Lib pure (frontend) | `src/lib/` | api.ts (wrapper IPC), utilitaires (status, habilitation, cn). |
 | Types partagés | `src/types/domain.ts` | Interfaces TypeScript (Établissement, Travailleur, Appareil, Document, etc.). |
 | Commandes Tauri | `src-tauri/src/commands/` | Modules : établissement, travailleur, habilitation, formation, évaluation, appareil, vérification, contrôle qualité, document. |
-| Auth | `src-tauri/src/auth.rs` | Gestion WebAuthn (Passkey), états `reg_states` et `auth_states`. |
-| DB | `src-tauri/src/db.rs` | Ouverture SQLite, PRAGMA clé SQLCipher, migrations versionnées, DbState (Mutex). |
+| Auth | `src-tauri/src/auth_windows.rs`, `auth_totp.rs`, `protection_cle.rs` | Windows Hello et code TOTP, clé de la base enveloppée par le TPM (lot W2), session et verrouillage. |
+| DB | `src-tauri/src/db.rs` | Ouverture SQLCipher (clé lue dans `keychain.rs`), migrations (`schema.sql`, `PRAGMA user_version`), `DbState` (`Mutex<Option<Connection>>`). |
 | Modèles Rust | `src-tauri/src/models.rs` | Structs `Serialize`/`Deserialize` Serde alignées aux types TS. |
 
 ## Flow d'une requête type — charger la liste des travailleurs
@@ -38,7 +38,7 @@ PCR Manager est une application de gestion réglementaire basée sur Tauri 2, un
 6. **Sérialisation** : Le résultat `Result<Vec<Travailleur>, String>` est sérialisé JSON par Tauri.
 7. **Cache RQ** : React Query cache le résultat et déclenche le ré-rendu du composant.
 
-L'API Tauri expose également des commandes pour établissement, appareil, vérification technique, contrôle qualité, document et gestion des passkeys.
+L'API Tauri expose également des commandes pour établissement, appareil, vérification technique, contrôle qualité, document, sauvegardes chiffrées, connexion (Windows Hello, TOTP) et réinitialisation.
 
 ## Patterns et technologies clés
 
@@ -49,29 +49,28 @@ L'API Tauri expose également des commandes pour établissement, appareil, véri
 - Vite pour le build/dev rapide.
 
 **Backend** :
-- Tauri Builder avec setup hook pour initialiser DB et état WebAuthn au démarrage.
-- Parking_lot `Mutex<Connection>` pour le verrouillage thread-safe de la connexion SQLite.
+- Tauri Builder avec setup hook : états `DbState`, `SessionState` et `Keychain` (aucune lecture de secret au démarrage), durcissement WebView2 (lot W5).
+- Parking_lot `Mutex<Option<Connection>>` (base fermée tant qu'aucune connexion n'a déverrouillé la clé), lu par `state.get()`.
 - `rusqlite` pour les requêtes SQL typées avec paramètres.
-- `webauthn-rs` pour la cryptographie WebAuthn.
+- Crate `windows` pour le TPM (CNG), Windows Hello, le Gestionnaire d'identifiants et les DACL.
 - Serde pour la sérialisation/désérialisation JSON des structures.
 
 ## Bornes du système
 
-- **Aucune connexion réseau** : toutes les données sont locales (SQLite).
-- **Déploiement monolithique** : l'application build produit un installeur natif (.msi, .dmg, .AppImage).
+- **Aucune connexion réseau** : toutes les données sont locales (SQLCipher), aucun port ouvert.
+- **Déploiement monolithique** : installeur NSIS (.exe) pour Windows 11, WebView2 embarquée.
 - **Single-user** : une instance par utilisateur ; pas de synchronisation multi-instance.
-- **Versionning DB** : migrations SQL versionnées (V1, V2…) tracées dans `__migrations`.
-- **Répertoire données** : base de données stockée dans `AppLocalData/PCR Manager/pcr.db`.
+- **Versionning DB** : migrations numérotées dans `db.rs`, version dans `PRAGMA user_version`.
+- **Répertoire données** : `%LOCALAPPDATA%\PCRManager\pcr.db` (dossier local à DACL privée).
 
 ## Démarrage et initialisation
 
 À chaque lancement de l'application :
 1. Tauri charge le main.rs qui appelle `pcr_manager_lib::run()` (lib.rs).
-2. Le setup hook exécute `db::open_db()` pour ouvrir la connexion SQLite à `pcr.db`.
-3. `run_migrations()` applique les migrations versionnées (V1__initial.sql) si non exécutées.
-4. L'état `DbState` (Mutex<Connection>) est enregistré globalement via `app.manage()`.
-5. `WebauthnState` (avec `Webauthn::new()`) est également initialisé pour la gestion des Passkeys.
-6. La webview React charge et initialise React Query, Router et l'état global.
+2. Le setup hook enregistre `DbState` (base fermée), `SessionState` et `Keychain`, pose la DACL privée du dossier et crée la fenêtre WebView2 durcie.
+3. L'écran de démarrage appelle `startup_open_db` : sans méthode de connexion (premier lancement), la base est créée ou ouverte et migrée ; sinon elle reste fermée.
+4. L'écran de connexion propose Windows Hello et / ou le code TOTP (`methodes_connexion`) ; la connexion déverrouille la clé (TPM), ouvre la base (`open_and_migrate`) et la session.
+5. La webview React charge et initialise React Query, Router et l'état global.
 
 ## Liens
 

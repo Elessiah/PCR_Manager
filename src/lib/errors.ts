@@ -76,7 +76,7 @@ function translate(msg: string): string {
     return 'Votre session a expiré. Reconnectez-vous pour continuer.';
   }
   if (/Failed to fetch|NetworkError|ECONNREFUSED/i.test(m)) {
-    return 'Connexion impossible. Vérifiez que le Mac et l\'iPhone sont sur le même réseau Wi-Fi.';
+    return 'Communication impossible avec PCR Manager. Fermez puis relancez l\'application.';
   }
   // Message déjà rédigé pour l'utilisateur (français) : on le garde tel quel.
   return m;

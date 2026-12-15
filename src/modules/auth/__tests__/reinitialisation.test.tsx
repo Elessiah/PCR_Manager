@@ -15,7 +15,7 @@ function ouvrir() {
 describe('estReinitialisationInachevee', () => {
   it('reconnaît le message du backend (MESSAGE_INACHEVEE) et lui seul', () => {
     expect(estReinitialisationInachevee("Une réinitialisation de PCR Manager a été commencée mais n'est pas terminée : …")).toBe(true);
-    expect(estReinitialisationInachevee('Accès au trousseau macOS refusé.')).toBe(false);
+    expect(estReinitialisationInachevee("Accès au Gestionnaire d'identifiants Windows refusé.")).toBe(false);
     expect(estReinitialisationInachevee('')).toBe(false);
   });
 
@@ -84,7 +84,7 @@ describe('ReinitialisationApplication', () => {
   });
 
   it("affiche l'erreur du backend et ne termine pas (réinitialisation à relancer)", async () => {
-    const msg = 'La réinitialisation n\'est pas terminée. Non effacé : éléments « PCRManager » du trousseau macOS.';
+    const msg = 'La réinitialisation n\'est pas terminée. Non effacé : éléments « PCRManager » du Gestionnaire d\'identifiants Windows.';
     mockInvoke.mockRejectedValue(msg);
     const onTerminee = vi.fn();
     renderWithProviders(<ReinitialisationApplication onTerminee={onTerminee} />);
@@ -127,17 +127,19 @@ describe('ReinitialisationApplication — retours utilisateur', () => {
     expect(screen.getByRole('button', { name: 'Tout effacer définitivement' })).toBeDisabled();
   });
 
-  it("indique l'invite possible du trousseau pendant l'effacement", async () => {
+  it("indique l'effacement en cours, sans aide propre à macOS", async () => {
     mockInvoke.mockReturnValue(new Promise(() => {}));
     renderWithProviders(<ReinitialisationApplication onTerminee={vi.fn()} />);
     await ouvrir();
     await userEvent.type(screen.getByLabelText(/Pour confirmer, saisissez/), 'EFFACER');
     await userEvent.click(screen.getByRole('button', { name: 'Tout effacer définitivement' }));
-    expect(await screen.findByRole('status')).toHaveTextContent(/trousseau/);
+    const statut = await screen.findByRole('status');
+    expect(statut).toHaveTextContent(/Effacement en cours/);
+    expect(statut).not.toHaveTextContent(/trousseau|macOS|Cmd\+Tab/);
   });
 
   it("redonne le focus au champ après un échec et masque le reste de la page", async () => {
-    mockInvoke.mockRejectedValue('Non effacé : trousseau.');
+    mockInvoke.mockRejectedValue("Non effacé : Gestionnaire d'identifiants Windows.");
     const racine = document.createElement('div');
     racine.id = 'root';
     document.body.appendChild(racine);
@@ -202,13 +204,13 @@ describe('LoginPage — réinitialisation dans tous les modes', () => {
   beforeEach(() => vi.clearAllMocks());
 
   it.each([
-    ['Mac Keychain', true, false],
+    ['Windows Hello', true, false],
     ['TOTP', false, true],
-    ['première configuration (legacy)', false, false],
-  ])('mode %s : action « Code perdu ? » présente', async (_nom, mac, totp) => {
+    ['Windows Hello et TOTP', true, true],
+    ['première configuration', false, false],
+  ])('mode %s : action « Code perdu ? » présente', async (_nom, hello, totp) => {
     mockInvoke.mockImplementation(async (cmd: string) => {
-      if (cmd === 'mac_auth_available') return mac;
-      if (cmd === 'totp_available') return totp;
+      if (cmd === 'methodes_connexion') return { hello, totp, hello_disponible: true, tpm_disponible: true };
       if (cmd === 'session_check') return { authenticated: false };
       return undefined;
     });

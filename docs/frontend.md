@@ -62,7 +62,7 @@ Exemples de signatures :
 - `api.appareil.create(input)` → `Promise<number>` (retourne l'ID créé)
 - `api.formation.set({ travailleurIds, appareilId, dateFormation })` → `Promise<void>`
 
-Domaines : `etablissement`, `travailleur`, `habilitation`, `formation`, `evaluation`, `appareil`, `verification`, `controleQualite`, `document`, `passkey`.
+Domaines : `etablissement`, `travailleur`, `habilitation`, `formation`, `evaluation`, `appareil`, `verification`, `controleQualite`, `panne`, `preventive`, `vtInterne`, `historique`, `document`, `data`, `connexion`, `parametres`, `reinitialisation`, `startup`, `totpAuth`, `travailleurAppareil`.
 
 ## Design System
 

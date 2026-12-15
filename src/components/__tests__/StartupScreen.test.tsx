@@ -4,14 +4,13 @@ import userEvent from '@testing-library/user-event';
 import { renderWithProviders, screen, waitFor } from '../../test/test-utils';
 import { invoke } from '@tauri-apps/api/core';
 import App from '../../App';
-import { KEYCHAIN_HINT_DELAY_MS } from '../StartupScreen';
+import { SLOW_HINT_DELAY_MS } from '../StartupScreen';
 
 const mockInvoke = vi.mocked(invoke);
-const KEYCHAIN_DENIED = 'Accès au trousseau macOS refusé.';
+const KEYCHAIN_DENIED = "Accès au Gestionnaire d'identifiants Windows refusé : la base reste fermée et rien n'a été modifié.";
 
 function baseCommands(command: string): Promise<unknown> {
   if (command === 'session_check') return Promise.resolve({ authenticated: false });
-  if (command === 'mac_auth_available') return Promise.resolve(false);
   if (command === 'totp_available') return Promise.resolve(false);
   if (command === 'methodes_connexion') {
     return Promise.resolve({ hello: false, totp: false, hello_disponible: true, tpm_disponible: true });
@@ -49,18 +48,19 @@ describe('Écran de démarrage', () => {
     expect(mockInvoke).not.toHaveBeenCalledWith('session_check');
   });
 
-  it("indique la demande d'accès au trousseau si l'ouverture tarde", async () => {
+  it("explique la lenteur si l'ouverture tarde (sans aide propre à macOS)", async () => {
     vi.useFakeTimers();
     mockInvoke.mockImplementation((command: string) =>
       command === 'startup_open_db' ? new Promise(() => {}) : baseCommands(command),
     );
     renderWithProviders(<App />, { route: '/login' });
 
-    expect(screen.queryByText(/Toujours autoriser/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/plus de temps que d'habitude/)).not.toBeInTheDocument();
     await act(async () => {
-      vi.advanceTimersByTime(KEYCHAIN_HINT_DELAY_MS);
+      vi.advanceTimersByTime(SLOW_HINT_DELAY_MS);
     });
-    expect(screen.getByText(/Toujours autoriser/)).toBeInTheDocument();
+    expect(screen.getByText(/plus de temps que d'habitude/)).toBeInTheDocument();
+    expect(screen.queryByText(/trousseau|macOS|Cmd\+Tab/)).not.toBeInTheDocument();
   });
 
   it("affiche l'erreur d'ouverture et permet de réessayer", async () => {
@@ -100,7 +100,7 @@ describe('Écran de démarrage', () => {
     expect(mockInvoke).not.toHaveBeenCalledWith('reinitialiser_application', expect.anything());
   });
 
-  it("erreur passagère (trousseau refusé) : conseille de réessayer avant de réinitialiser", async () => {
+  it("erreur passagère (Gestionnaire d'identifiants refusé) : conseille de réessayer avant de réinitialiser", async () => {
     mockInvoke.mockImplementation((command: string) =>
       command === 'startup_open_db' ? Promise.reject(KEYCHAIN_DENIED) : baseCommands(command));
     renderWithProviders(<App />, { route: '/login' });

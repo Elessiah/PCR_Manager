@@ -118,6 +118,8 @@ Pour obtenir la configuration exacte, l'utilisateur saisit lui-même le Service 
 Retirer `security-framework`, `keychain.rs` (partie macOS) et le reste du code macOS, **après** W6 (la cible `dmg`, la CI macOS et les règles Safari 13 sont déjà retirées au lot W4). Les lecteurs des anciens formats de sauvegarde sont conservés.
 Mettre à jour CLAUDE.md, `security.md`, `build-deploy.md` et `testing.md` (protocole iPhone, trousseau, textes de plateforme).
 
+Fait (16/12/2026) : voir la ligne W7 de `TODO.md`.
+
 ## 5. Checklist sur le Dell
 - [ ] Installeur signé : SmartScreen ne bloque pas, rien n'est téléchargé à l'installation (capture réseau vide).
 - [ ] Premier lancement : clé de la base dans le TPM, Hello demandé, base illisible sans Hello. Vérifier aussi avec un autre compte Windows.

@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 pub(crate) use crate::keychain::KEYCHAIN_DENIED;
 
-// ── Session (partagée avec auth_mac) ─────────────────────────────────────────
+// ── Session (partagée avec auth_windows) ─────────────────────────────────────────
 
 pub struct SessionState {
     pub authenticated: Mutex<bool>,
@@ -48,9 +48,9 @@ impl SessionState {
 }
 
 // ── Commandes Tauri ───────────────────────────────────────────────────────────
-// Toute lecture du Trousseau passe par `blocking` : hors du fil principal (une demande d'accès
-// macOS ne fige pas la fenêtre) et hors des fils du runtime asynchrone (une demande en attente
-// ne bloque pas les autres commandes).
+// Toute lecture du magasin des secrets passe par `blocking` : hors du fil principal (une invite
+// Windows Hello ne fige pas la fenêtre) et hors des fils du runtime asynchrone (une demande en
+// attente ne bloque pas les autres commandes).
 
 #[tauri::command]
 pub fn session_check(session: tauri::State<'_, SessionState>) -> serde_json::Value {
@@ -83,11 +83,9 @@ pub async fn logout(
     *session.totp_config_autorisee.lock() = None;
     // Analyse d'un import Excel non confirmée (lot V) : effacée avec la session.
     crate::commands::import_travailleurs_excel::oublier_analyse(&app);
-    let mac = crate::db::has_mac_wrapped_key(&app);
     // Vérification impossible (tâche interrompue) : on considère le mode protégé, la base est
     // fermée et la mémoire vidée (jamais une déconnexion qui laisse la base ouverte).
-    let protected = mac
-        || app.state::<Keychain>().hello_actif()
+    let protected = app.state::<Keychain>().hello_actif()
         || blocking(&app, has_totp).await.unwrap_or(true);
     if protected {
         *db.conn.lock() = None;
@@ -96,17 +94,10 @@ pub async fn logout(
     Ok(())
 }
 
-/// Vrai si le mode TOTP est activé. Sans lecture du trousseau quand le marqueur est présent.
-/// En mode Mac Keychain, aucune lecture du trousseau : seul le marqueur répond. Contrairement à la
-/// 1.5.0 (qui lisait le trousseau), un TOTP configuré en 1.5.0 n'est signalé que si le marqueur a
-/// été posé (la 1.5.0 ne le posait pas ; la migration du trousseau le pose quand elle a eu lieu
-/// avant le passage au mode Mac). Sans effet sur la connexion : la page de
-/// connexion choisit le déverrouillage Mac dès que `mac_auth_available` (même condition) est vrai.
+/// Vrai si le mode TOTP est activé. Sans lecture du magasin des secrets quand le marqueur est
+/// présent.
 #[tauri::command]
 pub async fn totp_available(app: tauri::AppHandle) -> Result<bool, String> {
-    if crate::db::has_mac_wrapped_key(&app) {
-        return Ok(app.state::<Keychain>().totp_marker());
-    }
     blocking(&app, totp_disponible).await?
 }
 
@@ -135,8 +126,7 @@ pub async fn totp_setup_start(
     // Réinitialisation inachevée ou dossier invérifiable : message explicite plutôt que
     // « mode de protection déjà configuré ».
     crate::reinitialisation::refuser_si_inachevee(&app)?;
-    let already_protected = crate::db::has_mac_wrapped_key(&app)
-        || app.state::<Keychain>().hello_actif()
+    let already_protected = app.state::<Keychain>().hello_actif()
         || blocking(&app, has_totp).await?;
     if already_protected && !*session.authenticated.lock() {
         return Err("Un mode de protection est déjà configuré : authentification requise pour réinitialiser".to_string());
@@ -161,7 +151,7 @@ pub async fn totp_setup_start(
 /// Si valide, marque la session comme authentifiée (le premier scan ouvre immédiatement l'app).
 /// Mêmes limites de tentatives que la connexion. La protection est revérifiée ici : un secret en
 /// attente ne permet jamais d'authentifier une session si un mode de protection a été activé
-/// entre-temps (déverrouillage Mac, par exemple) sans connexion.
+/// entre-temps (Windows Hello, par exemple) sans connexion.
 #[tauri::command]
 pub async fn totp_setup_confirm(
     code: String,
@@ -174,9 +164,7 @@ pub async fn totp_setup_confirm(
     // Jamais en même temps qu'une réinitialisation, ni pendant une réinitialisation inachevée.
     let _guard = lock.0.lock().await;
     crate::reinitialisation::refuser_si_inachevee(&app)?;
-    let mac = crate::db::has_mac_wrapped_key(&app);
-    let already_protected = mac || blocking(&app, has_totp).await?;
-    let already_protected = already_protected || app.state::<Keychain>().hello_actif();
+    let already_protected = blocking(&app, has_totp).await? || app.state::<Keychain>().hello_actif();
     if setup_refused(already_protected, *session.authenticated.lock()) {
         *session.pending_totp.lock() = None;
         return Err("Un mode de protection est déjà configuré : authentification requise pour réinitialiser".to_string());
@@ -185,9 +173,6 @@ pub async fn totp_setup_confirm(
     if already_protected && !config_totp_autorisee(&session) {
         return Err(crate::auth_windows::MESSAGE_CONFIRMATION.into());
     }
-    // Mode Mac : la clé de la base est protégée par le Secure Enclave, jamais une nouvelle clé
-    // générée dans le trousseau (elle n'ouvrirait pas la base).
-    let creation = if mac { Creation::MustExist } else { Creation::CreateIfMissing };
     let pending = session
         .pending_totp
         .lock()
@@ -197,7 +182,7 @@ pub async fn totp_setup_confirm(
     if !verify_code(&pending, &code)? {
         return Err("Code TOTP invalide".into());
     }
-    blocking(&app, move |kc| enable_totp(kc, &pending, creation)).await??;
+    blocking(&app, move |kc| enable_totp(kc, &pending, Creation::CreateIfMissing)).await??;
     reset_failures_hors_fil(&app).await;
     *session.pending_totp.lock() = None;
     *session.totp_config_autorisee.lock() = None;
@@ -235,7 +220,7 @@ pub async fn totp_login(
     reset_failures_hors_fil(&app).await;
 
     if db.conn.lock().is_none() {
-        let conn = crate::db::open_and_migrate(&app, None).map_err(|e| e.to_string())?;
+        let conn = crate::db::open_and_migrate(&app).map_err(|e| e.to_string())?;
         *db.conn.lock() = Some(conn);
     }
     *session.authenticated.lock() = true;
@@ -243,7 +228,7 @@ pub async fn totp_login(
     Ok(())
 }
 
-/// Supprime le secret TOTP du Keychain (désactivation du mode TOTP).
+/// Supprime le secret TOTP du magasin des secrets (désactivation du mode TOTP).
 #[tauri::command]
 pub async fn totp_revoke(
     app: tauri::AppHandle,
@@ -932,7 +917,7 @@ mod tests {
     }
 
     #[test]
-    fn enable_totp_mode_mac_ne_genere_jamais_de_cle_de_base() {
+    fn enable_totp_cle_exigee_ne_genere_jamais_de_cle_de_base() {
         let dir = tempfile::tempdir().unwrap();
         let store = FakeStore::with(&[]);
         let kc = keychain(&store, dir.path());

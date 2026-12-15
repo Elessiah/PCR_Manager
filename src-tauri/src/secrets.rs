@@ -12,18 +12,17 @@
 //!   première lecture, sans réécrire son secret (`CRED_PRESERVE_CREDENTIAL_BLOB`). Ce n'est pas la
 //!   protection finale : le lot W2 enveloppe la clé de la base par une clé TPM non exportable
 //!   déverrouillée par Windows Hello ou par le code TOTP.
-//! - **macOS** (code conservé, inactif, jusqu'au lot W7) : trousseau de session.
 //! - **Autres** (Linux, CI seulement) : magasin par défaut de la crate `keyring`.
 //!
-//! Point d'extension pour W2 : un `SecretStore` qui enveloppe (TPM / Windows Hello) le contenu
-//! confié au magasin du système se branche dans `magasin_systeme`, en décorateur de
-//! `KeyringStore`, sans toucher à la logique de `keychain.rs` (déjà testée avec `FakeStore`).
+//! Lot W2 : le contenu confié au magasin du système est enveloppé (TPM / Windows Hello) par
+//! `protection_cle::MagasinProtege`, en décorateur de `KeyringStore`, sans toucher à la logique
+//! de `keychain.rs` (testée avec `FakeStore`).
 //!
 //! Aucun secret n'est journalisé ni renvoyé dans une erreur.
 
 use crate::keychain::{KeyringStore, SERVICE, SecretStore, StoreError};
 
-/// Accès réel à Windows Hello et au TPM (lot W2) ; ailleurs, aucun (CI Linux, macOS inactif).
+/// Accès réel à Windows Hello et au TPM (lot W2) ; ailleurs, aucun (CI Linux).
 pub(crate) fn protecteur_systeme() -> std::sync::Arc<dyn crate::protection_cle::ProtecteurCle> {
     #[cfg(target_os = "windows")]
     {
@@ -40,7 +39,7 @@ pub(crate) fn magasin_systeme() -> Box<dyn SecretStore> {
     Box::new(KeyringStore)
 }
 
-/// Entrée `account` du magasin du système. Sous Windows et macOS, l'identifiant est construit
+/// Entrée `account` du magasin du système. Sous Windows, l'identifiant est construit
 /// explicitement (jamais par le choix par défaut de `keyring`), avec le même nom que les versions
 /// précédentes : les éléments déjà enregistrés sont retrouvés.
 pub(crate) fn entree_systeme(account: &str) -> Result<keyring::Entry, StoreError> {
@@ -61,15 +60,8 @@ fn entree_systeme_avec(account: &str, migrer: bool) -> Result<keyring::Entry, St
         Ok(keyring::Entry::new_with_credential(Box::new(windows_local::IdentifiantLocal { identifiant, migrer })))
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = migrer;
-    #[cfg(target_os = "macos")]
     {
-        let element = keyring::macos::MacCredential::new_with_target(None, SERVICE, account)
-            .map_err(crate::keychain::keyring_error)?;
-        Ok(keyring::Entry::new_with_credential(Box::new(element)))
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
+        let _ = migrer;
         keyring::Entry::new(SERVICE, account).map_err(crate::keychain::keyring_error)
     }
 }

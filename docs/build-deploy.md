@@ -380,7 +380,7 @@ Ces réglages sont faits par l'utilisateur, jamais par l'application.
 - **Frontend** : React 18 + TypeScript + Tailwind
 - **Build** : Vite 7
 - **Desktop** : Tauri 2
-- **Backend Rust** : SQLCipher (SQLite chiffré), Serde, WebAuthn
+- **Backend Rust** : SQLCipher (SQLite chiffré), Serde, crate `windows` (TPM, Windows Hello)
 - **Tests** : Vitest + Testing Library
 
 ## Liens

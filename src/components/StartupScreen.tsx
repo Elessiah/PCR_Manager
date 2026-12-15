@@ -3,13 +3,13 @@ import { useAuth } from '../context/AuthContext';
 import ReinitialisationApplication from '../modules/auth/ReinitialisationApplication';
 import { estReinitialisationInachevee } from '../modules/auth/reinitialisation';
 
-/** Délai avant d'afficher l'aide sur la demande d'accès au trousseau (ms). */
-export const KEYCHAIN_HINT_DELAY_MS = 3000;
+/** Délai avant d'afficher l'aide sur une ouverture lente (ms). */
+export const SLOW_HINT_DELAY_MS = 3000;
 
 /**
  * Écran affiché tant que la base n'est pas ouverte au démarrage, ou si son ouverture a échoué.
- * Une demande d'accès au trousseau macOS peut être cachée derrière la fenêtre : après quelques
- * secondes d'attente, on l'indique plutôt que de laisser un écran de chargement muet.
+ * Après quelques secondes d'attente, on explique la lenteur plutôt que de laisser un écran de
+ * chargement muet.
  */
 export default function StartupScreen() {
   const { startupError, retryStartup } = useAuth();
@@ -20,7 +20,7 @@ export default function StartupScreen() {
     if (startupError) return;
     setShowHint(false);
     setElapsedS(0);
-    const t = setTimeout(() => setShowHint(true), KEYCHAIN_HINT_DELAY_MS);
+    const t = setTimeout(() => setShowHint(true), SLOW_HINT_DELAY_MS);
     // Compteur visible : s'il avance, l'application n'est pas bloquée, seulement lente.
     const tick = setInterval(() => setElapsedS(s => s + 1), 1000);
     return () => {
@@ -46,13 +46,12 @@ export default function StartupScreen() {
             {/* Démarrage bloqué (clé refusée, réinitialisation inachevée…) : seule issue pour
                 repartir d'une installation vide, sur décision explicite de l'utilisateur. */}
             <div className="pt-2 space-y-2">
-              {/* Erreur souvent passagère (accès au trousseau refusé, base occupée) : réessayer
-                  d'abord, la réinitialisation efface tout. */}
+              {/* Erreur souvent passagère (accès au Gestionnaire d'identifiants refusé, base
+                  occupée) : réessayer d'abord, la réinitialisation efface tout. */}
               {!estReinitialisationInachevee(startupError) && (
                 <p className="text-textSoft text-xs">
-                  Essayez d'abord « Réessayer » (après avoir autorisé l'accès au trousseau ou fermé
-                  les autres programmes) : la réinitialisation efface définitivement toutes les
-                  données de ce Mac.
+                  Essayez d'abord « Réessayer » (après avoir fermé les autres programmes) : la
+                  réinitialisation efface définitivement toutes les données de ce PC.
                 </p>
               )}
               <ReinitialisationApplication />
@@ -68,9 +67,9 @@ export default function StartupScreen() {
             <p className="text-textSoft text-xs font-mono">Temps écoulé : {elapsedS} s</p>
             {showHint && (
               <p className="text-textSoft text-xs">
-                macOS demande peut-être l'accès au trousseau : la fenêtre de mot de passe peut
-                être cachée derrière PCR Manager (Cmd+Tab ou Mission Control). Saisissez le mot
-                de passe de la session puis cliquez « Toujours autoriser ».
+                L'ouverture prend plus de temps que d'habitude (base volumineuse, disque occupé ou
+                analyse antivirus). Patientez : tant que le compteur avance, PCR Manager
+                fonctionne.
               </p>
             )}
           </>
