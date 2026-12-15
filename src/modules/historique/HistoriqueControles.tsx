@@ -52,7 +52,7 @@ import type { Appareil, ControleQualite, Document, HistoriqueControles as Donnee
 import { useEtablissementId } from '../../context/EtablissementActifContext';
 
 /** Lignes affichées d'abord par appareil (puis « Afficher les suivantes ») : des années
- *  d'historique restent rapides à afficher, même dans le WebKit des Mac anciens. */
+ *  d'historique restent rapides à afficher. */
 export const LIGNES_PAR_PAGE = 50;
 
 function identification(a: Appareil): string {
@@ -191,7 +191,6 @@ function ContenuLigne({ e, appareil, documents, exporter, exportEnCours, dansLaF
   const libelle = libelleAccessible(e);
   const avecRapport = e.categorie !== 'cq' || e.resultat.kind === 'realise';
   return (
-    // Marges plutôt que `gap` : pas de repli flex-gap à recalculer sur chaque ligne (Safari 13).
     <div className="flex flex-wrap items-center [&>*]:mr-4 [&>*]:my-0.5">
       <div className="font-mono text-[13px] w-24 shrink-0">{e.date ? formatDateFr(e.date) : e.dateBrute || '—'}</div>
       <div className="flex-1 min-w-48">

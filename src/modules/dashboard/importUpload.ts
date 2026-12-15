@@ -1,7 +1,6 @@
 // Transmission par morceaux du fichier à importer (lot S) : la sauvegarde n'est jamais lue en
-// entier en mémoire. Chaque tranche de 4 Mo est lue (`File.slice` + `FileReader`, disponibles
-// dans Safari 13 ; `Blob.arrayBuffer` ne l'est pas), encodée en base64 et ajoutée au fichier
-// en cours côté Rust (dossier de l'application, la sauvegarde reste chiffrée).
+// entier en mémoire. Chaque tranche de 4 Mo est lue (`File.slice` + `FileReader`), encodée en
+// base64 et ajoutée au fichier en cours côté Rust (dossier de l'application, la sauvegarde reste chiffrée).
 import { api } from '../../lib/api';
 
 /** Taille d'une tranche lue puis transmise (le backend accepte 16 Mo au plus par morceau). */
@@ -18,7 +17,7 @@ export function octetsEnBase64(octets: Uint8Array): string {
   return btoa(parties.join(''));
 }
 
-/** Lit une tranche du fichier (FileReader : Safari 13). */
+/** Lit une tranche du fichier (FileReader). */
 export function lireTranche(blob: Blob): Promise<Uint8Array> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

@@ -69,7 +69,6 @@
     "npm": ">=9.0.0"
   },
   "browserslist": [
-    "defaults",
-    "safari >= 13"
+    "chrome >= 130"
   ]
 }

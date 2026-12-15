@@ -2,7 +2,7 @@
 
 [![Dernière version](https://img.shields.io/github/v/release/Elessiah/PCR_Manager?label=version)](https://github.com/Elessiah/PCR_Manager/releases/latest)
 
-**⬇️ Télécharger pour macOS** (Apple Silicon et Intel) : [PCR-Manager-macOS.dmg](https://github.com/Elessiah/PCR_Manager/releases/latest/download/PCR-Manager-macOS.dmg) — notes de version et versions précédentes sur la [page des releases](https://github.com/Elessiah/PCR_Manager/releases) ; historique dans le [CHANGELOG](CHANGELOG.md).
+**Windows 11** : le client macOS est abandonné (lot W, passage sur Windows 11) ; l'installeur Windows signé n'est pas encore publié. Notes de version sur la [page des releases](https://github.com/Elessiah/PCR_Manager/releases) ; historique dans le [CHANGELOG](CHANGELOG.md).
 
 ---
 
@@ -29,7 +29,7 @@ PCR Manager est une **application desktop locale** pour centraliser la gestion r
 | **Frontend** | React 18 + TypeScript + Tailwind CSS |
 | **Base de données** | SQLite + SQLCipher |
 | **Authentification** | WebAuthn / Passkey (biométrie, PIN) |
-| **Plateforme** | Windows, macOS |
+| **Plateforme** | Windows 11 (WebView2) |
 
 ---
 

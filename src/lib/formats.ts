@@ -30,9 +30,8 @@ export function formatNss(s: string): string {
 }
 
 /**
- * Reste de la division par 97 d'un nombre écrit en chiffres décimaux, calculé chiffre par chiffre.
- * Pas de BigInt : il n'existe pas dans le WebKit des Mac antérieurs à Safari 14, où il ferait
- * planter la validation du n° de sécurité sociale.
+ * Reste de la division par 97 d'un nombre écrit en chiffres décimaux, calculé chiffre par chiffre
+ * (sans BigInt : aucun nombre intermédiaire ne dépasse 97 × 10).
  */
 export function mod97(digits: string): number {
   let r = 0;

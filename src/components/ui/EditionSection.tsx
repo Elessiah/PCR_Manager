@@ -5,9 +5,7 @@
 // barre latérale) demande d'abord confirmation, dans la carte ouverte.
 // Entrée enregistre (formulaire), Échap annule ; le focus va au premier champ à l'ouverture
 // et revient au bouton « Modifier » après l'enregistrement ou l'annulation.
-// Compatible Safari 13 (WKWebView de macOS Catalina) : pas de <dialog>, pas de window.confirm,
-// Element.closest seulement ; centrage à la main (`centrerDansLaVue`, options de scrollIntoView
-// ignorées avant Safari 14).
+// Pas de window.confirm (confirmation dans la carte) ; centrage par `centrerDansLaVue`.
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { AlertTriangle, Pencil, Save } from 'lucide-react';

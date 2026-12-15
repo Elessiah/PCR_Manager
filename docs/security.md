@@ -592,6 +592,11 @@ inversement).
   déchiffrer après coup), et SHA-1 est l'algorithme que toutes les applications
   d'authentification acceptent (`algorithm=SHA1` dans le QR). HMAC-SHA1 reste sûr comme fonction
   pseudo-aléatoire. Pas de passage à SHA-256.
+- **WebView2 jusqu'à W5** (revue sécurité W4) : le remplissage automatique et l'enregistrement
+  des mots de passe de WebView2 sont actifs par défaut (champs saisis gardés en clair dans le
+  profil `EBWebView`, hors SQLCipher), et Crashpad peut écrire un vidage mémoire de la page en
+  cas de plantage. Leur désactivation est prévue au lot W5 (décisions du 15/12/2026) ; aucune
+  version n'est publiée avant la fin du lot W.
 - **Signatures ECDSA** (certificats du lot P) : une signature ne se casse pas après coup pour lire
   des données ; ML-DSA en hybride seulement si iOS l'accepte (à vérifier en P2/P3).
 

@@ -61,10 +61,10 @@ export function ModalShell({ title, onClose, children, wide, dirty }: {
   // Fond : ne ferme que pour un vrai clic à côté (ni barre de défilement, ni sélection relâchée).
   const fond = useClicFond(onClose, dirty);
   // Le défilement est porté par le fond plein écran, jamais par la fenêtre arrondie : dans le
-  // WebKit de macOS Catalina (Safari 13), une boîte arrondie qui défile rogne ses descendants
-  // `position: fixed`, et le calendrier des champs date (DateInput) y était invisible (lot M).
+  // WebKit de l'ancien Mac (macOS Catalina), une boîte arrondie qui défile rognait ses descendants
+  // `position: fixed` (calendrier des champs date invisible, lot M) ; structure conservée.
   // Même principe que les fenêtres des fiches travailleur, où le calendrier fonctionne.
-  // Marges dans un cadre intérieur (`min-h-full`) : Safari 13 ignore le padding bas d'un
+  // Marges dans un cadre intérieur (`min-h-full`) : l'ancien WebKit ignorait le padding bas d'un
   // conteneur flex qui défile ; `m-auto` centre la fenêtre et laisse son haut accessible.
   return (
     <div
@@ -199,7 +199,7 @@ export function validateAppareil(v: AppareilFormValues, others: Appareil[] = [])
 
 /**
  * Champs de l'appareil, partagés entre la fenêtre de création et les sections de la fiche
- * (lot O2). Grille à deux colonnes (`gap` de grille, pris en charge par Safari 13) ;
+ * (lot O2). Grille à deux colonnes ;
  * `uneColonne` : chaque champ sur toute la largeur (bloc de corrections).
  */
 export function ChampsAppareil({ values, set, blur, erreur, champs = APPAREIL_CHAMPS, suffixe, uneColonne, autoFocus }: {

@@ -26,6 +26,8 @@ function load() {
 const $ = (sel: string) => document.querySelector(sel) as HTMLElement;
 const states = () => [...document.querySelectorAll('.splash-step')].map(li => li.getAttribute('data-state'));
 const splashApi = () => window.PCRSplash!;
+/** Première ligne du message d'erreur (les suivantes sont des détails de diagnostic). */
+const firstLine = () => ($('[data-splash-error-text]').textContent ?? '').split('\n')[0];
 
 describe('écran de démarrage (public/splash.js)', () => {
   beforeEach(() => {
@@ -112,7 +114,7 @@ describe('écran de démarrage (public/splash.js)', () => {
   it('affiche une erreur JavaScript, marque l’étape en erreur et propose de recharger', () => {
     window.dispatchEvent(new ErrorEvent('error', { message: "SyntaxError: export 'NavLink' introuvable" }));
     expect($('[data-splash-error]').hidden).toBe(false);
-    expect($('[data-splash-error-text]').textContent).toBe("SyntaxError: export 'NavLink' introuvable");
+    expect(firstLine()).toBe("SyntaxError: export 'NavLink' introuvable");
     expect(states()).toEqual(['done', 'error', 'pending', 'pending']);
     expect($('[data-splash-subtitle]').textContent).toBe('Démarrage interrompu');
     expect(vi.getTimerCount()).toBe(0); // compteur figé : on n'attend plus
@@ -126,9 +128,7 @@ describe('écran de démarrage (public/splash.js)', () => {
     script.src = `${window.location.origin}/assets/index-abc123.js?v=1`;
     document.body.appendChild(script);
     script.dispatchEvent(new Event('error'));
-    expect($('[data-splash-error-text]').textContent).toBe(
-      "Impossible de charger un fichier de l'application (index-abc123.js).",
-    );
+    expect(firstLine()).toBe("Impossible de charger un fichier de l'application (index-abc123.js).");
   });
 
   describe("diagnostic d'un script de l'application qui ne se charge pas", () => {
@@ -224,7 +224,126 @@ describe('écran de démarrage (public/splash.js)', () => {
     const event = new Event('unhandledrejection') as Event & { reason: unknown };
     event.reason = new Error('x'.repeat(400));
     window.dispatchEvent(event);
-    expect($('[data-splash-error-text]').textContent).toBe(`${'x'.repeat(300)}…`);
+    expect(firstLine()).toBe(`${'x'.repeat(300)}…`);
+  });
+
+  describe("version du moteur d'affichage sous l'erreur (lot W4)", () => {
+    const UA_WEBVIEW2 =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.2903.70';
+    const engine = () => $('[data-splash-engine]').textContent ?? '';
+    const errorText = () => $('[data-splash-error-text]').textContent ?? '';
+
+    function failWithUA(ua: string, message = 'SyntaxError: Unexpected token') {
+      const spy = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(ua);
+      window.dispatchEvent(new ErrorEvent('error', { message }));
+      spy.mockRestore();
+      return engine();
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('est vide tant que rien n’a échoué', () => {
+      expect(engine()).toBe('');
+    });
+
+    it('affiche la version de WebView2 (Edg/…) dans une ligne à part, sous le message', () => {
+      expect(failWithUA(UA_WEBVIEW2)).toBe("Moteur d'affichage : WebView2 131.0.2903.70");
+      expect(errorText()).toBe('SyntaxError: Unexpected token');
+      // La ligne du moteur suit le texte de l'erreur dans le bloc affiché.
+      const bloc = $('[data-splash-error]').textContent ?? '';
+      expect(bloc.indexOf('SyntaxError')).toBeLessThan(bloc.indexOf("Moteur d'affichage"));
+    });
+
+    it('affiche la version de Chromium hors WebView2', () => {
+      expect(
+        failWithUA(
+          'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.6723.58 Safari/537.36',
+        ),
+      ).toBe("Moteur d'affichage : Chromium 130.0.6723.58");
+    });
+
+    it('indique « inconnu » sans version reconnaissable', () => {
+      expect(failWithUA('')).toBe("Moteur d'affichage : inconnu");
+    });
+
+    it("n'affiche la version qu'une fois, même après plusieurs erreurs", () => {
+      failWithUA(UA_WEBVIEW2);
+      failWithUA('', 'deuxième');
+      expect(engine()).toBe("Moteur d'affichage : WebView2 131.0.2903.70");
+      expect(errorText()).not.toContain('deuxième');
+    });
+
+    it("ne s'intercale pas entre l'erreur et le diagnostic asynchrone du fichier", async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(() => Promise.resolve({ ok: false, status: 404, headers: new Headers({ 'content-type': 'text/plain' }) })),
+      );
+      const spy = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(UA_WEBVIEW2);
+      const script = document.createElement('script');
+      script.type = 'module';
+      script.src = `${window.location.origin}/assets/index-abc123.js`;
+      document.body.appendChild(script);
+      script.dispatchEvent(new Event('error'));
+      spy.mockRestore();
+      await vi.waitFor(() => expect(errorText()).toContain('Fichier : HTTP 404'));
+      expect(errorText().split('\n')).toEqual([
+        "Impossible de charger un fichier de l'application (index-abc123.js).",
+        'Fichier : HTTP 404, type text/plain',
+      ]);
+      expect(errorText()).not.toContain("Moteur d'affichage");
+      expect(engine()).toBe("Moteur d'affichage : WebView2 131.0.2903.70");
+    });
+  });
+
+  describe('WebView2 plus ancienne que la cible de compilation (lot W4)', () => {
+    const UA_120 =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Edg/120.0.2210.91';
+    const UA_130 =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.2849.46';
+
+    function reloadWithUA(ua: string) {
+      for (const [type, fn, opts] of listeners) window.removeEventListener(type, fn, opts);
+      listeners = [];
+      const spy = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(ua);
+      load();
+      spy.mockRestore();
+    }
+
+    it('arrête le démarrage avec un message clair sous la version 130', () => {
+      reloadWithUA(UA_120);
+      expect($('[data-splash-error]').hidden).toBe(false);
+      expect(firstLine()).toBe(
+        'WebView2 trop ancienne : PCR Manager demande la version 130 ou plus récente. ' +
+          'Mettez Windows à jour (Windows Update), puis relancez PCR Manager.',
+      );
+      expect($('[data-splash-engine]').textContent).toBe("Moteur d'affichage : WebView2 120.0.2210.91");
+    });
+
+    it("laisse l'application masquée : la fin du démarrage n'efface pas l'erreur", () => {
+      reloadWithUA(UA_120);
+      splashApi().finish();
+      expect(document.getElementById('splash')).not.toBeNull();
+      expect($('[data-splash-error]').hidden).toBe(false);
+    });
+
+    it('démarre normalement à partir de la version 130', () => {
+      reloadWithUA(UA_130);
+      expect($('[data-splash-error]').hidden).toBe(true);
+      expect(states()).toEqual(['done', 'active', 'pending', 'pending']);
+    });
+
+    it('démarre normalement quand la version est inconnue', () => {
+      reloadWithUA('Mozilla/5.0 jsdom');
+      expect($('[data-splash-error]').hidden).toBe(true);
+    });
+
+    it('la version minimale suit la cible de compilation (build-target.ts)', () => {
+      const cible = readFileSync(resolve(ROOT, 'build-target.ts'), 'utf-8');
+      expect(cible).toContain("'chrome130'");
+      expect(SCRIPT).toMatch(/var MIN_CHROMIUM = 130;/);
+    });
   });
 
   it("n'affiche plus d'erreur une fois le démarrage terminé", () => {

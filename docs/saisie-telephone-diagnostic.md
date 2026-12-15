@@ -42,6 +42,8 @@ au nom du programme de test ; celle de PCR Manager viendra au lot P2.
 
 ## 2. Récupérer le programme
 
+> **Depuis le lot W4 (15/12/2026)**, la CI ne construit plus le binaire macOS (CI macOS retirée, client macOS abandonné) : elle ne lance plus que clippy et les tests de l'outil sous Linux. La marche ci-dessous ne vaut que pour les anciennes exécutions de la CI ; le lot P (en pause) redéfinira la distribution sous Windows.
+
 1. Sur GitHub : onglet **Actions** › exécution « CI » de la demande de fusion (ou de `main`) qui
    contient le lot P1 › en bas, **Artifacts** › `pcr-diagnostic-telephone-macos`.
 2. Le fichier téléchargé contient `pcr-diagnostic-telephone-macos.tar.gz` et `SHA256SUMS.txt`.

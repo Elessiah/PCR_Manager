@@ -21,7 +21,6 @@ const SCANNED_FILES = [
   'build-target.ts',
   'tailwind.config.ts',
   'postcss.config.js',
-  'postcss-safari13.js',
   'eslint.config.js',
   'src-tauri/build.rs',
 ];
