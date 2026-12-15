@@ -125,6 +125,10 @@ fn supprimer(path: &Path) -> std::io::Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
         Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
+        // Sous Windows, un lien vers un dossier ou une jonction s'efface comme un dossier vide
+        // (`remove_dir` retire le lien seul, sans suivre sa cible) ; `remove_file` y échoue.
+        #[cfg(windows)]
+        Ok(m) if m.is_symlink() => std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path)),
         Ok(_) => std::fs::remove_file(path),
     }
 }
@@ -481,13 +485,12 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn lien_documents_supprime_sans_toucher_sa_cible() {
         let dir = tempfile::tempdir().unwrap();
         let ailleurs = tempfile::tempdir().unwrap();
         std::fs::write(ailleurs.path().join("a.pdf"), b"%PDF-").unwrap();
-        std::os::unix::fs::symlink(ailleurs.path(), dir.path().join("documents")).unwrap();
+        crate::fichiers_prives::lien_dossier_pour_test(&dir.path().join("documents"), ailleurs.path());
         let store = FakeStore::with(&[]);
         let kc = keychain(&store, dir.path());
         effacer_tout(dir.path(), &kc, || Ok(())).unwrap();

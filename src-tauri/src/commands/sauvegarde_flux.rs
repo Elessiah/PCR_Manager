@@ -852,11 +852,9 @@ impl DocumentsPrepares {
     fn ouvrir(&mut self, ext: &str) -> std::io::Result<()> {
         let chemin = self.chemin_reserve(ext)?;
         let abs = crate::commands::document::resolve_safe_document_path(&self.base, &chemin).map_err(io::Error::other)?;
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let f = options.open(abs)?;
+        // Document en clair : lisible par le seul utilisateur dès sa création (Unix 0600, Windows
+        // DACL privée), jamais à travers un lien.
+        let f = crate::fichiers_prives::creer_fichier_prive(&abs)?;
         self.chemins.push(chemin.clone());
         self.courant = Some((f, chemin));
         Ok(())
@@ -932,7 +930,8 @@ impl RecepteurDocuments for DocumentsPrepares {
     }
 }
 
-/// Entrée d'un dossier (fichier créé) sur le disque (macOS ; sans effet ailleurs).
+/// Entrée d'un dossier (fichier créé) sur le disque (Unix ; sans objet sous Windows, où NTFS
+/// journalise la création et où un dossier ne se synchronise pas).
 fn synchroniser_dossier(dossier: &Path) {
     #[cfg(unix)]
     if let Ok(d) = fs::File::open(dossier) {
@@ -1037,22 +1036,16 @@ pub(crate) fn creer_en_cours(base: &Path, sens: Sens, jeton: &str) -> io::Result
     let chemin = chemin_en_cours(base, sens, jeton).map_err(io::Error::other)?;
     let dossier = base.join(DOSSIER_EN_COURS);
     fs::create_dir_all(&dossier)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&dossier, fs::Permissions::from_mode(0o700));
-    }
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(chemin)
+    // Dossier privé (Unix 0700, Windows DACL protégée) ; un échec n'empêche pas l'opération :
+    // le fichier lui-même est toujours créé privé.
+    crate::fichiers_prives::proteger_dossier_ou_journaliser(&dossier, "des sauvegardes en cours");
+    crate::fichiers_prives::creer_fichier_prive(&chemin)
 }
 
 /// Ouvre le fichier en cours `jeton` existant, en lecture ou en ajout à la fin, sans jamais
-/// suivre un lien (vérifié par `chemin_en_cours`, puis `O_NOFOLLOW` à l'ouverture sur macOS,
-/// 10.15 compris : aucun lien posé entre la vérification et l'ouverture n'est suivi ; `libc`
-/// n'est une dépendance que sur macOS, ailleurs seule la vérification s'applique).
+/// suivre un lien : vérifié par `chemin_en_cours`, puis à l'ouverture (`fichiers_prives::
+/// ouvrir_sans_lien` : Windows `FILE_FLAG_OPEN_REPARSE_POINT` et refus d'un point d'analyse,
+/// macOS `O_NOFOLLOW`) : aucun lien posé entre la vérification et l'ouverture n'est suivi.
 pub(crate) fn ouvrir_en_cours(base: &Path, sens: Sens, jeton: &str, ajout: bool) -> io::Result<fs::File> {
     let chemin = chemin_en_cours(base, sens, jeton).map_err(io::Error::other)?;
     let mut options = fs::OpenOptions::new();
@@ -1061,9 +1054,7 @@ pub(crate) fn ouvrir_en_cours(base: &Path, sens: Sens, jeton: &str, ajout: bool)
     } else {
         options.read(true);
     }
-    #[cfg(target_os = "macos")]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
-    options.open(chemin)
+    crate::fichiers_prives::ouvrir_sans_lien(&mut options, &chemin)
 }
 
 /// Supprime le fichier en cours `jeton` (absent : rien).
@@ -1097,7 +1088,7 @@ pub(crate) fn ecrire_export_en_cours(
     })?;
     let ouvrir = |d: &DocumentAExporter| -> io::Result<(Box<dyn Read>, u64)> {
         let abs = crate::commands::document::resolve_safe_document_path(base, &d.chemin_relatif).map_err(io::Error::other)?;
-        let f = fs::File::open(abs)?;
+        let f = crate::fichiers_prives::ouvrir_sans_lien(fs::OpenOptions::new().read(true), &abs)?;
         let taille = f.metadata()?.len();
         Ok((Box::new(f), taille))
     };
@@ -1774,6 +1765,10 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(fs::metadata(dir.path().join(&a.chemin_relatif)).unwrap().permissions().mode() & 0o777, 0o600);
         }
+        #[cfg(windows)]
+        assert!(crate::fichiers_prives::fichier_prive_pour_test(&dir.path().join(&a.chemin_relatif)));
+        #[cfg(windows)]
+        assert!(crate::fichiers_prives::dossier_prive_pour_test(&dir.path().join("documents")));
         // Import validé avec le seul document A : C supprimé, marqueur retiré.
         prep.garder(std::slice::from_ref(&a.chemin_relatif));
         drop(prep);
@@ -1878,11 +1873,59 @@ mod tests {
             let m = fs::metadata(chemin_en_cours(dir.path(), Sens::Export, &j).unwrap()).unwrap();
             assert_eq!(m.permissions().mode() & 0o777, 0o600);
         }
+        #[cfg(windows)]
+        {
+            assert!(crate::fichiers_prives::fichier_prive_pour_test(&chemin_en_cours(dir.path(), Sens::Export, &j).unwrap()));
+            assert!(crate::fichiers_prives::dossier_prive_pour_test(&dir.path().join(DOSSIER_EN_COURS)));
+        }
         purger(dir.path(), Sens::Export);
         assert!(!chemin_en_cours(dir.path(), Sens::Export, &j).unwrap().exists());
         assert!(chemin_en_cours(dir.path(), Sens::Import, &k).unwrap().exists());
         purger_tout(dir.path());
         assert_eq!(fs::read_dir(dir.path().join(DOSSIER_EN_COURS)).unwrap().count(), 0);
+    }
+
+    /// Dossier des sauvegardes en cours remplacé par un lien (Unix) ou une jonction (Windows) :
+    /// aucun fichier créé, ouvert ni supprimé à travers lui.
+    #[test]
+    fn dossier_en_cours_lien_refuse_sans_toucher_sa_cible() {
+        let dir = tempfile::tempdir().unwrap();
+        let ailleurs = tempfile::tempdir().unwrap();
+        let j = nouveau_jeton();
+        fs::write(ailleurs.path().join(format!("export-{j}.pcrexp")), b"hors du dossier").unwrap();
+        crate::fichiers_prives::lien_dossier_pour_test(&dir.path().join(DOSSIER_EN_COURS), ailleurs.path());
+        assert!(chemin_en_cours(dir.path(), Sens::Export, &j).is_err());
+        assert!(creer_en_cours(dir.path(), Sens::Export, &nouveau_jeton()).is_err());
+        assert!(ouvrir_en_cours(dir.path(), Sens::Export, &j, false).is_err());
+        assert!(ouvrir_en_cours(dir.path(), Sens::Export, &j, true).is_err());
+        purger_tout(dir.path());
+        supprimer_en_cours(dir.path(), Sens::Export, &j);
+        assert_eq!(fs::read(ailleurs.path().join(format!("export-{j}.pcrexp"))).unwrap(), b"hors du dossier");
+        assert_eq!(fs::read_dir(ailleurs.path()).unwrap().count(), 1);
+    }
+
+    /// Windows : un lien symbolique posé à la place du fichier en cours APRÈS la vérification
+    /// du chemin n'est pas suivi à l'ouverture (`FILE_FLAG_OPEN_REPARSE_POINT` puis refus). Lien
+    /// impossible à créer sans le mode développeur : test limité à la vérification du chemin.
+    #[cfg(windows)]
+    #[test]
+    fn windows_fichier_en_cours_lien_refuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let k = nouveau_jeton();
+        creer_en_cours(dir.path(), Sens::Import, &nouveau_jeton()).unwrap();
+        let cible = dir.path().join("cible");
+        fs::write(&cible, b"hors du dossier").unwrap();
+        let chemin = chemin_en_cours(dir.path(), Sens::Import, &k).unwrap();
+        if std::os::windows::fs::symlink_file(&cible, &chemin).is_err() {
+            eprintln!("liens symboliques non autorisés sur cette machine : test limité");
+            return;
+        }
+        assert!(ouvrir_en_cours(dir.path(), Sens::Import, &k, true).is_err());
+        assert!(ouvrir_en_cours(dir.path(), Sens::Import, &k, false).is_err());
+        let mut options = fs::OpenOptions::new();
+        options.append(true);
+        assert!(crate::fichiers_prives::ouvrir_sans_lien(&mut options, &chemin).is_err(), "refus à l'ouverture même");
+        assert_eq!(fs::read(&cible).unwrap(), b"hors du dossier");
     }
 
     #[test]

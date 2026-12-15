@@ -80,6 +80,8 @@ pub fn key_opens_db(dir: &std::path::Path, key: &str) -> crate::keychain::Probe 
 pub fn open_db_with_key(app: &tauri::AppHandle, key: &str) -> Result<Connection> {
     let dir = app_data_dir(app);
     std::fs::create_dir_all(&dir).context("Impossible de créer le dossier AppData")?;
+    // Dossier recréé après une réinitialisation : privé avant d'y créer la base.
+    crate::fichiers_prives::proteger_dossier_ou_journaliser(&dir, "de l'application");
 
     let conn = Connection::open(dir.join("pcr.db"))
         .context("Impossible d'ouvrir la connexion SQLCipher")?;

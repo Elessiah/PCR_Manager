@@ -220,8 +220,8 @@ fn copier_et_enregistrer(
     ext: &str,
 ) -> Result<Document, String> {
     let (entity_type, entity_id, type_document) = cible;
-    if let Err(e) = std::fs::copy(source, dest_path) {
-        eprintln!("[ERR] copie document: {}", e);
+    if let Err(e) = copier_document_prive(source, dest_path) {
+        eprintln!("[ERR] copie document: {:?}", e.kind());
         // Fichier peut-être partiellement copié.
         let _ = std::fs::remove_file(dest_path);
         return Err("Impossible de copier le fichier dans l'application. Vérifiez qu'il n'est pas ouvert dans un autre logiciel et qu'il reste de l'espace disque.".to_string());
@@ -253,6 +253,17 @@ fn copier_et_enregistrer(
             Err(e)
         }
     }
+}
+
+/// Copie `source` dans `dest`, fichier neuf privé (Unix 0600, Windows DACL protégée posée à la
+/// création, jamais à travers un lien) rendu durable (`sync_all`, soit `FlushFileBuffers` sous
+/// Windows) avant l'enregistrement en base : après une coupure de courant, jamais une ligne
+/// `document` vers un fichier vide ou tronqué.
+fn copier_document_prive(source: &Path, dest: &Path) -> std::io::Result<()> {
+    let mut entree = std::fs::File::open(source)?;
+    let mut sortie = crate::fichiers_prives::creer_fichier_prive(dest)?;
+    std::io::copy(&mut entree, &mut sortie)?;
+    sortie.sync_all()
 }
 
 /// Préfixe des marqueurs d'écriture de documents non encore validée en base.
@@ -287,6 +298,8 @@ impl EcrituresEnCours {
         if dossier_documents_lien(base) {
             return Err(std::io::Error::other("dossier des documents invalide"));
         }
+        // Documents en clair : dossier privé (Windows : DACL protégée héritée par chaque fichier).
+        crate::fichiers_prives::proteger_dossier_ou_journaliser(&dossier, "des documents");
         let nom = std::ffi::OsString::from(format!("{PREFIXE_MARQUEUR}{}", Uuid::new_v4()));
         let marqueur = dossier.join(&nom);
         // Tenu AVANT sa création : un nettoyage concurrent ne le voit jamais sans protection
@@ -863,6 +876,18 @@ mod tests {
         let doc = importer_fichier_document(base.path(), &mut conn, &source, ("etablissement", 1, "enregistrement"), "source.pdf", Some(ancien)).unwrap();
         assert!(!base.path().join("documents/ancien.pdf").exists());
         assert!(base.path().join(&doc.chemin_relatif).exists());
+        assert_eq!(std::fs::read(base.path().join(&doc.chemin_relatif)).unwrap(), b"%PDF-1.4 b");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let m = std::fs::metadata(base.path().join(&doc.chemin_relatif)).unwrap();
+            assert_eq!(m.permissions().mode() & 0o777, 0o600);
+        }
+        #[cfg(windows)]
+        {
+            assert!(crate::fichiers_prives::fichier_prive_pour_test(&base.path().join(&doc.chemin_relatif)));
+            assert!(crate::fichiers_prives::dossier_prive_pour_test(&base.path().join("documents")));
+        }
         assert_eq!(nb_documents(&conn), 1);
     }
 
@@ -1276,36 +1301,33 @@ mod tests {
         assert_eq!(marqueurs(base.path()), 1);
     }
 
-    #[cfg(unix)]
     #[test]
     fn resolve_safe_document_path_dossier_documents_lien_refuse() {
         let base = tempfile::tempdir().unwrap();
         let ailleurs = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(ailleurs.path(), base.path().join("documents")).unwrap();
+        crate::fichiers_prives::lien_dossier_pour_test(&base.path().join("documents"), ailleurs.path());
 
         assert!(resolve_safe_document_path(base.path(), "documents/a.pdf").is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn nettoyer_ecritures_interrompues_dossier_lien_rien_supprime() {
         let base = tempfile::tempdir().unwrap();
         let ailleurs = tempfile::tempdir().unwrap();
         std::fs::write(ailleurs.path().join(format!("{PREFIXE_MARQUEUR}x")), "documents/a.pdf").unwrap();
         std::fs::write(ailleurs.path().join("a.pdf"), b"%PDF-").unwrap();
-        std::os::unix::fs::symlink(ailleurs.path(), base.path().join("documents")).unwrap();
+        crate::fichiers_prives::lien_dossier_pour_test(&base.path().join("documents"), ailleurs.path());
 
         nettoyer_ecritures_interrompues(base.path(), &db_documents());
 
         assert!(ailleurs.path().join("a.pdf").exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn ecritures_en_cours_commencer_dossier_lien_erreur() {
         let base = tempfile::tempdir().unwrap();
         let ailleurs = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(ailleurs.path(), base.path().join("documents")).unwrap();
+        crate::fichiers_prives::lien_dossier_pour_test(&base.path().join("documents"), ailleurs.path());
 
         assert!(EcrituresEnCours::commencer(base.path(), &["documents/a.pdf".to_string()]).is_err());
         assert_eq!(std::fs::read_dir(ailleurs.path()).unwrap().count(), 0);

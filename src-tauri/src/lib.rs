@@ -2,6 +2,8 @@ mod db;
 mod auth_totp;
 mod auth_mac;
 mod keychain;
+mod fichiers_prives;
+mod secrets;
 mod models;
 mod commands;
 mod validators;
@@ -30,10 +32,13 @@ pub fn run() {
             // Construction sans lecture : le trousseau n'est lu qu'au premier besoin.
             // Dossier de données inconnu : jamais le dossier courant (trousseau ni lu ni écrit).
             app.manage(keychain::Keychain::pour_dossier(
-                Box::new(keychain::KeyringStore),
+                secrets::magasin_systeme(),
                 app.path().app_local_data_dir().ok(),
                 Box::new(db::key_opens_db),
             ));
+            // Dossier de l'application et `documents/` privés (Windows : DACL protégée utilisateur +
+            // SYSTEM ; rien n'est modifié si la pose échoue, échec journalisé sans chemin).
+            fichiers_prives::proteger_au_demarrage(app.path().app_local_data_dir().ok().as_deref());
             // Sauvegardes en cours d'une exécution précédente : supprimées (dossier seul, sans
             // trousseau ni base).
             commands::sauvegarde_flux::purger_au_demarrage(app.path().app_local_data_dir().ok().as_deref());

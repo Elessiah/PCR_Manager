@@ -57,7 +57,7 @@ Pour obtenir la configuration exacte, l'utilisateur saisit lui-même le Service 
 ### W1. Socle multiplateforme (Rust)
 - Mettre `cfg(target_os)` partout, avec un module `secrets` et deux implémentations : `keychain_mac` et `secrets_windows`.
 - Remplacer `F_FULLFSYNC` par `FlushFileBuffers`.
-- Chemins sous `%APPDATA%\PCRManager`, avec une ACL limitée à l'utilisateur.
+- Chemins sous `%LOCALAPPDATA%\PCRManager` (dossier local, jamais itinérant ni synchronisé : `app_local_data_dir()`, code actuel, décision du 15/12/2026), avec une ACL limitée à l'utilisateur et à SYSTEM.
 - CI : ajouter `windows-latest` (clippy, cargo test, build NSIS).
 
 ### W2. Clé de la base sous Windows (sécurité)
@@ -119,7 +119,7 @@ Mettre à jour CLAUDE.md, `security.md`, `build-deploy.md` et `testing.md`, en r
 - [ ] Installeur signé : SmartScreen ne bloque pas, rien n'est téléchargé à l'installation (capture réseau vide).
 - [ ] Premier lancement : clé de la base dans le TPM, Hello demandé, base illisible sans Hello. Vérifier aussi avec un autre compte Windows.
 - [ ] Import de la sauvegarde du Mac : nombres de travailleurs, visites, dosimétrie et échéances identiques.
-- [ ] Aucune donnée en clair dans `%APPDATA%`, `%TEMP%`, les journaux, l'Observateur d'événements, le presse-papiers ou les vidages mémoire.
+- [ ] Aucune donnée en clair dans `%LOCALAPPDATA%` (hors `documents/`), `%APPDATA%`, `%TEMP%`, les journaux, l'Observateur d'événements, le presse-papiers ou les vidages mémoire.
 - [ ] Mise en veille puis retour : session verrouillée.
 - [ ] Réinitialisation « EFFACER » : tout est effacé, rien n'est lisible.
 - [ ] CI verte sur Windows et sur macOS (si le Mac est gardé) : `cargo test`, `npm run test:run`, E2E, build.

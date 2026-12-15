@@ -57,10 +57,11 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, account: &str) -> Result<(), StoreError>;
 }
 
-/// Trousseau réel (crate `keyring`, service `PCRManager`).
+/// Magasin réel du système (crate `keyring`, service `PCRManager`) : Gestionnaire
+/// d'identifiants sous Windows, trousseau sous macOS. Choix de la plateforme : `secrets.rs`.
 pub struct KeyringStore;
 
-fn keyring_error(e: keyring::Error) -> StoreError {
+pub(crate) fn keyring_error(e: keyring::Error) -> StoreError {
     // `BadEncoding` transporte les octets du secret : jamais formatés.
     match e {
         keyring::Error::BadEncoding(_) => StoreError("contenu non UTF-8".into()),
@@ -70,7 +71,7 @@ fn keyring_error(e: keyring::Error) -> StoreError {
 
 impl SecretStore for KeyringStore {
     fn get(&self, account: &str) -> Result<Option<Zeroizing<String>>, StoreError> {
-        let entry = keyring::Entry::new(SERVICE, account).map_err(keyring_error)?;
+        let entry = crate::secrets::entree_systeme(account)?;
         match entry.get_password() {
             Ok(v) => Ok(Some(Zeroizing::new(v))),
             Err(keyring::Error::NoEntry) => Ok(None),
@@ -79,14 +80,13 @@ impl SecretStore for KeyringStore {
     }
 
     fn set(&self, account: &str, value: &str) -> Result<(), StoreError> {
-        keyring::Entry::new(SERVICE, account)
-            .map_err(keyring_error)?
+        crate::secrets::entree_systeme(account)?
             .set_password(value)
             .map_err(keyring_error)
     }
 
     fn delete(&self, account: &str) -> Result<(), StoreError> {
-        let entry = keyring::Entry::new(SERVICE, account).map_err(keyring_error)?;
+        let entry = crate::secrets::entree_systeme(account)?;
         supprimer_jusqu_a_absence(|| match entry.delete_password() {
             Ok(()) => Ok(true),
             Err(keyring::Error::NoEntry) => Ok(false),

@@ -26,6 +26,9 @@ Dépendances clés avec versions exactes :
 | `lib.rs` | Exports, commande `ping`, orchestration setup |
 | `db.rs` | Ouverture connexion SQLite, migrations, type `DbState` |
 | `reinitialisation.rs` | Réinitialisation complète depuis l'écran de connexion (lot L) |
+| `keychain.rs` | Secrets (clé de la base, secret TOTP) : logique commune derrière le trait `SecretStore` |
+| `secrets.rs` | Magasin réel selon la plateforme (lot W1) : Gestionnaire d'identifiants Windows, trousseau macOS ; point d'extension de W2 (TPM / Hello) |
+| `fichiers_prives.rs` | Fichiers et dossiers privés (lot W1) : DACL protégée utilisateur + SYSTEM et refus des liens / jonctions sous Windows, `0600` / `0700` / `O_NOFOLLOW` sous Unix |
 | `auth.rs` | Passkey WebAuthn registration/authentication, état `WebauthnState` |
 | `models.rs` | Structs Serialize/Deserialize pour domaines (Établissement, Travailleur, Habilitation, etc.) |
 | `commands/etablissement.rs` | CRUD établissements |
@@ -86,7 +89,8 @@ Enregistrement dans `lib.rs` via `tauri::generate_handler![...]`.
 ## Trousseau (`keychain.rs`, lot I)
 
 `keychain::Keychain` (état Tauri, créé dans `setup` sans aucune lecture) détient l'accès au
-trousseau (`SecretStore`, réel : `KeyringStore`), le dossier de l'application et une sonde
+trousseau (`SecretStore`, réel : `KeyringStore`, choisi par plateforme dans `secrets.rs` :
+Gestionnaire d'identifiants sous Windows, trousseau sous macOS), le dossier de l'application et une sonde
 `db::key_opens_db`. Les secrets (`Secrets { db_key, totp_secret }`) sont lus au plus une fois puis
 gardés en mémoire :
 
