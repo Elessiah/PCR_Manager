@@ -17,6 +17,6 @@ describe('src/index.css', () => {
     expect(CSS).toContain('--bg: oklch(0.985 0.003 250);');
     expect(CSS).toContain('--text: oklch(0.22 0.02 255);');
     expect(CSS).toContain('--accent: oklch(0.52 0.14 245);');
-    expect(CSS).toContain('--shadow-sm: 0 1px 0 oklch(0.92 0.006 250 / 0.7);');
+    expect(CSS).toContain('--pcr-shadow-sm: 0 1px 0 oklch(0.92 0.006 250 / 0.7);');
   });
 });

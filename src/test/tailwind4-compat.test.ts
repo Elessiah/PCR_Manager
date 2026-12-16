@@ -125,4 +125,13 @@ describe('Tailwind 4 — compatibilités avec le rendu de Tailwind 3', () => {
     expect(vite).toContain('tailwindcss()');
     expect(vite).toContain('css: { postcss: {} }');
   });
+
+  it("ombres : les variables personnalisées ne masquent pas celles de Tailwind (shadow-sm / shadow-md)", async () => {
+    const css = await construire(['shadow-md', 'shadow-xs']);
+    const indexCss = readFileSync(resolve(ROOT, 'src/index.css'), 'utf-8');
+
+    expect(indexCss).not.toMatch(/^\s*--shadow-(xs|sm|md|lg|xl)\s*:/m);
+    expect(css).toContain('0 4px 6px -1px');
+    expect(css).toContain('0 1px 2px 0');
+  });
 });

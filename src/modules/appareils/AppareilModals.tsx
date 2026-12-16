@@ -296,7 +296,7 @@ export function ChampsAppareil({ values, set, blur, erreur, champs = APPAREIL_CH
           values.utilisationPartagee ? 'bg-accent' : 'bg-border',
         ].join(' ')}>
           <span className={[
-            'absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200',
+            'absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow-xs transition-transform duration-200',
             values.utilisationPartagee ? 'translate-x-4' : 'translate-x-0',
           ].join(' ')} />
         </span>

@@ -160,8 +160,8 @@
   --dom-appareils: #8a3fb8;
   --dom-etablissement: #0f7a73;
 
-  --shadow-sm: 0 1px 0 oklch(0.92 0.006 250 / 0.7);
-  --shadow-md: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 1px rgba(15, 23, 42, 0.02);
+  --pcr-shadow-sm: 0 1px 0 oklch(0.92 0.006 250 / 0.7);
+  --pcr-shadow-md: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 1px rgba(15, 23, 42, 0.02);
 }
 
 body {
