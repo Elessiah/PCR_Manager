@@ -181,7 +181,8 @@ fn set_aside_unreadable_db(dir: &std::path::Path) -> Result<PathBuf> {
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let target = dir.join(format!("pcr.db.illisible-{stamp}"));
     std::fs::rename(dir.join("pcr.db"), &target)
-        .with_context(|| format!("Impossible de mettre de côté la base illisible vers {}", target.display()))?;
+        // Nom de fichier seul : le message peut atteindre l'écran de démarrage, sans session.
+        .with_context(|| format!("Impossible de mettre de côté la base illisible vers {}", nom_journalisable(&target)))?;
     for suffix in ["-wal", "-shm"] {
         let side = dir.join(format!("pcr.db{suffix}"));
         if side.exists() {
@@ -1939,6 +1940,17 @@ mod tests {
         let name = kept.file_name().unwrap().to_string_lossy().into_owned();
         assert!(name.starts_with("pcr.db.illisible-"), "{name}");
         assert!(dir.path().join(format!("{name}-wal")).exists());
+    }
+
+    #[test]
+    fn set_aside_unreadable_db_echec_message_sans_dossier() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let message = format!("{:#}", set_aside_unreadable_db(dir.path()).unwrap_err());
+
+        let dossier = dir.path().to_string_lossy().into_owned();
+        assert!(message.contains("pcr.db.illisible-"), "{message}");
+        assert!(!message.contains(&dossier), "chemin complet dans le message : {message}");
     }
 
     #[test]

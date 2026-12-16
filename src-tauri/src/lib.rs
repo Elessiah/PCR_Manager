@@ -238,8 +238,9 @@ mod tests_commandes_sans_session {
     /// conditionnel, comme celui de `hello_activer` hors premier lancement, ne compte pas).
     const GARDES: [&str; 2] = ["ensure_authenticated(&session)?", "verrou_captures_authentifie(&session).await?"];
 
-    /// Accès à la base : la garde doit venir avant.
-    const ACCES_BASE: [&str; 2] = ["state.get()", ".conn.lock()"];
+    /// Seules instructions permises avant la garde, au mot près : elles ne lisent ni ne rendent
+    /// rien (verrou de réinitialisation, refus d'un dossier copié ou d'un effacement en cours).
+    const PREALABLES: [&str; 2] = ["let _guard = lock.0.lock().await;", "crate::reinitialisation::refuser_si_inachevee(&app)?;"];
 
     #[test]
     fn gardee_garde_dans_un_bloc_ou_un_commentaire_ou_apres_la_base_non_reconnue() {
@@ -251,6 +252,69 @@ mod tests_commandes_sans_session {
         assert!(!gardee(&format!("{entete}    // ensure_authenticated(&session)?;")));
         assert!(!gardee(&format!("{entete}    if x {{ ensure_authenticated(&session)?; }}")));
         assert!(!gardee(&format!("{entete}    let conn = state.get()?;\n    ensure_authenticated(&session)?;")));
+    }
+
+    #[test]
+    fn gardee_instruction_avant_la_garde_non_reconnue() {
+        let entete = "pub async fn c(app: AppHandle, session: State) -> Result<(), String> {\n";
+        let fuite = "    if let Ok(c) = app.state::<DbState>().get() {\n        return Ok(lire(&c));\n    }\n";
+        assert!(!gardee(&format!("{entete}{fuite}    ensure_authenticated(&session)?;")));
+        assert!(!gardee(&format!("{entete}    let s = std::fs::read(\"x\")?;\n    ensure_authenticated(&session)?;")));
+        assert!(!gardee(&format!("{entete}    let c = base.get()?;\n    ensure_authenticated(&session)?;")));
+        assert!(gardee(&format!("{entete}    // commentaire\n\n    ensure_authenticated(&session)?;")));
+        assert!(gardee(&format!("{entete}    use tauri::Manager;\n    ensure_authenticated(&session)?;")));
+        assert!(!gardee(&format!("{entete}    use_x();\n    ensure_authenticated(&session)?;")));
+        assert!(gardee(&format!(
+            "{entete}    let _guard = lock.0.lock().await;\n    crate::reinitialisation::refuser_si_inachevee(&app)?;\n    ensure_authenticated(&session)?;"
+        )));
+    }
+
+    #[test]
+    fn gardee_signature_sur_plusieurs_lignes_reconnue() {
+        let corps = "pub async fn c(\n    session: State<'_, SessionState>,\n) -> Result<(), String> {\n    ensure_authenticated(&session)?;";
+        assert!(gardee(corps));
+        let sans = "pub async fn c(\n    session: State<'_, SessionState>,\n) -> Result<(), String> {\n    let c = state.get()?;";
+        assert!(!gardee(sans));
+    }
+
+    #[test]
+    fn gardee_sans_ouverture_du_corps_non_gardee() {
+        assert!(!gardee("pub async fn c(session: State) -> Result<(), String>\n    ensure_authenticated(&session)?;"));
+    }
+
+    #[test]
+    fn instruction_de_garde_nom_voisin_refuse() {
+        assert!(!instruction_de_garde("pas_ensure_authenticated(&session)?;"));
+        assert!(!instruction_de_garde("try_ensure_authenticated(&session)?;"));
+        assert!(!instruction_de_garde("let x = peut_etre_ensure_authenticated(&session)?;"));
+        assert!(!instruction_de_garde("crate::x::pas_ensure_authenticated(&session)?;"));
+        assert!(!instruction_de_garde("a::::ensure_authenticated(&session)?;"));
+        assert!(instruction_de_garde("crate::auth_totp::ensure_authenticated(&session)?;"));
+        assert!(instruction_de_garde("ensure_authenticated(&session)?;"));
+        assert!(instruction_de_garde("let _g = verrou_captures_authentifie(&session).await?;"));
+    }
+
+    #[test]
+    fn corps_ignore_une_chaine_de_test_et_prend_la_definition() {
+        let src = "pub fn foo(x: u8) {\n    vraie();\n}\n\nmod tests {\n    fn t() { s.find(\"pub async fn foo(\"); }\n}\n";
+        assert!(corps(src, "foo").contains("vraie()"));
+        let src2 = "mod tests {\n    const S: &str = \"pub fn bar(\";\n}\n\npub async fn bar() {\n    vraie();\n}\n";
+        assert!(corps(src2, "bar").contains("vraie()"));
+    }
+
+    /// `verrou_captures_authentifie` n'est reconnue comme garde que si elle vérifie bien la session
+    /// avant et après la prise du verrou.
+    #[test]
+    fn verrou_captures_authentifie_verifie_la_session() {
+        let corps = corps(&source("commands::parametres"), "verrou_captures_authentifie");
+        let premiere = corps
+            .lines()
+            .skip_while(|l| !l.ends_with('{') || l.starts_with(' '))
+            .skip(1)
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !l.starts_with("//"));
+        assert_eq!(premiere, Some("ensure_authenticated(session)?;"));
+        assert_eq!(corps.matches("ensure_authenticated(session)?;").count(), 2);
     }
 
     fn source(module: &str) -> String {
@@ -270,40 +334,75 @@ mod tests_commandes_sans_session {
             .collect()
     }
 
-    /// Corps de la fonction `nom` (de sa signature jusqu'à la première ligne `}` en colonne 0).
+    /// Corps de la fonction `nom` : première définition en colonne 0 (`[pub[(crate)] ][async ]fn
+    /// nom(`), jamais une chaîne ou un test indenté, jusqu'à la première ligne `}` en colonne 0.
     fn corps(src: &str, nom: &str) -> String {
-        let debut = [format!("pub async fn {nom}("), format!("pub fn {nom}("), format!("fn {nom}(")]
-            .iter()
-            .find_map(|s| src.find(s.as_str()))
-            .unwrap_or_else(|| panic!("commande {nom} introuvable"));
-        let fin = debut + src[debut..].find("\n}\n").unwrap_or_else(|| panic!("fin de {nom}"));
+        let cible = format!("fn {nom}(");
+        let mut position = 0;
+        let mut debut = None;
+        for ligne in src.split_inclusive('\n') {
+            let mut reste = ligne;
+            for prefixe in ["pub(crate) ", "pub ", "async "] {
+                reste = reste.strip_prefix(prefixe).unwrap_or(reste);
+            }
+            if reste.starts_with(&cible) {
+                debut = Some(position);
+                break;
+            }
+            position += ligne.len();
+        }
+        let debut = debut.unwrap_or_else(|| panic!("commande {nom} introuvable"));
+        let fin = src[debut..].find("\n}\n").map_or(src.len(), |f| debut + f);
         src[debut..fin].to_string()
     }
 
-    /// Vrai si le corps contient une garde au premier niveau du corps (4 espaces : ni dans un
-    /// bloc imbriqué, ni dans un commentaire), avant tout accès à la base.
+    /// Vrai si la première instruction du corps (après la signature, hors lignes vides et
+    /// commentaires, importations `use` et `PREALABLES`) est une garde au premier niveau. Toute autre
+    /// instruction avant elle (accès à la base, lecture de fichier, `if`, `return`…) : non gardée.
     fn gardee(corps: &str) -> bool {
-        for ligne in corps.lines().skip(1) {
+        let mut lignes = corps.lines();
+        // Fin de la signature : première ligne en colonne 0 qui ouvre le corps.
+        if !lignes.by_ref().any(|l| !l.starts_with(' ') && l.trim_end().ends_with('{')) {
+            return false;
+        }
+        for ligne in lignes {
+            let instruction = ligne.trim();
+            if instruction.is_empty() || instruction.starts_with("//") {
+                continue;
+            }
             let premier_niveau = ligne.starts_with("    ") && !ligne.starts_with("     ");
-            if premier_niveau && instruction_de_garde(ligne.trim_start()) {
+            if !premier_niveau {
+                return false;
+            }
+            if instruction_de_garde(instruction) {
                 return true;
             }
-            if ACCES_BASE.iter().any(|a| ligne.contains(a)) {
+            // Une importation (`use …;`) n'exécute rien.
+            let importation = instruction.starts_with("use ") && instruction.ends_with(';');
+            if !importation && !PREALABLES.contains(&instruction) {
                 return false;
             }
         }
         false
     }
 
-    /// Instruction qui commence par une garde : `[let x = ][chemin::]garde…` (jamais dans un
-    /// `if`, un commentaire ou une expression plus large).
+    /// Instruction qui commence par une garde : `[let x = ][chemin::]garde…`, le chemin éventuel
+    /// fait d'identifiants séparés par `::` (jamais un nom voisin comme `pas_ensure_…`).
     fn instruction_de_garde(instruction: &str) -> bool {
         let reste = match instruction.strip_prefix("let ") {
             Some(r) => r.split_once("= ").map_or("", |(_, apres)| apres),
             None => instruction,
         };
         GARDES.iter().any(|g| {
-            reste.find(g).is_some_and(|i| reste[..i].chars().all(|c| c.is_ascii_lowercase() || c == '_' || c == ':'))
+            reste.find(g).is_some_and(|i| {
+                let chemin = &reste[..i];
+                chemin.is_empty()
+                    || chemin.strip_suffix("::").is_some_and(|c| {
+                        c.split("::").all(|segment| {
+                            !segment.is_empty() && segment.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+                        })
+                    })
+            })
         })
     }
 
