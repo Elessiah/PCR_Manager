@@ -2,7 +2,7 @@
 
 ## Pré-requis
 
-- **Node.js** 22.22+, 24 ou ≥ 26 (requis par react-router 8, Vitest 5 et ESLint 10 ; la CI utilise Node 24)
+- **Node.js** 22.22.2+, 24.15+ ou ≥ 26 (requis par jsdom 31, react-router 8, Vitest 5 et ESLint 10 ; la CI utilise Node 24)
 - **npm** ≥ 9.0.0
 - **Rust** stable (installer via [rustup](https://rustup.rs/))
 - Cible de build : Windows 11, installeur NSIS (.exe) avec WebView2 embarquée (le client macOS
