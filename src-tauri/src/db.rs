@@ -130,9 +130,11 @@ pub fn open_and_migrate(app: &tauri::AppHandle) -> Result<Connection> {
             let kept = set_aside_unreadable_db(&app_data_dir(app))?;
             // Nouvelle base : aucune sauvegarde de l'ancienne n'y sera notée (lot W2).
             crate::commands::parametres::oublier_en_attente();
+            // Nom du fichier seulement : jamais le chemin complet, qui contient le nom du compte
+            // Windows (revue de sécurité W7).
             eprintln!(
                 "PCR Manager : base illisible avec la clé enregistrée, conservée sous {}",
-                kept.display()
+                nom_journalisable(&kept)
             );
             let mut fresh_conn = open_db_keyring(app)?;
             run_migrations(&mut fresh_conn)?;
@@ -165,6 +167,12 @@ pub fn refuser_dossier_mac(dir: &std::path::Path) -> Result<(), &'static str> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(crate::reinitialisation::MESSAGE_ETAT_INVERIFIABLE),
     }
+}
+
+/// Nom de fichier seul de `chemin`, pour les journaux (jamais le dossier, qui contient le nom du
+/// compte Windows).
+fn nom_journalisable(chemin: &std::path::Path) -> String {
+    chemin.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// Renomme `pcr.db` (et ses fichiers -wal / -shm) en `pcr.db.illisible-<horodatage>` dans `dir`.
@@ -908,9 +916,11 @@ pub async fn startup_open_db(
         if magasin.base_sans_methode_a_effacer() {
             magasin.effacer_base_sans_methode().map_err(|e| format!("Base du premier lancement : {}", e.0))?;
         }
-        open_and_migrate(&handle)
-            .map(Some)
-            .map_err(|e| format!("{e:#}"))
+        let conn = open_and_migrate(&handle).map_err(|e| format!("{e:#}"))?;
+        // Base du premier lancement (clé encore en mémoire) : son en-tête est noté dans le
+        // marqueur, pour ne jamais effacer au lancement suivant une autre base posée à sa place.
+        magasin.noter_base_sans_methode();
+        Ok(Some(conn))
     })
     .await
     .map_err(|e| format!("Échec de l'ouverture de la base : {e}"))??;
@@ -2314,5 +2324,12 @@ mod tests {
         let refus = corps.find("refuser_dossier_mac(").expect("refus du dossier Mac");
         assert!(refus < corps.find("open_db_keyring(").unwrap());
         assert!(refus < corps.find("set_aside_unreadable_db(").unwrap());
+    }
+
+    #[test]
+    fn nom_journalisable_chemin_complet_nom_seul() {
+        let chemin = std::path::Path::new("C:/Users/prenom.nom/AppData/Local/PCRManager/pcr.db.illisible-20261216-010203");
+
+        assert_eq!(nom_journalisable(chemin), "pcr.db.illisible-20261216-010203");
     }
 }

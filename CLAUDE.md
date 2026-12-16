@@ -153,12 +153,13 @@ L'interface s'affiche dans **WebView2** (Chromium Edge, mis à jour par Windows 
 
 Lot W2 (décisions utilisateur du 14-15/12/2026) ; détail dans `docs/security.md`, « Clé de la base sous Windows ».
 
-- **Clé de la base** : 32 octets aléatoires (SQLCipher), rangés avec le secret TOTP dans l'élément combiné `secrets_v2` (service `PCRManager`) du Gestionnaire d'identifiants Windows (`keychain.rs`, `secrets.rs`). Ce contenu n'est jamais stocké en clair : il est enveloppé (`protection_cle.rs`, format versionné « PCRW » v1) par
+- **Clé de la base** : 32 octets aléatoires (SQLCipher), rangés avec le secret TOTP dans le contenu combiné `secrets_v2` (`keychain.rs`, `secrets.rs`). Ce contenu n'est jamais stocké en clair : l'ancien élément `secrets_v2` du Gestionnaire d'identifiants Windows (DPAPI seul, lot W1) est migré puis supprimé après ouverture réussie de la base ; le contenu est enveloppé (`protection_cle.rs`, format versionné « PCRW » v1) par
   - **Windows Hello** (`cle_hello.bin`) : signature Hello d'un défi aléatoire stocké → HKDF-SHA256 → clé AES-256-GCM, elle-même enveloppée par une clé **non exportable du TPM** (CNG « Microsoft Platform Crypto Provider ») ;
   - **code TOTP** (`cle_totp.bin`) : clé non exportable du TPM ; refusé sans TPM (fournisseur logiciel en développement seulement, `debug_assertions`). Le compteur d'échecs est un compteur NV monotone du TPM (`compteur_tpm.rs`).
 - Les deux méthodes peuvent être actives, chacune suffit ; il en reste toujours au moins une. Changer de méthode exige la session et une confirmation par la méthode actuelle.
 - **Aucun code de récupération** : en cas de perte, « EFFACER » (`reinitialiser_application`) puis import d'une sauvegarde chiffrée `.pcrexp`.
-- **Verrouillage** à la mise en veille, à Win+L et après 15 min d'inactivité (`auth_windows.rs`) : session fermée, base refermée.
+- **Verrouillage** à la mise en veille et à Win+L par le backend (`auth_windows.rs`), et après 15 min sans clavier ni souris par un minuteur du frontend (`src/hooks/useAutoLogout.ts`, `INACTIVITY_TIMEOUT_MS`, qui appelle le verrouillage depuis la WebView : il dépend donc d'une WebView vivante) : session fermée, base refermée.
+- **Dossier de données copié depuis un Mac** (`mac_wrapped_db_key.bin`) ou base sans clé connue sur ce PC : refus explicite avant toute lecture des secrets, toute configuration et tout effacement (`reinitialisation::verifier_dossier`, `LoadError::BaseSansCle`) ; jamais de base vide à la place, rien n'est modifié sans EFFACER.
 - **Données** : `%LOCALAPPDATA%\PCRManager` (dossier local, DACL privée, `fichiers_prives.rs`) ; BitLocker (XTS-AES-256) recommandé.
 - **Anciens formats** : les lecteurs des sauvegardes `PCREXP01` à `PCREXP03` (y compris celles d'un Mac) sont conservés ; les anciens modes macOS (trousseau, `mac_wrapped_db_key.bin`) et iPhone (`wrapped_db_key.bin`, `pairings_meta.json`) n'ont plus de code, leurs fichiers éventuels sont seulement effacés par la réinitialisation.
 

@@ -81,15 +81,28 @@ pub fn confirmation_valide(mot: &str) -> bool {
 }
 
 /// Refuse une ouverture de base ou une authentification pendant une réinitialisation inachevée
-/// (ou quand l'état ne peut pas être vérifié).
+/// (ou quand l'état ne peut pas être vérifié), ou dans un dossier copié depuis l'ancienne
+/// version macOS.
 pub fn refuser_si_inachevee(app: &tauri::AppHandle) -> Result<(), String> {
     verifier_app(app).map_err(String::from)
 }
 
-/// Contrôle de `verifier_etat` sur le dossier de données de l'application. Dossier introuvable :
-/// jamais le dossier courant par défaut (refus, état invérifiable).
+/// Contrôle de `verifier_dossier` sur le dossier de données de l'application. Dossier
+/// introuvable : jamais le dossier courant par défaut (refus, état invérifiable).
 pub fn verifier_app(app: &tauri::AppHandle) -> Result<(), &'static str> {
-    verifier_etat(app.path().app_local_data_dir().ok().as_deref())
+    verifier_dossier(app.path().app_local_data_dir().ok().as_deref())
+}
+
+/// `verifier_etat`, puis refus d'un dossier copié depuis l'ancienne version macOS
+/// (`db::refuser_dossier_mac`, revue de sécurité W7) : contrôlé avant toute lecture des secrets,
+/// toute première configuration et tout effacement de la base d'un premier lancement non
+/// terminé. Une réinitialisation inachevée garde la priorité (son message permet de la terminer).
+pub fn verifier_dossier(dir: Option<&Path>) -> Result<(), &'static str> {
+    verifier_etat(dir)?;
+    match dir {
+        Some(dir) => crate::db::refuser_dossier_mac(dir),
+        None => Err(MESSAGE_ETAT_INVERIFIABLE),
+    }
 }
 
 /// `Ok` si aucune réinitialisation n'est en cours dans `dir`. Marqueur présent (de n'importe quel
@@ -427,6 +440,61 @@ mod tests {
 
         assert!(!dir.path().join(crate::db::ANCIEN_FICHIER_MAC).exists());
         assert_eq!(crate::db::refuser_dossier_mac(dir.path()), Ok(()), "installation neuve possible");
+    }
+
+    // ── Revue de sécurité W7 : refus du dossier Mac dans le contrôle commun ──
+
+    #[test]
+    fn verifier_dossier_dossier_mac_refuse() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(crate::db::ANCIEN_FICHIER_MAC), [4u8; 97]).unwrap();
+
+        assert_eq!(verifier_dossier(Some(dir.path())), Err(crate::db::MESSAGE_DOSSIER_MAC));
+    }
+
+    #[test]
+    fn verifier_dossier_reinitialisation_inachevee_prioritaire() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(crate::db::ANCIEN_FICHIER_MAC), [4u8; 97]).unwrap();
+        std::fs::write(dir.path().join(MARQUEUR_REINITIALISATION), b"1").unwrap();
+
+        assert_eq!(verifier_dossier(Some(dir.path())), Err(MESSAGE_INACHEVEE));
+    }
+
+    #[test]
+    fn verifier_dossier_dossier_neuf_accepte() {
+        let dir = tempfile::tempdir().unwrap();
+
+        assert_eq!(verifier_dossier(Some(dir.path())), Ok(()));
+    }
+
+    #[test]
+    fn verifier_dossier_dossier_inconnu_refuse() {
+        assert_eq!(verifier_dossier(None), Err(MESSAGE_ETAT_INVERIFIABLE));
+    }
+
+    /// Garde de source : le contrôle commun (`verifier_app`, qui refuse le dossier Mac) passe
+    /// avant l'effacement de la base d'un premier lancement et avant toute lecture des secrets
+    /// dans les commandes de première configuration.
+    #[test]
+    fn refus_dossier_mac_avant_effacement_et_premiere_configuration() {
+        let corps = |source: &'static str, debut: &str| -> &'static str {
+            let s = &source[source.find(debut).unwrap()..];
+            &s[..s.find("\n}\n").unwrap()]
+        };
+        assert!(include_str!("reinitialisation.rs").contains("verifier_dossier(app.path().app_local_data_dir()"));
+        let demarrage = corps(include_str!("db.rs"), "pub async fn startup_open_db(");
+        assert!(
+            demarrage.find("verifier_app(&handle)").unwrap()
+                < demarrage.find("effacer_base_sans_methode()").unwrap()
+        );
+        let hello = corps(include_str!("auth_windows.rs"), "pub async fn hello_activer(");
+        assert!(hello.find("refuser_si_inachevee(&app)").unwrap() < hello.find("has_totp").unwrap());
+        let totp = include_str!("auth_totp.rs");
+        for f in ["pub async fn totp_setup_start(", "pub async fn totp_setup_confirm("] {
+            let c = corps(totp, f);
+            assert!(c.find("refuser_si_inachevee(&app)").unwrap() < c.find("has_totp").unwrap(), "{f}");
+        }
     }
 
     #[test]

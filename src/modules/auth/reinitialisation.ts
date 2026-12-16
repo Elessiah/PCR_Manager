@@ -15,9 +15,15 @@ const DEBUT_MESSAGE_INACHEVEE = 'Une réinitialisation de PCR Manager a été co
 /** Début du message d'un dossier de données copié depuis l'ancienne version macOS (`MESSAGE_DOSSIER_MAC`, db.rs). */
 const DEBUT_MESSAGE_DOSSIER_MAC = "Ce dossier de données vient de l'ancienne version macOS";
 
-/** Vrai si l'erreur de démarrage signale un dossier de données copié d'un Mac : « Réessayer » échouera toujours. */
+/** Début du message d'une base dont la clé n'est pas sur ce PC (`MESSAGE_BASE_SANS_CLE`, backend Rust). */
+const DEBUT_MESSAGE_BASE_SANS_CLE = 'Le dossier de données contient une base PCR Manager dont la clé';
+
+/**
+ * Vrai si l'erreur de démarrage signale un dossier de données copié d'un Mac ou d'un autre
+ * ordinateur (base sans clé sur ce PC) : « Réessayer » échouera toujours.
+ */
 export function estDossierMac(erreur: string): boolean {
-  return erreur.startsWith(DEBUT_MESSAGE_DOSSIER_MAC);
+  return erreur.startsWith(DEBUT_MESSAGE_DOSSIER_MAC) || erreur.startsWith(DEBUT_MESSAGE_BASE_SANS_CLE);
 }
 
 /** Vrai si l'erreur de démarrage signale une réinitialisation commencée et non terminée. */

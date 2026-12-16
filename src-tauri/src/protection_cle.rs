@@ -46,9 +46,11 @@ pub const FICHIER_HELLO: &str = "cle_hello.bin";
 /// mémoire seulement). Au lancement suivant, cette base vide (aucune connexion possible, donc
 /// aucune donnée saisie) est effacée au lieu d'être mise de côté à chaque démarrage.
 pub const FICHIER_BASE_SANS_METHODE: &str = "base_sans_methode";
+/// Fichier temporaire de la note du marqueur `FICHIER_BASE_SANS_METHODE`.
+const FICHIER_BASE_SANS_METHODE_TMP: &str = "base_sans_methode.tmp";
 /// Fichiers d'état de la protection (effacés par la réinitialisation).
 pub const FICHIERS_PROTECTION: &[&str] =
-    &[FICHIER_TOTP, FICHIER_HELLO, "cle_totp.bin.tmp", "cle_hello.bin.tmp", FICHIER_BASE_SANS_METHODE];
+    &[FICHIER_TOTP, FICHIER_HELLO, "cle_totp.bin.tmp", "cle_hello.bin.tmp", FICHIER_BASE_SANS_METHODE, FICHIER_BASE_SANS_METHODE_TMP];
 /// Windows Hello déjà actif : une nouvelle activation remplacerait la clé Hello du fichier.
 pub const MESSAGE_HELLO_DEJA_ACTIF: &str = "Windows Hello est déjà actif sur ce poste.";
 
@@ -446,6 +448,12 @@ impl MagasinProtege {
 
     /// Vrai si `pcr.db` est la base vide d'un premier lancement non terminé (marqueur posé,
     /// aucune méthode, aucune clé en mémoire ni dans l'ancien élément) : sa clé est perdue.
+    ///
+    /// Revue de sécurité W7 : le marqueur porte l'en-tête (sel SQLCipher, aléatoire à chaque
+    /// création) de la base créée par ce premier lancement (`noter_base_sans_methode`). Une autre
+    /// base posée à sa place (dossier copié depuis un Mac ou un autre ordinateur) n'est jamais
+    /// effacée. Marqueur « 1 » (arrêt juste après la création de la clé, avant la note) : effacée
+    /// comme avant. Marqueur ou base illisible : jamais effacée.
     pub fn base_sans_methode_a_effacer(&self) -> bool {
         let m = self.methodes();
         !m.hello
@@ -453,6 +461,53 @@ impl MagasinProtege {
             && self.existe(FICHIER_BASE_SANS_METHODE)
             && self.memoire.lock().en_attente.is_none()
             && matches!(self.ancien.get(ACCOUNT_SECRETS), Ok(None))
+            && self.base_est_celle_du_marqueur()
+    }
+
+    /// Vrai si `pcr.db` est absente ou porte l'en-tête noté dans le marqueur (ou si le marqueur
+    /// n'en porte pas encore : « 1 »).
+    fn base_est_celle_du_marqueur(&self) -> bool {
+        let (Ok(marqueur), Ok(dir)) = (self.chemin(FICHIER_BASE_SANS_METHODE), self.dossier()) else {
+            return false;
+        };
+        let Ok(note) = std::fs::read(marqueur) else {
+            return false;
+        };
+        if note == b"1" {
+            return true;
+        }
+        match std::fs::symlink_metadata(dir.join("pcr.db")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(_) => false,
+            Ok(_) => entete_base(dir).is_some_and(|e| e.as_bytes() == note.as_slice()),
+        }
+    }
+
+    /// Note dans le marqueur du premier lancement l'en-tête de la base qui vient d'être créée
+    /// avec la clé en attente (aucune méthode encore choisie). Sans effet sinon.
+    pub fn noter_base_sans_methode(&self) {
+        let m = self.methodes();
+        if m.hello || m.totp || self.memoire.lock().en_attente.is_none() {
+            return;
+        }
+        let (Ok(marqueur), Ok(dir)) = (self.chemin(FICHIER_BASE_SANS_METHODE), self.dossier()) else {
+            return;
+        };
+        if !marqueur.is_file() {
+            return;
+        }
+        // Fichier privé neuf (jamais d'écriture à travers un lien) puis remplacement : un arrêt
+        // brutal laisse l'ancien marqueur ou le nouveau, jamais aucun.
+        let Some(entete) = entete_base(dir) else {
+            return;
+        };
+        let tmp = dir.join(FICHIER_BASE_SANS_METHODE_TMP);
+        let _ = std::fs::remove_file(&tmp);
+        if crate::fichiers_prives::ecrire_fichier_prive(&tmp, entete.as_bytes()).is_err()
+            || std::fs::rename(&tmp, &marqueur).is_err()
+        {
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 
     /// Efface la base vide d'un premier lancement non terminé (voir `base_sans_methode_a_effacer`)
@@ -688,6 +743,16 @@ impl MagasinProtege {
             self.retirer_ancien_si_verifie(json);
         }
     }
+}
+
+/// Les 16 premiers octets de `pcr.db` (sel SQLCipher, aléatoire à chaque création) en
+/// hexadécimal : identifie une base sans rien en lire d'autre. `None` si illisible ou trop courte.
+fn entete_base(dir: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(dir.join("pcr.db")).ok()?;
+    let mut entete = [0u8; 16];
+    f.read_exact(&mut entete).ok()?;
+    Some(entete.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 impl SecretStore for MagasinProtege {
@@ -1569,6 +1634,95 @@ mod tests {
         std::fs::write(b.dir.path().join(FICHIER_BASE_SANS_METHODE), b"1").unwrap();
         let (m, _) = b.ouvrir();
         assert!(!m.base_sans_methode_a_effacer(), "clé connue par l'ancien élément");
+    }
+
+    // ── Revue de sécurité W7 : en-tête de la base noté dans le marqueur ──
+
+    /// Premier lancement non terminé : base créée avec la clé en attente, en-tête noté.
+    fn premier_lancement_note(b: &Banc) {
+        let (m, kc) = b.ouvrir();
+        let k = kc.with_secrets(Creation::CreateIfMissing, |s| s.db_key.clone()).unwrap();
+        make_db(b.dir.path(), &k);
+        m.noter_base_sans_methode();
+    }
+
+    #[test]
+    fn noter_base_sans_methode_premier_lancement_marqueur_porte_l_entete() {
+        let b = Banc::new(true, true, &[]);
+        premier_lancement_note(&b);
+
+        let note = std::fs::read(b.dir.path().join(FICHIER_BASE_SANS_METHODE)).unwrap();
+        let base = std::fs::read(b.dir.path().join("pcr.db")).unwrap();
+        let attendu: String = base[..16].iter().map(|o| format!("{o:02x}")).collect();
+        assert_eq!(note, attendu.as_bytes());
+        assert!(!b.existe(FICHIER_BASE_SANS_METHODE_TMP));
+    }
+
+    #[test]
+    fn base_sans_methode_a_effacer_meme_base_effacee() {
+        let b = Banc::new(true, true, &[]);
+        premier_lancement_note(&b);
+
+        let (m2, _) = b.ouvrir();
+
+        assert!(m2.base_sans_methode_a_effacer());
+    }
+
+    #[test]
+    fn base_sans_methode_a_effacer_autre_base_posee_jamais_effacee() {
+        let b = Banc::new(true, true, &[]);
+        premier_lancement_note(&b);
+        std::fs::remove_file(b.dir.path().join("pcr.db")).unwrap();
+        make_db(b.dir.path(), "cle-du-mac");
+
+        let (m2, _) = b.ouvrir();
+
+        assert!(!m2.base_sans_methode_a_effacer(), "base copiée d'un autre ordinateur");
+        assert!(b.existe("pcr.db"));
+    }
+
+    #[test]
+    fn base_sans_methode_a_effacer_marqueur_sans_entete_effacee() {
+        let b = Banc::new(true, true, &[]);
+        let (_, kc) = b.ouvrir();
+        let k = kc.with_secrets(Creation::CreateIfMissing, |s| s.db_key.clone()).unwrap();
+        make_db(b.dir.path(), &k);
+        assert_eq!(std::fs::read(b.dir.path().join(FICHIER_BASE_SANS_METHODE)).unwrap(), b"1");
+
+        let (m2, _) = b.ouvrir();
+
+        assert!(m2.base_sans_methode_a_effacer(), "arrêt avant la note : effacée comme avant");
+    }
+
+    #[test]
+    fn base_sans_methode_a_effacer_base_absente_vrai() {
+        let b = Banc::new(true, true, &[]);
+        premier_lancement_note(&b);
+        std::fs::remove_file(b.dir.path().join("pcr.db")).unwrap();
+
+        let (m2, _) = b.ouvrir();
+
+        assert!(m2.base_sans_methode_a_effacer(), "rien à effacer, marqueur retiré");
+    }
+
+    #[test]
+    fn noter_base_sans_methode_methode_active_sans_effet() {
+        let b = Banc::new(true, true, &[]);
+        let (m, kc) = b.ouvrir();
+        let j = kc.json_actuel(Creation::CreateIfMissing).unwrap();
+        make_db(b.dir.path(), &cle(&kc));
+        std::fs::write(b.dir.path().join(FICHIER_BASE_SANS_METHODE), b"1").unwrap();
+        m.activer_hello(&j).unwrap();
+        std::fs::write(b.dir.path().join(FICHIER_BASE_SANS_METHODE), b"1").unwrap();
+
+        m.noter_base_sans_methode();
+
+        assert_eq!(std::fs::read(b.dir.path().join(FICHIER_BASE_SANS_METHODE)).unwrap(), b"1");
+    }
+
+    #[test]
+    fn effacement_fichiers_protection_contient_le_temporaire_du_marqueur() {
+        assert!(FICHIERS_PROTECTION.contains(&FICHIER_BASE_SANS_METHODE_TMP));
     }
 
     // ── Migration de l'ancien secrets_v2 (DPAPI seul) ──

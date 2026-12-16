@@ -201,6 +201,23 @@ pub enum LoadError {
     /// secrets, juste avant toute lecture du trousseau. Ni lecture, ni migration, ni écriture :
     /// une lecture en attente du verrou pendant l'effacement ne recrée jamais `secrets_v2`.
     ReinitialisationInachevee,
+    /// Aucun secret (ni élément combiné, ni ancien élément) alors qu'une base non vide existe
+    /// dans le dossier : elle n'a pas été créée sur ce PC (dossier copié depuis l'ancienne
+    /// version macOS ou un autre ordinateur) ou sa clé est perdue. Aucune clé n'est générée, la
+    /// base n'est ni ouverte ni mise de côté : rien n'est modifié (revue de sécurité W7).
+    BaseSansCle,
+}
+
+/// Message de `LoadError::BaseSansCle`.
+pub const MESSAGE_BASE_SANS_CLE: &str = "Le dossier de données contient une base PCR Manager dont la clé n'est pas enregistrée sur ce PC (dossier copié depuis un Mac ou un autre ordinateur, ou clé perdue) : elle ne peut pas être ouverte. Rien n'a été modifié.\n1. Sur l'ordinateur d'origine, faites une sauvegarde chiffrée (.pcrexp).\n2. Sur ce PC, cliquez « Code perdu ? Réinitialiser l'application » : cela efface définitivement ce dossier, d'où l'étape 1.\n3. Importez la sauvegarde .pcrexp.\nSans sauvegarde .pcrexp, ne réinitialisez pas : gardez ce dossier.";
+
+/// Vrai si `pcr.db` existe et n'est pas vide dans `dir`. Erreur autre que « absent » : `Err`.
+fn base_non_vide(dir: &std::path::Path) -> Result<bool, ()> {
+    match std::fs::symlink_metadata(dir.join("pcr.db")) {
+        Ok(m) => Ok(!m.is_file() || m.len() > 0),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(()),
+    }
 }
 
 impl LoadError {
@@ -210,10 +227,11 @@ impl LoadError {
             LoadError::Denied(detail) => format!("{KEYCHAIN_DENIED} (détail : {detail})"),
             LoadError::Invalid => "Le contenu de l'élément de PCR Manager dans le Gestionnaire d'identifiants Windows est illisible : rien n'a été modifié. Restaurez une sauvegarde.".into(),
             LoadError::LegacyKeyDenied(detail) => format!("La clé de la base de données se trouve encore dans l'ancien élément « PCRManager » (compte « db_encryption_key ») du Gestionnaire d'identifiants Windows, dont l'accès est refusé : la base reste fermée et rien n'a été modifié (aucune donnée perdue). Quittez PCR Manager puis relancez-le ; si le problème persiste, redémarrez Windows. (détail : {detail})"),
-            LoadError::TotpSecretMissing => "Le code TOTP est activé sur ce PC, mais le secret TOTP est introuvable dans le Gestionnaire d'identifiants Windows (élément « PCRManager », compte « secrets_v2 », absent ou illisible). La base reste fermée et rien n'a été modifié (aucune donnée supprimée) : PCR Manager ne crée jamais de base sans code à la place. Quittez PCR Manager puis relancez-le. Si le message revient, restaurez l'élément « PCRManager » du Gestionnaire d'identifiants Windows (sauvegarde de Windows) ; en dernier recours seulement, « Code perdu ? Réinitialiser l'application » efface définitivement toutes les données de ce PC, puis importez votre dernière sauvegarde chiffrée.".into(),
+            LoadError::TotpSecretMissing => "Le code TOTP est activé sur ce PC, mais le secret TOTP est introuvable dans le Gestionnaire d'identifiants Windows (élément « PCRManager », compte « secrets_v2 », absent ou illisible). La base reste fermée et rien n'a été modifié (aucune donnée supprimée) : PCR Manager ne crée jamais de base sans code à la place. Quittez PCR Manager puis relancez-le. Si le message revient, restaurez l'élément « PCRManager » du Gestionnaire d'identifiants Windows (sauvegarde de Windows) ; en dernier recours seulement, « Code perdu ? Réinitialiser l'application » efface définitivement toutes les données de ce PC, puis importez votre dernière sauvegarde chiffrée. Si ce dossier a été copié depuis un Mac (ancienne version macOS de PCR Manager), ne réinitialisez pas avant d'avoir fait une sauvegarde chiffrée (.pcrexp) sur le Mac.".into(),
             LoadError::LegacyStale => "L'élément « PCRManager » (compte « secrets_v2 ») du Gestionnaire d'identifiants Windows est absent ou illisible, et les anciens éléments « db_encryption_key » / « totp_secret » ne correspondent plus au secret TOTP actuel : ils ne sont pas réutilisés. La base reste fermée et rien n'a été modifié (aucune donnée supprimée). Quittez PCR Manager puis relancez-le. Si le message revient, restaurez l'élément « PCRManager » du Gestionnaire d'identifiants Windows (sauvegarde de Windows) ; en dernier recours seulement, « Code perdu ? Réinitialiser l'application » efface définitivement toutes les données de ce PC, puis importez votre dernière sauvegarde chiffrée.".into(),
             LoadError::EtatInverifiable => crate::reinitialisation::MESSAGE_ETAT_INVERIFIABLE.into(),
             LoadError::ReinitialisationInachevee => crate::reinitialisation::MESSAGE_INACHEVEE.into(),
+            LoadError::BaseSansCle => MESSAGE_BASE_SANS_CLE.into(),
             LoadError::KeyConflictUnverified => "Migration des secrets de PCR Manager inachevée : la clé de la base enregistrée dans l'élément « secrets_v2 » diffère de celle de l'ancien élément « db_encryption_key », et la base n'a pas pu être ouverte pour savoir laquelle est la bonne (base occupée ou dossier inaccessible). La base reste fermée, rien n'a été modifié et aucune donnée n'est perdue. Fermez les autres programmes qui utilisent la base, vérifiez que le dossier de données de PCR Manager est accessible en écriture, puis relancez PCR Manager.".into(),
         }
     }
@@ -510,6 +528,13 @@ impl Keychain {
             totp_secret: old_totp.as_ref().map(|t| t.to_string()),
         };
         if !legacy {
+            // Aucun secret mais une base non vide : jamais de nouvelle clé (la base serait mise de
+            // côté et remplacée par une base vide sans rien dire) ; refus explicite, rien modifié.
+            match base_non_vide(&self.dir) {
+                Ok(false) => {}
+                Ok(true) => return Err(LoadError::BaseSansCle),
+                Err(()) => return Err(LoadError::EtatInverifiable),
+            }
             // Première installation : la clé doit être enregistrée avant de créer la base.
             self.write_verified(&secrets).map_err(LoadError::Denied)?;
             return Ok(secrets);
@@ -813,6 +838,54 @@ pub(crate) mod tests {
 
     fn db_key(kc: &Keychain, creation: Creation) -> Result<String, LoadError> {
         kc.with_secrets(creation, |s| s.db_key.clone())
+    }
+
+    // ── Revue de sécurité W7 : base sans clé connue sur ce PC ──
+
+    #[test]
+    fn migrate_base_non_vide_sans_secret_refuse_sans_generer_de_cle() {
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "cle-d-un-autre-ordinateur");
+        let avant = std::fs::read(dir.path().join("pcr.db")).unwrap();
+        let store = FakeStore::with(&[]);
+        let kc = keychain(&store, dir.path());
+
+        let resultat = db_key(&kc, Creation::CreateIfMissing);
+
+        assert_eq!(resultat, Err(LoadError::BaseSansCle));
+        assert!(store.items.lock().is_empty(), "aucune clé générée ni enregistrée");
+        assert_eq!(std::fs::read(dir.path().join("pcr.db")).unwrap(), avant, "base intacte");
+    }
+
+    #[test]
+    fn migrate_base_vide_premiere_installation() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pcr.db"), b"").unwrap();
+        let store = FakeStore::with(&[]);
+        let kc = keychain(&store, dir.path());
+
+        let cle = db_key(&kc, Creation::CreateIfMissing).unwrap();
+
+        assert_eq!(store.combined().unwrap().db_key, cle);
+    }
+
+    #[test]
+    fn migrate_base_non_vide_avec_ancienne_cle_reprend_la_cle() {
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "old-key");
+        let store = FakeStore::with(&[(LEGACY_ACCOUNT_DB_KEY, "old-key")]);
+        let kc = keychain(&store, dir.path());
+
+        assert_eq!(db_key(&kc, Creation::CreateIfMissing).unwrap(), "old-key");
+    }
+
+    #[test]
+    fn base_sans_cle_message_rien_modifie_et_sauvegarde_d_abord() {
+        let m = LoadError::BaseSansCle.message();
+        assert!(m.starts_with("Le dossier de données contient une base PCR Manager dont la clé"));
+        assert!(m.contains("Rien n'a été modifié"));
+        assert!(m.contains(".pcrexp"));
+        assert!(m.contains("ne réinitialisez pas"));
     }
 
     #[test]

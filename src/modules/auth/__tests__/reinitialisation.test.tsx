@@ -18,6 +18,10 @@ describe('estDossierMac', () => {
     expect(estDossierMac("Accès au Gestionnaire d'identifiants Windows refusé.")).toBe(false);
     expect(estDossierMac('')).toBe(false);
   });
+
+  it('reconnaît aussi la base sans clé sur ce PC (MESSAGE_BASE_SANS_CLE)', () => {
+    expect(estDossierMac("Le dossier de données contient une base PCR Manager dont la clé n'est pas enregistrée sur ce PC : …")).toBe(true);
+  });
 });
 
 describe('estReinitialisationInachevee', () => {
