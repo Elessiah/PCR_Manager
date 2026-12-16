@@ -13,9 +13,9 @@ export interface CalendrierProps {
   min?: string;
   max?: string;
   /** Élément sous lequel le calendrier s'affiche (le champ de saisie). */
-  ancreRef: React.RefObject<HTMLElement>;
+  ancreRef: React.RefObject<HTMLElement | null>;
   /** Zone dont un clic ne ferme pas le calendrier (champ + bouton + calendrier). */
-  zoneRef: React.RefObject<HTMLElement>;
+  zoneRef: React.RefObject<HTMLElement | null>;
   onSelect: (iso: string) => void;
   /** Fermeture sans choix ; `rendreFocus` : rendre le focus au bouton (Échap). */
   onClose: (rendreFocus: boolean) => void;
