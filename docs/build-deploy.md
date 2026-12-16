@@ -299,7 +299,8 @@ aussi que le certificat porte `basicConstraints` CA=false ; une erreur de créat
 RSA 2048 (TPM 1.2, puce désactivée) : la création s'arrête avec un message clair, sans rien
 créer ni passer seule à une clé logicielle ; choisir alors une clé matérielle ou `-SansTpm`.
 RSA 2048 plutôt que 3072 est une limite acceptée (`security.md`). Le contrôle d'un certificat
-(`ExporterPublic`, `ImporterSurDell`, `Signer`) exige RSA 2048 au moins. Quiconque utilise
+(`ExporterPublic`, `ImporterSurDell`, `Signer`) exige RSA 2048 au moins pour une clé du TPM
+ou une partie publique seule (`.cer`), RSA 3072 pour une clé logicielle (`.pfx`). Quiconque utilise
 cette clé peut faire accepter n'importe quel programme sur le Dell : session Windows
 verrouillée, BitLocker, compte non partagé.
 
@@ -327,7 +328,7 @@ verrouillée, BitLocker, compte non partagé.
    (`npx tauri build --bundles nsis`) si le cache WebView2 est vide, puis
    `... -Action Signer` (`-Pfx E:\…pfx` dans le cas sans TPM : importé le temps de la
    signature, retiré ensuite). Le script vérifie l'installeur WebView2 en cache (Authenticode
-   Microsoft, échec fermé), contrôle le certificat (RSA 2048 au moins, SHA-256, usage seul, validité),
+   Microsoft, échec fermé), contrôle le certificat (RSA 2048 au moins dans le TPM, 3072 pour une clé logicielle, SHA-256, usage seul, validité),
    lance `npx tauri build --bundles nsis` avec `certificateThumbprint` passé par un fichier de
    configuration temporaire dans `src-tauri/target` (ignoré par git, supprimé ensuite), puis
    vérifie que `pcr-manager.exe` et l'installeur de la version de `tauri.conf.json` (dans

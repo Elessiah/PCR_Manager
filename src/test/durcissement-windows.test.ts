@@ -158,7 +158,9 @@ describe('scripts/signature-windows.ps1 (lot W5)', () => {
     expect(SCRIPT).toContain('$TailleCleMinimale = 2048');
     expect(SCRIPT).toContain('$tailleCle = if ($SansTpm) { $TailleCleLogicielle } else { $TailleCleTpm }');
     expect(SCRIPT).toContain('KeyLength         = $tailleCle');
-    expect(SCRIPT).toContain('$rsa.KeySize -lt $TailleCleMinimale');
+    expect(SCRIPT).toContain('$rsa.KeySize -lt $minimum');
+    // Clé privée logicielle (ou fournisseur illisible) : 3072 exigé ; 2048 seulement dans le TPM ou pour un .cer.
+    expect(SCRIPT).toContain('if ($certificat.HasPrivateKey -and (Get-FournisseurCle $certificat) -ne $FournisseurTpm) { $minimum = $TailleCleLogicielle }');
     expect(SCRIPT).toContain("HashAlgorithm     = 'SHA256'");
     expect(SCRIPT).toContain('$DureeAnnees = 3');
   });

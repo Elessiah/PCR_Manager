@@ -165,7 +165,8 @@ const ATTENTE_ASSISTANT_MS: u32 = 120_000;
 fn dossier_program_files() -> Result<std::path::PathBuf, ErreurProtection> {
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
-    // SAFETY : la chaîne rendue est copiée puis libérée une seule fois par CoTaskMemFree.
+    // SAFETY : la chaîne rendue est copiée puis libérée une seule fois par CoTaskMemFree. En cas
+    // d'échec, la crate `windows` ne rend pas le pointeur (en pratique nul) : rien à libérer.
     unsafe {
         let p = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None)
             .map_err(|e| erreur("dossier Program Files", e))?;
@@ -175,6 +176,82 @@ fn dossier_program_files() -> Result<std::path::PathBuf, ErreurProtection> {
             .map(std::path::PathBuf::from)
             .map_err(|_| ErreurProtection("dossier Program Files illisible".into()))
     }
+}
+
+/// SID des comptes qui peuvent modifier le dossier d'installation sans rien affaiblir : SYSTEM,
+/// Administrateurs, TrustedInstaller (tous déjà au-dessus d'une invite UAC).
+const SIDS_ADMINISTRATION: [&str; 3] =
+    ["S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"];
+
+/// Droits qui permettent de remplacer un fichier, d'en ajouter un, de renommer ou de changer
+/// la sécurité (y compris les droits génériques).
+const DROITS_MODIFICATION: u32 = 0x0002 // FILE_WRITE_DATA / FILE_ADD_FILE
+    | 0x0004 // FILE_APPEND_DATA / FILE_ADD_SUBDIRECTORY
+    | 0x0010 // FILE_WRITE_EA
+    | 0x0040 // FILE_DELETE_CHILD
+    | 0x0100 // FILE_WRITE_ATTRIBUTES
+    | 0x0001_0000 // DELETE
+    | 0x0004_0000 // WRITE_DAC
+    | 0x0008_0000 // WRITE_OWNER
+    | 0x0200_0000 // MAXIMUM_ALLOWED
+    | 0x1000_0000 // GENERIC_ALL
+    | 0x4000_0000; // GENERIC_WRITE
+
+/// Vrai si seuls SYSTEM, Administrateurs et TrustedInstaller peuvent modifier l'objet :
+/// propriétaire parmi eux, DACL présente, aucune entrée d'autorisation qui s'applique à l'objet
+/// et donne un droit de modification à un autre SID ; tout type d'entrée autre qu'autorisation
+/// simple ou refus (entrée conditionnelle, d'objet…) est refusé (lot W5).
+pub(crate) fn securite_reservee_aux_administrateurs(proprietaire: &str, dacl: &crate::fichiers_prives::windows_acl::DaclLue) -> bool {
+    const AUTORISATION: u8 = 0;
+    const REFUS: u8 = 1;
+    const HERITAGE_SEUL: u8 = 0x08;
+    if !SIDS_ADMINISTRATION.contains(&proprietaire) || dacl.nulle {
+        return false;
+    }
+    dacl.entrees.iter().all(|e| {
+        if e.drapeaux & HERITAGE_SEUL != 0 || e.type_ace == REFUS {
+            return true;
+        }
+        e.type_ace == AUTORISATION && (e.masque & DROITS_MODIFICATION == 0 || SIDS_ADMINISTRATION.contains(&e.sid.as_str()))
+    })
+}
+
+/// Exécutable installé par l'installeur par machine (lot W5) : directement dans un dossier de
+/// Program Files (`emplacement_protege`, un seul niveau : le dossier parent est Program Files
+/// lui-même, que personne d'autre ne peut modifier), et ce dossier comme l'exécutable ne sont
+/// modifiables que par les administrateurs (un dossier d'éditeur tiers ouvert en écriture aux
+/// utilisateurs est refusé). Chemin court 8.3 développé avant la comparaison.
+fn emplacement_installe(exe: &std::path::Path) -> Result<bool, ErreurProtection> {
+    let exe = chemin_long(exe);
+    if !crate::assistant_compteur::emplacement_protege(&exe, &dossier_program_files()?) {
+        return Ok(false);
+    }
+    let Some(dossier) = exe.parent() else { return Ok(false) };
+    for objet in [dossier, exe.as_path()] {
+        match crate::fichiers_prives::windows_acl::lire_securite(objet) {
+            Ok((proprietaire, dacl)) if securite_reservee_aux_administrateurs(&proprietaire, &dacl) => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+/// Chemin long (`GetLongPathNameW`) : `C:\PROGRA~1\...` devient `C:\Program Files\...` ; en cas
+/// d'échec, le chemin tel quel (refusé ensuite s'il n'est pas dans Program Files).
+fn chemin_long(chemin: &std::path::Path) -> std::path::PathBuf {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::Win32::Storage::FileSystem::GetLongPathNameW;
+    let large: Vec<u16> = chemin.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    if large[..large.len() - 1].contains(&0) {
+        return chemin.to_path_buf();
+    }
+    let mut tampon = vec![0u16; 1024];
+    // SAFETY : `large` est terminé par un zéro ; `tampon` a la taille annoncée.
+    let n = unsafe { GetLongPathNameW(PCWSTR(large.as_ptr()), Some(&mut tampon)) } as usize;
+    if n == 0 || n >= tampon.len() {
+        return chemin.to_path_buf();
+    }
+    std::path::PathBuf::from(std::ffi::OsString::from_wide(&tampon[..n]))
 }
 
 /// Lance l'assistant élevé (`assistant_compteur.rs`) : ce même exécutable avec le seul argument
@@ -191,7 +268,7 @@ fn lancer_assistant_eleve(fenetre: isize) -> Result<u32, ErreurProtection> {
     // Lot W5 : l'invite de Windows n'élève que l'exécutable installé dans Program Files (dossier
     // non modifiable sans élévation : ni exécutable remplacé ni DLL déposée par un programme
     // non élevé). Tout autre emplacement est refusé avant l'invite.
-    if !EMPLACEMENT_LIBRE_AUTORISE && !crate::assistant_compteur::emplacement_protege(&exe, &dossier_program_files()?) {
+    if !EMPLACEMENT_LIBRE_AUTORISE && !emplacement_installe(&exe)? {
         return Err(ErreurProtection(crate::assistant_compteur::ERREUR_EMPLACEMENT_NON_PROTEGE.into()));
     }
     let fichier = HSTRING::from(exe.as_os_str());
@@ -446,9 +523,107 @@ mod tests {
         let source = include_str!("protection_windows.rs");
         assert!(source.contains("EMPLACEMENT_LIBRE_AUTORISE: bool = cfg!(debug_assertions);"));
         let lancer = &source[source.find("fn lancer_assistant_eleve").unwrap()..];
-        let controle = lancer.find("emplacement_protege(&exe, &dossier_program_files()?)").unwrap();
+        let controle = lancer.find("!emplacement_installe(&exe)?").unwrap();
         let shell = lancer.find("ShellExecuteExW(&mut info)").unwrap();
         assert!(controle < shell);
+    }
+
+    use crate::fichiers_prives::windows_acl::{DaclLue, EntreeAce};
+
+    const ADMINS: &str = "S-1-5-32-544";
+    const UTILISATEURS: &str = "S-1-5-32-545";
+    const LECTURE_EXECUTION: u32 = 0x0012_00A9;
+    const MODIFICATION: u32 = 0x0013_01BF;
+
+    fn ace(type_ace: u8, drapeaux: u8, masque: u32, sid: &str) -> EntreeAce {
+        EntreeAce { type_ace, drapeaux, masque, sid: sid.to_string() }
+    }
+
+    fn dacl(entrees: Vec<EntreeAce>) -> DaclLue {
+        DaclLue { nulle: false, protegee: false, entrees }
+    }
+
+    #[test]
+    fn securite_reservee_dossier_comme_program_files_accepte() {
+        let d = dacl(vec![
+            ace(0, 0x10, 0x001F_01FF, super::SIDS_ADMINISTRATION[2]),
+            ace(0, 0x10, 0x001F_01FF, "S-1-5-18"),
+            ace(0, 0x10, 0x001F_01FF, ADMINS),
+            ace(0, 0x10, LECTURE_EXECUTION, UTILISATEURS),
+            // CREATOR OWNER en héritage seul : ne s'applique pas au dossier lui-même.
+            ace(0, 0x1B, 0x1000_0000, "S-1-3-0"),
+        ]);
+        assert!(super::securite_reservee_aux_administrateurs(ADMINS, &d));
+        assert!(super::securite_reservee_aux_administrateurs(super::SIDS_ADMINISTRATION[2], &d));
+    }
+
+    #[test]
+    fn securite_reservee_utilisateurs_en_modification_refuse() {
+        let d = dacl(vec![ace(0, 0x10, 0x001F_01FF, ADMINS), ace(0, 0x10, MODIFICATION, UTILISATEURS)]);
+        assert!(!super::securite_reservee_aux_administrateurs(ADMINS, &d));
+    }
+
+    #[test]
+    fn securite_reservee_chaque_droit_de_modification_refuse() {
+        for droit in [0x2, 0x4, 0x10, 0x40, 0x100, 0x1_0000, 0x4_0000, 0x8_0000, 0x200_0000, 0x1000_0000, 0x4000_0000] {
+            let d = dacl(vec![ace(0, 0, LECTURE_EXECUTION | droit, UTILISATEURS)]);
+            assert!(!super::securite_reservee_aux_administrateurs(ADMINS, &d), "{droit:#x}");
+        }
+    }
+
+    #[test]
+    fn securite_reservee_proprietaire_utilisateur_refuse() {
+        let d = dacl(vec![ace(0, 0, 0x001F_01FF, ADMINS)]);
+        assert!(!super::securite_reservee_aux_administrateurs("S-1-5-21-1-2-3-1001", &d));
+    }
+
+    #[test]
+    fn securite_reservee_dacl_nulle_refuse() {
+        let d = DaclLue { nulle: true, protegee: false, entrees: Vec::new() };
+        assert!(!super::securite_reservee_aux_administrateurs(ADMINS, &d));
+    }
+
+    #[test]
+    fn securite_reservee_entree_d_un_autre_type_refuse() {
+        // Entrée d'autorisation conditionnelle (ACCESS_ALLOWED_CALLBACK_ACE_TYPE = 9).
+        let d = dacl(vec![ace(9, 0, LECTURE_EXECUTION, UTILISATEURS)]);
+        assert!(!super::securite_reservee_aux_administrateurs(ADMINS, &d));
+    }
+
+    #[test]
+    fn securite_reservee_refus_ignore() {
+        let d = dacl(vec![ace(1, 0, MODIFICATION, UTILISATEURS), ace(0, 0, LECTURE_EXECUTION, UTILISATEURS)]);
+        assert!(super::securite_reservee_aux_administrateurs(ADMINS, &d));
+    }
+
+    #[test]
+    fn securite_reservee_vrai_dossier_program_files_accepte() {
+        // Le vrai dossier Program Files de ce poste (lecture seule de sa sécurité).
+        let pf = super::dossier_program_files().unwrap();
+        let (proprietaire, d) = crate::fichiers_prives::windows_acl::lire_securite(&pf).unwrap();
+        assert!(super::securite_reservee_aux_administrateurs(&proprietaire, &d));
+    }
+
+    #[test]
+    fn emplacement_installe_dossier_de_l_utilisateur_refuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("PCR Manager").join("pcr-manager.exe");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"").unwrap();
+        assert_eq!(super::emplacement_installe(&exe), Ok(false));
+    }
+
+    #[test]
+    fn chemin_long_developpe_un_chemin_court() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = dir.path().join("Dossier au nom long").join("pcr-manager-long.exe");
+        std::fs::create_dir_all(long.parent().unwrap()).unwrap();
+        std::fs::write(&long, b"").unwrap();
+        // Absent : rendu tel quel.
+        let absent = dir.path().join("absent").join("x.exe");
+        assert_eq!(super::chemin_long(&absent), absent);
+        // Existant : même fichier, rendu en forme longue (identique si déjà long).
+        assert_eq!(super::chemin_long(&long).file_name(), long.file_name());
     }
 
     #[test]

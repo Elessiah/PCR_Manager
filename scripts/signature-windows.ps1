@@ -91,12 +91,15 @@ function Get-EmpreinteLocale {
     return $empreinte
 }
 
-# Contrôle d'un certificat : RSA >= 2048 (TPM) ou plus, SHA-256, usage étendu « signature de code » seul,
+# Contrôle d'un certificat : RSA >= 2048 si la clé privée est dans le TPM ou absente (.cer),
+# RSA >= 3072 si la clé privée est logicielle (ou de fournisseur illisible : échec fermé), SHA-256, usage étendu « signature de code » seul,
 # en cours de validité, au plus 3 ans (+ 1 jour de marge).
 function Test-CertificatConforme([System.Security.Cryptography.X509Certificates.X509Certificate2]$certificat) {
     $problemes = @()
     $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($certificat)
-    if (-not $rsa -or $rsa.KeySize -lt $TailleCleMinimale) { $problemes += "clé RSA de $TailleCleMinimale bits au moins attendue" }
+    $minimum = $TailleCleMinimale
+    if ($certificat.HasPrivateKey -and (Get-FournisseurCle $certificat) -ne $FournisseurTpm) { $minimum = $TailleCleLogicielle }
+    if (-not $rsa -or $rsa.KeySize -lt $minimum) { $problemes += "clé RSA de $minimum bits au moins attendue" }
     if ($certificat.SignatureAlgorithm.Value -ne '1.2.840.113549.1.1.11') { $problemes += 'signature SHA-256 avec RSA attendue' }
     $eku = $certificat.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' }
     $usages = @()
@@ -110,6 +113,15 @@ function Test-CertificatConforme([System.Security.Cryptography.X509Certificates.
     if ($certificat.NotBefore -gt $maintenant -or $certificat.NotAfter -lt $maintenant) { $problemes += 'certificat hors de sa période de validité' }
     if ($certificat.NotAfter -gt $certificat.NotBefore.AddYears($DureeAnnees).AddDays(1)) { $problemes += "durée de plus de $DureeAnnees ans" }
     return $problemes
+}
+
+# Fournisseur (KSP) de la clé privée d'un certificat du magasin ; $null s'il est illisible.
+function Get-FournisseurCle([System.Security.Cryptography.X509Certificates.X509Certificate2]$certificat) {
+    try {
+        $cle = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($certificat)
+        if ($cle -is [System.Security.Cryptography.RSACng]) { return $cle.Key.Provider.Provider }
+    } catch { }
+    return $null
 }
 
 # Vrai si l'erreur (ou une erreur interne) est NTE_NOT_SUPPORTED (0x80090029).

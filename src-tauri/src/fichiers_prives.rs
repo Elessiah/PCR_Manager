@@ -173,7 +173,8 @@ pub(crate) mod windows_acl {
         ACCESS_ALLOWED_ACE, ACE_FLAGS, ACE_HEADER, ACL, ACL_REVISION, ACL_SIZE_INFORMATION, AclSizeInformation,
         AddAccessAllowedAceEx, CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, GetAce,
         GetAclInformation, GetLengthSid, GetSecurityDescriptorControl, GetTokenInformation, InitializeAcl,
-        InitializeSecurityDescriptor, OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        InitializeSecurityDescriptor, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR,
         UNPROTECTED_DACL_SECURITY_INFORMATION,
         PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE,
         SetSecurityDescriptorControl, SetSecurityDescriptorDacl, TOKEN_QUERY, TOKEN_USER, TokenUser, WinLocalSystemSid,
@@ -465,6 +466,36 @@ pub(crate) mod windows_acl {
     pub(crate) fn lire_dacl(chemin: &Path) -> io::Result<DaclLue> {
         let f = ouvrir_securite(chemin, false)?;
         lire_dacl_poignee(&f)
+    }
+
+    /// Propriétaire (SID texte) et DACL de `chemin`, lus sur la même poignée, jamais à travers
+    /// un lien (lot W5 : dossier de l'exécutable avant l'invite UAC du compteur).
+    pub(crate) fn lire_securite(chemin: &Path) -> io::Result<(String, DaclLue)> {
+        let f = ouvrir_securite(chemin, false)?;
+        Ok((lire_proprietaire_poignee(&f)?, lire_dacl_poignee(&f)?))
+    }
+
+    fn lire_proprietaire_poignee(f: &File) -> io::Result<String> {
+        let mut proprietaire = PSID::default();
+        let mut descripteur = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: poignée ouverte avec READ_CONTROL ; `proprietaire` pointe dans le descripteur
+        // alloué par le système, lu avant sa libération par `LocalFree`.
+        unsafe {
+            erreur_win32(GetSecurityInfo(
+                HANDLE(f.as_raw_handle()),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                Some(&mut proprietaire),
+                None,
+                None,
+                None,
+                Some(&mut descripteur),
+            ))?;
+            let resultat =
+                if proprietaire.0.is_null() { Err(io::Error::other("propriétaire absent")) } else { sid_en_texte(proprietaire) };
+            let _ = LocalFree(Some(HLOCAL(descripteur.0)));
+            resultat
+        }
     }
 
     fn lire_dacl_poignee(f: &File) -> io::Result<DaclLue> {

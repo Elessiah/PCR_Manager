@@ -47,7 +47,8 @@ pub(crate) const ERREUR_UAC_REFUSEE: &str = "confirmation de Windows refusée";
 /// Windows n'est jamais demandée pour lui.
 pub(crate) const ERREUR_EMPLACEMENT_NON_PROTEGE: &str = "exécutable hors de Program Files";
 
-/// Vrai si `exe` est dans `program_files` (un sous-dossier, jamais `program_files` lui-même),
+/// Vrai si `exe` est dans un dossier placé directement dans `program_files` (jamais
+/// `program_files` lui-même ni un sous-dossier plus profond),
 /// sans composant `..`, comparaison insensible à la casse et au préfixe `\\?\` (lot W5).
 /// Program Files n'est modifiable qu'en administrateur : un programme non élevé ne peut ni
 /// remplacer l'exécutable ni y déposer une DLL avant l'élévation par l'invite de Windows.
@@ -76,9 +77,12 @@ pub fn emplacement_protege(exe: &Path, program_files: &Path) -> bool {
     let Some(reste) = exe.strip_prefix(racine).and_then(|r| r.strip_prefix('\\')) else {
         return false;
     };
-    // Au moins un dossier de l'application puis le fichier : `Program Files\x.exe` refusé.
+    // Exactement le dossier de l'application puis le fichier (`Program Files\x.exe` et un
+    // sous-dossier plus profond refusés : le parent du dossier doit être Program Files lui-même,
+    // que seuls les administrateurs modifient ; un dossier d'éditeur tiers peut être ouvert en
+    // écriture aux utilisateurs, qui pourraient y renommer ou remplacer un sous-dossier).
     let parties: Vec<&str> = reste.split('\\').collect();
-    parties.len() >= 2 && parties.iter().all(|c| !c.is_empty() && *c != "." && *c != "..")
+    parties.len() == 2 && parties.iter().all(|c| !c.is_empty() && *c != "." && *c != "..")
 }
 
 /// Mode de lancement selon les arguments du processus.
@@ -290,6 +294,7 @@ mod tests {
             r"C:\Program FilesX\pcr-manager.exe",
             // Directement dans Program Files (pas de dossier d'application) ou le dossier lui-même.
             r"C:\Program Files\pcr-manager.exe",
+            r"C:\Program Files\Editeur\PCR Manager\pcr-manager.exe",
             r"C:\Program Files",
             r"C:\Program Files\",
             // Remontée.

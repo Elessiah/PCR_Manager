@@ -550,13 +550,20 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
   « KnownDLL »). **Fermé par le lot W5** : installation par machine (`installMode:
   "perMachine"`, `C:\Program Files\PCR Manager`, dossier hérité de Program Files que seuls les
   administrateurs, SYSTEM et TrustedInstaller peuvent modifier) ; la version publiée ne lance
-  l'invite UAC que si son propre exécutable (`current_exe`) est dans un sous-dossier de Program
-  Files (dossier connu `FOLDERID_ProgramFiles`, jamais une variable d'environnement ; préfixe
-  comparé par composant, `..` refusé), sinon message clair et aucune invite
-  (`assistant_compteur::emplacement_protege`, contrôle permis hors de Program Files seulement
-  en développement) ; l'assistant restreint la recherche des DLL à System32
+  l'invite UAC que si son propre exécutable (`current_exe`, chemin court 8.3 développé) est
+  dans un dossier placé **directement** dans Program Files (dossier connu
+  `FOLDERID_ProgramFiles`, jamais une variable d'environnement ; préfixe comparé par composant,
+  `.` et `..` refusés, sous-dossier plus profond refusé : un dossier d'éditeur tiers peut être
+  ouvert en écriture aux utilisateurs) **et** si ce dossier comme l'exécutable ont pour
+  propriétaire SYSTEM, Administrateurs ou TrustedInstaller et ne donnent aucun droit de
+  modification (écriture, ajout, suppression, renommage, DACL, propriétaire, droits génériques)
+  à un autre compte (DACL relue, entrées autres qu'autorisation simple ou refus rejetées) ;
+  sinon message clair, aucune invite et pas de pause de 10 s (`assistant_compteur::
+  emplacement_protege`, `protection_windows::emplacement_installe`, contrôle levé seulement en
+  développement) ; l'assistant restreint la recherche des DLL à System32
   (`SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`, sinon il sort sans rien faire)
-  avant de charger `tbs.dll`, chargée en différé (`build.rs`). **Cas restant** : les DLL
+  avant de charger `tbs.dll`, chargée en différé (`build.rs`, contrôlé par `dumpbin` dans la
+  CI). **Cas restant** : les DLL
   importées normalement par l'exécutable (hors KnownDLLs) sont toujours cherchées d'abord dans
   son dossier, avant `main` ; ce dossier n'étant modifiable qu'en administrateur (hors du
   modèle), il n'y a plus de cas non élevé. Un administrateur qui installe dans un dossier que
