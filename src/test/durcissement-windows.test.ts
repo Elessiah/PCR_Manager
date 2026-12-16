@@ -266,6 +266,41 @@ describe('scripts/signature-windows.ps1 (lot W5)', () => {
     expect(test).toContain("if ($fichiers.Count -eq 0) {");
   });
 
+  it('testTbsDiffere_outilsAbsentsOuSortieVide_echecFerme', () => {
+    const test = SCRIPT.slice(SCRIPT.indexOf('function Test-TbsDiffere'), SCRIPT.indexOf('function Test-WebView2EnCache'));
+    expect(test).toContain("if (-not (Test-Path $vswhere)) { return 'vswhere introuvable");
+    expect(test).toContain("if (-not $vs) { return 'outils MSVC introuvables' }");
+    expect(test).toContain("if (-not $dumpbin) { return 'dumpbin introuvable' }");
+    expect(test).toContain('if ($LASTEXITCODE -ne 0 -or -not $imports) { return');
+    expect(test).toContain("if ($differe -lt 0 -or $imports.IndexOf('tbs.dll', $differe) -lt 0) { return 'tbs.dll absente des imports différés' }");
+    expect(test).toContain("-match '(?im)^\\s+tbs\\.dll\\s*$') { return 'tbs.dll importée normalement' }");
+    // Une seule issue « conforme », en dernier.
+    expect(test.match(/return \$null/g)).toHaveLength(1);
+    expect(test).toMatch(/return 'tbs\.dll importée normalement' \}\s+return \$null\s+\}/);
+  });
+
+  it('signer_tbsVerifieApresLeBuild_installeurSupprimeAvantLesSignatures', () => {
+    const signer = SCRIPT.slice(SCRIPT.indexOf('function Invoke-Signer'));
+    const appel = signer.indexOf("$probleme = Test-TbsDiffere (Join-Path $cible 'release\\pcr-manager.exe')");
+    expect(appel).toBeGreaterThan(signer.indexOf('npx tauri build'));
+    expect(appel).toBeLessThan(signer.indexOf('Get-AuthenticodeSignature -FilePath $f'));
+    expect(signer.slice(appel)).toMatch(/if \(\$probleme\) \{\s+Get-ChildItem[^\n]+-setup\.exe"[^\n]+\| Remove-Item -Force\s+Stop-Erreur/);
+  });
+
+  it('creer_messageTpm_sansOptionCleMaterielle', () => {
+    const creer = SCRIPT.slice(SCRIPT.indexOf('function Invoke-Creer'), SCRIPT.indexOf('function Invoke-ExporterPublic'));
+    expect(creer).not.toContain('Options (décision de l\'utilisateur) : une clé matérielle');
+    expect(creer).toContain("Option (décision de l'utilisateur) : -SansTpm");
+    expect(creer).toContain("n'est pas gérée par ce script");
+  });
+
+  it('importerSurDell_rappelCerSansInformationSurLaCle', () => {
+    const importer = SCRIPT.slice(SCRIPT.indexOf('function Invoke-ImporterSurDell'), SCRIPT.indexOf('function Test-TbsDiffere'));
+    const rappel = importer.indexOf('ce .cer ne permet pas de savoir où est la clé privée');
+    expect(rappel).toBeGreaterThan(-1);
+    expect(rappel).toBeLessThan(importer.indexOf('foreach ($magasin in'));
+  });
+
   it('script_pfxRelatifResoluAvantLeControleDuDepot', () => {
     expect(SCRIPT).toContain('$Pfx = Get-CheminComplet $Pfx');
   });
@@ -312,5 +347,18 @@ describe('saisie automatique (lot W5)', () => {
     const formField = lire('src/components/ui/FormField.tsx');
     expect(formField).toMatch(/<input\s+ref=\{ref\}[\s\S]*?autoComplete="off"[\s\S]*?\{\.\.\.props\}/);
     expect(formField).toMatch(/<textarea\s+ref=\{ref\}[\s\S]*?autoComplete="off"[\s\S]*?\{\.\.\.props\}/);
+  });
+});
+
+describe('CI : tbs.dll en chargement différé (lot W5)', () => {
+  it('ci_etapeDumpbinApresLeBuild_echecFerme', () => {
+    const ci = lire('.github/workflows/ci.yml');
+    const etape = ci.indexOf('- name: tbs.dll en chargement différé');
+    expect(etape).toBeGreaterThan(ci.indexOf('- name: Installeur NSIS non signé'));
+    const corps = ci.slice(etape, ci.indexOf('- uses:', etape));
+    expect(corps).toContain("if (-not $dumpbin) { Write-Error 'dumpbin introuvable'; exit 1 }");
+    expect(corps).toContain("Write-Error 'tbs.dll absente des imports différés'; exit 1");
+    expect(corps).toContain("Write-Error 'tbs.dll importée normalement'; exit 1");
+    expect(corps).toContain('/IMPORTS src-tauri\\target\\release\\pcr-manager.exe');
   });
 });

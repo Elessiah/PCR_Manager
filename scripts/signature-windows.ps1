@@ -212,8 +212,8 @@ function Invoke-Creer {
         # quelle, sans conseil sur le TPM.
         if ($SansTpm -or -not (Test-ErreurNonPriseEnCharge $_.Exception)) { throw }
         Stop-Erreur ("le TPM de ce PC refuse de créer une clé RSA $tailleCle non exportable ($($_.Exception.Message)). " +
-            "Options (décision de l'utilisateur) : une clé matérielle (carte à puce, jeton PIV), " +
-            "ou -SansTpm (clé logicielle RSA $TailleCleLogicielle exportée dans un .pfx chiffré gardé hors ligne). Voir docs/build-deploy.md.")
+            "Option (décision de l'utilisateur) : -SansTpm (clé logicielle RSA $TailleCleLogicielle exportée dans un .pfx " +
+            "chiffré gardé hors ligne). Une clé matérielle (carte à puce, jeton PIV) n'est pas gérée par ce script. Voir docs/build-deploy.md.")
     }
     $problemes = Test-CertificatConforme $certificat
     if ($problemes.Count -gt 0) {
@@ -272,12 +272,35 @@ function Invoke-ImporterSurDell {
     $problemes = Test-CertificatConforme $certificat
     if ($problemes.Count -gt 0) { Stop-Erreur ("certificat non conforme : " + ($problemes -join ' ; ')) }
     Write-Host "Empreinte du certificat à importer : $($certificat.Thumbprint) (la comparer à celle notée sur le PC de signature)."
+    # Un .cer ne dit pas où vit la clé privée : la règle « RSA 3072 pour une clé logicielle »
+    # n'est vérifiable que sur le PC de signature (Creer, ExporterPublic, Signer). Ici, seuls
+    # RSA 2048 au moins et l'empreinte comptent : n'importer que le .cer produit par ce script.
+    Write-Host "Rappel : ce .cer ne permet pas de savoir où est la clé privée ; n'importer que celui exporté par ce script (ExporterPublic)." -ForegroundColor Yellow
     foreach ($magasin in 'Cert:\LocalMachine\Root', 'Cert:\LocalMachine\TrustedPublisher') {
         if ($PSCmdlet.ShouldProcess($magasin, "Importer $($certificat.Thumbprint)")) {
             Import-Certificate -FilePath (Resolve-Path $Cer).Path -CertStoreLocation $magasin | Out-Null
             Write-Host "Importé dans $magasin" -ForegroundColor Green
         }
     }
+}
+
+# tbs.dll doit être chargée en différé dans l'exécutable publié (lot W5, build.rs) : sinon
+# elle serait résolue avant main, avant SetDefaultDllDirectories. Même contrôle que la CI
+# (dumpbin /IMPORTS), sur l'exécutable qui sera signé. Rend le problème, ou $null si conforme ;
+# échec fermé (vswhere, dumpbin ou sortie absents).
+function Test-TbsDiffere([string]$exe) {
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (-not (Test-Path $vswhere)) { return 'vswhere introuvable (Visual Studio Build Tools requis)' }
+    $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if (-not $vs) { return 'outils MSVC introuvables' }
+    $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $dumpbin) { return 'dumpbin introuvable' }
+    $imports = & $dumpbin.FullName /IMPORTS $exe | Out-String
+    if ($LASTEXITCODE -ne 0 -or -not $imports) { return "dumpbin en échec (code $LASTEXITCODE)" }
+    $differe = $imports.IndexOf('delay load imports')
+    if ($differe -lt 0 -or $imports.IndexOf('tbs.dll', $differe) -lt 0) { return 'tbs.dll absente des imports différés' }
+    if ($imports.Substring(0, $differe) -match '(?im)^\s+tbs\.dll\s*$') { return 'tbs.dll importée normalement' }
+    return $null
 }
 
 # Installeur WebView2 hors ligne en cache (Tauri, %LOCALAPPDATA%\tauri) : chaque copie doit
@@ -364,6 +387,15 @@ function Invoke-Signer {
         if ($cacheApres.Empreintes -ne $cacheAvant.Empreintes) {
             Write-Host 'Cache WebView2 modifié pendant le build (copie téléchargée) : nouvelle copie vérifiée, signée par Microsoft.' -ForegroundColor Yellow
         }
+
+        # tbs.dll en chargement différé dans l'exécutable signé (comme dans la CI) ; sinon
+        # installeur produit supprimé, échec.
+        $probleme = Test-TbsDiffere (Join-Path $cible 'release\pcr-manager.exe')
+        if ($probleme) {
+            Get-ChildItem (Join-Path $cible 'release\bundle\nsis') -Filter "*_$($version)_*-setup.exe" -ErrorAction SilentlyContinue | Remove-Item -Force
+            Stop-Erreur "chargement différé de tbs.dll non vérifié, installeur signé supprimé : $probleme."
+        }
+        Write-Host 'tbs.dll : chargement différé (vérifié).' -ForegroundColor Green
 
         # Contrôle : installeur de CETTE version et exécutable signés par CE certificat. Sur ce
         # PC la racine n'est pas forcément approuvée (UnknownError) ; « Valid » est exigé sur

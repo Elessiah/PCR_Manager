@@ -407,7 +407,9 @@ l'environnement WebView2 et les réglages de saisie automatique (échec fermé, 
   signature ne protège aucune donnée et ne peut pas être « déchiffrée plus tard », et la clé
   non exportable dans le TPM vaut mieux qu'une clé 3072 logicielle copiable. Le certificat dure
   3 ans ; au renouvellement, passer à 3072 si le TPM le permet. Sans TPM (`-SansTpm`) : clé
-  logicielle RSA 3072.
+  logicielle RSA 3072. La règle « 3072 pour une clé logicielle » n'est vérifiable que sur le
+  PC de signature : sur le Dell, un `.cer` ne dit pas où vit la clé, seuls RSA 2048 au moins et
+  l'empreinte (à comparer) sont contrôlés.
 
 ## Clé de la base sous Windows : Windows Hello et TPM (lot W2, 15/12/2026)
 
@@ -557,13 +559,24 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
   ouvert en écriture aux utilisateurs) **et** si ce dossier comme l'exécutable ont pour
   propriétaire SYSTEM, Administrateurs ou TrustedInstaller et ne donnent aucun droit de
   modification (écriture, ajout, suppression, renommage, DACL, propriétaire, droits génériques)
-  à un autre compte (DACL relue, entrées autres qu'autorisation simple ou refus rejetées) ;
+  à un autre compte, ni sur l'objet ni en entrée héritable (sinon chaque fichier déposé
+  ensuite dans le dossier, DLL comprise, l'hériterait ; seul CREATOR OWNER y est admis) (DACL
+  relue, entrées autres qu'autorisation simple ou refus rejetées) ; Program Files lui-même
+  passe le même contrôle (jamais supposé protégé). Chaque objet (Program Files, dossier,
+  exécutable) est contrôlé sur une poignée gardée ouverte sans partage en suppression jusqu'au
+  retour de `ShellExecuteExW` : ni renommage ni remplacement pendant l'invite UAC, et c'est le
+  chemin long contrôlé, non le chemin brut, qui est lancé ;
   sinon message clair, aucune invite et pas de pause de 10 s (`assistant_compteur::
   emplacement_protege`, `protection_windows::emplacement_installe`, contrôle levé seulement en
-  développement) ; l'assistant restreint la recherche des DLL à System32
+  développement). Propriétaire exigé : SYSTEM, Administrateurs ou TrustedInstaller ; si
+  l'UAC est désactivé ou si la stratégie « propriétaire par défaut des objets créés par les
+  administrateurs » vaut « créateur de l'objet », les fichiers installés appartiennent au
+  compte de l'administrateur et le code TOTP ne peut pas être configuré (échec fermé, message
+  « réinstaller dans Program Files » trompeur) : garder l'UAC activé (réglage par défaut).
+  L'assistant restreint la recherche des DLL à System32
   (`SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`, sinon il sort sans rien faire)
   avant de charger `tbs.dll`, chargée en différé (`build.rs`, contrôlé par `dumpbin` dans la
-  CI). **Cas restant** : les DLL
+  CI et par le script de signature sur l'exécutable signé, échec fermé). **Cas restant** : les DLL
   importées normalement par l'exécutable (hors KnownDLLs) sont toujours cherchées d'abord dans
   son dossier, avant `main` ; ce dossier n'étant modifiable qu'en administrateur (hors du
   modèle), il n'y a plus de cas non élevé. Un administrateur qui installe dans un dossier que

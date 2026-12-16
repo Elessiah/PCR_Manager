@@ -288,8 +288,8 @@ créé, importé ni signé). Le certificat, sa clé, un éventuel `.pfx` et son 
 TPM 2.0, firmware Intel PTT et AMD fTPM compris, refusent RSA 3072), SHA-256, usage étendu
 « signature de code » (1.3.6.1.5.5.7.3.3) **seul**, pas une autorité (`basicConstraints`
 CA=false), 3 ans. Clé **non exportable** dans le **TPM du PC de signature** (fournisseur
-« Microsoft Platform Crypto Provider ») ; une clé matérielle (carte à puce, jeton FIDO/PIV)
-convient aussi. Seulement si ce PC n'a pas de TPM : clé logicielle **RSA 3072** (aucune limite
+« Microsoft Platform Crypto Provider ») ; une clé matérielle (carte à puce, jeton PIV) n'est
+pas gérée par le script. Seulement si ce PC n'a pas de TPM : clé logicielle **RSA 3072** (aucune limite
 matérielle) exportée dans un `.pfx` chiffré (AES-256) gardé hors ligne (clé USB rangée),
 puis retirée du PC dans tous les cas, même si l'export échoue (retrait relu : si la clé est
 encore là, le script s'arrête en le disant, à supprimer à la main) ; le mot de passe du `.pfx` est
@@ -297,10 +297,14 @@ tapé deux fois et fait au moins 16 caractères (sinon rien n'est exporté). Le 
 aussi que le certificat porte `basicConstraints` CA=false ; une erreur de création autre que
 « algorithme non pris en charge » par le TPM est affichée telle quelle. Un TPM qui refuse même
 RSA 2048 (TPM 1.2, puce désactivée) : la création s'arrête avec un message clair, sans rien
-créer ni passer seule à une clé logicielle ; choisir alors une clé matérielle ou `-SansTpm`.
+créer ni passer seule à une clé logicielle ; choisir alors `-SansTpm`.
 RSA 2048 plutôt que 3072 est une limite acceptée (`security.md`). Le contrôle d'un certificat
 (`ExporterPublic`, `ImporterSurDell`, `Signer`) exige RSA 2048 au moins pour une clé du TPM
-ou une partie publique seule (`.cer`), RSA 3072 pour une clé logicielle (`.pfx`). Quiconque utilise
+ou une partie publique seule (`.cer`), RSA 3072 pour une clé logicielle (`.pfx`) ; un `.cer`
+ne dit pas où vit la clé : sur le Dell, n'importer que celui exporté par `ExporterPublic`
+(empreinte comparée). `Signer` vérifie aussi, comme la CI, que `tbs.dll` est chargée en
+différé dans l'exécutable signé (`dumpbin /IMPORTS`, outils MSVC requis ; sinon installeur
+supprimé, échec). Quiconque utilise
 cette clé peut faire accepter n'importe quel programme sur le Dell : session Windows
 verrouillée, BitLocker, compte non partagé.
 

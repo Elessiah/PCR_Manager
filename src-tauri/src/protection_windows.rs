@@ -197,10 +197,16 @@ const DROITS_MODIFICATION: u32 = 0x0002 // FILE_WRITE_DATA / FILE_ADD_FILE
     | 0x1000_0000 // GENERIC_ALL
     | 0x4000_0000; // GENERIC_WRITE
 
+/// CREATOR OWNER : dans une entrée héritable, remplacé par le propriétaire de chaque nouvel
+/// objet, c'est-à-dire par quelqu'un qui pouvait déjà écrire dans le dossier (administrateur).
+const SID_CREATEUR_PROPRIETAIRE: &str = "S-1-3-0";
+
 /// Vrai si seuls SYSTEM, Administrateurs et TrustedInstaller peuvent modifier l'objet :
-/// propriétaire parmi eux, DACL présente, aucune entrée d'autorisation qui s'applique à l'objet
-/// et donne un droit de modification à un autre SID ; tout type d'entrée autre qu'autorisation
-/// simple ou refus (entrée conditionnelle, d'objet…) est refusé (lot W5).
+/// propriétaire parmi eux, DACL présente, aucune entrée d'autorisation qui donne un droit de
+/// modification à un autre SID, ni sur l'objet ni en héritage seul (sinon chaque fichier
+/// déposé plus tard dans le dossier, DLL comprise, serait modifiable par ce SID ; seul CREATOR
+/// OWNER y est admis) ; tout type d'entrée autre qu'autorisation simple ou refus (entrée
+/// conditionnelle, d'objet…) est refusé (lot W5).
 pub(crate) fn securite_reservee_aux_administrateurs(proprietaire: &str, dacl: &crate::fichiers_prives::windows_acl::DaclLue) -> bool {
     const AUTORISATION: u8 = 0;
     const REFUS: u8 = 1;
@@ -209,31 +215,49 @@ pub(crate) fn securite_reservee_aux_administrateurs(proprietaire: &str, dacl: &c
         return false;
     }
     dacl.entrees.iter().all(|e| {
-        if e.drapeaux & HERITAGE_SEUL != 0 || e.type_ace == REFUS {
+        if e.type_ace == REFUS {
             return true;
         }
-        e.type_ace == AUTORISATION && (e.masque & DROITS_MODIFICATION == 0 || SIDS_ADMINISTRATION.contains(&e.sid.as_str()))
+        let sid = e.sid.as_str();
+        let sid_admis =
+            SIDS_ADMINISTRATION.contains(&sid) || (e.drapeaux & HERITAGE_SEUL != 0 && sid == SID_CREATEUR_PROPRIETAIRE);
+        e.type_ace == AUTORISATION && (e.masque & DROITS_MODIFICATION == 0 || sid_admis)
     })
+}
+
+/// Exécutable contrôlé par `emplacement_installe`, avec les poignées (Program Files, dossier,
+/// exécutable) gardées ouvertes sans `FILE_SHARE_DELETE` jusqu'au lancement : ni renommage ni
+/// remplacement entre le contrôle et l'invite UAC, si longue soit-elle.
+struct EmplacementVerrouille {
+    /// Chemin long contrôlé : c'est lui, et non le chemin brut, qui est lancé.
+    exe: std::path::PathBuf,
+    _poignees: Vec<std::fs::File>,
 }
 
 /// Exécutable installé par l'installeur par machine (lot W5) : directement dans un dossier de
 /// Program Files (`emplacement_protege`, un seul niveau : le dossier parent est Program Files
 /// lui-même, que personne d'autre ne peut modifier), et ce dossier comme l'exécutable ne sont
 /// modifiables que par les administrateurs (un dossier d'éditeur tiers ouvert en écriture aux
-/// utilisateurs est refusé). Chemin court 8.3 développé avant la comparaison.
-fn emplacement_installe(exe: &std::path::Path) -> Result<bool, ErreurProtection> {
+/// utilisateurs est refusé). Program Files lui-même est aussi contrôlé (jamais supposé
+/// protégé). Chemin court 8.3 développé avant la comparaison ; chaque objet est contrôlé sur
+/// la poignée qui reste ouverte jusqu'au lancement (`EmplacementVerrouille`). `None` : refusé.
+fn emplacement_installe(exe: &std::path::Path) -> Result<Option<EmplacementVerrouille>, ErreurProtection> {
     let exe = chemin_long(exe);
-    if !crate::assistant_compteur::emplacement_protege(&exe, &dossier_program_files()?) {
-        return Ok(false);
+    let program_files = dossier_program_files()?;
+    if !crate::assistant_compteur::emplacement_protege(&exe, &program_files) {
+        return Ok(None);
     }
-    let Some(dossier) = exe.parent() else { return Ok(false) };
-    for objet in [dossier, exe.as_path()] {
-        match crate::fichiers_prives::windows_acl::lire_securite(objet) {
-            Ok((proprietaire, dacl)) if securite_reservee_aux_administrateurs(&proprietaire, &dacl) => {}
-            _ => return Ok(false),
+    let Some(dossier) = exe.parent() else { return Ok(None) };
+    let mut poignees = Vec::with_capacity(3);
+    for objet in [program_files.as_path(), dossier, exe.as_path()] {
+        match crate::fichiers_prives::windows_acl::lire_securite_verrouillee(objet) {
+            Ok((poignee, proprietaire, dacl)) if securite_reservee_aux_administrateurs(&proprietaire, &dacl) => {
+                poignees.push(poignee)
+            }
+            _ => return Ok(None),
         }
     }
-    Ok(true)
+    Ok(Some(EmplacementVerrouille { exe, _poignees: poignees }))
 }
 
 /// Chemin long (`GetLongPathNameW`) : `C:\PROGRA~1\...` devient `C:\Program Files\...` ; en cas
@@ -268,10 +292,17 @@ fn lancer_assistant_eleve(fenetre: isize) -> Result<u32, ErreurProtection> {
     // Lot W5 : l'invite de Windows n'élève que l'exécutable installé dans Program Files (dossier
     // non modifiable sans élévation : ni exécutable remplacé ni DLL déposée par un programme
     // non élevé). Tout autre emplacement est refusé avant l'invite.
-    if !EMPLACEMENT_LIBRE_AUTORISE && !emplacement_installe(&exe)? {
-        return Err(ErreurProtection(crate::assistant_compteur::ERREUR_EMPLACEMENT_NON_PROTEGE.into()));
-    }
-    let fichier = HSTRING::from(exe.as_os_str());
+    // Le chemin lancé est celui qui a été contrôlé (forme longue), et ses poignées restent
+    // ouvertes jusqu'après ShellExecuteExW (`emplacement`, libéré à la fin de la fonction).
+    let emplacement = if EMPLACEMENT_LIBRE_AUTORISE {
+        None
+    } else {
+        let Some(e) = emplacement_installe(&exe)? else {
+            return Err(ErreurProtection(crate::assistant_compteur::ERREUR_EMPLACEMENT_NON_PROTEGE.into()));
+        };
+        Some(e)
+    };
+    let fichier = HSTRING::from(emplacement.as_ref().map_or(exe.as_os_str(), |e| e.exe.as_os_str()));
     let verbe = HSTRING::from("runas");
     let parametres = HSTRING::from(crate::assistant_compteur::ARGUMENT);
     // COM initialisé sur ce fil avant ShellExecuteEx (documentation Microsoft : le verbe peut
@@ -310,6 +341,8 @@ fn lancer_assistant_eleve(fenetre: isize) -> Result<u32, ErreurProtection> {
         }
         return Err(erreur("lancement de l'assistant du compteur", e));
     }
+    // Processus créé : les poignées de l'emplacement contrôlé peuvent être libérées.
+    drop(emplacement);
     let processus = info.hProcess;
     if processus.is_invalid() {
         return Err(ErreurProtection("assistant du compteur sans processus".into()));
@@ -523,9 +556,12 @@ mod tests {
         let source = include_str!("protection_windows.rs");
         assert!(source.contains("EMPLACEMENT_LIBRE_AUTORISE: bool = cfg!(debug_assertions);"));
         let lancer = &source[source.find("fn lancer_assistant_eleve").unwrap()..];
-        let controle = lancer.find("!emplacement_installe(&exe)?").unwrap();
+        let controle = lancer.find("emplacement_installe(&exe)?").unwrap();
+        let fichier = lancer.find("HSTRING::from(emplacement.as_ref()").unwrap();
         let shell = lancer.find("ShellExecuteExW(&mut info)").unwrap();
-        assert!(controle < shell);
+        let liberation = lancer.find("drop(emplacement);").unwrap();
+        // Contrôle, puis chemin contrôlé lancé, poignées libérées seulement après le lancement.
+        assert!(controle < fichier && fichier < shell && shell < liberation);
     }
 
     use crate::fichiers_prives::windows_acl::{DaclLue, EntreeAce};
@@ -600,8 +636,89 @@ mod tests {
     fn securite_reservee_vrai_dossier_program_files_accepte() {
         // Le vrai dossier Program Files de ce poste (lecture seule de sa sécurité).
         let pf = super::dossier_program_files().unwrap();
-        let (proprietaire, d) = crate::fichiers_prives::windows_acl::lire_securite(&pf).unwrap();
+        let (_poignee, proprietaire, d) = crate::fichiers_prives::windows_acl::lire_securite_verrouillee(&pf).unwrap();
         assert!(super::securite_reservee_aux_administrateurs(&proprietaire, &d));
+    }
+
+    #[test]
+    fn securite_reservee_vrai_sous_dossier_de_program_files_accepte() {
+        // Un dossier créé par Windows directement dans Program Files (ACL héritées, comme
+        // l'installeur par machine) passe le contrôle, entrées CREATOR OWNER héritées comprises.
+        let pf = super::dossier_program_files().unwrap();
+        let dossier = pf.join("Common Files");
+        if !dossier.is_dir() {
+            return;
+        }
+        let (_poignee, proprietaire, d) = crate::fichiers_prives::windows_acl::lire_securite_verrouillee(&dossier).unwrap();
+        assert!(super::securite_reservee_aux_administrateurs(&proprietaire, &d));
+    }
+
+    #[test]
+    fn securite_reservee_heritage_seul_utilisateurs_en_modification_refuse() {
+        // (OI)(IO) Utilisateurs:Modification : chaque fichier déposé ensuite l'hériterait.
+        for drapeaux in [0x09u8, 0x0A, 0x0B, 0x1B] {
+            let d = dacl(vec![ace(0, 0x10, 0x001F_01FF, ADMINS), ace(0, drapeaux, MODIFICATION, UTILISATEURS)]);
+            assert!(!super::securite_reservee_aux_administrateurs(ADMINS, &d), "{drapeaux:#x}");
+        }
+        // Héritage seul en lecture : accepté.
+        let d = dacl(vec![ace(0, 0x0B, 0xA000_0000, UTILISATEURS)]);
+        assert!(super::securite_reservee_aux_administrateurs(ADMINS, &d));
+    }
+
+    #[test]
+    fn securite_reservee_createur_proprietaire_seulement_en_heritage() {
+        // CREATOR OWNER n'est admis qu'en héritage seul (sur l'objet, il ne désigne personne
+        // de sûr) ; un autre SID de créateur (CREATOR GROUP) est refusé.
+        let d = dacl(vec![ace(0, 0x00, 0x1000_0000, super::SID_CREATEUR_PROPRIETAIRE)]);
+        assert!(!super::securite_reservee_aux_administrateurs(ADMINS, &d));
+        let d = dacl(vec![ace(0, 0x0B, 0x1000_0000, "S-1-3-1")]);
+        assert!(!super::securite_reservee_aux_administrateurs(ADMINS, &d));
+    }
+
+    #[test]
+    fn securite_reservee_heritage_seul_d_un_autre_type_refuse() {
+        let d = dacl(vec![ace(9, 0x0B, LECTURE_EXECUTION, UTILISATEURS)]);
+        assert!(!super::securite_reservee_aux_administrateurs(ADMINS, &d));
+    }
+
+    #[test]
+    fn securite_verrouillee_empeche_le_renommage() {
+        // Tant que la poignée du contrôle vit, ni le dossier ni l'exécutable ne peuvent être
+        // renommés (échange entre le contrôle et l'invite UAC impossible).
+        let dir = tempfile::tempdir().unwrap();
+        let dossier = dir.path().join("PCR Manager");
+        let exe = dossier.join("pcr-manager.exe");
+        std::fs::create_dir_all(&dossier).unwrap();
+        std::fs::write(&exe, b"").unwrap();
+        {
+            let (_d, _, _) = crate::fichiers_prives::windows_acl::lire_securite_verrouillee(&dossier).unwrap();
+            assert!(std::fs::rename(&dossier, dir.path().join("ailleurs")).is_err());
+        }
+        {
+            let (_e, _, _) = crate::fichiers_prives::windows_acl::lire_securite_verrouillee(&exe).unwrap();
+            assert!(std::fs::rename(&exe, dossier.join("autre.exe")).is_err());
+            assert!(std::fs::remove_file(&exe).is_err());
+        }
+        // Poignées libérées : renommage de nouveau possible.
+        std::fs::rename(&exe, dossier.join("autre.exe")).unwrap();
+        std::fs::rename(&dossier, dir.path().join("ailleurs")).unwrap();
+    }
+
+    #[test]
+    fn securite_verrouillee_refuse_une_jonction() {
+        let dir = tempfile::tempdir().unwrap();
+        let cible = dir.path().join("cible");
+        std::fs::create_dir_all(&cible).unwrap();
+        let lien = dir.path().join("lien");
+        crate::fichiers_prives::lien_dossier_pour_test(&lien, &cible);
+        assert!(crate::fichiers_prives::windows_acl::lire_securite_verrouillee(&lien).is_err());
+    }
+
+    #[test]
+    fn securite_verrouillee_exe_en_cours_d_execution_lisible() {
+        // L'exécutable en cours (image chargée) s'ouvre bien avec ce mode de partage.
+        let exe = std::env::current_exe().unwrap();
+        assert!(crate::fichiers_prives::windows_acl::lire_securite_verrouillee(&exe).is_ok());
     }
 
     #[test]
@@ -610,7 +727,7 @@ mod tests {
         let exe = dir.path().join("PCR Manager").join("pcr-manager.exe");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         std::fs::write(&exe, b"").unwrap();
-        assert_eq!(super::emplacement_installe(&exe), Ok(false));
+        assert!(super::emplacement_installe(&exe).unwrap().is_none());
     }
 
     #[test]
@@ -624,6 +741,37 @@ mod tests {
         assert_eq!(super::chemin_long(&absent), absent);
         // Existant : même fichier, rendu en forme longue (identique si déjà long).
         assert_eq!(super::chemin_long(&long).file_name(), long.file_name());
+        // Vrai chemin court 8.3 (si le volume en crée) : développé en forme longue.
+        let court = chemin_court(&long);
+        if court != long {
+            assert_ne!(court.file_name(), long.file_name());
+            assert_eq!(super::chemin_long(&court), super::chemin_long(&long));
+            assert_eq!(super::chemin_long(&court).file_name(), long.file_name());
+        }
+    }
+
+    #[test]
+    fn chemin_long_developpe_program_files_court() {
+        // C:\PROGRA~1 (8.3 presque toujours présent sur le volume système) : même chemin long
+        // que le dossier connu.
+        let pf = super::dossier_program_files().unwrap();
+        let court = chemin_court(&pf);
+        assert_eq!(super::chemin_long(&court), pf);
+    }
+
+    /// Forme courte (`GetShortPathNameW`) ; le chemin tel quel si le volume n'en crée pas.
+    fn chemin_court(chemin: &std::path::Path) -> std::path::PathBuf {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+        let large: Vec<u16> = chemin.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let mut tampon = vec![0u16; 1024];
+        // SAFETY : `large` est terminé par un zéro ; `tampon` a la taille annoncée.
+        let n = unsafe { GetShortPathNameW(PCWSTR(large.as_ptr()), Some(&mut tampon)) } as usize;
+        if n == 0 || n >= tampon.len() {
+            return chemin.to_path_buf();
+        }
+        std::path::PathBuf::from(std::ffi::OsString::from_wide(&tampon[..n]))
     }
 
     #[test]
