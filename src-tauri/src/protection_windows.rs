@@ -39,6 +39,10 @@ const NOM_HELLO: &str = "PCRManager";
 /// Le fournisseur logiciel ne remplace le TPM qu'en développement (jamais en version publiée).
 pub(crate) const FOURNISSEUR_LOGICIEL_AUTORISE: bool = cfg!(debug_assertions);
 
+/// L'assistant élevé peut être lancé depuis un exécutable hors de Program Files seulement en
+/// développement (`tauri dev`, dossier `target`) ; jamais en version publiée (lot W5).
+pub(crate) const EMPLACEMENT_LIBRE_AUTORISE: bool = cfg!(debug_assertions);
+
 /// Remet à zéro le contenu d'un tampon WinRT (signature Windows Hello) avant sa libération.
 /// Sans accès direct au tampon, rien n'est fait (aucune erreur : la signature est déjà copiée).
 fn effacer_tampon(tampon: &windows::Storage::Streams::IBuffer) {
@@ -156,6 +160,23 @@ pub(crate) fn ouvrir_tbs() -> Result<ContexteTbs, ErreurProtection> {
 /// fait que quelques commandes TPM).
 const ATTENTE_ASSISTANT_MS: u32 = 120_000;
 
+/// Dossier Program Files de la machine (dossier connu, jamais lu dans l'environnement, que
+/// l'utilisateur peut modifier).
+fn dossier_program_files() -> Result<std::path::PathBuf, ErreurProtection> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    // SAFETY : la chaîne rendue est copiée puis libérée une seule fois par CoTaskMemFree.
+    unsafe {
+        let p = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None)
+            .map_err(|e| erreur("dossier Program Files", e))?;
+        let chemin = p.to_string();
+        CoTaskMemFree(Some(p.0 as *const core::ffi::c_void));
+        chemin
+            .map(std::path::PathBuf::from)
+            .map_err(|_| ErreurProtection("dossier Program Files illisible".into()))
+    }
+}
+
 /// Lance l'assistant élevé (`assistant_compteur.rs`) : ce même exécutable avec le seul argument
 /// fixe, verbe « runas » (Windows demande la confirmation, ou les identifiants d'un
 /// administrateur). Rien d'autre n'est transmis : ni chemin de données, ni secret, ni index ;
@@ -167,6 +188,12 @@ fn lancer_assistant_eleve(fenetre: isize) -> Result<u32, ErreurProtection> {
     use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
     let exe = std::env::current_exe().map_err(|e| ErreurProtection(format!("exécutable introuvable ({})", e.kind())))?;
+    // Lot W5 : l'invite de Windows n'élève que l'exécutable installé dans Program Files (dossier
+    // non modifiable sans élévation : ni exécutable remplacé ni DLL déposée par un programme
+    // non élevé). Tout autre emplacement est refusé avant l'invite.
+    if !EMPLACEMENT_LIBRE_AUTORISE && !crate::assistant_compteur::emplacement_protege(&exe, &dossier_program_files()?) {
+        return Err(ErreurProtection(crate::assistant_compteur::ERREUR_EMPLACEMENT_NON_PROTEGE.into()));
+    }
     let fichier = HSTRING::from(exe.as_os_str());
     let verbe = HSTRING::from("runas");
     let parametres = HSTRING::from(crate::assistant_compteur::ARGUMENT);
@@ -409,5 +436,26 @@ mod tests {
         let source = include_str!("protection_windows.rs");
         assert!(source.contains("FOURNISSEUR_LOGICIEL_AUTORISE: bool = cfg!(debug_assertions);"));
         assert_eq!(source.matches("MS_KEY_STORAGE_PROVIDER").count(), 3, "un seul usage, gardé");
+    }
+
+    #[test]
+    fn emplacement_libre_jamais_en_version_publiee() {
+        // Garde (lot W5) : hors de Program Files, l'invite de Windows n'est permise qu'en
+        // développement, et le contrôle précède ShellExecuteExW.
+        assert_eq!(super::EMPLACEMENT_LIBRE_AUTORISE, cfg!(debug_assertions));
+        let source = include_str!("protection_windows.rs");
+        assert!(source.contains("EMPLACEMENT_LIBRE_AUTORISE: bool = cfg!(debug_assertions);"));
+        let lancer = &source[source.find("fn lancer_assistant_eleve").unwrap()..];
+        let controle = lancer.find("emplacement_protege(&exe, &dossier_program_files()?)").unwrap();
+        let shell = lancer.find("ShellExecuteExW(&mut info)").unwrap();
+        assert!(controle < shell);
+    }
+
+    #[test]
+    fn dossier_program_files_connu() {
+        let pf = super::dossier_program_files().unwrap();
+        assert!(pf.is_absolute());
+        assert!(pf.is_dir());
+        assert!(crate::assistant_compteur::emplacement_protege(&pf.join("PCR Manager").join("pcr-manager.exe"), &pf));
     }
 }

@@ -150,8 +150,15 @@ describe('crochets NSIS (lot W5)', () => {
 });
 
 describe('scripts/signature-windows.ps1 (lot W5)', () => {
-  it('script_certificatRsa3072Sha256TroisAns', () => {
-    expect(SCRIPT).toContain('$TailleCle = 3072');
+  it('script_certificatRsa2048DansLeTpmSha256TroisAns', () => {
+    // Décision utilisateur du 16/12/2026 : RSA 2048 dans le TPM (RSA 3072 refusé par la plupart
+    // des TPM 2.0) ; clé logicielle (-SansTpm) en RSA 3072 ; contrôle d'un certificat : 2048 au moins.
+    expect(SCRIPT).toContain('$TailleCleTpm = 2048');
+    expect(SCRIPT).toContain('$TailleCleLogicielle = 3072');
+    expect(SCRIPT).toContain('$TailleCleMinimale = 2048');
+    expect(SCRIPT).toContain('$tailleCle = if ($SansTpm) { $TailleCleLogicielle } else { $TailleCleTpm }');
+    expect(SCRIPT).toContain('KeyLength         = $tailleCle');
+    expect(SCRIPT).toContain('$rsa.KeySize -lt $TailleCleMinimale');
     expect(SCRIPT).toContain("HashAlgorithm     = 'SHA256'");
     expect(SCRIPT).toContain('$DureeAnnees = 3');
   });
@@ -195,12 +202,14 @@ describe('scripts/signature-windows.ps1 (lot W5)', () => {
     expect(SCRIPT).toContain('$certificat.HasPrivateKey');
   });
 
-  it('script_echecDuTpmSansRepliSilencieuxVersUneCleExportableOu2048', () => {
-    expect(SCRIPT).toContain('le TPM de ce PC refuse de créer une clé RSA $TailleCle non exportable');
+  it('script_echecDuTpmSansRepliSilencieuxVersUneCleExportable', () => {
+    expect(SCRIPT).toContain('le TPM de ce PC refuse de créer une clé RSA $tailleCle non exportable');
     // Conseil « TPM » seulement pour NTE_NOT_SUPPORTED ; toute autre erreur est rendue telle quelle.
     expect(SCRIPT).toContain('if ($e.HResult -eq 0x80090029) { return $true }');
     expect(SCRIPT).toContain('if ($SansTpm -or -not (Test-ErreurNonPriseEnCharge $_.Exception)) { throw }');
-    expect(SCRIPT).not.toMatch(/KeyLength\s*=\s*2048/);
+    // Jamais de taille codée en dur ni de second essai avec un autre fournisseur ou une autre taille.
+    expect(SCRIPT).not.toMatch(/KeyLength\s*=\s*\d/);
+    expect(SCRIPT.match(/New-SelfSignedCertificate @parametres/g)).toHaveLength(1);
   });
 
   it('script_pfxExporteAvecUnMotDePasseConfirmeEtCleToujoursRetiree', () => {

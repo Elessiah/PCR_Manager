@@ -398,9 +398,16 @@ l'environnement WebView2 et les réglages de saisie automatique (échec fermé, 
   compte administrateur la lance, les données de l'utilisateur restent), par une suppression
   ordinaire (pas d'effacement sûr ; BitLocker protège le disque) et sans toucher aux clés TPM ni
   à la clé Windows Hello : pour tout effacer, lancer d'abord « EFFACER » dans l'application.
-- **Signature** : voir `build-deploy.md` (certificat auto-signé RSA 3072 réservé à la signature
-  de code, clé non exportable dans le TPM du PC de signature, signature locale sans horodatage
+- **Signature** : voir `build-deploy.md` (certificat auto-signé réservé à la signature de code,
+  clé RSA 2048 non exportable dans le TPM du PC de signature, signature locale sans horodatage
   en ligne, signature Authenticode de l'installeur WebView2 en cache vérifiée avant).
+  **Limite acceptée** (décision utilisateur du 16/12/2026) : RSA 2048 et non 3072, car la
+  plupart des TPM 2.0 (firmware Intel PTT, AMD fTPM) ne créent pas de clé RSA 3072. RSA 2048
+  reste admis pour la signature de code (environ 112 bits de sécurité classique) ; une
+  signature ne protège aucune donnée et ne peut pas être « déchiffrée plus tard », et la clé
+  non exportable dans le TPM vaut mieux qu'une clé 3072 logicielle copiable. Le certificat dure
+  3 ans ; au renouvellement, passer à 3072 si le TPM le permet. Sans TPM (`-SansTpm`) : clé
+  logicielle RSA 3072.
 
 ## Clé de la base sous Windows : Windows Hello et TPM (lot W2, 15/12/2026)
 
@@ -538,14 +545,23 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
   l'utilisateur) ; il ne peut ni supprimer l'index ni le faire reculer, ni en créer un faux
   (création réservée à un processus élevé). S'il peut remplacer l'exécutable de l'application
   (installation dans un dossier de l'utilisateur), l'invite UAC lancerait son code élevé : c'est
-  le cas général de toute élévation d'un programme modifiable par l'utilisateur ; l'invite
-  affiche l'éditeur (signature du lot W5) et l'installation par machine (Program Files) le
-  ferme. Même cas pour une DLL déposée dans le dossier d'une installation par utilisateur
-  (par exemple `tbs.dll`, chargée depuis le dossier de l'exécutable avant `System32`) : la
-  signature de l'exécutable ne la couvre pas ; seule l'installation par machine (lot W5,
-  `installMode: "perMachine"`, dossier non modifiable sans élévation) la ferme. D'ici là,
-  limite acceptée : un programme qui écrit dans ce dossier peut déjà se faire élever par sa
-  propre invite UAC. Limites acceptées : l'index est créé avec l'autorisation vide de la
+  le cas général de toute élévation d'un programme modifiable par l'utilisateur. Même cas pour
+  une DLL déposée dans le dossier de l'exécutable (par exemple `tbs.dll`, qui n'est pas une
+  « KnownDLL »). **Fermé par le lot W5** : installation par machine (`installMode:
+  "perMachine"`, `C:\Program Files\PCR Manager`, dossier hérité de Program Files que seuls les
+  administrateurs, SYSTEM et TrustedInstaller peuvent modifier) ; la version publiée ne lance
+  l'invite UAC que si son propre exécutable (`current_exe`) est dans un sous-dossier de Program
+  Files (dossier connu `FOLDERID_ProgramFiles`, jamais une variable d'environnement ; préfixe
+  comparé par composant, `..` refusé), sinon message clair et aucune invite
+  (`assistant_compteur::emplacement_protege`, contrôle permis hors de Program Files seulement
+  en développement) ; l'assistant restreint la recherche des DLL à System32
+  (`SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`, sinon il sort sans rien faire)
+  avant de charger `tbs.dll`, chargée en différé (`build.rs`). **Cas restant** : les DLL
+  importées normalement par l'exécutable (hors KnownDLLs) sont toujours cherchées d'abord dans
+  son dossier, avant `main` ; ce dossier n'étant modifiable qu'en administrateur (hors du
+  modèle), il n'y a plus de cas non élevé. Un administrateur qui installe dans un dossier que
+  l'utilisateur peut modifier (par exemple `C:\PCR Manager`) ne peut pas configurer le code
+  TOTP (invite refusée), ce qui reste sûr. Limites acceptées : l'index est créé avec l'autorisation vide de la
   hiérarchie propriétaire (vérifiée sur le Dell : `ownerAuthSet` = 0) ; un programme qui tourne sous le compte de l'utilisateur peut
   fabriquer une référence (clé publique du TPM) comme il peut déchiffrer `cle_totp.bin` — hors
   du modèle du TOTP (personne au clavier).

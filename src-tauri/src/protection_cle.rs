@@ -940,6 +940,8 @@ pub(crate) mod faux {
         Acceptee,
         /// Refus ou annulation (compte sans droits d'administrateur compris).
         Refusee,
+        /// Exécutable hors de Program Files (lot W5) : invite jamais affichée.
+        HorsProgramFiles,
         /// Assistant terminé avec ce code de sortie sans rien créer.
         Code(u32),
         /// Index créé, puis l'attente de l'assistant échoue (délai dépassé).
@@ -1049,6 +1051,7 @@ pub(crate) mod faux {
                     crate::assistant_compteur::executer(&self.tpm_nv) as u32,
                 ),
                 FauxUac::Refusee => Err(erreur(crate::assistant_compteur::ERREUR_UAC_REFUSEE)),
+                FauxUac::HorsProgramFiles => Err(erreur(crate::assistant_compteur::ERREUR_EMPLACEMENT_NON_PROTEGE)),
                 FauxUac::Code(c) => crate::assistant_compteur::interpreter(c),
                 FauxUac::CreePuisErreur => {
                     crate::assistant_compteur::executer(&self.tpm_nv);

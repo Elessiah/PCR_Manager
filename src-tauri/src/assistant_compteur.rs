@@ -16,6 +16,7 @@
 use crate::compteur_tpm::{Definition, TransportTpm, INDEX_NV};
 use crate::protection_cle::ErreurProtection;
 use std::ffi::OsString;
+use std::path::Path;
 
 /// Seul argument accepté par l'assistant.
 pub const ARGUMENT: &str = "--pcr-creer-compteur-tpm";
@@ -33,12 +34,52 @@ pub const CODE_DEJA_DEFINI: i32 = 3;
 pub const CODE_ERREUR_TPM: i32 = 4;
 /// Windows refuse la commande même à l'assistant (pas élevé).
 pub const CODE_BLOQUE: i32 = 5;
+/// Chargement des DLL non restreint à System32 (`SetDefaultDllDirectories` refusé) : rien fait.
+pub const CODE_DLL: i32 = 7;
 /// Mode assistant demandé sur une plate-forme sans TPM Windows.
 #[cfg_attr(target_os = "windows", allow(dead_code))]
 pub const CODE_PLATEFORME: i32 = 6;
 
 /// Erreur rendue quand l'utilisateur refuse ou annule la confirmation de Windows.
 pub(crate) const ERREUR_UAC_REFUSEE: &str = "confirmation de Windows refusée";
+
+/// Erreur rendue quand l'exécutable n'est pas dans un dossier protégé (lot W5) : l'invite de
+/// Windows n'est jamais demandée pour lui.
+pub(crate) const ERREUR_EMPLACEMENT_NON_PROTEGE: &str = "exécutable hors de Program Files";
+
+/// Vrai si `exe` est dans `program_files` (un sous-dossier, jamais `program_files` lui-même),
+/// sans composant `..`, comparaison insensible à la casse et au préfixe `\\?\` (lot W5).
+/// Program Files n'est modifiable qu'en administrateur : un programme non élevé ne peut ni
+/// remplacer l'exécutable ni y déposer une DLL avant l'élévation par l'invite de Windows.
+pub fn emplacement_protege(exe: &Path, program_files: &Path) -> bool {
+    use std::path::Component;
+    if exe.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) {
+        return false;
+    }
+    fn normaliser(p: &Path) -> String {
+        let s = p.to_string_lossy().replace('/', "\\");
+        let s = if let Some(r) = s.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{r}")
+        } else if let Some(r) = s.strip_prefix(r"\\?\") {
+            r.to_string()
+        } else {
+            s
+        };
+        s.to_lowercase()
+    }
+    let racine = normaliser(program_files);
+    let racine = racine.trim_end_matches('\\');
+    if racine.len() < 3 {
+        return false;
+    }
+    let exe = normaliser(exe);
+    let Some(reste) = exe.strip_prefix(racine).and_then(|r| r.strip_prefix('\\')) else {
+        return false;
+    };
+    // Au moins un dossier de l'application puis le fichier : `Program Files\x.exe` refusé.
+    let parties: Vec<&str> = reste.split('\\').collect();
+    parties.len() >= 2 && parties.iter().all(|c| !c.is_empty() && *c != "." && *c != "..")
+}
 
 /// Mode de lancement selon les arguments du processus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,8 +129,22 @@ pub fn point_entree<I: IntoIterator<Item = OsString>>(args: I) -> Option<i32> {
     match analyser(args) {
         Lancement::Application => None,
         Lancement::Refuse => Some(CODE_ARGUMENTS_REFUSES),
-        Lancement::Assistant => Some(assistant_systeme()),
+        Lancement::Assistant => Some(if restreindre_dll_a_system32() { assistant_systeme() } else { CODE_DLL }),
     }
+}
+
+/// Assistant élevé : les DLL chargées après ce point (dont `tbs.dll`, chargée en différé,
+/// `build.rs`) ne viennent que de System32, jamais du dossier de l'exécutable (lot W5).
+#[cfg(target_os = "windows")]
+fn restreindre_dll_a_system32() -> bool {
+    use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    // SAFETY : appel sans pointeur, avant tout chargement de DLL par l'assistant.
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }.is_ok()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn restreindre_dll_a_system32() -> bool {
+    true
 }
 
 #[cfg(target_os = "windows")]
@@ -212,6 +267,70 @@ mod tests {
         }
         // Processus tué (STATUS_ACCESS_VIOLATION, etc.) : erreur.
         assert!(interpreter(0xC000_0005).is_err());
+    }
+
+    #[test]
+    fn emplacement_protege_sous_dossier_de_program_files() {
+        let pf = Path::new(r"C:\Program Files");
+        assert!(emplacement_protege(Path::new(r"C:\Program Files\PCR Manager\pcr-manager.exe"), pf));
+        assert!(emplacement_protege(Path::new(r"c:\PROGRAM FILES\PCR Manager\pcr-manager.exe"), pf));
+        assert!(emplacement_protege(Path::new(r"\\?\C:\Program Files\PCR Manager\pcr-manager.exe"), pf));
+        assert!(emplacement_protege(Path::new(r"C:\Program Files\PCR Manager\pcr-manager.exe"), Path::new(r"C:\Program Files\")));
+    }
+
+    #[test]
+    fn emplacement_protege_refuse_les_dossiers_de_l_utilisateur() {
+        let pf = Path::new(r"C:\Program Files");
+        for exe in [
+            r"C:\Users\u\AppData\Local\PCR Manager\pcr-manager.exe",
+            r"C:\PCR Manager\pcr-manager.exe",
+            r"C:\work\PCR_Manager-target\release\pcr-manager.exe",
+            // Préfixe trompeur : « Program Files Evil » n'est pas Program Files.
+            r"C:\Program Files Evil\PCR Manager\pcr-manager.exe",
+            r"C:\Program FilesX\pcr-manager.exe",
+            // Directement dans Program Files (pas de dossier d'application) ou le dossier lui-même.
+            r"C:\Program Files\pcr-manager.exe",
+            r"C:\Program Files",
+            r"C:\Program Files\",
+            // Remontée.
+            r"C:\Program Files\..\Users\u\pcr-manager.exe",
+            r"C:\Program Files\PCR Manager\..\..\x\pcr-manager.exe",
+            r"C:\Program Files\.\pcr-manager.exe",
+            r"D:\Program Files\PCR Manager\pcr-manager.exe",
+            r"\\serveur\partage\Program Files\PCR Manager\pcr-manager.exe",
+        ] {
+            assert!(!emplacement_protege(Path::new(exe), pf), "{exe}");
+        }
+    }
+
+    #[test]
+    fn emplacement_protege_chemin_verbatim_unc_refuse() {
+        let exe = Path::new(r"\\?\UNC\srv\partage\Program Files\PCR Manager\pcr-manager.exe");
+        assert!(!emplacement_protege(exe, Path::new(r"C:\Program Files")));
+    }
+
+    #[test]
+    fn emplacement_protege_racine_invalide_refusee() {
+        let exe = Path::new(r"C:\Program Files\PCR Manager\pcr-manager.exe");
+        assert!(!emplacement_protege(exe, Path::new("")));
+        assert!(!emplacement_protege(exe, Path::new(r"C:\")));
+        assert!(!emplacement_protege(exe, Path::new("C:")));
+    }
+
+    #[test]
+    fn point_entree_assistant_restreint_les_dll_avant_le_tpm() {
+        // Garde de source : la restriction à System32 précède l'assistant, et l'échec n'appelle
+        // jamais le TPM.
+        let source = include_str!("assistant_compteur.rs");
+        assert!(source.contains("Some(if restreindre_dll_a_system32() { assistant_systeme() } else { CODE_DLL })"));
+        assert!(source.contains("SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)"));
+        let build = include_str!("../build.rs");
+        assert!(build.contains("/DELAYLOAD:tbs.dll") && build.contains("delayimp.lib"));
+    }
+
+    #[test]
+    fn interpreter_code_dll_erreur() {
+        assert!(interpreter(CODE_DLL as u32).is_err());
     }
 
     #[test]

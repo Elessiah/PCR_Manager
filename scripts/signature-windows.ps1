@@ -9,11 +9,12 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\signature-windows.ps1 -Action Creer -WhatIf
 #
 # Actions :
-#   Creer           certificat RSA 3072 / SHA-256, usage « signature de code » seul, 3 ans,
+#   Creer           certificat RSA 2048 / SHA-256, usage « signature de code » seul, 3 ans,
 #                   clé NON exportable dans le TPM de ce PC (Microsoft Platform Crypto
-#                   Provider). -SansTpm : seulement si ce PC n'a pas de TPM ; la clé est alors
-#                   exportée dans un .pfx chiffré (AES-256) gardé hors ligne (-Pfx), puis
-#                   retirée du magasin.
+#                   Provider ; RSA 2048 car la plupart des TPM 2.0 ne gèrent pas RSA 3072,
+#                   décision utilisateur du 16/12/2026). -SansTpm : seulement si ce PC n'a pas
+#                   de TPM ; clé logicielle RSA 3072 exportée dans un .pfx chiffré (AES-256)
+#                   gardé hors ligne (-Pfx), puis retirée du magasin.
 #   ExporterPublic  partie publique (.cer) dans -Sortie (aucune clé privée).
 #   ImporterSurDell sur le Dell, en administrateur : .cer (-Cer) importé dans « Autorités de
 #                   certification racines de confiance » et « Éditeurs approuvés » de
@@ -47,7 +48,12 @@ Set-StrictMode -Version 3
 
 # -- Paramètres du certificat (décision utilisateur, ne pas changer sans décision) ----------
 $Sujet = 'CN=PCR Manager - signature de code'
-$TailleCle = 3072
+# Clé dans le TPM : RSA 2048 (décision utilisateur du 16/12/2026 : la plupart des TPM 2.0,
+# firmware Intel PTT / AMD fTPM compris, refusent RSA 3072). Clé logicielle (-SansTpm, aucune
+# limite matérielle) : RSA 3072. Minimum accepté au contrôle d'un certificat : 2048.
+$TailleCleTpm = 2048
+$TailleCleLogicielle = 3072
+$TailleCleMinimale = 2048
 $DureeAnnees = 3
 $OidSignatureCode = '1.3.6.1.5.5.7.3.3'
 $FournisseurTpm = 'Microsoft Platform Crypto Provider'
@@ -85,12 +91,12 @@ function Get-EmpreinteLocale {
     return $empreinte
 }
 
-# Contrôle d'un certificat : RSA >= 3072, SHA-256, usage étendu « signature de code » seul,
+# Contrôle d'un certificat : RSA >= 2048 (TPM) ou plus, SHA-256, usage étendu « signature de code » seul,
 # en cours de validité, au plus 3 ans (+ 1 jour de marge).
 function Test-CertificatConforme([System.Security.Cryptography.X509Certificates.X509Certificate2]$certificat) {
     $problemes = @()
     $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($certificat)
-    if (-not $rsa -or $rsa.KeySize -lt $TailleCle) { $problemes += "clé RSA de $TailleCle bits attendue" }
+    if (-not $rsa -or $rsa.KeySize -lt $TailleCleMinimale) { $problemes += "clé RSA de $TailleCleMinimale bits au moins attendue" }
     if ($certificat.SignatureAlgorithm.Value -ne '1.2.840.113549.1.1.11') { $problemes += 'signature SHA-256 avec RSA attendue' }
     $eku = $certificat.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' }
     $usages = @()
@@ -169,10 +175,11 @@ function Invoke-Creer {
     }
     $fournisseur = if ($SansTpm) { $FournisseurLogiciel } else { $FournisseurTpm }
     $exportable = if ($SansTpm) { 'Exportable' } else { 'NonExportable' }
+    $tailleCle = if ($SansTpm) { $TailleCleLogicielle } else { $TailleCleTpm }
     $parametres = @{
         Subject           = $Sujet
         KeyAlgorithm      = 'RSA'
-        KeyLength         = $TailleCle
+        KeyLength         = $tailleCle
         HashAlgorithm     = 'SHA256'
         KeyUsage          = 'DigitalSignature'
         KeyExportPolicy   = $exportable
@@ -183,17 +190,18 @@ function Invoke-Creer {
         # un second) ; pas une autorité de certification.
         TextExtension     = @("2.5.29.37={text}$OidSignatureCode", '2.5.29.19={critical}{text}ca=false')
     }
-    if (-not $PSCmdlet.ShouldProcess("Cert:\CurrentUser\My ($fournisseur, clé $exportable)", "Créer le certificat $Sujet RSA $TailleCle SHA-256, $DureeAnnees ans")) { return }
+    if (-not $PSCmdlet.ShouldProcess("Cert:\CurrentUser\My ($fournisseur, clé $exportable)", "Créer le certificat $Sujet RSA $tailleCle SHA-256, $DureeAnnees ans")) { return }
     try {
         $certificat = New-SelfSignedCertificate @parametres
     } catch {
-        # Beaucoup de TPM 2.0 (firmware Intel PTT / AMD fTPM, puces anciennes) ne gèrent que
-        # RSA 2048 : RSA 3072 y échoue (NTE_NOT_SUPPORTED, 0x80090029). Toute autre erreur
-        # (paramètre, extension, fournisseur) est rendue telle quelle, sans conseil sur le TPM.
+        # Un TPM qui refuse même RSA 2048 (NTE_NOT_SUPPORTED, 0x80090029 : TPM 1.2, puce
+        # désactivée) : message clair, rien de créé, jamais de repli silencieux vers une clé
+        # logicielle. Toute autre erreur (paramètre, extension, fournisseur) est rendue telle
+        # quelle, sans conseil sur le TPM.
         if ($SansTpm -or -not (Test-ErreurNonPriseEnCharge $_.Exception)) { throw }
-        Stop-Erreur ("le TPM de ce PC refuse de créer une clé RSA $TailleCle non exportable ($($_.Exception.Message)). " +
-            "Options (décision de l'utilisateur) : une clé matérielle (carte à puce, jeton PIV) qui gère RSA $TailleCle, " +
-            "ou -SansTpm (clé logicielle exportée dans un .pfx chiffré gardé hors ligne). Voir docs/build-deploy.md.")
+        Stop-Erreur ("le TPM de ce PC refuse de créer une clé RSA $tailleCle non exportable ($($_.Exception.Message)). " +
+            "Options (décision de l'utilisateur) : une clé matérielle (carte à puce, jeton PIV), " +
+            "ou -SansTpm (clé logicielle RSA $TailleCleLogicielle exportée dans un .pfx chiffré gardé hors ligne). Voir docs/build-deploy.md.")
     }
     $problemes = Test-CertificatConforme $certificat
     if ($problemes.Count -gt 0) {
