@@ -22,6 +22,14 @@ describe('estDossierMac', () => {
   it('reconnaît aussi la base sans clé sur ce PC (MESSAGE_BASE_SANS_CLE)', () => {
     expect(estDossierMac("Le dossier de données contient une base PCR Manager dont la clé n'est pas enregistrée sur ce PC : …")).toBe(true);
   });
+
+  it("reconnaît aussi la base d'un premier lancement interrompu (MESSAGE_PREMIER_LANCEMENT_INTERROMPU)", () => {
+    expect(
+      estDossierMac(
+        'Le premier lancement de PCR Manager sur ce PC a sans doute été interrompu avant le choix de la méthode de connexion : …',
+      ),
+    ).toBe(true);
+  });
 });
 
 describe('estReinitialisationInachevee', () => {

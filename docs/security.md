@@ -408,9 +408,14 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
   choix, la base créée (vide : aucune connexion n'était possible) est effacée au démarrage
   suivant, jamais une base dont la clé est connue, et seulement si son en-tête est celui noté
   dans le marqueur après sa création. Arrêt avant cette note (marqueur « 1 ») : la base n'est
-  jamais effacée, elle est refusée comme base sans clé (message : réinitialiser seulement si
-  aucune donnée n'a été saisie). Marqueur impossible à écrire : premier lancement refusé. Le
-  marqueur resté après le choix d'une méthode est retiré au démarrage suivant.
+  jamais effacée, elle est refusée avec un message propre (`PremierLancementInterrompu` :
+  réinitialiser seulement si le dossier n'a jamais été copié d'un autre ordinateur et si aucune
+  donnée n'a été saisie ; sans marqueur, `BaseSansCle` ne propose jamais cette exception).
+  Marqueur écrit durablement (`.tmp` puis renommage `MOVEFILE_WRITE_THROUGH`) ; impossible à
+  écrire : premier lancement refusé, message « dossier non accessible en écriture ». Le marqueur
+  est retiré AVANT l'activation de la première méthode (reposé si elle échoue) ; impossible à
+  retirer : activation refusée, rien n'est modifié. Un marqueur resté malgré tout (copié, par
+  exemple) est retiré au démarrage et à la connexion suivants.
 - **Pas de code de récupération** (décision W2) : si Hello ou le TPM change (carte mère, TPM
   effacé, compte Windows recréé), la clé ne se déchiffre plus. Un message clair l'explique ; la
   base reste sur le disque, jamais supprimée ; seule issue : réinitialiser (« EFFACER ») puis

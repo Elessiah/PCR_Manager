@@ -18,12 +18,19 @@ const DEBUT_MESSAGE_DOSSIER_MAC = "Ce dossier de données vient de l'ancienne ve
 /** Début du message d'une base dont la clé n'est pas sur ce PC (`MESSAGE_BASE_SANS_CLE`, backend Rust). */
 const DEBUT_MESSAGE_BASE_SANS_CLE = 'Le dossier de données contient une base PCR Manager dont la clé';
 
+/** Début du message d'une base d'un premier lancement interrompu (`MESSAGE_PREMIER_LANCEMENT_INTERROMPU`, backend Rust). */
+const DEBUT_MESSAGE_PREMIER_LANCEMENT_INTERROMPU = 'Le premier lancement de PCR Manager sur ce PC a sans doute été interrompu';
+
 /**
  * Vrai si l'erreur de démarrage signale un dossier de données copié d'un Mac ou d'un autre
  * ordinateur (base sans clé sur ce PC) : « Réessayer » échouera toujours.
  */
 export function estDossierMac(erreur: string): boolean {
-  return erreur.startsWith(DEBUT_MESSAGE_DOSSIER_MAC) || erreur.startsWith(DEBUT_MESSAGE_BASE_SANS_CLE);
+  return (
+    erreur.startsWith(DEBUT_MESSAGE_DOSSIER_MAC) ||
+    erreur.startsWith(DEBUT_MESSAGE_BASE_SANS_CLE) ||
+    erreur.startsWith(DEBUT_MESSAGE_PREMIER_LANCEMENT_INTERROMPU)
+  );
 }
 
 /** Vrai si l'erreur de démarrage signale une réinitialisation commencée et non terminée. */

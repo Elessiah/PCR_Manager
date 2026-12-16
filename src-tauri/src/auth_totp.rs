@@ -585,6 +585,11 @@ fn revoke(kc: &Keychain) -> Result<(), String> {
 /// Vrai si le mode TOTP est configuré.
 /// Marqueur présent → vrai sans lire le trousseau. Sinon l'élément du trousseau fait foi (lu au
 /// plus une fois, puis gardé en mémoire) et le marqueur est reposé s'il manquait.
+/// Toute erreur (`DossierMac`, `EtatInverifiable`, refus…) compte comme « TOTP actif » : ses
+/// appelants (déconnexion, `totp_setup_*`, `hello_activer`) l'utilisent comme garde « déjà
+/// protégé », donc un doute ferme la base et refuse toute configuration sans session (revue de
+/// sécurité W7, cycle 3). Pour afficher la raison d'un refus : `has_totp_checked` /
+/// `totp_disponible`.
 pub fn has_totp(kc: &Keychain) -> bool {
     has_totp_checked(kc).unwrap_or(true)
 }
@@ -1455,6 +1460,17 @@ mod tests {
         assert_eq!(totp_disponible(&kc), Err(crate::db::MESSAGE_DOSSIER_MAC.to_string()));
         assert_eq!(store.reads(), 0);
         assert!(!kc.totp_marker());
+    }
+
+    #[test]
+    fn has_totp_dossier_mac_considere_protege_sans_lecture() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(crate::db::ANCIEN_FICHIER_MAC), [4u8; 97]).unwrap();
+        let store = FakeStore::with(&[]);
+        let kc = keychain(&store, dir.path());
+
+        assert!(has_totp(&kc), "garde « déjà protégé » : aucune configuration sans session");
+        assert_eq!(store.reads(), 0);
     }
 
     #[test]

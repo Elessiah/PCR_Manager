@@ -53,6 +53,12 @@ pub const FICHIERS_PROTECTION: &[&str] =
     &[FICHIER_TOTP, FICHIER_HELLO, "cle_totp.bin.tmp", "cle_hello.bin.tmp", FICHIER_BASE_SANS_METHODE, FICHIER_BASE_SANS_METHODE_TMP];
 /// Windows Hello déjà actif : une nouvelle activation remplacerait la clé Hello du fichier.
 pub const MESSAGE_HELLO_DEJA_ACTIF: &str = "Windows Hello est déjà actif sur ce poste.";
+/// Marqueur du premier lancement impossible à écrire (dossier de données non inscriptible) :
+/// premier lancement refusé, rien n'est créé (revue de sécurité W7, cycle 3).
+pub const MESSAGE_MARQUEUR_IMPOSSIBLE: &str = "Le dossier de données de PCR Manager n'est pas accessible en écriture : le premier lancement ne peut pas continuer et rien n'a été créé. Fermez les autres programmes qui pourraient utiliser ce dossier (antivirus, synchronisation), puis relancez PCR Manager. Si le message revient, redémarrez Windows.";
+/// Marqueur du premier lancement impossible à retirer avant l'activation de la première
+/// méthode : activation refusée, rien n'est modifié (revue de sécurité W7, cycle 3).
+pub const MESSAGE_MARQUEUR_BLOQUE: &str = "Un fichier du dossier de données de PCR Manager est bloqué (« base_sans_methode ») : la méthode de connexion n'a pas été activée et rien n'a été modifié. Fermez les autres programmes qui pourraient utiliser ce dossier (antivirus, synchronisation), puis réessayez. Si le message revient, redémarrez Windows.";
 
 /// Nom de la clé TPM de la méthode TOTP.
 pub const CLE_TPM_TOTP: &str = "PCRManager-cle-totp";
@@ -511,12 +517,33 @@ impl MagasinProtege {
         let Some(entete) = entete_base(dir) else {
             return;
         };
-        let tmp = dir.join(FICHIER_BASE_SANS_METHODE_TMP);
-        let _ = std::fs::remove_file(&tmp);
-        if crate::fichiers_prives::ecrire_fichier_prive(&tmp, entete.as_bytes()).is_err()
-            || crate::fichiers_prives::renommer_durable(&tmp, &marqueur).is_err()
-        {
-            let _ = std::fs::remove_file(&tmp);
+        let _ = ecrire_marqueur(dir, entete.as_bytes());
+    }
+
+    /// Avant l'activation de la PREMIÈRE méthode (aucune méthode active) : retire le marqueur du
+    /// premier lancement et rend sa note, pour la reposer si l'activation échoue. Marqueur
+    /// illisible ou impossible à retirer : erreur, l'activation est refusée et rien n'est
+    /// modifié. Jamais de base remplie sous un marqueur resté : une perte ultérieure des fichiers
+    /// de méthode la ferait effacer (revue de sécurité W7, cycle 3).
+    fn retirer_marqueur_avant_activation(&self) -> Result<Option<Vec<u8>>, StoreError> {
+        let marqueur = self.chemin(FICHIER_BASE_SANS_METHODE)?;
+        let bloque = |e: std::io::Error| StoreError(format!("{MESSAGE_MARQUEUR_BLOQUE} (détail : {})", e.kind()));
+        let note = match std::fs::read(&marqueur) {
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(bloque(e)),
+        };
+        std::fs::remove_file(&marqueur).map_err(bloque)?;
+        Ok(Some(note))
+    }
+
+    /// Activation échouée : repose le marqueur retiré par `retirer_marqueur_avant_activation`
+    /// (la base reste effaçable au lancement suivant). Échec : marqueur absent, la base est alors
+    /// refusée comme base sans clé, jamais effacée.
+    fn restaurer_marqueur(&self, note: Option<Vec<u8>>) {
+        let (Some(note), Ok(dir)) = (note, self.dossier()) else { return };
+        if !self.existe(FICHIER_BASE_SANS_METHODE) {
+            let _ = ecrire_marqueur(dir, &note);
         }
     }
 
@@ -651,9 +678,18 @@ impl MagasinProtege {
             // supprimerait cet élément et le code avec lui.
             return Err(StoreError(MESSAGE_TOTP_NON_MIGRE.into()));
         }
-        let attestation = p.hello_creer().map_err(|e| StoreError(e.0))?;
+        // Première méthode : marqueur du premier lancement retiré AVANT (reposé si échec).
+        let note = if self.methodes().totp { None } else { self.retirer_marqueur_avant_activation()? };
+        let attestation = match p.hello_creer() {
+            Ok(a) => a,
+            Err(e) => {
+                self.restaurer_marqueur(note);
+                return Err(StoreError(e.0));
+            }
+        };
         if attestation == Attestation::Logicielle {
             let _ = p.hello_supprimer();
+            self.restaurer_marqueur(note);
             return Err(StoreError(MESSAGE_HELLO_LOGICIEL.into()));
         }
         let defi = aleatoire::<32>();
@@ -678,6 +714,7 @@ impl MagasinProtege {
             Err(e) => {
                 let _ = p.hello_supprimer();
                 let _ = p.tpm_supprimer(CLE_TPM_HELLO);
+                self.restaurer_marqueur(note);
                 return Err(e);
             }
         };
@@ -755,6 +792,20 @@ impl MagasinProtege {
     }
 }
 
+/// Écrit le marqueur du premier lancement : fichier privé neuf `.tmp` (jamais à travers un lien,
+/// contenu synchronisé) puis renommage durable (`MOVEFILE_WRITE_THROUGH`) : un arrêt brutal
+/// laisse l'ancien marqueur ou le nouveau, jamais un marqueur vide.
+fn ecrire_marqueur(dir: &Path, contenu: &[u8]) -> std::io::Result<()> {
+    let tmp = dir.join(FICHIER_BASE_SANS_METHODE_TMP);
+    let _ = std::fs::remove_file(&tmp);
+    let r = crate::fichiers_prives::ecrire_fichier_prive(&tmp, contenu)
+        .and_then(|_| crate::fichiers_prives::renommer_durable(&tmp, &dir.join(FICHIER_BASE_SANS_METHODE)));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
 /// Les 16 premiers octets de `pcr.db` (sel SQLCipher, aléatoire à chaque création) en
 /// hexadécimal : identifie une base sans rien en lire d'autre. `None` si illisible ou trop courte.
 fn entete_base(dir: &Path) -> Option<String> {
@@ -824,27 +875,37 @@ impl SecretStore for MagasinProtege {
             // marqueur permet d'effacer au lancement suivant la base vide créée avec cette clé.
             // Marqueur impossible à écrire : refus (aucune base créée), sinon la base vide serait
             // refusée à chaque lancement suivant (revue de sécurité W7, cycle 2).
+            // Écriture durable (`.tmp` puis renommage `MOVEFILE_WRITE_THROUGH`) : jamais de base
+            // sur le disque sans son marqueur après une coupure (revue W7, cycle 3).
             let dir = self.dossier()?;
-            std::fs::create_dir_all(dir).map_err(|e| StoreError(e.kind().to_string()))?;
-            let marqueur = dir.join(FICHIER_BASE_SANS_METHODE);
-            if !marqueur.is_file() {
-                crate::fichiers_prives::ecrire_fichier_prive(&marqueur, b"1")
-                    .map_err(|e| StoreError(format!("écriture du marqueur de premier lancement : {}", e.kind())))?;
+            let impossible = |e: std::io::Error| StoreError(format!("{MESSAGE_MARQUEUR_IMPOSSIBLE} (détail : {})", e.kind()));
+            std::fs::create_dir_all(dir).map_err(impossible)?;
+            if !self.existe(FICHIER_BASE_SANS_METHODE) {
+                ecrire_marqueur(dir, b"1").map_err(impossible)?;
             }
             self.memoire.lock().en_attente = Some(Zeroizing::new(value.to_string()));
             return Ok(());
         }
-        if m.hello {
-            self.reecrire_hello(value)?;
-            self.memoire.lock().lu_par_hello = Some(Zeroizing::new(value.to_string()));
-        }
-        if totp_voulu {
-            self.ecrire_totp(value)?;
-        } else if m.totp {
-            // Code TOTP retiré, Hello reste actif (vérifié ci-dessus).
-            std::fs::remove_file(self.chemin(FICHIER_TOTP)?)
-                .map_err(|e| StoreError(e.kind().to_string()))?;
-            let _ = self.protecteur.tpm_supprimer(CLE_TPM_TOTP);
+        // Première méthode (code TOTP au premier lancement) : marqueur retiré AVANT.
+        let note = if m.hello || m.totp { None } else { self.retirer_marqueur_avant_activation()? };
+        let ecrit = (|| {
+            if m.hello {
+                self.reecrire_hello(value)?;
+                self.memoire.lock().lu_par_hello = Some(Zeroizing::new(value.to_string()));
+            }
+            if totp_voulu {
+                self.ecrire_totp(value)?;
+            } else if m.totp {
+                // Code TOTP retiré, Hello reste actif (vérifié ci-dessus).
+                std::fs::remove_file(self.chemin(FICHIER_TOTP)?)
+                    .map_err(|e| StoreError(e.kind().to_string()))?;
+                let _ = self.protecteur.tpm_supprimer(CLE_TPM_TOTP);
+            }
+            Ok(())
+        })();
+        if let Err(e) = ecrit {
+            self.restaurer_marqueur(note);
+            return Err(e);
         }
         self.memoire.lock().en_attente = None;
         self.retirer_marqueur_sans_methode();
@@ -1712,7 +1773,7 @@ mod tests {
         assert!(!m2.base_sans_methode_a_effacer());
         assert_eq!(
             kc2.with_secrets(Creation::CreateIfMissing, |_| ()).unwrap_err(),
-            crate::keychain::LoadError::BaseSansCle,
+            crate::keychain::LoadError::PremierLancementInterrompu,
             "refus explicite, aucune nouvelle clé"
         );
         assert!(b.existe("pcr.db"));
@@ -1747,8 +1808,122 @@ mod tests {
 
         let resultat = m.set(ACCOUNT_SECRETS, &json("k", None));
 
-        assert!(resultat.unwrap_err().0.contains("marqueur de premier lancement"));
+        assert!(resultat.unwrap_err().0.starts_with(MESSAGE_MARQUEUR_IMPOSSIBLE));
         assert!(m.memoire.lock().en_attente.is_none());
+    }
+
+    // ── Revue de sécurité W7, cycle 3 : marqueur du premier lancement ──
+
+    /// Premier lancement (clé en mémoire, marqueur « 1 ») puis marqueur remplacé par un dossier :
+    /// ni lisible comme fichier ni supprimable par `remove_file`.
+    fn marqueur_bloque(b: &Banc) {
+        let marqueur = b.dir.path().join(FICHIER_BASE_SANS_METHODE);
+        std::fs::remove_file(&marqueur).unwrap();
+        std::fs::create_dir(&marqueur).unwrap();
+    }
+
+    #[test]
+    fn set_premier_lancement_marqueur_ecrit_sans_tmp_restant() {
+        let b = Banc::new(true, true, &[]);
+        let (m, _) = b.ouvrir();
+
+        m.set(ACCOUNT_SECRETS, &json("k", None)).unwrap();
+
+        assert_eq!(std::fs::read(b.dir.path().join(FICHIER_BASE_SANS_METHODE)).unwrap(), b"1");
+        assert!(!b.dir.path().join(FICHIER_BASE_SANS_METHODE_TMP).exists());
+    }
+
+    #[test]
+    fn activer_hello_premiere_methode_succes_marqueur_retire() {
+        let b = Banc::new(true, true, &[]);
+        let (m, kc) = b.ouvrir();
+        let j = kc.json_actuel(Creation::CreateIfMissing).unwrap();
+        assert!(b.existe(FICHIER_BASE_SANS_METHODE));
+
+        m.activer_hello(&j).unwrap();
+
+        assert!(!b.existe(FICHIER_BASE_SANS_METHODE));
+    }
+
+    #[test]
+    fn activer_hello_premiere_methode_marqueur_bloque_refuse_sans_rien_modifier() {
+        let b = Banc::new(true, true, &[]);
+        let (m, kc) = b.ouvrir();
+        let j = kc.json_actuel(Creation::CreateIfMissing).unwrap();
+        marqueur_bloque(&b);
+
+        let resultat = m.activer_hello(&j);
+
+        assert!(resultat.unwrap_err().0.starts_with(MESSAGE_MARQUEUR_BLOQUE));
+        assert!(!b.existe(FICHIER_HELLO));
+        assert!(b.p.cle_hello.lock().is_none(), "aucune clé Hello créée");
+        assert!(m.memoire.lock().en_attente.is_some(), "clé du premier lancement gardée");
+    }
+
+    #[test]
+    fn activer_hello_premiere_methode_echec_signature_repose_le_marqueur() {
+        let b = Banc::new(true, true, &[]);
+        let (m, kc) = b.ouvrir();
+        let j = kc.json_actuel(Creation::CreateIfMissing).unwrap();
+        make_db(b.dir.path(), &cle(&kc));
+        m.noter_base_sans_methode();
+        let note = std::fs::read(b.dir.path().join(FICHIER_BASE_SANS_METHODE)).unwrap();
+        b.p.refuser_signature.store(true, Ordering::SeqCst);
+
+        assert!(m.activer_hello(&j).is_err());
+
+        assert!(!b.existe(FICHIER_HELLO));
+        assert_eq!(std::fs::read(b.dir.path().join(FICHIER_BASE_SANS_METHODE)).unwrap(), note);
+    }
+
+    #[test]
+    fn set_premiere_methode_totp_echec_repose_le_marqueur() {
+        let b = Banc::new(false, false, &[]);
+        let (m, _) = b.ouvrir();
+        m.set(ACCOUNT_SECRETS, &json("k", None)).unwrap();
+
+        let resultat = m.set(ACCOUNT_SECRETS, &json("k", Some("S")));
+
+        assert_eq!(resultat.unwrap_err().0, MESSAGE_TPM_ABSENT);
+        assert!(!b.existe(FICHIER_TOTP));
+        assert_eq!(std::fs::read(b.dir.path().join(FICHIER_BASE_SANS_METHODE)).unwrap(), b"1");
+    }
+
+    #[test]
+    fn set_premiere_methode_totp_marqueur_bloque_refuse_sans_rien_ecrire() {
+        let b = Banc::new(true, false, &[]);
+        let (m, _) = b.ouvrir();
+        m.set(ACCOUNT_SECRETS, &json("k", None)).unwrap();
+        marqueur_bloque(&b);
+
+        let resultat = m.set(ACCOUNT_SECRETS, &json("k", Some("S")));
+
+        assert!(resultat.unwrap_err().0.starts_with(MESSAGE_MARQUEUR_BLOQUE));
+        assert!(!b.existe(FICHIER_TOTP));
+    }
+
+    #[test]
+    fn set_premiere_methode_totp_succes_marqueur_retire() {
+        let b = Banc::new(true, false, &[]);
+        let (m, _) = b.ouvrir();
+        m.set(ACCOUNT_SECRETS, &json("k", None)).unwrap();
+
+        m.set(ACCOUNT_SECRETS, &json("k", Some("S"))).unwrap();
+
+        assert!(b.existe(FICHIER_TOTP));
+        assert!(!b.existe(FICHIER_BASE_SANS_METHODE));
+    }
+
+    #[test]
+    fn migrate_premier_lancement_marqueur_impossible_message_dossier_non_inscriptible() {
+        let b = Banc::new(true, true, &[]);
+        std::fs::create_dir(b.dir.path().join(FICHIER_BASE_SANS_METHODE)).unwrap();
+        let (_, kc) = b.ouvrir();
+
+        let erreur = kc.with_secrets(Creation::CreateIfMissing, |_| ()).unwrap_err();
+
+        assert!(matches!(erreur, crate::keychain::LoadError::DossierNonInscriptible(_)));
+        assert!(erreur.message().starts_with(MESSAGE_MARQUEUR_IMPOSSIBLE), "{}", erreur.message());
     }
 
     #[test]

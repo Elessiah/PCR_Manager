@@ -209,10 +209,21 @@ pub enum LoadError {
     /// Dossier copié depuis l'ancienne version macOS (`db::refuser_dossier_mac`) : contrôlé SOUS
     /// le verrou des secrets, avant toute lecture ou migration (revue de sécurité W7, cycle 2).
     DossierMac,
+    /// Comme `BaseSansCle`, mais le marqueur du premier lancement est présent : la base a sans
+    /// doute été créée par un premier lancement interrompu (clé gardée en mémoire seulement).
+    /// Message distinct : l'exception « rien à perdre » n'est jamais montrée pour un dossier sans
+    /// ce marqueur (copié d'un autre ordinateur ; revue de sécurité W7, cycle 3). Rien modifié.
+    PremierLancementInterrompu,
+    /// Premier lancement : le marqueur du premier lancement n'a pas pu être écrit (dossier de
+    /// données non inscriptible) ; message `protection_cle::MESSAGE_MARQUEUR_IMPOSSIBLE`, rien créé.
+    DossierNonInscriptible(String),
 }
 
 /// Message de `LoadError::BaseSansCle`.
-pub const MESSAGE_BASE_SANS_CLE: &str = "Le dossier de données contient une base PCR Manager dont la clé n'est pas enregistrée sur ce PC (dossier copié depuis un Mac ou un autre ordinateur, ou clé perdue) : elle ne peut pas être ouverte. Rien n'a été modifié.\n1. Sur l'ordinateur d'origine, faites une sauvegarde chiffrée (.pcrexp).\n2. Sur ce PC, cliquez « Code perdu ? Réinitialiser l'application » : cela efface définitivement ce dossier, d'où l'étape 1.\n3. Importez la sauvegarde .pcrexp.\nSans sauvegarde .pcrexp, ne réinitialisez pas : gardez ce dossier. Seule exception : si vous n'avez jamais saisi de données sur ce PC (premier lancement interrompu avant le choix de la connexion), la réinitialisation ne fait rien perdre.";
+pub const MESSAGE_BASE_SANS_CLE: &str = "Le dossier de données contient une base PCR Manager dont la clé n'est pas enregistrée sur ce PC (dossier copié depuis un Mac ou un autre ordinateur, ou clé perdue) : elle ne peut pas être ouverte. Rien n'a été modifié.\n1. Sur l'ordinateur d'origine, faites une sauvegarde chiffrée (.pcrexp).\n2. Sur ce PC, cliquez « Code perdu ? Réinitialiser l'application » : cela efface définitivement ce dossier, d'où l'étape 1.\n3. Importez la sauvegarde .pcrexp.\nSans sauvegarde .pcrexp, ne réinitialisez pas : gardez ce dossier.";
+
+/// Message de `LoadError::PremierLancementInterrompu`.
+pub const MESSAGE_PREMIER_LANCEMENT_INTERROMPU: &str = "Le premier lancement de PCR Manager sur ce PC a sans doute été interrompu avant le choix de la méthode de connexion : la base créée à ce moment ne peut plus être ouverte (sa clé n'était gardée qu'en mémoire). Rien n'a été modifié.\nSi ce dossier n'a jamais été copié depuis un autre ordinateur et qu'aucune donnée n'a jamais été saisie dans PCR Manager sur ce PC, cliquez « Code perdu ? Réinitialiser l'application » : rien ne sera perdu.\nSinon, ne réinitialisez pas : faites d'abord une sauvegarde chiffrée (.pcrexp) sur l'ordinateur d'origine, car la réinitialisation efface définitivement ce dossier.";
 
 /// Vrai si `pcr.db` existe et n'est pas vide dans `dir`. Erreur autre que « absent » : `Err`.
 fn base_non_vide(dir: &std::path::Path) -> Result<bool, ()> {
@@ -236,6 +247,8 @@ impl LoadError {
             LoadError::ReinitialisationInachevee => crate::reinitialisation::MESSAGE_INACHEVEE.into(),
             LoadError::BaseSansCle => MESSAGE_BASE_SANS_CLE.into(),
             LoadError::DossierMac => crate::db::MESSAGE_DOSSIER_MAC.into(),
+            LoadError::PremierLancementInterrompu => MESSAGE_PREMIER_LANCEMENT_INTERROMPU.into(),
+            LoadError::DossierNonInscriptible(m) => m.clone(),
             LoadError::KeyConflictUnverified => "Migration des secrets de PCR Manager inachevée : la clé de la base enregistrée dans l'élément « secrets_v2 » diffère de celle de l'ancien élément « db_encryption_key », et la base n'a pas pu être ouverte pour savoir laquelle est la bonne (base occupée ou dossier inaccessible). La base reste fermée, rien n'a été modifié et aucune donnée n'est perdue. Fermez les autres programmes qui utilisent la base, vérifiez que le dossier de données de PCR Manager est accessible en écriture, puis relancez PCR Manager.".into(),
         }
     }
@@ -538,11 +551,22 @@ impl Keychain {
             // côté et remplacée par une base vide sans rien dire) ; refus explicite, rien modifié.
             match base_non_vide(&self.dir) {
                 Ok(false) => {}
+                Ok(true) if self.dir.join(crate::protection_cle::FICHIER_BASE_SANS_METHODE).exists() => {
+                    return Err(LoadError::PremierLancementInterrompu)
+                }
                 Ok(true) => return Err(LoadError::BaseSansCle),
                 Err(()) => return Err(LoadError::EtatInverifiable),
             }
             // Première installation : la clé doit être enregistrée avant de créer la base.
-            self.write_verified(&secrets).map_err(LoadError::Denied)?;
+            // Marqueur du premier lancement impossible à écrire : message propre (pas un refus du
+            // Gestionnaire d'identifiants), rien n'est créé.
+            self.write_verified(&secrets).map_err(|m| {
+                if m.starts_with(crate::protection_cle::MESSAGE_MARQUEUR_IMPOSSIBLE) {
+                    LoadError::DossierNonInscriptible(m)
+                } else {
+                    LoadError::Denied(m)
+                }
+            })?;
             return Ok(secrets);
         }
         // Le marqueur est posé AVANT l'écriture : un arrêt brutal après l'écriture laisse une
@@ -729,7 +753,13 @@ impl Keychain {
     /// Écrit l'élément combiné puis le relit : l'écriture n'est acquise que si la relecture
     /// redonne exactement le même contenu.
     fn write_verified(&self, s: &Secrets) -> Result<(), String> {
-        let denied = |e: StoreError| LoadError::Denied(e.0).message();
+        let denied = |e: StoreError| {
+            if e.0.starts_with(crate::protection_cle::MESSAGE_MARQUEUR_IMPOSSIBLE) {
+                e.0
+            } else {
+                LoadError::Denied(e.0).message()
+            }
+        };
         self.store.set(ACCOUNT_SECRETS, &s.to_json()).map_err(denied)?;
         match self.store.get(ACCOUNT_SECRETS).map_err(denied)? {
             Some(raw) if Secrets::parse(&raw).as_ref() == Some(s) => Ok(()),
@@ -883,6 +913,38 @@ pub(crate) mod tests {
         let kc = keychain(&store, dir.path());
 
         assert_eq!(db_key(&kc, Creation::CreateIfMissing).unwrap(), "old-key");
+    }
+
+    // Revue de sécurité W7, cycle 3 : l'exception « rien à perdre » n'est montrée qu'avec le
+    // marqueur du premier lancement, jamais pour un dossier copié sans ce marqueur.
+    #[test]
+    fn migrate_base_non_vide_avec_marqueur_premier_lancement_interrompu() {
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "cle-perdue");
+        std::fs::write(dir.path().join(crate::protection_cle::FICHIER_BASE_SANS_METHODE), b"1").unwrap();
+        let store = FakeStore::with(&[]);
+        let kc = keychain(&store, dir.path());
+
+        let resultat = db_key(&kc, Creation::CreateIfMissing);
+
+        assert_eq!(resultat, Err(LoadError::PremierLancementInterrompu));
+        assert!(store.items.lock().is_empty(), "aucune clé générée");
+        assert!(dir.path().join("pcr.db").exists());
+    }
+
+    #[test]
+    fn premier_lancement_interrompu_message_conditionne_a_un_dossier_jamais_copie() {
+        let m = LoadError::PremierLancementInterrompu.message();
+        assert!(m.contains("Rien n'a été modifié"));
+        assert!(m.contains("n'a jamais été copié depuis un autre ordinateur"));
+        assert!(m.contains("ne réinitialisez pas"));
+    }
+
+    #[test]
+    fn base_sans_cle_message_sans_exception_rien_a_perdre() {
+        let m = LoadError::BaseSansCle.message();
+        assert!(!m.contains("rien ne sera perdu"));
+        assert!(!m.contains("ne fait rien perdre"));
     }
 
     #[test]
