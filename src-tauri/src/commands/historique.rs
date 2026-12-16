@@ -182,6 +182,7 @@ pub async fn historique_controles(
     session: tauri::State<'_, auth_totp::SessionState>,
     state: tauri::State<'_, DbState>,
 ) -> Result<HistoriqueControles, String> {
+    auth_totp::ensure_authenticated(&session)?;
     historique_controles_pour(&session, &state, etablissement_id, appareil_id)
 }
 

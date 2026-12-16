@@ -162,13 +162,13 @@ une ancienne clé refusée garde toujours la connexion bloquée (décision du lo
   l'effacement, ni garder un secret TOTP en attente généré avant. Tant que le marqueur existe,
   aucune lecture du magasin des secrets n'a lieu : le contrôle est refait dans `Keychain::load`, sous le
   verrou des secrets que l'effacement du magasin des secrets prend aussi (un appel sans `StartupLock`, par
-  exemple `totp_available` ou `logout`, qui attendait ce verrou trouve le marqueur et ne relit
+  exemple `logout`, qui attendait ce verrou trouve le marqueur et ne relit
   rien), et `has_totp_checked` répond « protégé » :
   aucune migration ne réécrit `secrets_v2` ni un fichier d'état depuis un ancien élément pas
   encore effacé, et aucune nouvelle configuration n'est proposée (`totp_setup_start` affiche
   alors le message de réinitialisation inachevée). Dossier de données introuvable ou illisible
   (aucune réinitialisation commencée) : le magasin des secrets n'est ni lu ni écrit, aucun fichier d'état
-  n'est écrit (jamais dans le dossier courant) et `totp_available` / `totp_setup_start` rendent
+  n'est écrit (jamais dans le dossier courant) et `startup_open_db` / `totp_setup_start` rendent
   le message « Rien n'a été effacé » au lieu d'inventer un mode TOTP. Le marqueur `totp_actif` n'est reposé par une lecture du magasin des secrets que sous le
   verrou des secrets, que la réinitialisation prend pour vider le magasin des secrets : il ne peut pas
   réapparaître après l'étape 6. Les écritures de documents se font sous le verrou de la base, que la
@@ -363,9 +363,18 @@ l'environnement WebView2 et les réglages de saisie automatique (échec fermé, 
   compte administrateur la lance, les données de l'utilisateur restent), par une suppression
   ordinaire (pas d'effacement sûr ; BitLocker protège le disque) et sans toucher aux clés TPM ni
   à la clé Windows Hello : pour tout effacer, lancer d'abord « EFFACER » dans l'application.
-- **Signature** : voir `build-deploy.md` (certificat auto-signé RSA 3072 réservé à la signature
-  de code, clé non exportable dans le TPM du PC de signature, signature locale sans horodatage
+- **Signature** : voir `build-deploy.md` (certificat auto-signé réservé à la signature de code,
+  clé RSA 2048 non exportable dans le TPM du PC de signature, signature locale sans horodatage
   en ligne, signature Authenticode de l'installeur WebView2 en cache vérifiée avant).
+  **Limite acceptée** (décision utilisateur du 16/12/2026) : RSA 2048 et non 3072, car la
+  plupart des TPM 2.0 (firmware Intel PTT, AMD fTPM) ne créent pas de clé RSA 3072. RSA 2048
+  reste admis pour la signature de code (environ 112 bits de sécurité classique) ; une
+  signature ne protège aucune donnée et ne peut pas être « déchiffrée plus tard », et la clé
+  non exportable dans le TPM vaut mieux qu'une clé 3072 logicielle copiable. Le certificat dure
+  3 ans ; au renouvellement, passer à 3072 si le TPM le permet. Sans TPM (`-SansTpm`) : clé
+  logicielle RSA 3072. La règle « 3072 pour une clé logicielle » n'est vérifiable que sur le
+  PC de signature : sur le Dell, un `.cer` ne dit pas où vit la clé, seuls RSA 2048 au moins et
+  l'empreinte (à comparer) sont contrôlés.
 
 ## Clé de la base sous Windows : Windows Hello et TPM (lot W2, 15/12/2026)
 
@@ -437,8 +446,13 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
   `methodes_connexion` (rend seulement les méthodes actives et disponibles, aucune donnée ni
   secret lu), `hello_login` et `totp_login` (ce sont les connexions), `totp_setup_*` et
   `hello_activer` au **premier lancement seulement** (aucune méthode active, aucun ancien
-  élément DPAPI portant un code TOTP : sinon session et confirmation récente exigées). Liste
-  complète des commandes sans session : CLAUDE.md, « Auth guard » (réécrite au lot W7).
+  élément DPAPI portant un code TOTP : sinon session et confirmation récente exigées),
+  `compteur_totp_creer` (crée seulement le compteur d'échecs du TPM avec la confirmation de
+  Windows, ne lit ni ne rend aucune donnée ; sans session, permis seulement au premier lancement
+  ou quand un code TOTP est configuré, jamais pour Windows Hello seul ; voir « Compteur d'échecs
+  TOTP »). Liste complète des commandes sans session (audit du lot W7 : `ping`, `init_db` et
+  `totp_available` retirées) : CLAUDE.md, « Auth guard », figée par le test Rust
+  `tests_commandes_sans_session`.
 - **Chaque méthode suffit seule** : avec Hello et TOTP actifs, un `cle_totp.bin` illisible
   n'empêche pas la connexion par Hello (copie déchiffrée par Hello utilisée) ; rien n'est
   supprimé. Hello n'est pas activé tant que le code TOTP d'une installation W1 est encore dans
@@ -453,26 +467,96 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
   `echecs_totp.bin` (dossier privé, format `PCRW` algorithme 3, AES-256-GCM sous une clé
   enveloppée par la clé TPM `PCRManager-echecs-totp`). Le compteur ne recule jamais : remettre
   une ancienne copie de la référence donne plus d'échecs, pas moins ; supprimer l'index et le
-  recréer ne le fait pas reculer (le TPM part de la plus grande valeur connue). Référence
+  recréer ne le fait pas reculer (le TPM part de la plus grande valeur connue), mais un
+  administrateur qui supprime l'index **et** la référence remet les échecs à zéro (index neuf :
+  référence posée à sa valeur) ; il est hors du modèle (voir plus bas). Référence
   absente alors que le code est configuré, illisible ou plus haute que le compteur : 9 échecs
   (attente la plus longue, 300 s), donc la supprimer ne fait gagner aucun temps. À partir de 5
   échecs, attente de 30 s doublée jusqu'à 300 s ; au lancement suivant, la première tentative
   impose d'abord l'attente due aux échecs déjà comptés. Remise à zéro : référence mise à la
-  valeur du compteur après un code juste ; « EFFACER » efface la référence (et supprime l'index
-  du TPM, sans bloquer la réinitialisation s'il ne peut pas l'être). Aucune donnée personnelle
+  valeur du compteur après un code juste ; « EFFACER » efface la référence et sa clé TPM, et
+  **garde l'index** (le supprimer exigerait des droits d'administrateur ; il ne recule jamais) :
+  la configuration suivante du code réutilise l'index s'il est exactement le nôtre et repart de
+  sa valeur actuelle (aucune élévation). Aucune donnée personnelle
   ne passe par le TPM. Une seule vérification de code à la fois (connexion, confirmation,
   configuration). Le code est comparé en temps constant, sans copie du code attendu dans une
   chaîne. Code TOTP d'une installation du lot W1 migré au démarrage : la référence est posée
   tout de suite (aucun échec), pas d'attente de 5 min à la première connexion. Référence
   absente sur un TPM neuf (compteur sous 9) : le compteur est d'abord augmenté jusqu'à 9.
   `TPM_RC_NV_RATE` : nouvel essai après 1 s (au plus ~5 s), les autres avertissements après
-  100 ms. **Création de l'index bloquée** : sur le Dell (15/12/2026), TBS refuse
-  `TPM2_NV_DefineSpace` à un processus non élevé (`TPM_E_COMMAND_BLOCKED`, 0x80280400, liste
-  de blocage de Windows ; `NV_Increment`/`NV_Read` passent). Le code TOTP est alors refusé
-  avec un message dédié (jamais de repli logiciel). **Décision requise** : créer l'index une
-  fois avec des droits d'administrateur (installeur par machine, ou invite UAC à la
-  configuration du TOTP). Le TOTP n'est jamais disponible sans TPM (repli logiciel de
-  développement compris). Limites acceptées : l'index est créé avec l'autorisation vide de la
+  100 ms. **Création de l'index par un assistant élevé** (décision utilisateur du 16/12/2026) :
+  TBS refuse `TPM2_NV_DefineSpace` à un processus non élevé (`TPM_E_COMMAND_BLOCKED`,
+  0x80280400, constaté sur le Dell le 15/12/2026 ; `NV_Increment`/`NV_Read` passent).
+  L'application ne crée donc jamais l'index elle-même. À la configuration du code (ou à la
+  connexion d'une installation du lot W1 qui a un code sans index), l'interface explique que
+  Windows va demander une confirmation, puis `compteur_totp_creer` relance l'exécutable de
+  l'application par `ShellExecuteExW` (verbe « runas » : invite UAC, ou identifiants d'un
+  administrateur sur un compte standard) avec **un seul argument fixe**
+  (`--pcr-creer-compteur-tpm`, `assistant_compteur.rs`). Dans ce mode, `main` s'arrête avant
+  Tauri : aucune fenêtre, aucune base, aucun fichier lu ou écrit, aucun journal, aucune donnée
+  reçue de l'appelant (index et attributs sont des constantes ; tout autre argument, ou un
+  argument interne `--pcr-…` inconnu, est refusé avec un code de sortie). L'assistant crée
+  l'index (owner, AUTHWRITE | AUTHREAD | NO_DA, type compteur, SHA-256, sans politique,
+  8 octets) et sort. L'application non élevée ne croit pas le code de sortie : elle **relit la
+  zone publique** et n'utilise l'index que s'il est exactement conforme (seul TPMA_NV_WRITTEN
+  peut s'ajouter) ; un index déjà présent avec d'autres attributs, une politique, un autre
+  algorithme ou une autre taille est refusé, jamais réutilisé (message clair). Refus de l'invite
+  ou compte non administrateur : message clair, code TOTP non configuré, Windows Hello intact,
+  rien d'écrit. Un index neuf pose la référence d'un code déjà configuré (migration W1 : aucune
+  attente) ; un index réutilisé ne la pose jamais ; aucun code configuré, ou réinitialisation
+  commencée pendant la demande (même terminée, génération relue sous le verrou) : rien n'est
+  écrit. Après un refus ou un échec, nouvelle demande refusée pendant 10 s (pas d'invites UAC
+  enchaînées par un appel répété). Référence d'un code migré du lot W1 posée sur un fil à part
+  sous le verrou de démarrage (jamais de commande du TPM sur le fil principal). Augmentation
+  jusqu'à 9 sur un TPM neuf : au plus 9 commandes, la valeur doit monter à chaque fois, sinon
+  compteur indisponible (jamais de boucle sans fin). Une seule demande à la fois ; sans session,
+  la création n'est permise que pour la première configuration ou une installation avec code
+  TOTP. Le message « compteur pas encore créé » reste le repli à la connexion. Le TOTP n'est
+  jamais disponible sans TPM (repli logiciel de développement compris).
+  **Modèle de menace de l'assistant** : un administrateur peut tout (supprimer l'index, effacer
+  le TPM, lire la mémoire) ; il est hors du modèle, comme pour BitLocker. Un programme
+  malveillant sous le compte de l'utilisateur, non élevé : il peut lancer lui-même l'assistant,
+  ce qui ne fait qu'afficher une invite UAC et créer au plus le même index (aucune donnée, aucun
+  effet sur les échecs déjà comptés) ; il peut afficher sa propre invite UAC à tout moment, avec
+  ou sans PCR Manager (l'invite montre le programme et l'éditeur : à vérifier par
+  l'utilisateur) ; il ne peut ni supprimer l'index ni le faire reculer, ni en créer un faux
+  (création réservée à un processus élevé). S'il peut remplacer l'exécutable de l'application
+  (installation dans un dossier de l'utilisateur), l'invite UAC lancerait son code élevé : c'est
+  le cas général de toute élévation d'un programme modifiable par l'utilisateur. Même cas pour
+  une DLL déposée dans le dossier de l'exécutable (par exemple `tbs.dll`, qui n'est pas une
+  « KnownDLL »). **Fermé par le lot W5** : installation par machine (`installMode:
+  "perMachine"`, `C:\Program Files\PCR Manager`, dossier hérité de Program Files que seuls les
+  administrateurs, SYSTEM et TrustedInstaller peuvent modifier) ; la version publiée ne lance
+  l'invite UAC que si son propre exécutable (`current_exe`, chemin court 8.3 développé) est
+  dans un dossier placé **directement** dans Program Files (dossier connu
+  `FOLDERID_ProgramFiles`, jamais une variable d'environnement ; préfixe comparé par composant,
+  `.` et `..` refusés, sous-dossier plus profond refusé : un dossier d'éditeur tiers peut être
+  ouvert en écriture aux utilisateurs) **et** si ce dossier comme l'exécutable ont pour
+  propriétaire SYSTEM, Administrateurs ou TrustedInstaller et ne donnent aucun droit de
+  modification (écriture, ajout, suppression, renommage, DACL, propriétaire, droits génériques)
+  à un autre compte, ni sur l'objet ni en entrée héritable (sinon chaque fichier déposé
+  ensuite dans le dossier, DLL comprise, l'hériterait ; seul CREATOR OWNER y est admis) (DACL
+  relue, entrées autres qu'autorisation simple ou refus rejetées) ; Program Files lui-même
+  passe le même contrôle (jamais supposé protégé). Chaque objet (Program Files, dossier,
+  exécutable) est contrôlé sur une poignée gardée ouverte sans partage en suppression jusqu'au
+  retour de `ShellExecuteExW` : ni renommage ni remplacement pendant l'invite UAC, et c'est le
+  chemin long contrôlé, non le chemin brut, qui est lancé ;
+  sinon message clair, aucune invite et pas de pause de 10 s (`assistant_compteur::
+  emplacement_protege`, `protection_windows::emplacement_installe`, contrôle levé seulement en
+  développement). Propriétaire exigé : SYSTEM, Administrateurs ou TrustedInstaller ; si
+  l'UAC est désactivé ou si la stratégie « propriétaire par défaut des objets créés par les
+  administrateurs » vaut « créateur de l'objet », les fichiers installés appartiennent au
+  compte de l'administrateur et le code TOTP ne peut pas être configuré (échec fermé, message
+  « réinstaller dans Program Files » trompeur) : garder l'UAC activé (réglage par défaut).
+  L'assistant restreint la recherche des DLL à System32
+  (`SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`, sinon il sort sans rien faire)
+  avant de charger `tbs.dll`, chargée en différé (`build.rs`, contrôlé par `dumpbin` dans la
+  CI et par le script de signature sur l'exécutable signé, échec fermé). **Cas restant** : les DLL
+  importées normalement par l'exécutable (hors KnownDLLs) sont toujours cherchées d'abord dans
+  son dossier, avant `main` ; ce dossier n'étant modifiable qu'en administrateur (hors du
+  modèle), il n'y a plus de cas non élevé. Un administrateur qui installe dans un dossier que
+  l'utilisateur peut modifier (par exemple `C:\PCR Manager`) ne peut pas configurer le code
+  TOTP (invite refusée), ce qui reste sûr. Limites acceptées : l'index est créé avec l'autorisation vide de la
   hiérarchie propriétaire (vérifiée sur le Dell : `ownerAuthSet` = 0) ; un programme qui tourne sous le compte de l'utilisateur peut
   fabriquer une référence (clé publique du TPM) comme il peut déchiffrer `cle_totp.bin` — hors
   du modèle du TOTP (personne au clavier).
@@ -493,7 +577,7 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
 Le frontend n'appelle le backend que par les commandes Tauri déclarées dans `lib.rs`
 (`invoke_handler!`), enveloppées dans `src/lib/api.ts`. Toute commande de données commence par
 `ensure_authenticated` ; les seules exceptions (connexion, première configuration,
-réinitialisation) sont listées dans CLAUDE.md, « Auth guard ». Aucun port réseau n'est ouvert aujourd'hui (le serveur de saisie depuis le téléphone, lot P, n'en ouvrira un que pendant une session active : voir [saisie-telephone.md](./saisie-telephone.md)). La communication inter-processus se limite à l'appel de commandes Tauri depuis le webview vers le backend Rust, sans exposition à la surface d'attaque réseau. Pour une documentation complète des commandes, consulter [backend.md](./backend.md).
+compteur d'échecs du TPM, `session_check`, `logout`, réinitialisation) sont listées dans CLAUDE.md, « Auth guard ». Aucun port réseau n'est ouvert aujourd'hui (le serveur de saisie depuis le téléphone, lot P, n'en ouvrira un que pendant une session active : voir [saisie-telephone.md](./saisie-telephone.md)). La communication inter-processus se limite à l'appel de commandes Tauri depuis le webview vers le backend Rust, sans exposition à la surface d'attaque réseau. Pour une documentation complète des commandes, consulter [backend.md](./backend.md).
 
 ## Content Security Policy (webview)
 

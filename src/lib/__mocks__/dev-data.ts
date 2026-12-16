@@ -1338,6 +1338,8 @@ function analyserClasseurFictif(etablissementId: number): { apercu: LigneApercuI
 
 /** Méthodes de connexion actives du mock (lot W2) : Windows Hello actif par défaut. */
 const connexionMock = { hello: true, totp: false };
+/** Compteur de tentatives du TPM (lot W2) : déjà créé dans l'aperçu. */
+let compteurTotpMock: 'pret' | 'a_creer' = 'pret';
 /** Date (AAAA-MM-JJ) de la dernière sauvegarde enregistrée dans le mock (rappel de sauvegarde). */
 const sauvegardeMock: { derniere: string | null } = { derniere: null };
 /** Fenêtre exclue des captures d'écran dans le mock (lot W5) : oui par défaut, comme l'application. */
@@ -1352,7 +1354,6 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     // ── Auth ────────────────────────────────────────────────────────────────
     case 'startup_open_db':     return undefined as T;
     case 'session_check':       return { authenticated: true } as T;
-    case 'ping':                return 'pong' as T;
     case 'totp_login':          return undefined as T;
     case 'logout':              return undefined as T;
     case 'totp_setup_start':
@@ -1362,7 +1363,10 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
       return undefined as T;
     // ── Connexion Windows (lot W2) ──────────────────────────────────────────
     case 'methodes_connexion':
-      return { ...connexionMock, hello_disponible: true, tpm_disponible: true, totp_illisible: false } as T;
+      return { ...connexionMock, hello_disponible: true, tpm_disponible: true, totp_illisible: false, compteur_totp: compteurTotpMock } as T;
+    case 'compteur_totp_creer':
+      compteurTotpMock = 'pret';
+      return undefined as T;
     case 'hello_login':         return undefined as T;
     case 'connexion_confirmer': {
       const methode = String(a?.methode ?? '');
