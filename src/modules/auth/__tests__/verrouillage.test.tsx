@@ -1,9 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useState } from 'react';
 import userEvent from '@testing-library/user-event';
 import { renderWithProviders, screen, waitFor, act } from '../../../test/test-utils';
 import { invoke } from '@tauri-apps/api/core';
 import { ZoneVerrouillable } from '../../../App';
+import { DELAI_METHODES_MS } from '../../../context/AuthContext';
 
 // Événement « session-verrouillee » envoyé par le backend (veille, Win+L) : capturé pour le test.
 let emettreVerrouillage: (() => void) | null = null;
@@ -21,6 +22,8 @@ function Formulaire() {
 
 const appels = (nom: string) => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === nom);
 
+const METHODES_HELLO = { hello: true, totp: false, hello_disponible: true, tpm_disponible: true };
+
 describe('Verrouillage de la session (lot W2)', () => {
   beforeEach(() => {
     emettreVerrouillage = null;
@@ -31,8 +34,15 @@ describe('Verrouillage de la session (lot W2)', () => {
     });
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Démontage du dernier rendu (remontage, rechargement à chaud). */
+  let demonter: () => void = () => {};
+
   const rendre = async () => {
-    renderWithProviders(<ZoneVerrouillable><Formulaire /></ZoneVerrouillable>, { route: '/' });
+    ({ unmount: demonter } = renderWithProviders(<ZoneVerrouillable><Formulaire /></ZoneVerrouillable>, { route: '/' }));
     const champ = await screen.findByLabelText('Nom du travailleur');
     await waitFor(() => expect(emettreVerrouillage).not.toBeNull());
     // Session ouverte (vérifiée au démarrage) avant tout verrouillage.
@@ -91,10 +101,11 @@ describe('Verrouillage de la session (lot W2)', () => {
   });
 
   it('lock_methodesLentes_cacheImmediatementAvantLaReponse', async () => {
-    let repondre: ((v: unknown) => void) | null = null;
+    // Le verrouillage et l'écran de verrouillage lisent tous deux les méthodes : on garde chaque réponse en attente.
+    const repondre: ((v: unknown) => void)[] = [];
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'session_check') return { authenticated: true };
-      if (cmd === 'methodes_connexion') return new Promise(resolve => { repondre = resolve; });
+      if (cmd === 'methodes_connexion') return new Promise(resolve => { repondre.push(resolve); });
       return undefined;
     });
     await rendre();
@@ -102,7 +113,11 @@ describe('Verrouillage de la session (lot W2)', () => {
 
     expect(screen.getByTestId('contenu-application')).toHaveStyle({ display: 'none' });
     expect(screen.getByTestId('contenu-application')).toHaveAttribute('inert');
-    expect(repondre).not.toBeNull();
+    expect(repondre.length).toBeGreaterThan(0);
+    // Répondre avant la fin du test : sinon le délai de 3 s de ce verrouillage expire pendant le
+    // test suivant et y ajoute un `logout` (échec intermittent constaté au lot W4b).
+    act(() => repondre.forEach(r => r({ hello: true, totp: false, hello_disponible: true, tpm_disponible: true })));
+    await waitFor(() => expect(appels('logout')).toHaveLength(1));
   });
 
   it('lock_methodesSansReponse_deconnexionApresDelai', async () => {
@@ -112,12 +127,65 @@ describe('Verrouillage de la session (lot W2)', () => {
       return undefined;
     });
     await rendre();
+    // Horloge simulée seulement après le rendu (waitFor s'appuie sur les vrais délais).
+    vi.useFakeTimers();
     act(() => emettreVerrouillage!());
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(DELAI_METHODES_MS - 1); });
     expect(appels('logout')).toHaveLength(0);
 
-    await waitFor(() => expect(appels('logout')).toHaveLength(1), { timeout: 5000 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(appels('logout')).toHaveLength(1);
     expect(screen.getByTestId('contenu-application')).toHaveAttribute('inert');
-  }, 10000);
+  });
+
+  it('lock_methodesRepondent_minuterieAnnulee', async () => {
+    await rendre();
+    vi.useFakeTimers();
+    const programmer = vi.spyOn(globalThis, 'setTimeout');
+    const annuler = vi.spyOn(globalThis, 'clearTimeout');
+    act(() => emettreVerrouillage!());
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(appels('logout')).toHaveLength(1);
+
+    // Le délai d'attente des méthodes est annulé dès la réponse (il ne reste pas en mémoire).
+    const delai = programmer.mock.results[programmer.mock.calls.findIndex(([, ms]) => ms === DELAI_METHODES_MS)];
+    expect(annuler).toHaveBeenCalledWith(delai.value);
+    await act(async () => { await vi.advanceTimersByTimeAsync(DELAI_METHODES_MS * 2); });
+    expect(appels('logout')).toHaveLength(1);
+  });
+
+  it('lock_demontageAvantReponse_deconnexionImmediateSansDeconnexionTardive', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'session_check') return { authenticated: true };
+      if (cmd === 'methodes_connexion') return new Promise(() => {});
+      return undefined;
+    });
+    await rendre();
+    vi.useFakeTimers();
+    act(() => emettreVerrouillage!());
+
+    demonter();
+    expect(appels('logout')).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(DELAI_METHODES_MS * 2);
+    expect(appels('logout')).toHaveLength(1);
+  });
+
+  it('lock_demontageApresDeconnexion_aucunLogoutSupplementaire', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'session_check') return { authenticated: true };
+      if (cmd === 'methodes_connexion') return METHODES_HELLO;
+      return undefined;
+    });
+    await rendre();
+    act(() => emettreVerrouillage!());
+    await waitFor(() => expect(appels('logout')).toHaveLength(1));
+
+    demonter();
+
+    expect(appels('logout')).toHaveLength(1);
+  });
 
   it('EcranVerrouillage_methodesIndisponibles_boutonReessayerPuisConnexion', async () => {
     const user = userEvent.setup();
