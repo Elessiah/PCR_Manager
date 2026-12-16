@@ -94,7 +94,7 @@ export default function MaintenancesOnglet({ appareilId, pannes, preventives, do
   const dernierePreventive = plusRecente(preventives, p => p.date_maintenance);
 
   return (
-    <div className="space-y-3.5">
+    <div className="espace-y-3.5">
       <Card role="region" aria-label="Pannes">
         <CardHead>
           <CardTitle>Pannes</CardTitle>

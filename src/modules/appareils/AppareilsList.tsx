@@ -73,7 +73,7 @@ export default function AppareilsList() {
   };
 
   return (
-    <div className="space-y-4">
+    <div className="espace-y-4">
       <PageHead
         title="Appareils"
         sub={`${appareils.length} appareils radiologiques sous contrôle réglementaire`}

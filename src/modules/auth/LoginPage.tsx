@@ -73,9 +73,9 @@ export default function LoginPage() {
 
   return (
     <div className="min-h-screen bg-bg flex items-center justify-center p-4">
-      <div className="bg-surface border border-border rounded-xl shadow-xl w-full max-w-sm p-8 space-y-6">
+      <div className="bg-surface border border-border rounded-xl shadow-xl w-full max-w-sm p-8 espace-y-6">
 
-        <div className="text-center space-y-1">
+        <div className="text-center espace-y-1">
           <div className="text-2xl font-bold text-text">PCR Manager</div>
           <div className="text-textSoft text-sm">
             {mode === 'setup' ? 'Configuration initiale' : 'Connexion'}
@@ -93,7 +93,7 @@ export default function LoginPage() {
         )}
 
         {mode === 'setup' && methodes && (
-          <div className="space-y-4">
+          <div className="espace-y-4">
             {activating ? (
               <div className="text-center py-4 text-textSoft text-sm animate-pulse">
                 Activation de Windows Hello en cours…

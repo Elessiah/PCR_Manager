@@ -13,8 +13,6 @@ PCR Manager/
 ├── tsconfig.json                  # Configuration TypeScript (src/)
 ├── tsconfig.node.json             # Configuration TypeScript (outils)
 ├── vite.config.ts                 # Configuration Vite
-├── tailwind.config.js             # Configuration Tailwind CSS
-├── postcss.config.js              # Configuration PostCSS
 ├── README.md                      # Documentation générale
 ├── db/
 │   └── schema.sql                 # Modèle de données SQLite
@@ -81,10 +79,7 @@ PCR Manager/
 │   │   ├── formatUtils.ts         # Formatage (dates, texte)
 │   │   └── validators.ts          # Validations formulaires
 │   │
-│   └── styles/                    # Feuilles de style
-│       ├── globals.css            # Styles globaux + Tailwind + badges
-│       ├── modules.css            # Styles par module (optionnel)
-│       └── animations.css         # Animations (optionnel)
+│   └── index.css                  # Tailwind 4 (@theme) + variables OKLCH + compatibilités
 │
 └── src-tauri/                     # Code source Rust (Backend)
     ├── src/                       # Code Rust
@@ -132,10 +127,10 @@ Fichiers (PDFs, K-Bis)
 
 | Couche | Technologie | Fichiers |
 |--------|-------------|----------|
-| **Frontend** | React 18 + TypeScript | src/pages, src/components |
-| **Routing** | React Router v6 | src/App.tsx |
+| **Frontend** | React 19 + TypeScript | src/pages, src/components |
+| **Routing** | React Router 8 | src/App.tsx |
 | **État serveur** | TanStack Query v5 | src/hooks |
-| **Styles** | Tailwind CSS 3 | src/styles, tailwind.config.js |
+| **Styles** | Tailwind CSS 4 | src/index.css (@theme) |
 | **Interop** | Tauri Invoke | src/hooks/useTauriInvoke.ts |
 | **Backend** | Tauri 2 (Rust) | src-tauri/src |
 | **Base de données** | SQLite + SQLCipher | schema.sql |

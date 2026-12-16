@@ -72,7 +72,7 @@ export default function SaisieDateFormation({ initiale, libelleBouton = 'Enregis
   };
 
   return (
-    <form noValidate onSubmit={enregistrer} onKeyDown={surTouche} className="space-y-3" data-testid="saisie-formation">
+    <form noValidate onSubmit={enregistrer} onKeyDown={surTouche} className="espace-y-3" data-testid="saisie-formation">
       <FormField label="Date de formation" required hint="JJ/MM/AAAA, ex. 15/03/2025" error={erreurDate}>
         <DateInput
           ref={dateRef}

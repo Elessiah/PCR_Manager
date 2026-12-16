@@ -111,7 +111,7 @@ export default function TravailleursAffectes({ appareilId, designation }: { appa
           </Button>
         )}
       </CardHead>
-      <CardBody className="space-y-4">
+      <CardBody className="espace-y-4">
         {isLoading && <div className="text-[13px] text-textSoft">Chargement…</div>}
         {error && <div role="alert" className="text-[13px] text-danger">{getErrorMessage(error, 'Impossible de charger les travailleurs affectés')}</div>}
         {!isLoading && !error && affectes.length === 0 && (
@@ -141,7 +141,7 @@ export default function TravailleursAffectes({ appareilId, designation }: { appa
         )}
 
         {saisie && (
-          <fieldset className="border border-border rounded-md p-3 space-y-3" data-testid="saisie-groupee-formation" onKeyDown={surTouche}>
+          <fieldset className="border border-border rounded-md p-3 espace-y-3" data-testid="saisie-groupee-formation" onKeyDown={surTouche}>
             <legend id={legendId} className="px-1 text-[13px] font-semibold">Formation à {designation}</legend>
             <p className="text-[12.5px] text-textSoft">
               Cochez les travailleurs formés, puis saisissez la date de la formation. Une date déjà saisie est remplacée ;

@@ -38,7 +38,7 @@ export function libelleHistorique(ev: Evaluation): string {
 export function DetailEvaluation({ evaluation }: { evaluation: Evaluation }) {
   const cot = cotationsParCode(evaluation);
   return (
-    <ul className="text-xs space-y-1 py-2" aria-label={`Cotations de l'évaluation du ${formatDateFr(evaluation.date_evaluation)}`}>
+    <ul className="text-xs espace-y-1 py-2" aria-label={`Cotations de l'évaluation du ${formatDateFr(evaluation.date_evaluation)}`}>
       {ITEMS_GRILLE.map((i) => {
         const c = cot[i.code];
         return (
@@ -103,7 +103,7 @@ export default function EvaluationHistorique({ travailleur }: { travailleur: Tra
       <CardHead>
         <CardTitle>Évaluation des compétences</CardTitle>
       </CardHead>
-      <CardBody className="space-y-4">
+      <CardBody className="espace-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="text-sm">
             {derniere ? (

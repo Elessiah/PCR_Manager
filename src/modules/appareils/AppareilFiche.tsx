@@ -184,7 +184,7 @@ function FicheAppareil() {
   const nombreAr = echeances.filter(e => e.kind === 'ar').length;
 
   return (
-    <div className="space-y-4">
+    <div className="espace-y-4">
       <button type="button" onClick={retourListe} className="inline-flex items-center gap-1.5 text-textSoft text-[13px] hover:text-text">
         <ChevronLeft size={14} /> Appareils
       </button>
@@ -244,7 +244,7 @@ function FicheAppareil() {
 
       <div role="tabpanel" id={`panneau-${onglet}`} aria-labelledby={`onglet-${onglet}`} tabIndex={0}>
         {onglet === 'informations' && (
-          <div className="space-y-4">
+          <div className="espace-y-4">
             <AppareilInformations appareil={appareil} dataUpdatedAt={dataUpdatedAt} cle={appareilKey} />
             <TravailleursAffectes appareilId={appareil.id} designation={appareil.designation} />
           </div>

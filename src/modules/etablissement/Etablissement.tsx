@@ -151,7 +151,7 @@ function fromEtablissement(e: EtablissementType): FormValues {
 // (`overflow-wrap: break-word` + `min-width: 0`).
 function ReadValue({ children, mono }: { children: React.ReactNode; mono?: boolean }) {
   return (
-    <div className={`min-w-0 break-words px-3 py-2 bg-surface2 border border-border rounded text-sm text-text${mono ? ' font-mono' : ''}`}>
+    <div className={`min-w-0 wrap-break-word px-3 py-2 bg-surface2 border border-border rounded text-sm text-text${mono ? ' font-mono' : ''}`}>
       {children || '—'}
     </div>
   );
@@ -403,7 +403,7 @@ function EtablissementPage() {
     if (!edition(section) || corrections.champs.length + corrections.echeances.length === 0) return null;
     const suffixe = (f: ChampCorrigeable | EcheanceField) => `${LIBELLES_CORRECTION[f]} (section « ${SECTIONS_ETABLISSEMENT[sectionDuChamp(f)].titre} »)`;
     return (
-      <div role="group" aria-labelledby="etab-corrections-titre" className="p-3 rounded border border-warnBorder bg-warnBg space-y-3.5">
+      <div role="group" aria-labelledby="etab-corrections-titre" className="p-3 rounded border border-warnBorder bg-warnBg espace-y-3.5">
         <p id="etab-corrections-titre" className="text-sm text-warn leading-snug">
           Valeurs enregistrées à corriger dans d'autres sections : elles empêchent l'enregistrement et partiront avec cette section.
         </p>
@@ -461,7 +461,7 @@ function EtablissementPage() {
   const siretValid = !!saved.siret && validateSiret(saved.siret) === null;
 
   return (
-    <div className="space-y-4">
+    <div className="espace-y-4">
       <PageHead
         title="Établissement"
         sub="Informations administratives et documents réglementaires"
@@ -669,10 +669,10 @@ function EtablissementPage() {
           <CardHead>
             <CardTitle>Document K-Bis</CardTitle>
           </CardHead>
-          <CardBody className="space-y-3.5">
+          <CardBody className="espace-y-3.5">
             {/* SIRET en lecture seule : il se modifie dans la carte Identification. */}
             <div className="flex items-center gap-3.5 px-3.5 py-3 bg-surface2 border border-border rounded-lg">
-              <div className="text-[12px] font-semibold text-textMuted uppercase tracking-[0.05em] min-w-[60px]">
+              <div className="text-[12px] font-semibold text-textMuted uppercase tracking-wider min-w-[60px]">
                 SIRET
               </div>
               <div className="flex-1 bg-white border border-borderStrong rounded px-3 py-2 font-mono text-base tracking-[0.08em] font-medium">

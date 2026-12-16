@@ -62,7 +62,7 @@ export default function EtablissementSelecteur({ etablissement }: { etablissemen
               value={etablissementId}
               title={nomEtablissement(etablissement)}
               onChange={(e) => changer(Number(e.target.value))}
-              className="w-full text-[12.5px] font-semibold leading-tight bg-surface border border-border rounded px-1.5 py-1 focus:outline-none focus:ring-2 focus:ring-accentSoft"
+              className="w-full text-[12.5px] font-semibold leading-tight bg-surface border border-border rounded px-1.5 py-1 focus:outline-hidden focus:ring-2 focus:ring-accentSoft"
             >
               {etablissements.map((e) => (
                 <option key={e.id} value={e.id}>{nomEtablissement(e)}</option>
@@ -70,11 +70,11 @@ export default function EtablissementSelecteur({ etablissement }: { etablissemen
             </select>
           </>
         ) : (
-          <div className="text-[12.5px] font-semibold leading-tight break-words" data-testid="etablissement-actif-nom">
+          <div className="text-[12.5px] font-semibold leading-tight wrap-break-word" data-testid="etablissement-actif-nom">
             {etablissement ? nomEtablissement(etablissement) : '—'}
           </div>
         )}
-        <div className="text-[11px] text-textSoft mt-1 break-words">
+        <div className="text-[11px] text-textSoft mt-1 wrap-break-word">
           {etablissement?.ville ?? '—'}
         </div>
         <div className="text-[10.5px] font-mono text-textSoft mt-1">
@@ -141,7 +141,7 @@ function NouvelEtablissementModal({ onClose, onCree }: { onClose: () => void; on
 
   return (
     <ModalShell title="Nouvel établissement" onClose={onClose} dirty={denomination.trim() !== ''}>
-      <form onSubmit={soumettre} noValidate className="space-y-4">
+      <form onSubmit={soumettre} noValidate className="espace-y-4">
         <p className="text-[13px] text-textMuted">
           Ses travailleurs, appareils, contrôles et délais d&apos;alerte sont séparés de ceux des autres
           établissements. Les autres informations se complètent ensuite dans sa fiche.

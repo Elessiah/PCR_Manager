@@ -33,7 +33,7 @@ export default function StartupScreen() {
 
   return (
     <div className="min-h-screen bg-bg flex items-center justify-center p-4">
-      <div className="bg-surface border border-border rounded-xl shadow-xl w-full max-w-md p-8 space-y-4 text-center">
+      <div className="bg-surface border border-border rounded-xl shadow-xl w-full max-w-md p-8 espace-y-4 text-center">
         {startupError ? (
           <>
             <h1 className="text-lg font-semibold text-text">Démarrage impossible</h1>
@@ -49,7 +49,7 @@ export default function StartupScreen() {
             )}
             {/* Démarrage bloqué (clé refusée, réinitialisation inachevée…) : seule issue pour
                 repartir d'une installation vide, sur décision explicite de l'utilisateur. */}
-            <div className="pt-2 space-y-2">
+            <div className="pt-2 espace-y-2">
               {/* Erreur souvent passagère (accès au Gestionnaire d'identifiants refusé, base
                   occupée) : réessayer d'abord, la réinitialisation efface tout. */}
               {!estReinitialisationInachevee(startupError) && !refusDefinitif && (

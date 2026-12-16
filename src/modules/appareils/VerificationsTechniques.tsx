@@ -61,7 +61,7 @@ export function LigneVerification({ appareil, verification, grille, documents, e
         {/* Observations d'une VT à grille (modifiables depuis « Modifier ») : notes ajoutées par
             un import (ancien « Réalisé par », autre saisie du même jour), jamais cachées. */}
         {grille && verification.observations?.trim() && (
-          <div className="text-[12px] text-textSoft whitespace-pre-line break-words" data-testid="vt-observations">
+          <div className="text-[12px] text-textSoft whitespace-pre-line wrap-break-word" data-testid="vt-observations">
             Observations : {verification.observations.trim()}
           </div>
         )}
@@ -151,7 +151,7 @@ export default function VerificationTechniqueCard({ appareil, type, echeances, v
           </Button>
         </div>
       </CardHead>
-      <CardBody className="space-y-2">
+      <CardBody className="espace-y-2">
         <StatutEcheance
           label={titre}
           sub={sub}
@@ -160,7 +160,7 @@ export default function VerificationTechniqueCard({ appareil, type, echeances, v
           status={echeance?.status ?? 'non_applicable'}
         />
         {ars.length > 0 && (
-          <ul className="space-y-1.5" aria-label="Éléments à réaliser">
+          <ul className="espace-y-1.5" aria-label="Éléments à réaliser">
             {ars.map(a => (
               <li key={a.id} className="flex items-center gap-3 px-3 py-2 rounded-lg border border-border bg-surfaceHover">
                 <div className="flex-1 text-[13px]">{a.libelle.replace(` — ${appareil.designation}`, '')}</div>

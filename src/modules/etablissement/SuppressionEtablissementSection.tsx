@@ -58,7 +58,7 @@ export default function SuppressionEtablissementSection({ etablissement }: { eta
       <CardHead>
         <CardTitle className="text-danger">Supprimer l&apos;établissement</CardTitle>
       </CardHead>
-      <CardBody className="space-y-3">
+      <CardBody className="espace-y-3">
         {!autre ? (
           <p className="text-[13px] text-textMuted">
             C&apos;est le seul établissement de ce poste : il ne peut pas être supprimé. Pour tout
@@ -76,7 +76,7 @@ export default function SuppressionEtablissementSection({ etablissement }: { eta
             </Button>
           </div>
         ) : (
-          <form onSubmit={soumettre} noValidate className="space-y-3">
+          <form onSubmit={soumettre} noValidate className="espace-y-3">
             <div role="alert" className="p-3 rounded border border-dangerBorder bg-dangerBg text-[13px] text-danger leading-snug">
               Cette suppression est définitive : toutes les données de « {attendu} » (travailleurs,
               suivi médical et dosimétrique, évaluations, appareils, contrôles, maintenances,

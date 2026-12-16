@@ -46,13 +46,13 @@ npx vite build
 
 | Couche | Technologie | Version |
 |--------|------------|---------|
-| **Frontend** | React | 18.2.0 |
+| **Frontend** | React | 19 |
 | | TypeScript | 5.3.0 |
 | | Vite | 5.0.0 |
-| | React Router | 6.20.0 |
+| | React Router | 8 |
 | | TanStack Query | 5.28.0 |
-| | Tailwind CSS | 3.4.0 |
-| | lucide-react | 0.344.0 |
+| | Tailwind CSS | 4 |
+| | lucide-react | 1 |
 | | @tauri-apps/api | 2.0.0 |
 | **Backend** | Rust | 2021 edition |
 | | Tauri | 2 |

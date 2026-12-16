@@ -136,7 +136,7 @@ export default function EvaluationForm() {
 
   if (evaluationId !== null && (travailleurParam === null || travailleurHorsEtablissement || erreurHistorique || (historique && !existante))) {
     return (
-      <div className="space-y-4">
+      <div className="espace-y-4">
         <PageHead title="Évaluation introuvable" />
         <p className="text-sm text-textMuted">Cette évaluation n'existe plus. Revenez à la fiche du travailleur pour consulter son historique.</p>
         <Button onClick={() => retour(travailleurParam)}>Retour</Button>
@@ -151,14 +151,14 @@ export default function EvaluationForm() {
   const titre = evaluationId !== null ? "Modifier l'évaluation" : 'Rédiger une évaluation';
 
   return (
-    <div className="space-y-4">
+    <div className="espace-y-4">
       <PageHead
         title={titre}
         sub={travailleur
           ? `${travailleur.prenom} ${travailleur.nom}${fonctionLabel(travailleur.fonction) ? ` · ${fonctionLabel(travailleur.fonction)}` : ''}`
           : 'Évaluation des compétences au poste de travail'}
       />
-      <form noValidate onSubmit={(e) => enregistrer(false, e)} className="space-y-4">
+      <form noValidate onSubmit={(e) => enregistrer(false, e)} className="espace-y-4">
         <Card>
           <CardBody className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <FormField label="Travailleur" required error={tente ? travailleurErreur : null}>

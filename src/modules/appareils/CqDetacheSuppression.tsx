@@ -66,7 +66,7 @@ export default function CqDetacheSuppression({ controleId, libelle, onDeleted, c
         <div
           role="group"
           aria-label={`Confirmer la suppression du contrôle détaché : ${libelle}`}
-          className="mt-2 p-3 rounded-lg border border-dangerBorder bg-dangerBg space-y-2"
+          className="mt-2 p-3 rounded-lg border border-dangerBorder bg-dangerBg espace-y-2"
           onKeyDown={e => {
             if (e.key === 'Escape' && !mutation.isPending) {
               e.stopPropagation();
@@ -75,7 +75,7 @@ export default function CqDetacheSuppression({ controleId, libelle, onDeleted, c
           }}
         >
           <p className="text-[13px] font-semibold text-danger">Supprimer ce contrôle détaché ?</p>
-          <ul className="text-[12.5px] text-text space-y-0.5 list-disc pl-5">
+          <ul className="text-[12.5px] text-text espace-y-0.5 list-disc pl-5">
             <li>Ses informations saisies (réalisé par, organisme, observations) seront perdues.</li>
             <li>Cette action est irréversible.</li>
           </ul>

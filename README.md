@@ -26,7 +26,7 @@ PCR Manager est une **application desktop locale** pour centraliser la gestion r
 | Composant | Technologie |
 |-----------|-------------|
 | **Shell applicatif** | Tauri 2 (Rust) |
-| **Frontend** | React 18 + TypeScript + Tailwind CSS |
+| **Frontend** | React 19 + TypeScript + Tailwind CSS 4 |
 | **Base de données** | SQLite + SQLCipher |
 | **Authentification** | Windows Hello et / ou code TOTP (clé de la base liée au TPM) |
 | **Plateforme** | Windows 11 (WebView2) |

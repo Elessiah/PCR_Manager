@@ -377,7 +377,7 @@ Ces réglages sont faits par l'utilisateur, jamais par l'application.
 
 ## Stack technique
 
-- **Frontend** : React 18 + TypeScript + Tailwind
+- **Frontend** : React 19 + TypeScript + Tailwind 4
 - **Build** : Vite 7
 - **Desktop** : Tauri 2
 - **Backend Rust** : SQLCipher (SQLite chiffré), Serde, crate `windows` (TPM, Windows Hello)

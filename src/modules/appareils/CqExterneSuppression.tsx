@@ -108,7 +108,7 @@ export default function CqExterneSuppression({ externe, internes, referenceSuiva
         <div
           role="group"
           aria-label={`Confirmer la suppression du contrôle qualité externe du ${date}`}
-          className="mt-2 p-3 rounded-lg border border-dangerBorder bg-dangerBg space-y-2"
+          className="mt-2 p-3 rounded-lg border border-dangerBorder bg-dangerBg espace-y-2"
           onKeyDown={e => {
             if (e.key === 'Escape' && !mutation.isPending) {
               e.stopPropagation();
@@ -117,7 +117,7 @@ export default function CqExterneSuppression({ externe, internes, referenceSuiva
           }}
         >
           <p className="text-[13px] font-semibold text-danger">Supprimer le contrôle qualité externe du {date} ?</p>
-          <ul className="text-[12.5px] text-text space-y-0.5 list-disc pl-5">
+          <ul className="text-[12.5px] text-text espace-y-0.5 list-disc pl-5">
             {consequencesSuppression(internes, referenceSuivanteDate).map(p => <li key={p}>{p}</li>)}
           </ul>
           {mutation.isError && (

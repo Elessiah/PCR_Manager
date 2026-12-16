@@ -36,8 +36,8 @@ export default function EvaluationsPage() {
   );
 
   return (
-    <div className="space-y-8">
-      <div className="space-y-4">
+    <div className="espace-y-8">
+      <div className="espace-y-4">
         <PageHead
           title="Évaluations"
           sub="Évaluation des compétences au poste de travail : dernière évaluation de chaque travailleur"

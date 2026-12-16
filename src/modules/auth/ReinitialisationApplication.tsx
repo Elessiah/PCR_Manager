@@ -113,19 +113,19 @@ export default function ReinitialisationApplication({ onTerminee = recharger }: 
       </div>
 
       {ouvert && createPortal(
-        <div style={{ marginTop: 0 }} className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+        <div style={{ marginTop: 0 }} className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
           <div
             ref={dialogueRef}
             role="alertdialog"
             aria-modal="true"
             aria-labelledby="reinit-titre"
             aria-describedby="reinit-description"
-            className="max-w-md w-full max-h-[92vh] overflow-y-auto rounded-xl border border-border bg-surface shadow-2xl p-6 space-y-4 text-left"
+            className="max-w-md w-full max-h-[92vh] overflow-y-auto rounded-xl border border-border bg-surface shadow-2xl p-6 espace-y-4 text-left"
           >
             <h2 id="reinit-titre" className="text-lg font-bold text-danger">
               Effacer toutes les données de PCR Manager ?
             </h2>
-            <div id="reinit-description" className="space-y-2 text-sm text-text">
+            <div id="reinit-description" className="espace-y-2 text-sm text-text">
               <p>
                 <strong>Toutes les données enregistrées sur ce poste seront effacées définitivement</strong> :
                 établissements, travailleurs, suivi médical et aptitudes, dosimétrie, formations et
@@ -142,7 +142,7 @@ export default function ReinitialisationApplication({ onTerminee = recharger }: 
             </div>
 
             <form
-              className="space-y-3"
+              className="espace-y-3"
               onSubmit={e => { e.preventDefault(); void valider(); }}
             >
               <label htmlFor="reinit-mot" className="block text-sm font-medium text-text">
@@ -159,7 +159,7 @@ export default function ReinitialisationApplication({ onTerminee = recharger }: 
                 onChange={e => { setMot(e.target.value); setErreur(null); }}
                 disabled={enCours}
                 placeholder={MOT_CONFIRMATION}
-                className="w-full py-2 px-3 rounded-lg bg-surface2 border border-border text-text font-mono placeholder:text-textSoft/50 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-danger/50"
+                className="w-full py-2 px-3 rounded-lg bg-surface2 border border-border text-text font-mono placeholder:text-textSoft/50 disabled:opacity-50 focus:outline-hidden focus:ring-2 focus:ring-danger/50"
               />
               {mot.trim() !== '' && !pret && !enCours && (
                 <p className="text-textSoft text-xs">Saisissez exactement {MOT_CONFIRMATION}, en majuscules.</p>

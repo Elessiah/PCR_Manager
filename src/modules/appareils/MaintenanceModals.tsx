@@ -85,7 +85,7 @@ export function PanneModal({ appareilId, panne, onClose }: { appareilId: number;
 
   return (
     <ModalShell title={panne ? 'Modifier la panne' : 'Nouvelle panne'} onClose={onClose}>
-      <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+      <form onSubmit={handleSubmit} className="espace-y-4" noValidate>
         <FormField label="Type de panne" required hint="Texte libre ; les types déjà saisis sont proposés. Ex. Défaut du générateur." error={shown('typePanne')}>
           <Input id="panne-typePanne" list="panne-types" value={typePanne} onChange={e => setTypePanne(e.target.value)} maxLength={100} autoFocus />
         </FormField>
@@ -168,7 +168,7 @@ export function PreventiveModal({ appareilId, preventive, onClose }: { appareilI
 
   return (
     <ModalShell title={preventive ? 'Modifier la maintenance préventive' : 'Nouvelle maintenance préventive'} onClose={onClose}>
-      <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+      <form onSubmit={handleSubmit} className="espace-y-4" noValidate>
         <FormField label="Date de la maintenance" required hint="Ex. 15/03/2025. Ne peut pas être dans le futur." error={shown('dateMaintenance')}>
           <DateInput id="prev-dateMaintenance" value={dateMaintenance} onChange={setDateMaintenance} max={todayIso()} autoFocus />
         </FormField>

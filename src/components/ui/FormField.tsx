@@ -3,7 +3,7 @@ import { AlertCircle } from 'lucide-react';
 import { cn } from '../../lib/cn';
 
 const controlBase =
-  'w-full rounded border bg-surface text-text placeholder:text-textSoft focus:outline-none focus:ring-2 disabled:opacity-60 disabled:cursor-not-allowed';
+  'w-full rounded border bg-surface text-text placeholder:text-textSoft focus:outline-hidden focus:ring-2 disabled:opacity-60 disabled:cursor-not-allowed';
 const controlOk = 'border-border focus:border-accent focus:ring-accentSoft';
 const controlInvalid = 'border-danger focus:border-danger focus:ring-dangerBg';
 

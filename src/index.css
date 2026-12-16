@@ -1,6 +1,107 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import 'tailwindcss';
+
+@theme {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface2: var(--surface-2);
+  --color-surfaceHover: var(--surface-hover);
+  --color-border: var(--border);
+  --color-borderStrong: var(--border-strong);
+  --color-text: var(--text);
+  --color-textMuted: var(--text-muted);
+  --color-textSoft: var(--text-soft);
+  --color-accent: var(--accent);
+  --color-accentHover: var(--accent-hover);
+  --color-accentSoft: var(--accent-soft);
+  --color-accentSoftBorder: var(--accent-soft-border);
+  --color-ok: var(--ok);
+  --color-okBg: var(--ok-bg);
+  --color-okBorder: var(--ok-border);
+  --color-warn: var(--warn);
+  --color-warnBg: var(--warn-bg);
+  --color-warnBorder: var(--warn-border);
+  --color-danger: var(--danger);
+  --color-dangerBg: var(--danger-bg);
+  --color-dangerBorder: var(--danger-border);
+  --color-neutral: var(--neutral);
+  --color-neutralBg: var(--neutral-bg);
+  --color-neutralBorder: var(--neutral-border);
+
+  --font-sans: 'Public Sans', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+
+  --radius: 6px;
+  --radius-sm: 4px;
+
+  /* Hauteurs de ligne de Tailwind 3 (valeurs absolues) : avec les ratios de Tailwind 4, un enfant
+     plus petit hérite d'une ligne plus basse et les tableaux rapetissent. */
+  --text-xs--line-height: 1rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base--line-height: 1.5rem;
+  --text-lg--line-height: 1.75rem;
+  --text-xl--line-height: 1.75rem;
+  --text-2xl--line-height: 2rem;
+  --text-3xl--line-height: 2.25rem;
+
+  /* Seules couleurs de la palette par défaut utilisées : valeurs de Tailwind 3 (Tailwind 4 passe en oklch, plus saturé) */
+  --color-green-50: #f0fdf4;
+  --color-green-200: #bbf7d0;
+  --color-green-800: #166534;
+  --color-orange-50: #fff7ed;
+  --color-orange-200: #fed7aa;
+  --color-orange-800: #9a3412;
+}
+
+/*
+  Compatibilité Tailwind 3 (lot W4b) : Tailwind 4 change quelques valeurs par défaut.
+  On garde le rendu de Tailwind 3 pour ne rien changer à l'écran :
+  - bordure par défaut gris 200 (Tailwind 4 : currentcolor) ;
+  - texte indicatif des champs gris 400 (Tailwind 4 : couleur du texte à 50 %) ;
+  - curseur « main » sur les boutons (Tailwind 4 : curseur par défaut) ;
+  - marge intérieure d'origine des cellules de tableau et des options (Tailwind 4 la remet à 0).
+*/
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: #e5e7eb;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: #9ca3af;
+  }
+
+  td,
+  th {
+    padding: 1px;
+  }
+
+  option {
+    padding: 0 2px 1px;
+  }
+
+  button:not(:disabled),
+  [role='button']:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+/*
+  Espacement vertical de Tailwind 3 (lot W4b). Le `space-y-*` de Tailwind 4 met une marge basse
+  sur chaque enfant sauf le dernier, avec une spécificité nulle : les marges propres des enfants
+  (mb-6, -mb-px…) s'appliquent alors et un fond `fixed inset-0` qui n'est pas le dernier enfant
+  perd 16 px en bas. `espace-y-*` reprend exactement le `space-y-*` de Tailwind 3 : marge haute
+  sur chaque enfant visible sauf le premier, marge basse nulle, même spécificité.
+*/
+@utility espace-y-* {
+  & > :not([hidden]) ~ :not([hidden]) {
+    margin-top: calc(var(--spacing) * --value(number));
+    margin-bottom: 0;
+  }
+}
 
 /* Couleurs oklch (surfaces froides hue 250, accent hue 245), prises en charge par WebView2 (Chrome 111+) */
 :root {
@@ -41,8 +142,6 @@
   --dom-appareils: #8a3fb8;
   --dom-etablissement: #0f7a73;
 
-  --radius: 6px;
-  --radius-sm: 4px;
   --shadow-sm: 0 1px 0 oklch(0.92 0.006 250 / 0.7);
   --shadow-md: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 1px rgba(15, 23, 42, 0.02);
 }

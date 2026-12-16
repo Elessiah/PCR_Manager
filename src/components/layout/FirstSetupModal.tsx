@@ -139,14 +139,14 @@ export default function FirstSetupModal() {
   if (etablissement && etablissement.denomination.trim() !== '' && etablissement.denomination !== 'Cabinet Cardio Démo') return null;
 
   return (
-    <div style={{ marginTop: 0 }} className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
+    <div style={{ marginTop: 0 }} className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs">
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="first-setup-title"
-        className="max-w-lg w-full mx-4 max-h-[92vh] overflow-y-auto rounded-xl border border-border bg-surface shadow-2xl p-8 space-y-6"
+        className="max-w-lg w-full mx-4 max-h-[92vh] overflow-y-auto rounded-xl border border-border bg-surface shadow-2xl p-8 espace-y-6"
       >
-        <div className="space-y-2">
+        <div className="espace-y-2">
           <h2 id="first-setup-title" className="text-lg font-bold text-text">
             Bienvenue dans PCR Manager
           </h2>
@@ -160,7 +160,7 @@ export default function FirstSetupModal() {
           </p>
         </div>
 
-        <form noValidate onSubmit={handleSubmit} className="space-y-4">
+        <form noValidate onSubmit={handleSubmit} className="espace-y-4">
           <FormError>{formError}</FormError>
 
           <FormField
