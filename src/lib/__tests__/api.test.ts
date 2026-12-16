@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { api } from '../api';
 import { invoke } from '@tauri-apps/api/core';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 vi.mocked(invoke);
 
@@ -13,7 +15,8 @@ describe('api', () => {
     it('n\'expose plus ping, init_db ni totp_available', () => {
       expect(api).not.toHaveProperty('ping');
       expect(api).not.toHaveProperty('db');
-      expect(JSON.stringify(Object.keys(api))).not.toMatch(/totpAvailable/);
+      const source = readFileSync(resolve(__dirname, '../api.ts'), 'utf8');
+      expect(source).not.toMatch(/'(ping|init_db|totp_available)'/);
     });
   });
 

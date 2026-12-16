@@ -238,6 +238,21 @@ mod tests_commandes_sans_session {
     /// conditionnel, comme celui de `hello_activer` hors premier lancement, ne compte pas).
     const GARDES: [&str; 2] = ["ensure_authenticated(&session)?", "verrou_captures_authentifie(&session).await?"];
 
+    /// Accès à la base : la garde doit venir avant.
+    const ACCES_BASE: [&str; 2] = ["state.get()", ".conn.lock()"];
+
+    #[test]
+    fn gardee_garde_dans_un_bloc_ou_un_commentaire_ou_apres_la_base_non_reconnue() {
+        let entete = "pub async fn c(session: State) -> Result<(), String> {\n";
+        assert!(gardee(&format!("{entete}    ensure_authenticated(&session)?;\n    let conn = state.get()?;")));
+        assert!(gardee(&format!("{entete}    let _g = verrou_captures_authentifie(&session).await?;")));
+        assert!(!gardee(&format!("{entete}    if x {{\n        ensure_authenticated(&session)?;\n    }}")));
+        assert!(gardee(&format!("{entete}    crate::auth_totp::ensure_authenticated(&session)?;")));
+        assert!(!gardee(&format!("{entete}    // ensure_authenticated(&session)?;")));
+        assert!(!gardee(&format!("{entete}    if x {{ ensure_authenticated(&session)?; }}")));
+        assert!(!gardee(&format!("{entete}    let conn = state.get()?;\n    ensure_authenticated(&session)?;")));
+    }
+
     fn source(module: &str) -> String {
         let chemin = format!("{}/src/{}.rs", env!("CARGO_MANIFEST_DIR"), module.replace("::", "/"));
         std::fs::read_to_string(&chemin).unwrap_or_else(|e| panic!("{chemin} : {e}"))
@@ -265,13 +280,39 @@ mod tests_commandes_sans_session {
         src[debut..fin].to_string()
     }
 
+    /// Vrai si le corps contient une garde au premier niveau du corps (4 espaces : ni dans un
+    /// bloc imbriqué, ni dans un commentaire), avant tout accès à la base.
+    fn gardee(corps: &str) -> bool {
+        for ligne in corps.lines().skip(1) {
+            let premier_niveau = ligne.starts_with("    ") && !ligne.starts_with("     ");
+            if premier_niveau && instruction_de_garde(ligne.trim_start()) {
+                return true;
+            }
+            if ACCES_BASE.iter().any(|a| ligne.contains(a)) {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// Instruction qui commence par une garde : `[let x = ][chemin::]garde…` (jamais dans un
+    /// `if`, un commentaire ou une expression plus large).
+    fn instruction_de_garde(instruction: &str) -> bool {
+        let reste = match instruction.strip_prefix("let ") {
+            Some(r) => r.split_once("= ").map_or("", |(_, apres)| apres),
+            None => instruction,
+        };
+        GARDES.iter().any(|g| {
+            reste.find(g).is_some_and(|i| reste[..i].chars().all(|c| c.is_ascii_lowercase() || c == '_' || c == ':'))
+        })
+    }
+
     fn commandes_sans_session() -> Vec<String> {
         let mut sans: Vec<String> = commandes_enregistrees()
             .iter()
             .filter_map(|chemin| {
                 let (module, nom) = chemin.rsplit_once("::").unwrap_or(("lib", chemin.as_str()));
-                let corps = corps(&source(module), nom);
-                (!GARDES.iter().any(|g| corps.contains(g))).then(|| nom.to_string())
+                (!gardee(&corps(&source(module), nom))).then(|| nom.to_string())
             })
             .collect();
         sans.sort();

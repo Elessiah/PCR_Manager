@@ -129,7 +129,7 @@ ensure_authenticated(&session)?;
 ```
 This checks the in-memory session flag (`SessionState.authenticated`, set by `hello_login`, `totp_login` or the first-launch setup; cleared by `logout` and the lock on sleep / Win+L / 15 min idle).
 
-**Commandes sans session : liste exhaustive** (lots L, W2 et W7 ; audit du 16/12/2026, décision utilisateur : ne garder que le strictement nécessaire, chaque commande surveillée). Aucune ne renvoie de donnée personnelle, de clé ni de chemin :
+**Commandes sans session : liste exhaustive** (lots L, W2 et W7 ; audit du 16/12/2026, décision utilisateur : ne garder que le strictement nécessaire, chaque commande surveillée). Aucune ne renvoie de donnée personnelle, de clé de la base ni de chemin ; seule `totp_setup_start` rend un secret, le nouveau secret TOTP à scanner, au premier lancement seulement (gardé en mémoire jusqu'à la confirmation) :
 - `session_check` : rend seulement le booléen `authenticated` ; nécessaire à chaque chargement de la WebView pour savoir s'il faut l'écran de connexion.
 - `methodes_connexion` : rend seulement des booléens (méthodes actives et disponibles, TPM) et l'état du compteur ; nécessaire à l'écran de connexion.
 - `hello_login`, `totp_login` : ce sont les connexions (Windows Hello ; code TOTP avec tentative comptée avant vérification, blocage et compteur monotone du TPM).

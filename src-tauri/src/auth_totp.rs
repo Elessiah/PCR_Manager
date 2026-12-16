@@ -1553,7 +1553,8 @@ mod tests {
             Box::new(|_, _| crate::keychain::Probe::Unknown),
         );
         assert_eq!(has_totp_checked(&kc), Err(LoadError::EtatInverifiable));
-        assert!(LoadError::EtatInverifiable.message().contains("Rien n'a été effacé"), "jamais un écran de code inventé");
+        let message = has_totp_checked(&kc).map_err(|e| e.message()).unwrap_err();
+        assert!(message.contains("Rien n'a été effacé"), "jamais un écran de code inventé (startup_open_db)");
         assert!(has_totp(&kc), "ailleurs, fermé par défaut (déconnexion : base fermée)");
         assert!(matches!(kc.with_secrets(Creation::CreateIfMissing, |_| ()), Err(LoadError::EtatInverifiable)));
         assert!(kc.update(|s| s.totp_secret = None).is_err());
@@ -1572,7 +1573,7 @@ mod tests {
         let kc = keychain(&store, dir.path());
 
         assert_eq!(has_totp_checked(&kc), Err(LoadError::DossierMac));
-        assert_eq!(LoadError::DossierMac.message(), crate::db::MESSAGE_DOSSIER_MAC);
+        assert_eq!(has_totp_checked(&kc).map_err(|e| e.message()), Err(crate::db::MESSAGE_DOSSIER_MAC.to_string()));
         assert_eq!(store.reads(), 0);
         assert!(!kc.totp_marker());
     }
