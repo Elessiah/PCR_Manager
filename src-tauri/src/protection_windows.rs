@@ -7,7 +7,8 @@
 //!
 //! - Compteur d'échecs du code TOTP : compteur monotone du TPM (index NV), commandes TPM 2.0 de
 //!   `compteur_tpm.rs` envoyées par TBS (TPM Base Services). Jamais de repli logiciel : sans
-//!   compteur, la vérification du code est refusée.
+//!   compteur, la vérification du code est refusée. Création de l'index par l'assistant élevé
+//!   (`assistant_compteur.rs`), lancé avec la confirmation de Windows (invite UAC).
 //!
 //! Développement seulement (`debug_assertions`) : sans TPM, le fournisseur logiciel CNG
 //! (« Microsoft Software Key Storage Provider ») le remplace, pour essayer l'application sur un
@@ -144,7 +145,83 @@ fn statut_hello(s: KeyCredentialStatus) -> Result<(), ErreurProtection> {
 }
 
 /// Contexte TBS (TPM 2.0), fermé à la libération.
-struct ContexteTbs(*mut core::ffi::c_void);
+pub(crate) struct ContexteTbs(*mut core::ffi::c_void);
+
+/// Contexte TBS pour l'assistant élevé du compteur (`assistant_compteur.rs`).
+pub(crate) fn ouvrir_tbs() -> Result<ContexteTbs, ErreurProtection> {
+    ContexteTbs::ouvrir()
+}
+
+/// Attente maximale de l'assistant élevé une fois la confirmation de Windows acceptée (il ne
+/// fait que quelques commandes TPM).
+const ATTENTE_ASSISTANT_MS: u32 = 120_000;
+
+/// Lance l'assistant élevé (`assistant_compteur.rs`) : ce même exécutable avec le seul argument
+/// fixe, verbe « runas » (Windows demande la confirmation, ou les identifiants d'un
+/// administrateur). Rien d'autre n'est transmis : ni chemin de données, ni secret, ni index ;
+/// un processus élevé par « runas » ne reçoit pas l'environnement de l'appelant. Rend le code
+/// de sortie de l'assistant ; refus ou annulation : `ERREUR_UAC_REFUSEE`.
+fn lancer_assistant_eleve(fenetre: isize) -> Result<u32, ErreurProtection> {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HWND, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    let exe = std::env::current_exe().map_err(|e| ErreurProtection(format!("exécutable introuvable ({})", e.kind())))?;
+    let fichier = HSTRING::from(exe.as_os_str());
+    let verbe = HSTRING::from("runas");
+    let parametres = HSTRING::from(crate::assistant_compteur::ARGUMENT);
+    // COM initialisé sur ce fil avant ShellExecuteEx (documentation Microsoft : le verbe peut
+    // passer par des extensions du shell). Libéré à la fin si l'initialisation a réussi.
+    struct Com(bool);
+    impl Drop for Com {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY : un CoUninitialize pour le CoInitializeEx réussi de ce fil.
+                unsafe { windows::Win32::System::Com::CoUninitialize() };
+            }
+        }
+    }
+    // SAFETY : appel sans pointeur ; S_FALSE (déjà initialisé) compte aussi comme réussi.
+    let _com = Com(unsafe {
+        windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_APARTMENTTHREADED | windows::Win32::System::Com::COINIT_DISABLE_OLE1DDE,
+        )
+    }
+    .is_ok());
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        hwnd: HWND(fenetre as *mut core::ffi::c_void),
+        lpVerb: PCWSTR(verbe.as_ptr()),
+        lpFile: PCWSTR(fichier.as_ptr()),
+        lpParameters: PCWSTR(parametres.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    // SAFETY : `info` et les chaînes qu'il désigne vivent pendant l'appel.
+    if let Err(e) = unsafe { ShellExecuteExW(&mut info) } {
+        if e.code() == ERROR_CANCELLED.to_hresult() {
+            return Err(ErreurProtection(crate::assistant_compteur::ERREUR_UAC_REFUSEE.into()));
+        }
+        return Err(erreur("lancement de l'assistant du compteur", e));
+    }
+    let processus = info.hProcess;
+    if processus.is_invalid() {
+        return Err(ErreurProtection("assistant du compteur sans processus".into()));
+    }
+    // SAFETY : `processus` est le handle rendu par ShellExecuteExW, fermé une seule fois ici.
+    unsafe {
+        let attente = WaitForSingleObject(processus, ATTENTE_ASSISTANT_MS);
+        let mut code = 0u32;
+        let lu = attente == WAIT_OBJECT_0 && GetExitCodeProcess(processus, &mut code).is_ok();
+        let _ = CloseHandle(processus);
+        if !lu {
+            return Err(ErreurProtection("assistant du compteur sans réponse".into()));
+        }
+        Ok(code)
+    }
+}
 
 impl ContexteTbs {
     fn ouvrir() -> Result<Self, ErreurProtection> {
@@ -314,8 +391,12 @@ impl ProtecteurCle for ProtecteurWindows {
         crate::compteur_tpm::augmenter(&ContexteTbs::ouvrir()?, crate::compteur_tpm::INDEX_NV)
     }
 
-    fn compteur_supprimer(&self) -> Result<(), ErreurProtection> {
-        crate::compteur_tpm::supprimer(&ContexteTbs::ouvrir()?, crate::compteur_tpm::INDEX_NV)
+    fn compteur_etat(&self) -> Result<crate::compteur_tpm::EtatIndex, ErreurProtection> {
+        crate::compteur_tpm::etat(&ContexteTbs::ouvrir()?, crate::compteur_tpm::INDEX_NV)
+    }
+
+    fn compteur_creer(&self, fenetre: isize) -> Result<(), ErreurProtection> {
+        crate::assistant_compteur::interpreter(lancer_assistant_eleve(fenetre)?)
     }
 }
 

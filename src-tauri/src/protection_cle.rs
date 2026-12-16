@@ -110,10 +110,14 @@ pub trait ProtecteurCle: Send + Sync {
     /// Compteur monotone du TPM (échecs du code TOTP, `compteur_tpm.rs`) : valeur actuelle,
     /// `None` s'il n'existe pas encore.
     fn compteur_lire(&self) -> Result<Option<u64>, ErreurProtection>;
-    /// Crée le compteur s'il manque, l'augmente de 1 et rend la nouvelle valeur.
+    /// Augmente de 1 le compteur existant et rend la nouvelle valeur (ne le crée jamais).
     fn compteur_augmenter(&self) -> Result<u64, ErreurProtection>;
-    /// Supprime le compteur (réinitialisation « EFFACER » seulement). Absent : pas une erreur.
-    fn compteur_supprimer(&self) -> Result<(), ErreurProtection>;
+    /// Index du compteur : absent, conforme (exactement nos attributs) ou non conforme.
+    fn compteur_etat(&self) -> Result<crate::compteur_tpm::EtatIndex, ErreurProtection>;
+    /// Fait créer l'index par l'assistant élevé (confirmation de Windows, invite UAC) et attend
+    /// sa fin. `fenetre` : fenêtre parente de la demande (0 : aucune). L'appelant relit ensuite
+    /// l'index (`compteur_etat`) : ce retour ne suffit jamais à lui faire confiance.
+    fn compteur_creer(&self, fenetre: isize) -> Result<(), ErreurProtection>;
 }
 
 fn aleatoire<const N: usize>() -> [u8; N] {
@@ -410,25 +414,34 @@ impl MagasinProtege {
     }
 
     /// Démarrage : un ancien `secrets_v2` avec TOTP (lot W1, DPAPI seul) est migré tout de suite,
-    /// avant que l'écran de connexion ne choisisse ce qu'il propose.
-    pub fn migrer_au_demarrage(&self) {
+    /// avant que l'écran de connexion ne choisisse ce qu'il propose. Rend vrai si un code TOTP
+    /// vient d'être migré : sa référence des échecs est alors à poser
+    /// (`poser_reference_apres_migration`, hors du fil principal : commandes du TPM).
+    pub fn migrer_au_demarrage(&self) -> bool {
         let m = self.methodes();
         if m.hello || m.totp || self.dir.is_none() || !self.protecteur.tpm_disponible() {
-            return;
+            return false;
         }
         // Réinitialisation inachevée ou état invérifiable : aucun secret lu ni réécrit (lot L).
         if crate::reinitialisation::verifier_etat(self.dir.as_deref()).is_err() {
-            return;
+            return false;
         }
         if let Ok(Some(v)) = self.ancien.get(ACCOUNT_SECRETS) {
             self.migrer_ancien(&v);
-            // Code TOTP du lot W1 migré : référence des échecs posée tout de suite (aucun échec),
-            // sinon la première connexion la croirait supprimée (attente de 5 min).
-            if self.methodes().totp
-                && let Some(dir) = self.dir.as_deref()
-            {
-                crate::auth_totp::poser_reference_si_absente(dir, self.protecteur.as_ref());
-            }
+            return self.methodes().totp;
+        }
+        false
+    }
+
+    /// Code TOTP du lot W1 migré : référence des échecs posée (aucun échec), sinon la première
+    /// connexion la croirait supprimée (attente de 5 min). Appelé sous le verrou de démarrage,
+    /// sur un fil à part (le TPM peut faire patienter quelques secondes).
+    pub fn poser_reference_apres_migration(&self) {
+        if crate::reinitialisation::verifier_etat(self.dir.as_deref()).is_err() || !self.methodes().totp {
+            return;
+        }
+        if let Some(dir) = self.dir.as_deref() {
+            crate::auth_totp::poser_reference_si_absente(dir, self.protecteur.as_ref());
         }
     }
 
@@ -794,12 +807,10 @@ impl SecretStore for MagasinProtege {
                 erreur.get_or_insert(StoreError(e.0));
             }
         }
-        // Compteur d'échecs TOTP : la référence (fichier d'état) est effacée avec les autres
-        // fichiers, ce qui remet les échecs à zéro. L'index du TPM est aussi supprimé, sans
-        // bloquer la réinitialisation s'il ne peut pas l'être (recréé, il ne recule jamais).
-        if let Err(e) = self.protecteur.compteur_supprimer() {
-            eprintln!("[reinitialisation] compteur du TPM non supprimé : {}", e.0);
-        }
+        // Compteur d'échecs TOTP : la référence (fichier d'état) et sa clé TPM sont effacées,
+        // ce qui remet les échecs à zéro. L'index du TPM est GARDÉ (décision utilisateur du
+        // 16/12/2026) : le supprimer exigerait des droits d'administrateur, et il ne recule
+        // jamais ; la configuration suivante du code repart de sa valeur actuelle.
         if let Err(e) = self.protecteur.hello_supprimer() {
             erreur.get_or_insert(StoreError(e.0));
         }
@@ -881,8 +892,11 @@ impl ProtecteurCle for SansProtecteur {
     fn compteur_augmenter(&self) -> Result<u64, ErreurProtection> {
         Err(erreur("TPM indisponible"))
     }
-    fn compteur_supprimer(&self) -> Result<(), ErreurProtection> {
-        Ok(())
+    fn compteur_etat(&self) -> Result<crate::compteur_tpm::EtatIndex, ErreurProtection> {
+        Err(erreur("TPM indisponible"))
+    }
+    fn compteur_creer(&self, _: isize) -> Result<(), ErreurProtection> {
+        Err(erreur("TPM indisponible"))
     }
 }
 
@@ -911,6 +925,27 @@ pub(crate) mod faux {
         pub tpm_nv: crate::compteur_tpm::faux::FauxTpm,
         /// Compteur indisponible (TPM qui refuse l'index, TBS absent).
         pub refuser_compteur: AtomicBool,
+        /// TPM défaillant : l'augmentation rend la valeur actuelle sans la faire monter.
+        pub compteur_fige: AtomicBool,
+        /// Réponse simulée à la confirmation de Windows (invite UAC) de `compteur_creer`.
+        pub uac: Mutex<FauxUac>,
+        /// Nombre de lancements de l'assistant élevé.
+        pub assistants: AtomicUsize,
+    }
+
+    /// Comportement simulé de l'invite UAC et de l'assistant élevé.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum FauxUac {
+        /// Confirmation acceptée : l'assistant (vrai code, faux TPM) crée l'index.
+        Acceptee,
+        /// Refus ou annulation (compte sans droits d'administrateur compris).
+        Refusee,
+        /// Assistant terminé avec ce code de sortie sans rien créer.
+        Code(u32),
+        /// Index créé, puis l'attente de l'assistant échoue (délai dépassé).
+        CreePuisErreur,
+        /// Index créé, puis le TPM ne répond plus (relecture impossible jusqu'au test suivant).
+        CreeMaisEtatIllisible,
     }
 
     impl FauxProtecteur {
@@ -925,8 +960,12 @@ pub(crate) mod faux {
                 refuser_signature: AtomicBool::new(false),
                 signature_instable: AtomicBool::new(false),
                 refuser_suppression: AtomicBool::new(false),
-                tpm_nv: Default::default(),
+                // Index déjà créé par l'assistant (cas ordinaire) ; les tests de création le retirent.
+                tpm_nv: crate::compteur_tpm::faux::FauxTpm::avec_index(),
                 refuser_compteur: AtomicBool::new(false),
+                compteur_fige: AtomicBool::new(false),
+                uac: Mutex::new(FauxUac::Acceptee),
+                assistants: AtomicUsize::new(0),
             })
         }
     }
@@ -991,10 +1030,36 @@ pub(crate) mod faux {
             if self.refuser_compteur.load(Ordering::SeqCst) {
                 return Err(erreur("compteur indisponible"));
             }
+            if self.compteur_fige.load(Ordering::SeqCst) {
+                return crate::compteur_tpm::lire(&self.tpm_nv, crate::compteur_tpm::INDEX_NV)?
+                    .ok_or_else(|| erreur("compteur jamais augmenté"));
+            }
             crate::compteur_tpm::augmenter(&self.tpm_nv, crate::compteur_tpm::INDEX_NV)
         }
-        fn compteur_supprimer(&self) -> Result<(), ErreurProtection> {
-            crate::compteur_tpm::supprimer(&self.tpm_nv, crate::compteur_tpm::INDEX_NV)
+        fn compteur_etat(&self) -> Result<crate::compteur_tpm::EtatIndex, ErreurProtection> {
+            if self.refuser_compteur.load(Ordering::SeqCst) {
+                return Err(erreur("compteur indisponible"));
+            }
+            crate::compteur_tpm::etat(&self.tpm_nv, crate::compteur_tpm::INDEX_NV)
+        }
+        fn compteur_creer(&self, _: isize) -> Result<(), ErreurProtection> {
+            self.assistants.fetch_add(1, Ordering::SeqCst);
+            match *self.uac.lock() {
+                FauxUac::Acceptee => crate::assistant_compteur::interpreter(
+                    crate::assistant_compteur::executer(&self.tpm_nv) as u32,
+                ),
+                FauxUac::Refusee => Err(erreur(crate::assistant_compteur::ERREUR_UAC_REFUSEE)),
+                FauxUac::Code(c) => crate::assistant_compteur::interpreter(c),
+                FauxUac::CreePuisErreur => {
+                    crate::assistant_compteur::executer(&self.tpm_nv);
+                    Err(erreur("assistant du compteur sans réponse"))
+                }
+                FauxUac::CreeMaisEtatIllisible => {
+                    crate::assistant_compteur::executer(&self.tpm_nv);
+                    self.refuser_compteur.store(true, Ordering::SeqCst);
+                    Err(erreur("assistant du compteur sans réponse"))
+                }
+            }
         }
     }
 }
@@ -1466,9 +1531,34 @@ mod tests {
         b.ancien.items.lock().insert(ACCOUNT_SECRETS.into(), json("cleancienne", Some("S")));
         let (m, _) = b.ouvrir();
 
-        m.migrer_au_demarrage();
+        assert!(m.migrer_au_demarrage(), "code TOTP migré");
+        assert!(!b.existe(crate::auth_totp::FICHIER_ECHECS_TOTP), "aucune commande du TPM sur le fil principal");
+        m.poser_reference_apres_migration();
 
         assert!(b.existe(crate::auth_totp::FICHIER_ECHECS_TOTP), "pas d'attente à la première connexion");
+    }
+
+    #[test]
+    fn migration_au_demarrage_sans_totp_rien_a_poser() {
+        let b = Banc::new(true, false, &[]);
+        make_db(b.dir.path(), "cleancienne");
+        b.ancien.items.lock().insert(ACCOUNT_SECRETS.into(), json("cleancienne", None));
+        let (m, _) = b.ouvrir();
+        assert!(!m.migrer_au_demarrage());
+        m.poser_reference_apres_migration();
+        assert!(!b.existe(crate::auth_totp::FICHIER_ECHECS_TOTP));
+    }
+
+    #[test]
+    fn reference_apres_migration_jamais_posee_pendant_une_reinitialisation() {
+        let b = Banc::new(true, false, &[]);
+        make_db(b.dir.path(), "cleancienne");
+        b.ancien.items.lock().insert(ACCOUNT_SECRETS.into(), json("cleancienne", Some("S")));
+        let (m, _) = b.ouvrir();
+        assert!(m.migrer_au_demarrage());
+        std::fs::write(b.dir.path().join(crate::reinitialisation::MARQUEUR_REINITIALISATION), b"").unwrap();
+        m.poser_reference_apres_migration();
+        assert!(!b.existe(crate::auth_totp::FICHIER_ECHECS_TOTP));
     }
 
     #[test]
@@ -1671,22 +1761,25 @@ mod tests {
     }
 
     #[test]
-    fn reinitialisation_efface_cle_tpm_des_echecs_et_compteur() {
+    fn reinitialisation_efface_cle_tpm_des_echecs_mais_garde_l_index_du_compteur() {
         let b = Banc::new(true, false, &[]);
         let (_m, kc) = b.ouvrir();
         envelopper_echecs(b.p.as_ref(), 4).unwrap();
         b.p.compteur_augmenter().unwrap();
+        b.p.compteur_augmenter().unwrap();
         kc.effacer_elements().unwrap();
         assert!(!b.p.cles_tpm.lock().contains_key(CLE_TPM_ECHECS));
-        assert_eq!(b.p.compteur_lire(), Ok(None));
+        // Index gardé (sa suppression exigerait des droits d'administrateur) et jamais reculé.
+        assert_eq!(b.p.compteur_etat(), Ok(crate::compteur_tpm::EtatIndex::Conforme));
+        assert_eq!(b.p.compteur_lire(), Ok(Some(2)));
+        assert_eq!(b.p.assistants.load(std::sync::atomic::Ordering::SeqCst), 0, "aucune élévation");
     }
 
     #[test]
-    fn reinitialisation_compteur_non_supprime_ne_bloque_pas() {
+    fn reinitialisation_compteur_indisponible_ne_bloque_pas() {
         let b = Banc::new(true, false, &[]);
         let (_m, kc) = b.ouvrir();
-        b.p.compteur_augmenter().unwrap();
-        b.p.tpm_nv.forcer.lock().push((crate::compteur_tpm::CC_NV_UNDEFINE, 0x9A2));
+        b.p.refuser_compteur.store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(kc.effacer_elements().is_ok());
     }
 

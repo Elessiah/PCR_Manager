@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type MethodesConnexion } from '../../lib/api';
 import { helloErrorMessage, sanitizeTotp, totpErrorMessage } from './authErrors';
+import CreationCompteurTpm from './CreationCompteurTpm';
 
 interface Props {
   methodes: MethodesConnexion;
@@ -26,6 +27,10 @@ export default function ConnexionMethodes({ methodes, onSucces }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const helloRef = useRef<HTMLButtonElement>(null);
   const derniereMethodeRef = useRef<'hello' | 'totp' | null>(null);
+  // Compteur de tentatives du TPM à créer (installation du lot W1 avec code TOTP) : demandé
+  // avant la première connexion par code.
+  const [compteurCree, setCompteurCree] = useState(false);
+  const compteurACreer = methodes.totp && methodes.compteur_totp === 'a_creer' && !compteurCree;
 
   const finaliser = useCallback(async (): Promise<void> => {
     try {
@@ -104,6 +109,10 @@ export default function ConnexionMethodes({ methodes, onSucces }: Props) {
 
       {methodes.hello && methodes.totp && (
         <div className="text-center text-xs text-textSoft">ou</div>
+      )}
+
+      {compteurACreer && (
+        <CreationCompteurTpm onCree={() => { setCompteurCree(true); setError(null); }} />
       )}
 
       {methodes.totp && (
