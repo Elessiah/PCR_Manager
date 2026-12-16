@@ -58,7 +58,17 @@ pub fn run() {
                 Box::new(db::key_opens_db),
             ));
             // Ancien élément DPAPI avec TOTP (lot W1) : migré avant l'écran de connexion.
-            magasin.migrer_au_demarrage();
+            // Référence des échecs du code migré : posée sur un fil à part (commandes du TPM),
+            // sous le verrou de démarrage pris avant toute connexion possible.
+            if magasin.migrer_au_demarrage() {
+                let handle = app.handle().clone();
+                let m = magasin.clone();
+                std::thread::spawn(move || {
+                    let lock = handle.state::<db::StartupLock>();
+                    let _guard = lock.0.blocking_lock();
+                    m.poser_reference_apres_migration();
+                });
+            }
             app.manage(magasin.clone());
             app.manage(keychain::Keychain::pour_dossier(
                 Box::new(protection_cle::Partage(magasin)),

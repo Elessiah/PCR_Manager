@@ -78,6 +78,23 @@ pub fn confirmation_valide(mot: &str) -> bool {
     mot.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n')) == MOT_CONFIRMATION
 }
 
+/// Nombre de réinitialisations commencées pendant ce lancement : une opération qui relâche le
+/// verrou de démarrage (demande de confirmation de Windows) le relit pour savoir si une
+/// réinitialisation, même terminée, a eu lieu entre-temps.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Début d'une réinitialisation : marqueur posé (rien n'est modifié s'il ne peut pas l'être),
+/// puis génération augmentée.
+fn commencer(dir: &Path) -> Result<(), String> {
+    poser_marqueur(dir)?;
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
 /// Refuse une ouverture de base ou une authentification pendant une réinitialisation inachevée
 /// (ou quand l'état ne peut pas être vérifié).
 pub fn refuser_si_inachevee(app: &tauri::AppHandle) -> Result<(), String> {
@@ -301,7 +318,7 @@ pub async fn reinitialiser_application(
     // Marqueur posé d'abord : s'il ne peut pas l'être, rien n'est modifié (session comprise).
     // Posé AVANT la fermeture de la base : une commande en cours garde la base jusqu'à sa fin,
     // mais plus aucune ne peut la rouvrir ensuite (`db::open_and_migrate`).
-    poser_marqueur(&dir)?;
+    commencer(&dir)?;
 
     // Session fermée et secret TOTP en attente effacé.
     *session.authenticated.lock() = false;
@@ -839,5 +856,21 @@ mod tests {
                 .unwrap_or_else(|| panic!("{nom} : contrôle du marqueur"));
             assert!(verrou < controle, "{nom} : marqueur contrôlé sous le verrou");
         }
+    }
+
+    #[test]
+    fn commencer_marqueur_pose_generation_augmente_marqueur_impossible_generation_inchangee() {
+        let dir = tempfile::tempdir().unwrap();
+        let avant = generation();
+        commencer(dir.path()).unwrap();
+        assert!(generation() > avant);
+        assert!(inachevee(dir.path()));
+
+        let parent = tempfile::tempdir().unwrap();
+        let fichier = parent.path().join("donnees");
+        std::fs::write(&fichier, b"pas un dossier").unwrap();
+        let apres = generation();
+        assert!(commencer(&fichier).is_err());
+        assert_eq!(generation(), apres);
     }
 }

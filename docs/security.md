@@ -399,7 +399,9 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
   `echecs_totp.bin` (dossier privé, format `PCRW` algorithme 3, AES-256-GCM sous une clé
   enveloppée par la clé TPM `PCRManager-echecs-totp`). Le compteur ne recule jamais : remettre
   une ancienne copie de la référence donne plus d'échecs, pas moins ; supprimer l'index et le
-  recréer ne le fait pas reculer (le TPM part de la plus grande valeur connue). Référence
+  recréer ne le fait pas reculer (le TPM part de la plus grande valeur connue), mais un
+  administrateur qui supprime l'index **et** la référence remet les échecs à zéro (index neuf :
+  référence posée à sa valeur) ; il est hors du modèle (voir plus bas). Référence
   absente alors que le code est configuré, illisible ou plus haute que le compteur : 9 échecs
   (attente la plus longue, 300 s), donc la supprimer ne fait gagner aucun temps. À partir de 5
   échecs, attente de 30 s doublée jusqu'à 300 s ; au lancement suivant, la première tentative
@@ -433,7 +435,13 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
   algorithme ou une autre taille est refusé, jamais réutilisé (message clair). Refus de l'invite
   ou compte non administrateur : message clair, code TOTP non configuré, Windows Hello intact,
   rien d'écrit. Un index neuf pose la référence d'un code déjà configuré (migration W1 : aucune
-  attente) ; un index réutilisé ne la pose jamais. Une seule demande à la fois ; sans session,
+  attente) ; un index réutilisé ne la pose jamais ; aucun code configuré, ou réinitialisation
+  commencée pendant la demande (même terminée, génération relue sous le verrou) : rien n'est
+  écrit. Après un refus ou un échec, nouvelle demande refusée pendant 10 s (pas d'invites UAC
+  enchaînées par un appel répété). Référence d'un code migré du lot W1 posée sur un fil à part
+  sous le verrou de démarrage (jamais de commande du TPM sur le fil principal). Augmentation
+  jusqu'à 9 sur un TPM neuf : au plus 9 commandes, la valeur doit monter à chaque fois, sinon
+  compteur indisponible (jamais de boucle sans fin). Une seule demande à la fois ; sans session,
   la création n'est permise que pour la première configuration ou une installation avec code
   TOTP. Le message « compteur pas encore créé » reste le repli à la connexion. Le TOTP n'est
   jamais disponible sans TPM (repli logiciel de développement compris).
@@ -448,7 +456,12 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
   (installation dans un dossier de l'utilisateur), l'invite UAC lancerait son code élevé : c'est
   le cas général de toute élévation d'un programme modifiable par l'utilisateur ; l'invite
   affiche l'éditeur (signature du lot W5) et l'installation par machine (Program Files) le
-  ferme. Limites acceptées : l'index est créé avec l'autorisation vide de la
+  ferme. Même cas pour une DLL déposée dans le dossier d'une installation par utilisateur
+  (par exemple `tbs.dll`, chargée depuis le dossier de l'exécutable avant `System32`) : la
+  signature de l'exécutable ne la couvre pas ; seule l'installation par machine (lot W5,
+  `installMode: "perMachine"`, dossier non modifiable sans élévation) la ferme. D'ici là,
+  limite acceptée : un programme qui écrit dans ce dossier peut déjà se faire élever par sa
+  propre invite UAC. Limites acceptées : l'index est créé avec l'autorisation vide de la
   hiérarchie propriétaire (vérifiée sur le Dell : `ownerAuthSet` = 0) ; un programme qui tourne sous le compte de l'utilisateur peut
   fabriquer une référence (clé publique du TPM) comme il peut déchiffrer `cle_totp.bin` — hors
   du modèle du TOTP (personne au clavier).

@@ -414,25 +414,34 @@ impl MagasinProtege {
     }
 
     /// Démarrage : un ancien `secrets_v2` avec TOTP (lot W1, DPAPI seul) est migré tout de suite,
-    /// avant que l'écran de connexion ne choisisse ce qu'il propose.
-    pub fn migrer_au_demarrage(&self) {
+    /// avant que l'écran de connexion ne choisisse ce qu'il propose. Rend vrai si un code TOTP
+    /// vient d'être migré : sa référence des échecs est alors à poser
+    /// (`poser_reference_apres_migration`, hors du fil principal : commandes du TPM).
+    pub fn migrer_au_demarrage(&self) -> bool {
         let m = self.methodes();
         if m.hello || m.totp || self.dir.is_none() || !self.protecteur.tpm_disponible() {
-            return;
+            return false;
         }
         // Réinitialisation inachevée ou état invérifiable : aucun secret lu ni réécrit (lot L).
         if crate::reinitialisation::verifier_etat(self.dir.as_deref()).is_err() {
-            return;
+            return false;
         }
         if let Ok(Some(v)) = self.ancien.get(ACCOUNT_SECRETS) {
             self.migrer_ancien(&v);
-            // Code TOTP du lot W1 migré : référence des échecs posée tout de suite (aucun échec),
-            // sinon la première connexion la croirait supprimée (attente de 5 min).
-            if self.methodes().totp
-                && let Some(dir) = self.dir.as_deref()
-            {
-                crate::auth_totp::poser_reference_si_absente(dir, self.protecteur.as_ref());
-            }
+            return self.methodes().totp;
+        }
+        false
+    }
+
+    /// Code TOTP du lot W1 migré : référence des échecs posée (aucun échec), sinon la première
+    /// connexion la croirait supprimée (attente de 5 min). Appelé sous le verrou de démarrage,
+    /// sur un fil à part (le TPM peut faire patienter quelques secondes).
+    pub fn poser_reference_apres_migration(&self) {
+        if crate::reinitialisation::verifier_etat(self.dir.as_deref()).is_err() || !self.methodes().totp {
+            return;
+        }
+        if let Some(dir) = self.dir.as_deref() {
+            crate::auth_totp::poser_reference_si_absente(dir, self.protecteur.as_ref());
         }
     }
 
@@ -916,6 +925,8 @@ pub(crate) mod faux {
         pub tpm_nv: crate::compteur_tpm::faux::FauxTpm,
         /// Compteur indisponible (TPM qui refuse l'index, TBS absent).
         pub refuser_compteur: AtomicBool,
+        /// TPM défaillant : l'augmentation rend la valeur actuelle sans la faire monter.
+        pub compteur_fige: AtomicBool,
         /// Réponse simulée à la confirmation de Windows (invite UAC) de `compteur_creer`.
         pub uac: Mutex<FauxUac>,
         /// Nombre de lancements de l'assistant élevé.
@@ -952,6 +963,7 @@ pub(crate) mod faux {
                 // Index déjà créé par l'assistant (cas ordinaire) ; les tests de création le retirent.
                 tpm_nv: crate::compteur_tpm::faux::FauxTpm::avec_index(),
                 refuser_compteur: AtomicBool::new(false),
+                compteur_fige: AtomicBool::new(false),
                 uac: Mutex::new(FauxUac::Acceptee),
                 assistants: AtomicUsize::new(0),
             })
@@ -1017,6 +1029,10 @@ pub(crate) mod faux {
         fn compteur_augmenter(&self) -> Result<u64, ErreurProtection> {
             if self.refuser_compteur.load(Ordering::SeqCst) {
                 return Err(erreur("compteur indisponible"));
+            }
+            if self.compteur_fige.load(Ordering::SeqCst) {
+                return crate::compteur_tpm::lire(&self.tpm_nv, crate::compteur_tpm::INDEX_NV)?
+                    .ok_or_else(|| erreur("compteur jamais augmenté"));
             }
             crate::compteur_tpm::augmenter(&self.tpm_nv, crate::compteur_tpm::INDEX_NV)
         }
@@ -1515,9 +1531,34 @@ mod tests {
         b.ancien.items.lock().insert(ACCOUNT_SECRETS.into(), json("cleancienne", Some("S")));
         let (m, _) = b.ouvrir();
 
-        m.migrer_au_demarrage();
+        assert!(m.migrer_au_demarrage(), "code TOTP migré");
+        assert!(!b.existe(crate::auth_totp::FICHIER_ECHECS_TOTP), "aucune commande du TPM sur le fil principal");
+        m.poser_reference_apres_migration();
 
         assert!(b.existe(crate::auth_totp::FICHIER_ECHECS_TOTP), "pas d'attente à la première connexion");
+    }
+
+    #[test]
+    fn migration_au_demarrage_sans_totp_rien_a_poser() {
+        let b = Banc::new(true, false, &[]);
+        make_db(b.dir.path(), "cleancienne");
+        b.ancien.items.lock().insert(ACCOUNT_SECRETS.into(), json("cleancienne", None));
+        let (m, _) = b.ouvrir();
+        assert!(!m.migrer_au_demarrage());
+        m.poser_reference_apres_migration();
+        assert!(!b.existe(crate::auth_totp::FICHIER_ECHECS_TOTP));
+    }
+
+    #[test]
+    fn reference_apres_migration_jamais_posee_pendant_une_reinitialisation() {
+        let b = Banc::new(true, false, &[]);
+        make_db(b.dir.path(), "cleancienne");
+        b.ancien.items.lock().insert(ACCOUNT_SECRETS.into(), json("cleancienne", Some("S")));
+        let (m, _) = b.ouvrir();
+        assert!(m.migrer_au_demarrage());
+        std::fs::write(b.dir.path().join(crate::reinitialisation::MARQUEUR_REINITIALISATION), b"").unwrap();
+        m.poser_reference_apres_migration();
+        assert!(!b.existe(crate::auth_totp::FICHIER_ECHECS_TOTP));
     }
 
     #[test]

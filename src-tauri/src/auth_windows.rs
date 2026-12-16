@@ -85,6 +85,23 @@ impl Drop for CreationEnCours {
     }
 }
 
+/// Pause après une demande refusée ou échouée : un appel répété (boucle, clic bloqué) ne peut
+/// pas enchaîner les invites UAC (habituer à cliquer « Oui » sans lire).
+pub(crate) const PAUSE_APRES_ECHEC_CREATION: std::time::Duration = std::time::Duration::from_secs(10);
+static DERNIER_ECHEC_CREATION: parking_lot::Mutex<Option<std::time::Instant>> = parking_lot::Mutex::new(None);
+
+/// Vrai si la dernière demande refusée ou échouée date de moins de `PAUSE_APRES_ECHEC_CREATION`.
+pub(crate) fn creation_en_pause(dernier_echec: Option<std::time::Instant>, maintenant: std::time::Instant) -> bool {
+    dernier_echec.is_some_and(|d| maintenant.saturating_duration_since(d) < PAUSE_APRES_ECHEC_CREATION)
+}
+
+/// Vrai si une réinitialisation a commencé depuis `generation_avant` (même terminée), ou si
+/// une réinitialisation est inachevée : rien ne doit alors être écrit après la demande de
+/// Windows (ni référence ni clé TPM recréées dans une installation effacée).
+pub(crate) fn ecriture_apres_demande_refusee(generation_avant: u64, generation_apres: u64, etat: Result<(), String>) -> bool {
+    generation_avant != generation_apres || etat.is_err()
+}
+
 /// Crée le compteur d'échecs du code TOTP dans le TPM (décision utilisateur du 16/12/2026) :
 /// Windows demande une confirmation (invite UAC) et l'assistant élevé crée l'index, puis ses
 /// attributs sont relus (`auth_totp::preparer_compteur`). Aucune donnée transmise ni rendue.
@@ -100,10 +117,15 @@ pub async fn compteur_totp_creer(
     let Some(_en_cours) = CreationEnCours::prendre() else {
         return Err(crate::auth_totp::MESSAGE_CREATION_EN_COURS.into());
     };
+    if creation_en_pause(*DERNIER_ECHEC_CREATION.lock(), std::time::Instant::now()) {
+        return Err(crate::auth_totp::MESSAGE_CREATION_EN_PAUSE.into());
+    }
     let m = magasin(&app);
+    let generation;
     {
         let _guard = lock.0.lock().await;
         crate::reinitialisation::refuser_si_inachevee(&app)?;
+        generation = crate::reinitialisation::generation();
         let m2 = m.clone();
         let Methodes { hello, totp } = tauri::async_runtime::spawn_blocking(move || m2.methodes_effectives())
             .await
@@ -115,13 +137,21 @@ pub async fn compteur_totp_creer(
     }
     let fenetre = fenetre_principale(&app);
     let m2 = m.clone();
-    let cree = tauri::async_runtime::spawn_blocking(move || crate::auth_totp::preparer_compteur(m2.protecteur(), fenetre))
+    let resultat = tauri::async_runtime::spawn_blocking(move || crate::auth_totp::preparer_compteur(m2.protecteur(), fenetre))
         .await
-        .map_err(|e| e.to_string())??;
+        .map_err(|e| e.to_string())?;
+    let cree = match resultat {
+        Ok(c) => c,
+        Err(e) => {
+            *DERNIER_ECHEC_CREATION.lock() = Some(std::time::Instant::now());
+            return Err(e);
+        }
+    };
     if cree {
         let _guard = lock.0.lock().await;
-        // Réinitialisation faite pendant la demande : rien n'est écrit.
-        if crate::reinitialisation::refuser_si_inachevee(&app).is_ok() {
+        // Réinitialisation commencée pendant la demande (terminée ou non) : rien n'est écrit.
+        let etat = crate::reinitialisation::refuser_si_inachevee(&app);
+        if !ecriture_apres_demande_refusee(generation, crate::reinitialisation::generation(), etat) {
             let dir = app.path().app_local_data_dir().ok();
             let _ = tauri::async_runtime::spawn_blocking(move || {
                 crate::auth_totp::apres_creation_compteur(dir.as_deref(), m.protecteur())
@@ -462,5 +492,35 @@ mod tests {
         assert!(CreationEnCours::prendre().is_none());
         drop(a);
         assert!(CreationEnCours::prendre().is_some());
+    }
+
+    // ── Revue de sécurité, cycle 3 ──
+
+    #[test]
+    fn creation_en_pause_aucun_echec_faux() {
+        assert!(!creation_en_pause(None, std::time::Instant::now()));
+    }
+
+    #[test]
+    fn creation_en_pause_echec_recent_vrai_puis_faux_a_10_s() {
+        let echec = std::time::Instant::now();
+
+        assert!(creation_en_pause(Some(echec), echec + std::time::Duration::from_secs(9)));
+        assert!(!creation_en_pause(Some(echec), echec + PAUSE_APRES_ECHEC_CREATION));
+    }
+
+    #[test]
+    fn ecriture_apres_demande_refusee_generation_inchangee_etat_ok_faux() {
+        assert!(!ecriture_apres_demande_refusee(3, 3, Ok(())));
+    }
+
+    #[test]
+    fn ecriture_apres_demande_refusee_reinitialisation_terminee_pendant_la_demande_vrai() {
+        assert!(ecriture_apres_demande_refusee(3, 4, Ok(())));
+    }
+
+    #[test]
+    fn ecriture_apres_demande_refusee_reinitialisation_inachevee_vrai() {
+        assert!(ecriture_apres_demande_refusee(3, 3, Err("inachevée".into())));
     }
 }

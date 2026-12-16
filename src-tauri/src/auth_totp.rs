@@ -332,6 +332,9 @@ pub(crate) const MESSAGE_CREATION_COMPTEUR_ECHEC: &str =
 /// Une demande de confirmation de Windows est déjà affichée.
 pub(crate) const MESSAGE_CREATION_EN_COURS: &str =
     "Une demande de confirmation de Windows est déjà en cours : répondez-y d'abord.";
+/// Demande refusée ou échouée il y a moins de 10 s (`auth_windows::PAUSE_APRES_ECHEC_CREATION`).
+pub(crate) const MESSAGE_CREATION_EN_PAUSE: &str =
+    "Patientez quelques secondes avant de redemander la confirmation de Windows.";
 
 // ── Échecs du code TOTP (décisions utilisateur du 15/12/2026) ────────────────
 // Chaque tentative augmente d'abord le compteur monotone du TPM (`compteur_tpm.rs`), AVANT la
@@ -397,10 +400,7 @@ impl CompteurEchecs {
             // Code configuré : référence supprimée, abîmée ou fabriquée → attente la plus longue.
             _ if code_configure(&self.dir) => {
                 // Compteur encore bas (TPM neuf) : augmenté jusqu'à pouvoir compter les 9 échecs.
-                let mut actuel = actuel;
-                while actuel < u64::from(ECHECS_SI_INCONNU) {
-                    actuel = p.compteur_augmenter().map_err(compteur_indisponible)?;
-                }
+                let actuel = monter_jusqu_aux_echecs_inconnus(p, actuel)?;
                 let b = actuel - u64::from(ECHECS_SI_INCONNU);
                 ecrire_base(&self.dir, p, b).map_err(|_| MESSAGE_ECHECS_NON_ENREGISTRES.to_string())?;
                 b
@@ -414,6 +414,27 @@ impl CompteurEchecs {
         self.base = Some(base);
         Ok(base)
     }
+}
+
+/// Augmente un compteur encore bas (TPM neuf) jusqu'à `ECHECS_SI_INCONNU`. Au plus
+/// `ECHECS_SI_INCONNU` augmentations, chacune devant faire monter la valeur : un TPM qui rend
+/// une valeur qui ne monte pas est indisponible (fermé par défaut, jamais une boucle sans fin
+/// qui bloquerait toute connexion).
+fn monter_jusqu_aux_echecs_inconnus(p: &dyn crate::protection_cle::ProtecteurCle, depart: u64) -> Result<u64, String> {
+    let cible = u64::from(ECHECS_SI_INCONNU);
+    let mut actuel = depart;
+    for _ in 0..ECHECS_SI_INCONNU {
+        if actuel >= cible {
+            return Ok(actuel);
+        }
+        let suivant = p.compteur_augmenter().map_err(compteur_indisponible)?;
+        if suivant <= actuel {
+            eprintln!("[totp] compteur du TPM : valeur qui ne monte pas");
+            return Err(MESSAGE_COMPTEUR_INDISPONIBLE.to_string());
+        }
+        actuel = suivant;
+    }
+    if actuel >= cible { Ok(actuel) } else { Err(MESSAGE_COMPTEUR_INDISPONIBLE.to_string()) }
 }
 
 /// Compteur du TPM indisponible : message clair ; le code d'erreur du TPM (jamais une donnée)
@@ -495,10 +516,16 @@ pub(crate) fn preparer_compteur(p: &dyn crate::protection_cle::ProtecteurCle, fe
 
 /// Après la création d'un index NEUF : une installation dont le code est déjà configuré sans
 /// référence (migration du lot W1, qui n'a pas pu la poser sans compteur) reçoit sa référence à
-/// la valeur actuelle (aucun échec). Un index absent ne peut venir que d'un TPM neuf ou effacé
-/// (le supprimer exige des droits d'administrateur) : jamais un moyen d'effacer des échecs.
+/// la valeur actuelle (aucun échec). Aucun code configuré (premier code, ou réinitialisation
+/// faite pendant la demande de Windows) : rien n'est écrit, la première tentative pose la
+/// référence. Un index absent vient d'un TPM neuf ou effacé, ou d'un administrateur qui l'a
+/// supprimé : avec la référence supprimée aussi, il remet les échecs à zéro. Un administrateur
+/// est hors du modèle de menace (docs/security.md) ; un programme non élevé ne peut ni
+/// supprimer l'index ni en créer un.
 pub(crate) fn apres_creation_compteur(dir: Option<&std::path::Path>, p: &dyn crate::protection_cle::ProtecteurCle) {
-    if let Some(d) = dir {
+    if let Some(d) = dir
+        && code_configure(d)
+    {
         poser_reference_si_absente(d, p);
     }
 }
@@ -1795,5 +1822,73 @@ mod tests {
             MESSAGE_COMPTEUR_NON_CONFORME
         );
         assert_eq!(compteur_indisponible(ErreurProtection("autre".into())), MESSAGE_COMPTEUR_INDISPONIBLE);
+    }
+
+    // ── Revue de sécurité, cycle 3 ──
+
+    #[test]
+    fn monter_jusqu_aux_echecs_inconnus_compteur_bas_monte_jusqu_a_9() {
+        let poste = Poste::new(true);
+
+        let valeur = monter_jusqu_aux_echecs_inconnus(poste.p.as_ref(), 0);
+
+        assert_eq!(valeur, Ok(9));
+        assert_eq!(poste.compteur(), 9);
+    }
+
+    #[test]
+    fn monter_jusqu_aux_echecs_inconnus_deja_a_9_aucune_augmentation() {
+        let poste = Poste::new(true);
+        poste.avec_echecs(0);
+        let avant = poste.compteur();
+
+        let valeur = monter_jusqu_aux_echecs_inconnus(poste.p.as_ref(), avant);
+
+        assert_eq!(valeur, Ok(avant));
+        assert_eq!(poste.compteur(), avant);
+    }
+
+    #[test]
+    fn monter_jusqu_aux_echecs_inconnus_compteur_fige_indisponible_sans_boucle() {
+        let poste = Poste::new(true);
+        poste.p.compteur_augmenter().unwrap();
+        poste.p.compteur_fige.store(true, Ordering::SeqCst);
+
+        let valeur = monter_jusqu_aux_echecs_inconnus(poste.p.as_ref(), 1);
+
+        assert_eq!(valeur, Err(MESSAGE_COMPTEUR_INDISPONIBLE.to_string()));
+    }
+
+    #[test]
+    fn engager_tentative_reference_absente_compteur_fige_refuse_sans_bloquer() {
+        let poste = Poste::new(true);
+        poste.p.compteur_augmenter().unwrap();
+        poste.p.compteur_fige.store(true, Ordering::SeqCst);
+        let session = poste.lancer();
+
+        let r = engager_tentative(&session);
+
+        assert_eq!(r, Err(MESSAGE_COMPTEUR_INDISPONIBLE.to_string()));
+        assert!(!poste.reference().exists());
+    }
+
+    #[test]
+    fn apres_creation_compteur_sans_code_configure_rien_ecrit() {
+        let poste = Poste::new(false).sans_index();
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Ok(true));
+
+        apres_creation_compteur(Some(poste.dir.path()), poste.p.as_ref());
+
+        assert!(!poste.reference().exists(), "installation sans code (ou effacée pendant la demande)");
+    }
+
+    #[test]
+    fn apres_creation_compteur_code_configure_reference_posee_sans_echec() {
+        let poste = Poste::new(true).sans_index();
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Ok(true));
+
+        apres_creation_compteur(Some(poste.dir.path()), poste.p.as_ref());
+
+        assert_eq!(lire_base(poste.dir.path(), poste.p.as_ref()), Some(poste.compteur()));
     }
 }
