@@ -1134,18 +1134,59 @@ pub async fn data_import_encrypted(
     payload.rattachements = Some(rattachements.unwrap_or_default());
     let mut conn = reprendre_base_apres_lecture(&state, &session)?;
 
-    let tx = conn.transaction().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
-
-    let resultat = importer_payload_complet(
-        &tx,
+    let resultat = importer_sauvegarde_lue(
+        &mut conn,
+        &dossier,
         &payload,
+        &mut prepares,
         choix_etablissement.as_deref().unwrap_or(&[]),
-        Some(&appariement_vu),
+        &appariement_vu,
         &choix_delais.unwrap_or_default(),
         &choix_evaluations.unwrap_or_default(),
         &choix_formations.unwrap_or_default(),
         &choix_maintenances.unwrap_or_default(),
         &jour_reference(jour_analyse.as_deref(), &crate::commands::controle_qualite::aujourd_hui()),
+    )?;
+    drop(prepares);
+    // Import validé : la sauvegarde transmise par la fenêtre n'a plus d'usage.
+    sauvegarde_flux::supprimer_en_cours(&dossier, Sens::Import, &fichier);
+    Ok(resultat)
+}
+
+/// Suite de `data_import_encrypted` une fois la sauvegarde lue (base reprise) : import dans une
+/// transaction, écriture des documents (marqueur d'écritures en cours), validation ; documents
+/// préparés gardés seulement si la validation réussit. Partagée avec les tests du lot W6.
+///
+/// Préconditions (sécurité) : l'appelant a exécuté `ensure_authenticated`, vérifié le code de
+/// la sauvegarde (`lire_sauvegarde_hors_verrou`) et repris la base par
+/// `reprendre_base_apres_lecture`. Fonction privée au module pour qu'aucune autre commande ne
+/// puisse écrire des données importées sans ces vérifications.
+#[allow(clippy::too_many_arguments)]
+fn importer_sauvegarde_lue(
+    conn: &mut rusqlite::Connection,
+    dossier: &std::path::Path,
+    payload: &ExportPayload,
+    prepares: &mut Option<sauvegarde_flux::DocumentsPrepares>,
+    choix_etablissement: &[crate::commands::import_etablissement::ChoixEtablissement],
+    appariement_vu: &[String],
+    choix_delais: &crate::commands::import_delais::ChoixDelais,
+    choix_evaluations: &crate::commands::evaluation::ChoixEvaluations,
+    choix_formations: &crate::commands::formation::ChoixFormations,
+    choix_maintenances: &crate::commands::import_maintenance::ChoixMaintenances,
+    jour: &str,
+) -> Result<ImportResultExtended, String> {
+    let tx = conn.transaction().map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
+
+    let resultat = importer_payload_complet(
+        &tx,
+        payload,
+        choix_etablissement,
+        Some(appariement_vu),
+        choix_delais,
+        choix_evaluations,
+        choix_formations,
+        choix_maintenances,
+        jour,
     )?;
     // Lignes importées non comptées comme écritures à sauvegarder (décision du 15/12/2026).
     crate::commands::parametres::noter_import(&tx, &payload.exported_at)
@@ -1158,12 +1199,12 @@ pub async fn data_import_encrypted(
     let ecritures = if chemins.is_empty() {
         None
     } else {
-        Some(crate::commands::document::EcrituresEnCours::commencer(&dossier, &chemins).map_err(|e| {
+        Some(crate::commands::document::EcrituresEnCours::commencer(dossier, &chemins).map_err(|e| {
             eprintln!("[import] marqueur des documents: {}", e);
             crate::commands::import_maintenance::ECHEC_ECRITURE_DOCUMENTS.to_string()
         })?)
     };
-    let ecrits = match crate::commands::import_maintenance::ecrire_documents(&dossier, &payload, &resultat.documents_a_ecrire) {
+    let ecrits = match crate::commands::import_maintenance::ecrire_documents(dossier, payload, &resultat.documents_a_ecrire) {
         Ok(ecrits) => ecrits,
         Err(e) => {
             ecritures.into_iter().for_each(|m| m.terminer());
@@ -1172,15 +1213,12 @@ pub async fn data_import_encrypted(
     };
     let validation = tx.commit();
     if validation.is_err() {
-        crate::commands::document::supprimer_fichiers_dans(&dossier, &ecrits);
+        crate::commands::document::supprimer_fichiers_dans(dossier, &ecrits);
     } else if let Some(p) = prepares.as_mut() {
         p.garder(&ecrits);
     }
     ecritures.into_iter().for_each(|m| m.terminer());
     validation.map_err(crate::validators::db_err(IMPORT_FAIL, IMPORT_FAIL_DETAIL, IMPORT_FAIL_DETAIL))?;
-    drop(prepares);
-    // Import validé : la sauvegarde transmise par la fenêtre n'a plus d'usage.
-    sauvegarde_flux::supprimer_en_cours(&dossier, Sens::Import, &fichier);
     Ok(resultat)
 }
 
@@ -11977,3 +12015,8 @@ au joint"));
         assert_eq!(payload.travailleurs.iter().filter(|t| t["numero_suivi_medical"] == json!("00123")).count(), 1);
     }
 }
+
+/// Lot W6 : import de la sauvegarde de démonstration écrite par la 1.9.0 (macOS).
+#[cfg(test)]
+#[path = "export_import_fixture_v1_9_0_tests.rs"]
+mod fixture_v1_9_0_tests;
