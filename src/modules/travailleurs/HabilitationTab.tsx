@@ -410,7 +410,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
               {getErrorMessage(erreurFormations, 'Impossible de charger les dates de formation aux appareils')}
             </div>
           ) : appareilsAssignes.length > 0 ? (
-            <ul className="divide-y divide-border -my-3" aria-label="Appareils assignés et formation">
+            <ul className="divise-y -my-3" aria-label="Appareils assignés et formation">
               {appareilsAssignes.map(appareil => (
                 <FormationAppareilLigne
                   key={appareil.id}

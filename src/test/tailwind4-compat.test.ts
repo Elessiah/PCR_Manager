@@ -42,7 +42,7 @@ describe('Tailwind 4 — compatibilités avec le rendu de Tailwind 3', () => {
   let css = '';
   beforeAll(async () => {
     css = await construire([
-      'espace-y-4', 'espace-y-3.5', 'bg-green-50', 'text-orange-800',
+      'espace-y-4', 'espace-y-3.5', 'divise-y', 'bg-green-50', 'text-orange-800',
       'text-xs', 'text-sm', 'text-base', 'text-lg', 'text-xl', 'text-2xl', 'text-3xl',
     ]);
   });
@@ -57,6 +57,15 @@ describe('Tailwind 4 — compatibilités avec le rendu de Tailwind 3', () => {
 
   it('espace-y-3.5 : valeur décimale prise en charge', () => {
     expect(bloc(css, '.espace-y-3\\.5 >')).toContain('margin-top: calc(var(--spacing) * 3.5)');
+  });
+
+  it('divise-y : bordure haute --border sur chaque enfant visible sauf le premier, bordure basse nulle', () => {
+    const regle = bloc(css, '.divise-y >');
+
+    expect(regle).toContain('.divise-y > :not([hidden]) ~ :not([hidden])');
+    expect(regle).toContain('border-top-width: 1px');
+    expect(regle).toContain('border-bottom-width: 0');
+    expect(regle).toContain('border-color: var(--border)');
   });
 
   it('hauteurs de ligne absolues de Tailwind 3 (text-xs à text-3xl)', () => {
@@ -87,6 +96,23 @@ describe('Tailwind 4 — compatibilités avec le rendu de Tailwind 3', () => {
     );
 
     expect(fautifs).toEqual([]);
+  });
+
+  it('aucune classe `divide-y` de Tailwind 4 dans les sources : utiliser `divise-y`', () => {
+    // index.css et ce test citent `divide-y` en commentaire : ignorés ici.
+    const fautifs = fichiersSource(resolve(ROOT, 'src'))
+      .filter((f) => !f.endsWith('index.css') && f !== __filename)
+      .filter((f) => /(^|[^a-z-])divide-y(?![a-z-])/.test(readFileSync(f, 'utf-8')));
+
+    expect(fautifs).toEqual([]);
+  });
+
+  it('classes cherchées seulement dans index.html et src/ (pas dans tout le dépôt)', () => {
+    const indexCss = readFileSync(resolve(ROOT, 'src/index.css'), 'utf-8');
+
+    expect(indexCss).toContain("@import 'tailwindcss' source(none);");
+    expect(indexCss).toContain("@source '../index.html';");
+    expect(indexCss).toContain("@source '.';");
   });
 
   it('configuration : plugin Vite de Tailwind, pas de PostCSS ni de tailwind.config', () => {

@@ -312,7 +312,7 @@ export default function ParametresPage() {
               Chaque méthode active suffit pour ouvrir PCR Manager ; il en reste toujours au moins une.
               Avec les deux, la protection est celle de la plus faible.
             </p>
-            <ul className="divide-y divide-border border border-border rounded-md">
+            <ul className="divise-y border border-border rounded-md">
               <li className="flex items-center gap-3 px-4 py-3">
                 <div className="flex-1">
                   <div className="text-sm font-medium">Windows Hello</div>

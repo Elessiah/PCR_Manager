@@ -173,7 +173,7 @@ export default function VerificationTechniqueCard({ appareil, type, echeances, v
           </ul>
         )}
         {liste.length > 0 ? (
-          <ul className="divide-y divide-border border-t border-border" aria-label={`Dernière vérification — ${titre}`}>
+          <ul className="divise-y border-t border-border" aria-label={`Dernière vérification — ${titre}`}>
             {liste.map(v => {
               const grille = grilles.find(g => g.verification_id === v.id);
               return (

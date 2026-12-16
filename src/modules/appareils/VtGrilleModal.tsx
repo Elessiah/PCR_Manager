@@ -283,7 +283,7 @@ export function VtGrilleModal({ appareil, grille, observations: observationsInit
 
         <fieldset>
           <legend className="text-[13px] font-semibold mb-2">Autres contrôles — C : conforme, NC : non concerné, AR : à réaliser</legend>
-          <div className="divide-y divide-border border border-border rounded-md">
+          <div className="divise-y border border-border rounded-md">
             {VT_ITEMS.map(item => {
               const err = shown(`item_${item.code}`);
               return (

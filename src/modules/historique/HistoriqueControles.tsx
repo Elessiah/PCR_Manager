@@ -257,7 +257,7 @@ function Entrees({ section, documents, dansLaFiche, ouvrir = null }: {
         return (
           <div key={titre}>
             <h3 className="px-3 pt-1 text-[12.5px] font-semibold text-textMuted">{titre}</h3>
-            <ul className={dansLaFiche ? 'divide-y divide-border px-3' : 'divide-y divide-border'} aria-label={`${section.appareil.designation} : ${titre}`}>
+            <ul className={dansLaFiche ? 'divise-y px-3' : 'divise-y'} aria-label={`${section.appareil.designation} : ${titre}`}>
               {g.entrees.map(e => (
                 <Ligne key={e.cle} e={e} appareil={section.appareil} documents={documents} exporter={exporter} exportEnCours={enCours} dansLaFiche={dansLaFiche} ouvrir={ouvrir} />
               ))}

@@ -106,7 +106,7 @@ export default function MaintenancesOnglet({ appareilId, pannes, preventives, do
           {!dernierePanne ? (
             <p className="text-[13px] text-textSoft">Aucune panne enregistrée.</p>
           ) : (
-            <ul className="divide-y divide-border" aria-label="Dernière panne">
+            <ul className="divise-y" aria-label="Dernière panne">
               <LignePanne panne={dernierePanne} documents={documents} onModifier={() => setModale({ kind: 'panne', panne: dernierePanne })} />
             </ul>
           )}
@@ -125,7 +125,7 @@ export default function MaintenancesOnglet({ appareilId, pannes, preventives, do
           {!dernierePreventive ? (
             <p className="text-[13px] text-textSoft">Aucune maintenance préventive enregistrée.</p>
           ) : (
-            <ul className="divide-y divide-border" aria-label="Dernière maintenance préventive">
+            <ul className="divise-y" aria-label="Dernière maintenance préventive">
               <LignePreventive preventive={dernierePreventive} documents={documents} onModifier={() => setModale({ kind: 'preventive', preventive: dernierePreventive })} />
             </ul>
           )}

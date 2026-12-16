@@ -1,4 +1,8 @@
-@import 'tailwindcss';
+/* Classes cherchées seulement dans index.html et src/ (comme le `content` de Tailwind 3) : sans
+   source(none), Tailwind 4 parcourt tout le dépôt, y compris les worktrees de .claude/worktrees. */
+@import 'tailwindcss' source(none);
+@source '../index.html';
+@source '.';
 
 @theme {
   --color-bg: var(--bg);
@@ -100,6 +104,20 @@
   & > :not([hidden]) ~ :not([hidden]) {
     margin-top: calc(var(--spacing) * --value(number));
     margin-bottom: 0;
+  }
+}
+
+/*
+  Séparateurs de liste de Tailwind 3 (lot W4b). Le `divide-y` de Tailwind 4 met une bordure basse
+  sur chaque enfant sauf le dernier, sans ignorer les enfants `hidden`. `divise-y` reprend
+  `divide-y divide-border` de Tailwind 3 : bordure haute (couleur --border) sur chaque enfant
+  visible sauf le premier, bordure basse nulle.
+*/
+@utility divise-y {
+  & > :not([hidden]) ~ :not([hidden]) {
+    border-top-width: 1px;
+    border-bottom-width: 0;
+    border-color: var(--border);
   }
 }
 

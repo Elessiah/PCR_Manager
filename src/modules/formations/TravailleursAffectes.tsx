@@ -120,7 +120,7 @@ export default function TravailleursAffectes({ appareilId, designation }: { appa
           </div>
         )}
         {affectes.length > 0 && (
-          <ul className="divide-y divide-border" aria-label={`Travailleurs affectés à ${designation}`}>
+          <ul className="divise-y" aria-label={`Travailleurs affectés à ${designation}`}>
             {affectes.map((t) => (
               <li key={t.id} className="flex items-center gap-3 py-2.5">
                 <button
@@ -157,7 +157,7 @@ export default function TravailleursAffectes({ appareilId, designation }: { appa
                 Cocher les travailleurs à former ({aFormer.length})
               </Button>
             )}
-            <div ref={premiereCaseRef} role="group" aria-labelledby={legendId} className="max-h-64 overflow-y-auto border border-border rounded bg-bg divide-y divide-border">
+            <div ref={premiereCaseRef} role="group" aria-labelledby={legendId} className="max-h-64 overflow-y-auto border border-border rounded bg-bg divise-y">
               {tous.map((t) => (
                 <label key={t.id} className="flex items-center gap-3 px-3 py-2 cursor-pointer hover:bg-surface">
                   <input
