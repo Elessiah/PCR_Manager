@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.0.0](https://github.com/Elessiah/PCR_Manager/compare/v1.9.0...v2.0.0) (2026-12-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* **windows:** le client ne fonctionne plus que sur Windows 11 ; macOS et iOS ne sont plus pris en charge.
+
+### Nouveautés
+
+* **windows:** clé de la base protégée par Windows Hello et le TPM (lots W2, W3) ([#162](https://github.com/Elessiah/PCR_Manager/issues/162)) ([ff041ad](https://github.com/Elessiah/PCR_Manager/commit/ff041ad309c24fffe52077caee4ef2ec4bb9426f))
+* **windows:** durcissement de Windows et signature de l'installeur (lot W5) ([#163](https://github.com/Elessiah/PCR_Manager/issues/163)) ([efd4050](https://github.com/Elessiah/PCR_Manager/commit/efd405054fc963c3a92f29a4cce3b67f81ac75b4))
+* **windows:** frontend pour WebView2 et retrait de la CI macOS (lot W4) ([#160](https://github.com/Elessiah/PCR_Manager/issues/160)) ([2dd3cf5](https://github.com/Elessiah/PCR_Manager/commit/2dd3cf5152b4b45ce0d13c65a0cab9741dacbfb4))
+* **windows:** retrait de macOS, client Windows uniquement (lot W7) ([#164](https://github.com/Elessiah/PCR_Manager/issues/164)) ([eb0abd3](https://github.com/Elessiah/PCR_Manager/commit/eb0abd38bf20aad1682820eaef71267c9cb8817b))
+* **windows:** socle multiplateforme du client (lot W1) ([#158](https://github.com/Elessiah/PCR_Manager/issues/158)) ([7631d56](https://github.com/Elessiah/PCR_Manager/commit/7631d563c78f40eba8ba04506aa8ebd1bdaca863))
+
 ## [1.9.0](https://github.com/Elessiah/PCR_Manager/compare/v1.8.0...v1.9.0) (2026-12-09)
 
 
