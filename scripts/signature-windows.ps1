@@ -9,11 +9,12 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\signature-windows.ps1 -Action Creer -WhatIf
 #
 # Actions :
-#   Creer           certificat RSA 3072 / SHA-256, usage « signature de code » seul, 3 ans,
+#   Creer           certificat RSA 2048 / SHA-256, usage « signature de code » seul, 3 ans,
 #                   clé NON exportable dans le TPM de ce PC (Microsoft Platform Crypto
-#                   Provider). -SansTpm : seulement si ce PC n'a pas de TPM ; la clé est alors
-#                   exportée dans un .pfx chiffré (AES-256) gardé hors ligne (-Pfx), puis
-#                   retirée du magasin.
+#                   Provider ; RSA 2048 car la plupart des TPM 2.0 ne gèrent pas RSA 3072,
+#                   décision utilisateur du 16/12/2026). -SansTpm : seulement si ce PC n'a pas
+#                   de TPM ; clé logicielle RSA 3072 exportée dans un .pfx chiffré (AES-256)
+#                   gardé hors ligne (-Pfx), puis retirée du magasin.
 #   ExporterPublic  partie publique (.cer) dans -Sortie (aucune clé privée).
 #   ImporterSurDell sur le Dell, en administrateur : .cer (-Cer) importé dans « Autorités de
 #                   certification racines de confiance » et « Éditeurs approuvés » de
@@ -47,7 +48,12 @@ Set-StrictMode -Version 3
 
 # -- Paramètres du certificat (décision utilisateur, ne pas changer sans décision) ----------
 $Sujet = 'CN=PCR Manager - signature de code'
-$TailleCle = 3072
+# Clé dans le TPM : RSA 2048 (décision utilisateur du 16/12/2026 : la plupart des TPM 2.0,
+# firmware Intel PTT / AMD fTPM compris, refusent RSA 3072). Clé logicielle (-SansTpm, aucune
+# limite matérielle) : RSA 3072. Minimum accepté au contrôle d'un certificat : 2048.
+$TailleCleTpm = 2048
+$TailleCleLogicielle = 3072
+$TailleCleMinimale = 2048
 $DureeAnnees = 3
 $OidSignatureCode = '1.3.6.1.5.5.7.3.3'
 $FournisseurTpm = 'Microsoft Platform Crypto Provider'
@@ -85,12 +91,15 @@ function Get-EmpreinteLocale {
     return $empreinte
 }
 
-# Contrôle d'un certificat : RSA >= 3072, SHA-256, usage étendu « signature de code » seul,
+# Contrôle d'un certificat : RSA >= 2048 si la clé privée est dans le TPM ou absente (.cer),
+# RSA >= 3072 si la clé privée est logicielle (ou de fournisseur illisible : échec fermé), SHA-256, usage étendu « signature de code » seul,
 # en cours de validité, au plus 3 ans (+ 1 jour de marge).
 function Test-CertificatConforme([System.Security.Cryptography.X509Certificates.X509Certificate2]$certificat) {
     $problemes = @()
     $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($certificat)
-    if (-not $rsa -or $rsa.KeySize -lt $TailleCle) { $problemes += "clé RSA de $TailleCle bits attendue" }
+    $minimum = $TailleCleMinimale
+    if ($certificat.HasPrivateKey -and (Get-FournisseurCle $certificat) -ne $FournisseurTpm) { $minimum = $TailleCleLogicielle }
+    if (-not $rsa -or $rsa.KeySize -lt $minimum) { $problemes += "clé RSA de $minimum bits au moins attendue" }
     if ($certificat.SignatureAlgorithm.Value -ne '1.2.840.113549.1.1.11') { $problemes += 'signature SHA-256 avec RSA attendue' }
     $eku = $certificat.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' }
     $usages = @()
@@ -104,6 +113,15 @@ function Test-CertificatConforme([System.Security.Cryptography.X509Certificates.
     if ($certificat.NotBefore -gt $maintenant -or $certificat.NotAfter -lt $maintenant) { $problemes += 'certificat hors de sa période de validité' }
     if ($certificat.NotAfter -gt $certificat.NotBefore.AddYears($DureeAnnees).AddDays(1)) { $problemes += "durée de plus de $DureeAnnees ans" }
     return $problemes
+}
+
+# Fournisseur (KSP) de la clé privée d'un certificat du magasin ; $null s'il est illisible.
+function Get-FournisseurCle([System.Security.Cryptography.X509Certificates.X509Certificate2]$certificat) {
+    try {
+        $cle = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($certificat)
+        if ($cle -is [System.Security.Cryptography.RSACng]) { return $cle.Key.Provider.Provider }
+    } catch { }
+    return $null
 }
 
 # Vrai si l'erreur (ou une erreur interne) est NTE_NOT_SUPPORTED (0x80090029).
@@ -169,10 +187,11 @@ function Invoke-Creer {
     }
     $fournisseur = if ($SansTpm) { $FournisseurLogiciel } else { $FournisseurTpm }
     $exportable = if ($SansTpm) { 'Exportable' } else { 'NonExportable' }
+    $tailleCle = if ($SansTpm) { $TailleCleLogicielle } else { $TailleCleTpm }
     $parametres = @{
         Subject           = $Sujet
         KeyAlgorithm      = 'RSA'
-        KeyLength         = $TailleCle
+        KeyLength         = $tailleCle
         HashAlgorithm     = 'SHA256'
         KeyUsage          = 'DigitalSignature'
         KeyExportPolicy   = $exportable
@@ -183,17 +202,18 @@ function Invoke-Creer {
         # un second) ; pas une autorité de certification.
         TextExtension     = @("2.5.29.37={text}$OidSignatureCode", '2.5.29.19={critical}{text}ca=false')
     }
-    if (-not $PSCmdlet.ShouldProcess("Cert:\CurrentUser\My ($fournisseur, clé $exportable)", "Créer le certificat $Sujet RSA $TailleCle SHA-256, $DureeAnnees ans")) { return }
+    if (-not $PSCmdlet.ShouldProcess("Cert:\CurrentUser\My ($fournisseur, clé $exportable)", "Créer le certificat $Sujet RSA $tailleCle SHA-256, $DureeAnnees ans")) { return }
     try {
         $certificat = New-SelfSignedCertificate @parametres
     } catch {
-        # Beaucoup de TPM 2.0 (firmware Intel PTT / AMD fTPM, puces anciennes) ne gèrent que
-        # RSA 2048 : RSA 3072 y échoue (NTE_NOT_SUPPORTED, 0x80090029). Toute autre erreur
-        # (paramètre, extension, fournisseur) est rendue telle quelle, sans conseil sur le TPM.
+        # Un TPM qui refuse même RSA 2048 (NTE_NOT_SUPPORTED, 0x80090029 : TPM 1.2, puce
+        # désactivée) : message clair, rien de créé, jamais de repli silencieux vers une clé
+        # logicielle. Toute autre erreur (paramètre, extension, fournisseur) est rendue telle
+        # quelle, sans conseil sur le TPM.
         if ($SansTpm -or -not (Test-ErreurNonPriseEnCharge $_.Exception)) { throw }
-        Stop-Erreur ("le TPM de ce PC refuse de créer une clé RSA $TailleCle non exportable ($($_.Exception.Message)). " +
-            "Options (décision de l'utilisateur) : une clé matérielle (carte à puce, jeton PIV) qui gère RSA $TailleCle, " +
-            "ou -SansTpm (clé logicielle exportée dans un .pfx chiffré gardé hors ligne). Voir docs/build-deploy.md.")
+        Stop-Erreur ("le TPM de ce PC refuse de créer une clé RSA $tailleCle non exportable ($($_.Exception.Message)). " +
+            "Option (décision de l'utilisateur) : -SansTpm (clé logicielle RSA $TailleCleLogicielle exportée dans un .pfx " +
+            "chiffré gardé hors ligne). Une clé matérielle (carte à puce, jeton PIV) n'est pas gérée par ce script. Voir docs/build-deploy.md.")
     }
     $problemes = Test-CertificatConforme $certificat
     if ($problemes.Count -gt 0) {
@@ -252,12 +272,35 @@ function Invoke-ImporterSurDell {
     $problemes = Test-CertificatConforme $certificat
     if ($problemes.Count -gt 0) { Stop-Erreur ("certificat non conforme : " + ($problemes -join ' ; ')) }
     Write-Host "Empreinte du certificat à importer : $($certificat.Thumbprint) (la comparer à celle notée sur le PC de signature)."
+    # Un .cer ne dit pas où vit la clé privée : la règle « RSA 3072 pour une clé logicielle »
+    # n'est vérifiable que sur le PC de signature (Creer, ExporterPublic, Signer). Ici, seuls
+    # RSA 2048 au moins et l'empreinte comptent : n'importer que le .cer produit par ce script.
+    Write-Host "Rappel : ce .cer ne permet pas de savoir où est la clé privée ; n'importer que celui exporté par ce script (ExporterPublic)." -ForegroundColor Yellow
     foreach ($magasin in 'Cert:\LocalMachine\Root', 'Cert:\LocalMachine\TrustedPublisher') {
         if ($PSCmdlet.ShouldProcess($magasin, "Importer $($certificat.Thumbprint)")) {
             Import-Certificate -FilePath (Resolve-Path $Cer).Path -CertStoreLocation $magasin | Out-Null
             Write-Host "Importé dans $magasin" -ForegroundColor Green
         }
     }
+}
+
+# tbs.dll doit être chargée en différé dans l'exécutable publié (lot W5, build.rs) : sinon
+# elle serait résolue avant main, avant SetDefaultDllDirectories. Même contrôle que la CI
+# (dumpbin /IMPORTS), sur l'exécutable qui sera signé. Rend le problème, ou $null si conforme ;
+# échec fermé (vswhere, dumpbin ou sortie absents).
+function Test-TbsDiffere([string]$exe) {
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (-not (Test-Path $vswhere)) { return 'vswhere introuvable (Visual Studio Build Tools requis)' }
+    $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if (-not $vs) { return 'outils MSVC introuvables' }
+    $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $dumpbin) { return 'dumpbin introuvable' }
+    $imports = & $dumpbin.FullName /IMPORTS $exe | Out-String
+    if ($LASTEXITCODE -ne 0 -or -not $imports) { return "dumpbin en échec (code $LASTEXITCODE)" }
+    $differe = $imports.IndexOf('delay load imports')
+    if ($differe -lt 0 -or $imports.IndexOf('tbs.dll', $differe) -lt 0) { return 'tbs.dll absente des imports différés' }
+    if ($imports.Substring(0, $differe) -match '(?im)^\s+tbs\.dll\s*$') { return 'tbs.dll importée normalement' }
+    return $null
 }
 
 # Installeur WebView2 hors ligne en cache (Tauri, %LOCALAPPDATA%\tauri) : chaque copie doit
@@ -344,6 +387,15 @@ function Invoke-Signer {
         if ($cacheApres.Empreintes -ne $cacheAvant.Empreintes) {
             Write-Host 'Cache WebView2 modifié pendant le build (copie téléchargée) : nouvelle copie vérifiée, signée par Microsoft.' -ForegroundColor Yellow
         }
+
+        # tbs.dll en chargement différé dans l'exécutable signé (comme dans la CI) ; sinon
+        # installeur produit supprimé, échec.
+        $probleme = Test-TbsDiffere (Join-Path $cible 'release\pcr-manager.exe')
+        if ($probleme) {
+            Get-ChildItem (Join-Path $cible 'release\bundle\nsis') -Filter "*_$($version)_*-setup.exe" -ErrorAction SilentlyContinue | Remove-Item -Force
+            Stop-Erreur "chargement différé de tbs.dll non vérifié, installeur signé supprimé : $probleme."
+        }
+        Write-Host 'tbs.dll : chargement différé (vérifié).' -ForegroundColor Green
 
         # Contrôle : installeur de CETTE version et exécutable signés par CE certificat. Sur ce
         # PC la racine n'est pas forcément approuvée (UnknownError) ; « Valid » est exigé sur

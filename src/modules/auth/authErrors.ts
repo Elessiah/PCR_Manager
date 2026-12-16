@@ -32,7 +32,16 @@ export function totpErrorMessage(err: unknown, context: 'login' | 'setup' = 'log
   if (/déjà configuré/i.test(m)) {
     return 'Une protection est déjà configurée sur ce poste. Revenez à l\'écran de connexion et déverrouillez l\'application avec la méthode existante.';
   }
+  // Compteur de tentatives du TPM (lot W2) : message Rust déjà rédigé pour l'utilisateur.
+  if (/puce de sécurité \(TPM\)|confirmation de Windows/i.test(m)) return m;
   return getErrorMessage(err, context === 'setup' ? 'La configuration a échoué' : 'La connexion a échoué');
+}
+
+/** Erreur de la création du compteur de tentatives du TPM (confirmation de Windows) — lot W2. */
+export function compteurErrorMessage(err: unknown): string {
+  const m = rawMessage(err);
+  if (/puce de sécurité \(TPM\)|confirmation de Windows|Authentification requise/i.test(m)) return m;
+  return getErrorMessage(err, 'La création du compteur a échoué');
 }
 
 /** Ne garde que les chiffres (collage « 123 456 » accepté), 6 au maximum. */

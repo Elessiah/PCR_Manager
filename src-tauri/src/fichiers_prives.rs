@@ -168,7 +168,8 @@ pub(crate) mod windows_acl {
         ACCESS_ALLOWED_ACE, ACE_FLAGS, ACE_HEADER, ACL, ACL_REVISION, ACL_SIZE_INFORMATION, AclSizeInformation,
         AddAccessAllowedAceEx, CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, GetAce,
         GetAclInformation, GetLengthSid, GetSecurityDescriptorControl, GetTokenInformation, InitializeAcl,
-        InitializeSecurityDescriptor, OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        InitializeSecurityDescriptor, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR,
         UNPROTECTED_DACL_SECURITY_INFORMATION,
         PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE,
         SetSecurityDescriptorControl, SetSecurityDescriptorDacl, TOKEN_QUERY, TOKEN_USER, TokenUser, WinLocalSystemSid,
@@ -460,6 +461,47 @@ pub(crate) mod windows_acl {
     pub(crate) fn lire_dacl(chemin: &Path) -> io::Result<DaclLue> {
         let f = ouvrir_securite(chemin, false)?;
         lire_dacl_poignee(&f)
+    }
+
+    /// Propriétaire (SID texte) et DACL de `chemin` (fichier ou dossier), lus sur une poignée
+    /// rendue à l'appelant, jamais à travers un lien (lot W5 : Program Files, dossier et
+    /// exécutable avant l'invite UAC du compteur). La poignée est partagée sans
+    /// `FILE_SHARE_DELETE` : tant qu'elle vit, l'objet contrôlé ne peut être ni renommé, ni
+    /// supprimé, ni remplacé (aucun écart entre le contrôle et le lancement par chemin).
+    pub(crate) fn lire_securite_verrouillee(chemin: &Path) -> io::Result<(File, String, DaclLue)> {
+        let mut options = OpenOptions::new();
+        // `FILE_READ_DATA` / `FILE_LIST_DIRECTORY` : sans accès aux données, le système
+        // n'applique pas le mode de partage (voir `ouvrir_securite_verrouille`).
+        const LECTURE_DONNEES: u32 = 0x0001;
+        options.access_mode(LECTURE_DONNEES | READ_CONTROL.0);
+        options.share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0);
+        let f = ouvrir_sans_lien_avec(&mut options, chemin, FILE_FLAG_BACKUP_SEMANTICS.0)?;
+        let proprietaire = lire_proprietaire_poignee(&f)?;
+        let dacl = lire_dacl_poignee(&f)?;
+        Ok((f, proprietaire, dacl))
+    }
+
+    fn lire_proprietaire_poignee(f: &File) -> io::Result<String> {
+        let mut proprietaire = PSID::default();
+        let mut descripteur = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: poignée ouverte avec READ_CONTROL ; `proprietaire` pointe dans le descripteur
+        // alloué par le système, lu avant sa libération par `LocalFree`.
+        unsafe {
+            erreur_win32(GetSecurityInfo(
+                HANDLE(f.as_raw_handle()),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                Some(&mut proprietaire),
+                None,
+                None,
+                None,
+                Some(&mut descripteur),
+            ))?;
+            let resultat =
+                if proprietaire.0.is_null() { Err(io::Error::other("propriétaire absent")) } else { sid_en_texte(proprietaire) };
+            let _ = LocalFree(Some(HLOCAL(descripteur.0)));
+            resultat
+        }
     }
 
     fn lire_dacl_poignee(f: &File) -> io::Result<DaclLue> {

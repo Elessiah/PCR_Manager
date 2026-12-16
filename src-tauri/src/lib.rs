@@ -5,6 +5,7 @@ mod fichiers_prives;
 mod secrets;
 mod protection_cle;
 mod compteur_tpm;
+mod assistant_compteur;
 #[cfg(target_os = "windows")]
 mod protection_windows;
 mod auth_windows;
@@ -19,6 +20,12 @@ use tauri::Manager;
 #[tauri::command]
 fn ping() -> &'static str {
     "pong"
+}
+
+/// Assistant élevé du compteur du TPM (`assistant_compteur.rs`) : appelé par `main` avant
+/// Tauri. `None` : application ordinaire ; sinon le code de sortie du processus.
+pub fn assistant_compteur_tpm<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Option<i32> {
+    assistant_compteur::point_entree(args)
 }
 
 pub fn run() {
@@ -52,7 +59,17 @@ pub fn run() {
                 Box::new(db::key_opens_db),
             ));
             // Ancien élément DPAPI avec TOTP (lot W1) : migré avant l'écran de connexion.
-            magasin.migrer_au_demarrage();
+            // Référence des échecs du code migré : posée sur un fil à part (commandes du TPM),
+            // sous le verrou de démarrage pris avant toute connexion possible.
+            if magasin.migrer_au_demarrage() {
+                let handle = app.handle().clone();
+                let m = magasin.clone();
+                std::thread::spawn(move || {
+                    let lock = handle.state::<db::StartupLock>();
+                    let _guard = lock.0.blocking_lock();
+                    m.poser_reference_apres_migration();
+                });
+            }
             app.manage(magasin.clone());
             app.manage(keychain::Keychain::pour_dossier(
                 Box::new(protection_cle::Partage(magasin)),
@@ -108,6 +125,7 @@ pub fn run() {
             auth_windows::connexion_confirmer,
             auth_windows::hello_activer,
             auth_windows::hello_retirer,
+            auth_windows::compteur_totp_creer,
             reinitialisation::reinitialiser_application,
             commands::etablissement::etablissement_list,
             commands::etablissement::etablissement_get,

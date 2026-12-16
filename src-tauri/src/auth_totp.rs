@@ -131,6 +131,13 @@ pub async fn totp_setup_start(
     if already_protected && !*session.authenticated.lock() {
         return Err("Un mode de protection est déjà configuré : authentification requise pour réinitialiser".to_string());
     }
+    // Compteur d'échecs du TPM utilisable (créé avec la confirmation de Windows, attributs
+    // vérifiés) : sinon aucun code ne pourrait être vérifié. Vérifié avant de consommer la
+    // confirmation (un refus ne la fait pas perdre).
+    let m = app.state::<Arc<crate::protection_cle::MagasinProtege>>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || compteur_pret(m.protecteur()))
+        .await
+        .map_err(|e| e.to_string())??;
     // Lot W2 : ajouter ou reconfigurer le code quand une protection existe exige une
     // confirmation récente par une méthode active, prise ici (avant le QR code) et valable
     // jusqu'à la confirmation du code ou la déconnexion.
@@ -293,10 +300,29 @@ pub(crate) const MESSAGE_ECHECS_NON_ENREGISTRES: &str =
 
 pub(crate) const MESSAGE_COMPTEUR_INDISPONIBLE: &str =
     "Le compteur de tentatives de la puce de sécurité (TPM) est indisponible : vérification du code refusée. Redémarrez le poste puis réessayez ; si le problème continue, connectez-vous avec Windows Hello ou contactez le service informatique.";
-/// Windows refuse la création du compteur à un compte non administrateur (liste de blocage de
-/// TBS) : redémarrer n'y change rien. Création avec des droits d'administrateur : décision requise.
+/// Compteur pas encore créé (installation du lot W1, ou confirmation de Windows refusée) :
+/// redémarrer n'y change rien ; il est créé avec la confirmation de Windows (invite UAC,
+/// décision utilisateur du 16/12/2026).
 pub(crate) const MESSAGE_COMPTEUR_BLOQUE: &str =
-    "Windows refuse à PCR Manager la création du compteur de tentatives de la puce de sécurité (TPM) : le code TOTP ne peut pas être utilisé sur ce poste pour l'instant. Connectez-vous avec Windows Hello ou contactez le service informatique.";
+    "Le compteur de tentatives de la puce de sécurité (TPM) n'est pas encore créé sur ce poste : le code TOTP ne peut pas être vérifié. Cliquez sur « Créer le compteur » et acceptez la demande de confirmation de Windows (droits d'administrateur), ou connectez-vous avec Windows Hello.";
+/// Un autre index occupe l'emplacement du compteur : jamais réutilisé.
+pub(crate) const MESSAGE_COMPTEUR_NON_CONFORME: &str =
+    "La puce de sécurité (TPM) contient déjà, à l'emplacement réservé à PCR Manager, un compteur qui n'a pas les réglages attendus : il n'est pas utilisé et le code TOTP ne peut pas être configuré sur ce poste. Utilisez Windows Hello ou contactez le service informatique.";
+/// Confirmation de Windows refusée ou annulée : rien n'a été créé ni écrit.
+pub(crate) const MESSAGE_UAC_REFUSE: &str =
+    "La demande de confirmation de Windows a été refusée ou annulée : le compteur n'a pas été créé et le code TOTP n'est pas configuré. Recommencez et acceptez la demande ; sur un compte sans droits d'administrateur, saisissez les identifiants d'un administrateur, ou utilisez Windows Hello.";
+/// Création du compteur impossible pour une autre raison (TPM, assistant).
+pub(crate) const MESSAGE_CREATION_COMPTEUR_ECHEC: &str =
+    "Windows n'a pas pu créer le compteur de tentatives dans la puce de sécurité (TPM) : le code TOTP n'est pas configuré. Redémarrez le poste puis réessayez, ou utilisez Windows Hello.";
+/// Exécutable hors de Program Files (lot W5) : la confirmation de Windows n'est pas demandée.
+pub(crate) const MESSAGE_EMPLACEMENT_NON_PROTEGE: &str =
+    "La demande de confirmation de Windows n'est proposée que si PCR Manager est installé dans le dossier « Program Files » (protégé) : le compteur de tentatives de la puce de sécurité (TPM) n'a pas été créé et le code TOTP n'est pas configuré. Réinstallez PCR Manager avec son installeur, dans le dossier proposé, ou utilisez Windows Hello.";
+/// Une demande de confirmation de Windows est déjà affichée.
+pub(crate) const MESSAGE_CREATION_EN_COURS: &str =
+    "Une demande de confirmation de Windows est déjà en cours : répondez-y d'abord.";
+/// Demande refusée ou échouée il y a moins de 10 s (`auth_windows::PAUSE_APRES_ECHEC_CREATION`).
+pub(crate) const MESSAGE_CREATION_EN_PAUSE: &str =
+    "Patientez quelques secondes avant de redemander la confirmation de Windows.";
 
 // ── Échecs du code TOTP (décisions utilisateur du 15/12/2026) ────────────────
 // Chaque tentative augmente d'abord le compteur monotone du TPM (`compteur_tpm.rs`), AVANT la
@@ -308,7 +334,11 @@ pub(crate) const MESSAGE_COMPTEUR_BLOQUE: &str =
 // référence absente alors que le code est configuré, illisible ou plus haute que le compteur
 // compte comme `ECHECS_SI_INCONNU` échecs (attente la plus longue) : la supprimer ne raccourcit
 // jamais l'attente. Seule la réinitialisation « EFFACER » remet les échecs à zéro (référence
-// effacée ; l'index du TPM est supprimé aussi, mais un nouveau compteur ne recule pas).
+// et sa clé TPM effacées ; l'index du TPM est gardé, il ne recule jamais, et la configuration
+// suivante du code repart de sa valeur actuelle).
+// L'index est créé une seule fois, par l'assistant élevé (`assistant_compteur.rs`) après la
+// confirmation de Windows (invite UAC) : `preparer_compteur`. L'application ne le crée jamais
+// elle-même et ne se sert que d'un index aux attributs exactement attendus.
 // Aucune donnée personnelle : deux nombres.
 
 pub const FICHIER_ECHECS_TOTP: &str = "echecs_totp.bin";
@@ -358,10 +388,7 @@ impl CompteurEchecs {
             // Code configuré : référence supprimée, abîmée ou fabriquée → attente la plus longue.
             _ if code_configure(&self.dir) => {
                 // Compteur encore bas (TPM neuf) : augmenté jusqu'à pouvoir compter les 9 échecs.
-                let mut actuel = actuel;
-                while actuel < u64::from(ECHECS_SI_INCONNU) {
-                    actuel = p.compteur_augmenter().map_err(compteur_indisponible)?;
-                }
+                let actuel = monter_jusqu_aux_echecs_inconnus(p, actuel)?;
                 let b = actuel - u64::from(ECHECS_SI_INCONNU);
                 ecrire_base(&self.dir, p, b).map_err(|_| MESSAGE_ECHECS_NON_ENREGISTRES.to_string())?;
                 b
@@ -377,14 +404,121 @@ impl CompteurEchecs {
     }
 }
 
+/// Augmente un compteur encore bas (TPM neuf) jusqu'à `ECHECS_SI_INCONNU`. Au plus
+/// `ECHECS_SI_INCONNU` augmentations, chacune devant faire monter la valeur : un TPM qui rend
+/// une valeur qui ne monte pas est indisponible (fermé par défaut, jamais une boucle sans fin
+/// qui bloquerait toute connexion).
+fn monter_jusqu_aux_echecs_inconnus(p: &dyn crate::protection_cle::ProtecteurCle, depart: u64) -> Result<u64, String> {
+    let cible = u64::from(ECHECS_SI_INCONNU);
+    let mut actuel = depart;
+    for _ in 0..ECHECS_SI_INCONNU {
+        if actuel >= cible {
+            return Ok(actuel);
+        }
+        let suivant = p.compteur_augmenter().map_err(compteur_indisponible)?;
+        if suivant <= actuel {
+            eprintln!("[totp] compteur du TPM : valeur qui ne monte pas");
+            return Err(MESSAGE_COMPTEUR_INDISPONIBLE.to_string());
+        }
+        actuel = suivant;
+    }
+    if actuel >= cible { Ok(actuel) } else { Err(MESSAGE_COMPTEUR_INDISPONIBLE.to_string()) }
+}
+
 /// Compteur du TPM indisponible : message clair ; le code d'erreur du TPM (jamais une donnée)
 /// est journalisé pour le diagnostic.
 fn compteur_indisponible(e: crate::protection_cle::ErreurProtection) -> String {
     eprintln!("[totp] compteur du TPM indisponible : {}", e.0);
-    if crate::compteur_tpm::bloque_par_windows(&e) {
+    if crate::compteur_tpm::bloque_par_windows(&e) || e.0 == crate::compteur_tpm::ERREUR_INDEX_ABSENT {
         return MESSAGE_COMPTEUR_BLOQUE.to_string();
     }
+    if e.0 == crate::compteur_tpm::ERREUR_INDEX_NON_CONFORME {
+        return MESSAGE_COMPTEUR_NON_CONFORME.to_string();
+    }
     MESSAGE_COMPTEUR_INDISPONIBLE.to_string()
+}
+
+/// État du compteur pour l'interface (aucune donnée) : « pret », « a_creer » (confirmation de
+/// Windows nécessaire), « non_conforme » ou « indisponible ».
+pub(crate) fn etat_compteur_ui(p: &dyn crate::protection_cle::ProtecteurCle) -> &'static str {
+    use crate::compteur_tpm::EtatIndex;
+    if !p.tpm_disponible() {
+        return "indisponible";
+    }
+    match p.compteur_etat() {
+        Ok(EtatIndex::Conforme) => "pret",
+        Ok(EtatIndex::Absent) => "a_creer",
+        Ok(EtatIndex::NonConforme) => "non_conforme",
+        Err(_) => "indisponible",
+    }
+}
+
+/// Compteur utilisable avant de commencer une configuration du code (sinon le QR code serait
+/// scanné pour rien : la confirmation échouerait). Message clair sinon.
+pub(crate) fn compteur_pret(p: &dyn crate::protection_cle::ProtecteurCle) -> Result<(), String> {
+    use crate::compteur_tpm::EtatIndex;
+    match p.compteur_etat().map_err(compteur_indisponible)? {
+        EtatIndex::Conforme => Ok(()),
+        EtatIndex::Absent => Err(MESSAGE_COMPTEUR_BLOQUE.into()),
+        EtatIndex::NonConforme => Err(MESSAGE_COMPTEUR_NON_CONFORME.into()),
+    }
+}
+
+/// Échec de la création par l'assistant élevé : message clair, code journalisé sans donnée.
+fn creation_echouee(e: crate::protection_cle::ErreurProtection) -> String {
+    eprintln!("[totp] création du compteur du TPM : {}", e.0);
+    if e.0 == crate::assistant_compteur::ERREUR_UAC_REFUSEE {
+        return MESSAGE_UAC_REFUSE.into();
+    }
+    if e.0 == crate::assistant_compteur::ERREUR_EMPLACEMENT_NON_PROTEGE {
+        return MESSAGE_EMPLACEMENT_NON_PROTEGE.into();
+    }
+    MESSAGE_CREATION_COMPTEUR_ECHEC.into()
+}
+
+/// Rend le compteur utilisable (décision utilisateur du 16/12/2026) : index conforme déjà là
+/// (après « EFFACER », par exemple) → réutilisé tel quel ; autre index à l'emplacement → refusé,
+/// jamais réutilisé ; absent → créé par l'assistant élevé (confirmation de Windows), puis ses
+/// attributs sont RELUS avant de lui faire confiance (même si l'assistant a rendu une erreur :
+/// l'index a pu être créé avant une attente dépassée). Rend vrai si l'index est neuf : créé
+/// par cet appel, ou conforme mais jamais augmenté (aucune tentative n'a encore été comptée).
+/// Aucun fichier écrit ici : un refus ne laisse rien à moitié fait.
+pub(crate) fn preparer_compteur(p: &dyn crate::protection_cle::ProtecteurCle, fenetre: isize) -> Result<bool, String> {
+    use crate::compteur_tpm::EtatIndex;
+    match p.compteur_etat().map_err(compteur_indisponible)? {
+        EtatIndex::Conforme => return Ok(matches!(p.compteur_lire(), Ok(None))),
+        EtatIndex::NonConforme => return Err(MESSAGE_COMPTEUR_NON_CONFORME.into()),
+        EtatIndex::Absent => {}
+    }
+    let creation = p.compteur_creer(fenetre);
+    match p.compteur_etat() {
+        Ok(EtatIndex::Conforme) => {
+            if let Err(e) = creation {
+                eprintln!("[totp] création du compteur du TPM : {} (index présent et conforme)", e.0);
+            }
+            Ok(true)
+        }
+        Ok(EtatIndex::NonConforme) => Err(MESSAGE_COMPTEUR_NON_CONFORME.into()),
+        _ if creation.is_err() => Err(creation_echouee(creation.unwrap_err())),
+        Ok(EtatIndex::Absent) => Err(MESSAGE_CREATION_COMPTEUR_ECHEC.into()),
+        Err(e) => Err(compteur_indisponible(e)),
+    }
+}
+
+/// Après la création d'un index NEUF : une installation dont le code est déjà configuré sans
+/// référence (migration du lot W1, qui n'a pas pu la poser sans compteur) reçoit sa référence à
+/// la valeur actuelle (aucun échec). Aucun code configuré (premier code, ou réinitialisation
+/// faite pendant la demande de Windows) : rien n'est écrit, la première tentative pose la
+/// référence. Un index absent vient d'un TPM neuf ou effacé, ou d'un administrateur qui l'a
+/// supprimé : avec la référence supprimée aussi, il remet les échecs à zéro. Un administrateur
+/// est hors du modèle de menace (docs/security.md) ; un programme non élevé ne peut ni
+/// supprimer l'index ni en créer un.
+pub(crate) fn apres_creation_compteur(dir: Option<&std::path::Path>, p: &dyn crate::protection_cle::ProtecteurCle) {
+    if let Some(d) = dir
+        && code_configure(d)
+    {
+        poser_reference_si_absente(d, p);
+    }
 }
 
 /// Code TOTP configuré (fichier enveloppé ou marqueur d'une installation pas encore migrée).
@@ -1062,7 +1196,7 @@ mod tests {
     }
 
     #[test]
-    fn poser_reference_si_absente_index_inexistant_cree_le_compteur() {
+    fn poser_reference_si_absente_compteur_jamais_augmente_l_augmente() {
         let poste = Poste::new(true);
 
         poser_reference_si_absente(poste.dir.path(), poste.p.as_ref());
@@ -1231,7 +1365,7 @@ mod tests {
     }
 
     #[test]
-    fn engager_tentative_compteur_jamais_cree_le_cree() {
+    fn engager_tentative_compteur_jamais_augmente_l_augmente() {
         let poste = Poste::new(false);
         let session = poste.lancer();
         assert_eq!(poste.p.compteur_lire(), Ok(None));
@@ -1510,5 +1644,298 @@ mod tests {
         assert_eq!(has_totp_checked(&kc), Err(LoadError::EtatInverifiable));
         assert!(totp_disponible(&kc).is_err());
         assert_eq!(store.reads(), 0);
+    }
+
+    // ── Création du compteur avec la confirmation de Windows (décision du 16/12/2026) ──
+
+    use crate::compteur_tpm::{EtatIndex, ATTRIBUTS, INDEX_NV};
+    use crate::protection_cle::faux::FauxUac;
+
+    impl Poste {
+        /// TPM sans index (jamais créé : TPM neuf ou installation du lot W1).
+        fn sans_index(self) -> Self {
+            self.p.tpm_nv.index.lock().clear();
+            self
+        }
+        fn assistants(&self) -> usize {
+            self.p.assistants.load(Ordering::SeqCst)
+        }
+        fn fichiers(&self) -> usize {
+            std::fs::read_dir(self.dir.path()).unwrap().count()
+        }
+    }
+
+    #[test]
+    fn preparer_compteur_index_conforme_reutilise_sans_elevation() {
+        let poste = Poste::new(false);
+        poste.p.compteur_augmenter().unwrap();
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Ok(false));
+        assert_eq!(poste.assistants(), 0);
+    }
+
+    #[test]
+    fn preparer_compteur_index_conforme_jamais_augmente_neuf_sans_elevation() {
+        let poste = Poste::new(false);
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Ok(true));
+        assert_eq!(poste.assistants(), 0);
+    }
+
+    #[test]
+    fn preparer_compteur_assistant_en_erreur_mais_index_cree_accepte() {
+        // Attente dépassée après la création : l'index est relu, il est neuf.
+        let poste = Poste::new(false).sans_index();
+        *poste.p.uac.lock() = FauxUac::CreePuisErreur;
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Ok(true));
+    }
+
+    #[test]
+    fn installation_w1_assistant_sans_reponse_puis_second_clic_sans_attente() {
+        let poste = Poste::new(true).sans_index();
+        *poste.p.uac.lock() = FauxUac::CreeMaisEtatIllisible;
+        assert!(preparer_compteur(poste.p.as_ref(), 0).is_err());
+        poste.p.refuser_compteur.store(false, Ordering::SeqCst);
+        // Second clic : index conforme jamais augmenté → neuf, la référence est posée.
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Ok(true));
+        apres_creation_compteur(Some(poste.dir.path()), poste.p.as_ref());
+        let session = poste.lancer();
+        engager_tentative(&session).unwrap();
+        assert_eq!(*session.failed_totp.lock(), 1);
+    }
+
+    #[test]
+    fn preparer_compteur_absent_confirmation_acceptee_cree_et_verifie() {
+        let poste = Poste::new(false).sans_index();
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Ok(true));
+        assert_eq!(poste.assistants(), 1);
+        assert_eq!(poste.p.compteur_etat(), Ok(EtatIndex::Conforme));
+        assert_eq!(poste.p.tpm_nv.index.lock()[&INDEX_NV].0, ATTRIBUTS);
+    }
+
+    #[test]
+    fn preparer_compteur_confirmation_refusee_rien_cree_ni_ecrit_hello_intact() {
+        let poste = Poste::new(false).sans_index();
+        poste.p.hello_creer().unwrap();
+        let hello = *poste.p.cle_hello.lock();
+        *poste.p.uac.lock() = FauxUac::Refusee;
+
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Err(MESSAGE_UAC_REFUSE.to_string()));
+
+        assert_eq!(poste.p.compteur_etat(), Ok(EtatIndex::Absent));
+        assert_eq!(poste.fichiers(), 0, "rien d'écrit");
+        assert_eq!(*poste.p.cle_hello.lock(), hello, "Windows Hello intact");
+        // La configuration du code reste impossible (message clair).
+        assert_eq!(compteur_pret(poste.p.as_ref()), Err(MESSAGE_COMPTEUR_BLOQUE.to_string()));
+    }
+
+    #[test]
+    fn preparer_compteur_hors_program_files_message_clair_rien_cree_ni_ecrit() {
+        let poste = Poste::new(false).sans_index();
+        *poste.p.uac.lock() = FauxUac::HorsProgramFiles;
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Err(MESSAGE_EMPLACEMENT_NON_PROTEGE.to_string()));
+        assert_eq!(poste.p.compteur_etat(), Ok(EtatIndex::Absent));
+        assert_eq!(poste.fichiers(), 0, "rien d'écrit");
+        // Passe le filtre de l'interface (message Rust affiché tel quel).
+        assert!(MESSAGE_EMPLACEMENT_NON_PROTEGE.contains("puce de sécurité (TPM)"));
+    }
+
+    #[test]
+    fn preparer_compteur_assistant_en_erreur_message_d_echec() {
+        let poste = Poste::new(false).sans_index();
+        *poste.p.uac.lock() = FauxUac::Code(crate::assistant_compteur::CODE_ERREUR_TPM as u32);
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Err(MESSAGE_CREATION_COMPTEUR_ECHEC.to_string()));
+    }
+
+    #[test]
+    fn preparer_compteur_assistant_dit_cree_mais_index_absent_refuse() {
+        // Le code de sortie ne suffit jamais : l'index est relu.
+        let poste = Poste::new(false).sans_index();
+        *poste.p.uac.lock() = FauxUac::Code(crate::assistant_compteur::CODE_CREE as u32);
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Err(MESSAGE_CREATION_COMPTEUR_ECHEC.to_string()));
+    }
+
+    #[test]
+    fn preparer_compteur_index_existant_mauvais_attributs_refuse_sans_elevation() {
+        let poste = Poste::new(false).sans_index();
+        poste.p.tpm_nv.index.lock().insert(INDEX_NV, (ATTRIBUTS & !(0xF << 4), Some(0)));
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Err(MESSAGE_COMPTEUR_NON_CONFORME.to_string()));
+        assert_eq!(poste.assistants(), 0);
+        assert_eq!(compteur_pret(poste.p.as_ref()), Err(MESSAGE_COMPTEUR_NON_CONFORME.to_string()));
+        // Jamais utilisé pour compter.
+        let session = poste.lancer();
+        assert_eq!(engager_tentative(&session), Err(MESSAGE_COMPTEUR_NON_CONFORME.to_string()));
+    }
+
+    #[test]
+    fn preparer_compteur_index_mauvais_apres_assistant_refuse() {
+        // Un autre programme place un index non conforme pendant la demande (l'assistant rend
+        // « déjà défini ») : refusé.
+        let poste = Poste::new(false).sans_index();
+        *poste.p.uac.lock() = FauxUac::Code(crate::assistant_compteur::CODE_DEJA_DEFINI as u32);
+        poste.p.tpm_nv.forcer.lock().push((crate::compteur_tpm::CC_NV_READ_PUBLIC, 0x18B));
+        poste.p.tpm_nv.index.lock().insert(INDEX_NV, (ATTRIBUTS | (1 << 30), None));
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Err(MESSAGE_COMPTEUR_NON_CONFORME.to_string()));
+    }
+
+    #[test]
+    fn preparer_compteur_tpm_indisponible_message() {
+        let poste = Poste::new(false);
+        poste.p.refuser_compteur.store(true, Ordering::SeqCst);
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Err(MESSAGE_COMPTEUR_INDISPONIBLE.to_string()));
+        assert_eq!(poste.assistants(), 0);
+    }
+
+    #[test]
+    fn effacer_puis_nouvelle_configuration_reutilise_l_index_sans_echec() {
+        let poste = Poste::new(true);
+        poste.avec_echecs(4);
+        let avant = poste.compteur();
+        // « EFFACER » : fichier du code, référence et clé TPM de la référence effacés, index gardé.
+        std::fs::remove_file(poste.dir.path().join(crate::protection_cle::FICHIER_TOTP)).unwrap();
+        std::fs::remove_file(poste.reference()).unwrap();
+        poste.p.tpm_supprimer(crate::protection_cle::CLE_TPM_ECHECS).unwrap();
+
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Ok(false), "index déjà augmenté : réutilisé");
+        assert_eq!(compteur_pret(poste.p.as_ref()), Ok(()));
+        let session = poste.lancer();
+        engager_tentative(&session).unwrap();
+
+        assert_eq!(poste.assistants(), 0, "aucune élévation");
+        assert_eq!(*session.failed_totp.lock(), 1, "référence reposée sur la valeur actuelle");
+        assert_eq!(poste.compteur(), avant + 1, "le compteur n'a jamais reculé");
+    }
+
+    #[test]
+    fn installation_w1_sans_index_bloquee_puis_creee_sans_attente() {
+        // Code configuré (lot W1), pas d'index, donc pas de référence.
+        let poste = Poste::new(true).sans_index();
+        poser_reference_si_absente(poste.dir.path(), poste.p.as_ref());
+        assert!(!poste.reference().exists());
+        let session = poste.lancer();
+        assert_eq!(engager_tentative(&session), Err(MESSAGE_COMPTEUR_BLOQUE.to_string()));
+        assert_eq!(poste.p.compteur_etat(), Ok(EtatIndex::Absent), "jamais créé sans confirmation");
+
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Ok(true));
+        apres_creation_compteur(Some(poste.dir.path()), poste.p.as_ref());
+
+        let session = poste.lancer();
+        engager_tentative(&session).unwrap();
+        assert_eq!(*session.failed_totp.lock(), 1, "pas d'attente de 9 échecs");
+        assert!(session.locked_until.lock().is_none());
+    }
+
+    #[test]
+    fn apres_creation_compteur_reference_presente_gardee() {
+        let poste = Poste::new(true);
+        poste.avec_echecs(6);
+        let avant = std::fs::read(poste.reference()).unwrap();
+        apres_creation_compteur(Some(poste.dir.path()), poste.p.as_ref());
+        assert_eq!(std::fs::read(poste.reference()).unwrap(), avant);
+    }
+
+    #[test]
+    fn index_conforme_reutilise_reference_absente_code_configure_attente_maximale() {
+        // Seul un index NEUF pose la référence : un index réutilisé ne remet jamais les échecs
+        // à zéro quand la référence d'un code configuré a disparu.
+        let poste = Poste::new(true);
+        poste.avec_echecs(0);
+        std::fs::remove_file(poste.reference()).unwrap();
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Ok(false));
+        let session = poste.lancer();
+        assert_eq!(engager_tentative(&session), Err(MESSAGE_ATTENTE.to_string()));
+    }
+
+    #[test]
+    fn etat_compteur_ui_tous_les_etats() {
+        let poste = Poste::new(false);
+        assert_eq!(etat_compteur_ui(poste.p.as_ref()), "pret");
+        poste.p.tpm_nv.index.lock().clear();
+        assert_eq!(etat_compteur_ui(poste.p.as_ref()), "a_creer");
+        poste.p.tpm_nv.index.lock().insert(INDEX_NV, (ATTRIBUTS | (1 << 1), None));
+        assert_eq!(etat_compteur_ui(poste.p.as_ref()), "non_conforme");
+        poste.p.refuser_compteur.store(true, Ordering::SeqCst);
+        assert_eq!(etat_compteur_ui(poste.p.as_ref()), "indisponible");
+        assert_eq!(etat_compteur_ui(FauxProtecteur::new(false, false).as_ref()), "indisponible");
+    }
+
+    #[test]
+    fn compteur_indisponible_index_absent_ou_non_conforme_messages() {
+        use crate::protection_cle::ErreurProtection;
+        assert_eq!(
+            compteur_indisponible(ErreurProtection(crate::compteur_tpm::ERREUR_INDEX_ABSENT.into())),
+            MESSAGE_COMPTEUR_BLOQUE
+        );
+        assert_eq!(
+            compteur_indisponible(ErreurProtection(crate::compteur_tpm::ERREUR_INDEX_NON_CONFORME.into())),
+            MESSAGE_COMPTEUR_NON_CONFORME
+        );
+        assert_eq!(compteur_indisponible(ErreurProtection("autre".into())), MESSAGE_COMPTEUR_INDISPONIBLE);
+    }
+
+    // ── Revue de sécurité, cycle 3 ──
+
+    #[test]
+    fn monter_jusqu_aux_echecs_inconnus_compteur_bas_monte_jusqu_a_9() {
+        let poste = Poste::new(true);
+
+        let valeur = monter_jusqu_aux_echecs_inconnus(poste.p.as_ref(), 0);
+
+        assert_eq!(valeur, Ok(9));
+        assert_eq!(poste.compteur(), 9);
+    }
+
+    #[test]
+    fn monter_jusqu_aux_echecs_inconnus_deja_a_9_aucune_augmentation() {
+        let poste = Poste::new(true);
+        poste.avec_echecs(0);
+        let avant = poste.compteur();
+
+        let valeur = monter_jusqu_aux_echecs_inconnus(poste.p.as_ref(), avant);
+
+        assert_eq!(valeur, Ok(avant));
+        assert_eq!(poste.compteur(), avant);
+    }
+
+    #[test]
+    fn monter_jusqu_aux_echecs_inconnus_compteur_fige_indisponible_sans_boucle() {
+        let poste = Poste::new(true);
+        poste.p.compteur_augmenter().unwrap();
+        poste.p.compteur_fige.store(true, Ordering::SeqCst);
+
+        let valeur = monter_jusqu_aux_echecs_inconnus(poste.p.as_ref(), 1);
+
+        assert_eq!(valeur, Err(MESSAGE_COMPTEUR_INDISPONIBLE.to_string()));
+    }
+
+    #[test]
+    fn engager_tentative_reference_absente_compteur_fige_refuse_sans_bloquer() {
+        let poste = Poste::new(true);
+        poste.p.compteur_augmenter().unwrap();
+        poste.p.compteur_fige.store(true, Ordering::SeqCst);
+        let session = poste.lancer();
+
+        let r = engager_tentative(&session);
+
+        assert_eq!(r, Err(MESSAGE_COMPTEUR_INDISPONIBLE.to_string()));
+        assert!(!poste.reference().exists());
+    }
+
+    #[test]
+    fn apres_creation_compteur_sans_code_configure_rien_ecrit() {
+        let poste = Poste::new(false).sans_index();
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Ok(true));
+
+        apres_creation_compteur(Some(poste.dir.path()), poste.p.as_ref());
+
+        assert!(!poste.reference().exists(), "installation sans code (ou effacée pendant la demande)");
+    }
+
+    #[test]
+    fn apres_creation_compteur_code_configure_reference_posee_sans_echec() {
+        let poste = Poste::new(true).sans_index();
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Ok(true));
+
+        apres_creation_compteur(Some(poste.dir.path()), poste.p.as_ref());
+
+        assert_eq!(lire_base(poste.dir.path(), poste.p.as_ref()), Some(poste.compteur()));
     }
 }

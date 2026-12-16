@@ -131,6 +131,13 @@ Paramètres clés :
   local). Désinstallation : la case
   « Supprimer les données de l'application » de Tauri est gardée, **décochée par défaut**
   (décision utilisateur) ; voir `docs/security.md` (ce qu'elle efface et n'efface pas).
+  **Garder le dossier proposé** (`C:\Program Files\PCR Manager`) : la version publiée ne
+  demande la confirmation de Windows (création du compteur de tentatives du TPM) que pour un
+  exécutable situé dans `Program Files`, dossier que seul un administrateur peut modifier
+  (`docs/security.md`) ; installée ailleurs, le code TOTP ne peut pas être configuré.
+- **Chargement de `tbs.dll` en différé** (`src-tauri/build.rs`, `/DELAYLOAD:tbs.dll` +
+  `delayimp.lib`, exécutable seul) : l'assistant élevé du compteur restreint d'abord la
+  recherche des DLL à System32 (`SetDefaultDllDirectories`), puis charge `tbs.dll`.
 
 ## Configuration Vite
 
@@ -277,21 +284,29 @@ signé. Toutes les étapes sont faites **par l'utilisateur** ; le script
 créé, importé ni signé). Le certificat, sa clé, un éventuel `.pfx` et son mot de passe ne sont
 **jamais** dans le dépôt.
 
-**Certificat** : RSA 3072, SHA-256, usage étendu « signature de code » (1.3.6.1.5.5.7.3.3)
-**seul**, pas une autorité (`basicConstraints` CA=false), 3 ans. Clé **non exportable** dans le
-**TPM du PC de signature** (fournisseur « Microsoft Platform Crypto Provider ») ; une clé
-matérielle (carte à puce, jeton FIDO/PIV) convient aussi. Seulement si ce PC n'a pas de TPM :
-clé logicielle exportée dans un `.pfx` chiffré (AES-256) gardé hors ligne (clé USB rangée),
+**Certificat** : RSA **2048** dans le TPM (décision utilisateur du 16/12/2026 : la plupart des
+TPM 2.0, firmware Intel PTT et AMD fTPM compris, refusent RSA 3072), SHA-256, usage étendu
+« signature de code » (1.3.6.1.5.5.7.3.3) **seul**, pas une autorité (`basicConstraints`
+CA=false), 3 ans. Clé **non exportable** dans le **TPM du PC de signature** (fournisseur
+« Microsoft Platform Crypto Provider ») ; une clé matérielle (carte à puce, jeton PIV) n'est
+pas gérée par le script. Seulement si ce PC n'a pas de TPM : clé logicielle **RSA 3072** (aucune limite
+matérielle) exportée dans un `.pfx` chiffré (AES-256) gardé hors ligne (clé USB rangée),
 puis retirée du PC dans tous les cas, même si l'export échoue (retrait relu : si la clé est
 encore là, le script s'arrête en le disant, à supprimer à la main) ; le mot de passe du `.pfx` est
 tapé deux fois et fait au moins 16 caractères (sinon rien n'est exporté). Le script vérifie
 aussi que le certificat porte `basicConstraints` CA=false ; une erreur de création autre que
-« algorithme non pris en charge » par le TPM est affichée telle quelle. **Limite à vérifier** : beaucoup de TPM 2.0 (firmware Intel PTT, AMD
-fTPM, puces anciennes) ne gèrent que RSA 2048 ; la création s'arrête alors avec un message
-clair, sans rien créer. Choisir entre une clé matérielle RSA 3072, `-SansTpm`, ou RSA 2048
-dans le TPM est une **décision requise** de l'utilisateur (le script ne descend jamais seul à
-2048). Quiconque utilise cette clé peut faire accepter n'importe quel programme sur
-le Dell : session Windows verrouillée, BitLocker, compte non partagé.
+« algorithme non pris en charge » par le TPM est affichée telle quelle. Un TPM qui refuse même
+RSA 2048 (TPM 1.2, puce désactivée) : la création s'arrête avec un message clair, sans rien
+créer ni passer seule à une clé logicielle ; choisir alors `-SansTpm`.
+RSA 2048 plutôt que 3072 est une limite acceptée (`security.md`). Le contrôle d'un certificat
+(`ExporterPublic`, `ImporterSurDell`, `Signer`) exige RSA 2048 au moins pour une clé du TPM
+ou une partie publique seule (`.cer`), RSA 3072 pour une clé logicielle (`.pfx`) ; un `.cer`
+ne dit pas où vit la clé : sur le Dell, n'importer que celui exporté par `ExporterPublic`
+(empreinte comparée). `Signer` vérifie aussi, comme la CI, que `tbs.dll` est chargée en
+différé dans l'exécutable signé (`dumpbin /IMPORTS`, outils MSVC requis ; sinon installeur
+supprimé, échec). Quiconque utilise
+cette clé peut faire accepter n'importe quel programme sur le Dell : session Windows
+verrouillée, BitLocker, compte non partagé.
 
 1. **Créer** (PC de signature, PowerShell de l'utilisateur, une fois tous les 3 ans) :
    ```powershell
@@ -317,7 +332,7 @@ le Dell : session Windows verrouillée, BitLocker, compte non partagé.
    (`npx tauri build --bundles nsis`) si le cache WebView2 est vide, puis
    `... -Action Signer` (`-Pfx E:\…pfx` dans le cas sans TPM : importé le temps de la
    signature, retiré ensuite). Le script vérifie l'installeur WebView2 en cache (Authenticode
-   Microsoft, échec fermé), contrôle le certificat (RSA 3072, SHA-256, usage seul, validité),
+   Microsoft, échec fermé), contrôle le certificat (RSA 2048 au moins dans le TPM, 3072 pour une clé logicielle, SHA-256, usage seul, validité),
    lance `npx tauri build --bundles nsis` avec `certificateThumbprint` passé par un fichier de
    configuration temporaire dans `src-tauri/target` (ignoré par git, supprimé ensuite), puis
    vérifie que `pcr-manager.exe` et l'installeur de la version de `tauri.conf.json` (dans
