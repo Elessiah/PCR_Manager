@@ -467,20 +467,29 @@ fn creation_echouee(e: crate::protection_cle::ErreurProtection) -> String {
 /// Rend le compteur utilisable (décision utilisateur du 16/12/2026) : index conforme déjà là
 /// (après « EFFACER », par exemple) → réutilisé tel quel ; autre index à l'emplacement → refusé,
 /// jamais réutilisé ; absent → créé par l'assistant élevé (confirmation de Windows), puis ses
-/// attributs sont RELUS avant de lui faire confiance. Rend vrai si l'index vient d'être créé.
+/// attributs sont RELUS avant de lui faire confiance (même si l'assistant a rendu une erreur :
+/// l'index a pu être créé avant une attente dépassée). Rend vrai si l'index est neuf : créé
+/// par cet appel, ou conforme mais jamais augmenté (aucune tentative n'a encore été comptée).
 /// Aucun fichier écrit ici : un refus ne laisse rien à moitié fait.
 pub(crate) fn preparer_compteur(p: &dyn crate::protection_cle::ProtecteurCle, fenetre: isize) -> Result<bool, String> {
     use crate::compteur_tpm::EtatIndex;
     match p.compteur_etat().map_err(compteur_indisponible)? {
-        EtatIndex::Conforme => return Ok(false),
+        EtatIndex::Conforme => return Ok(matches!(p.compteur_lire(), Ok(None))),
         EtatIndex::NonConforme => return Err(MESSAGE_COMPTEUR_NON_CONFORME.into()),
         EtatIndex::Absent => {}
     }
-    p.compteur_creer(fenetre).map_err(creation_echouee)?;
-    match p.compteur_etat().map_err(compteur_indisponible)? {
-        EtatIndex::Conforme => Ok(true),
-        EtatIndex::NonConforme => Err(MESSAGE_COMPTEUR_NON_CONFORME.into()),
-        EtatIndex::Absent => Err(MESSAGE_CREATION_COMPTEUR_ECHEC.into()),
+    let creation = p.compteur_creer(fenetre);
+    match p.compteur_etat() {
+        Ok(EtatIndex::Conforme) => {
+            if let Err(e) = creation {
+                eprintln!("[totp] création du compteur du TPM : {} (index présent et conforme)", e.0);
+            }
+            Ok(true)
+        }
+        Ok(EtatIndex::NonConforme) => Err(MESSAGE_COMPTEUR_NON_CONFORME.into()),
+        _ if creation.is_err() => Err(creation_echouee(creation.unwrap_err())),
+        Ok(EtatIndex::Absent) => Err(MESSAGE_CREATION_COMPTEUR_ECHEC.into()),
+        Err(e) => Err(compteur_indisponible(e)),
     }
 }
 
@@ -1596,8 +1605,38 @@ mod tests {
     #[test]
     fn preparer_compteur_index_conforme_reutilise_sans_elevation() {
         let poste = Poste::new(false);
+        poste.p.compteur_augmenter().unwrap();
         assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Ok(false));
         assert_eq!(poste.assistants(), 0);
+    }
+
+    #[test]
+    fn preparer_compteur_index_conforme_jamais_augmente_neuf_sans_elevation() {
+        let poste = Poste::new(false);
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Ok(true));
+        assert_eq!(poste.assistants(), 0);
+    }
+
+    #[test]
+    fn preparer_compteur_assistant_en_erreur_mais_index_cree_accepte() {
+        // Attente dépassée après la création : l'index est relu, il est neuf.
+        let poste = Poste::new(false).sans_index();
+        *poste.p.uac.lock() = FauxUac::CreePuisErreur;
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Ok(true));
+    }
+
+    #[test]
+    fn installation_w1_assistant_sans_reponse_puis_second_clic_sans_attente() {
+        let poste = Poste::new(true).sans_index();
+        *poste.p.uac.lock() = FauxUac::CreeMaisEtatIllisible;
+        assert!(preparer_compteur(poste.p.as_ref(), 0).is_err());
+        poste.p.refuser_compteur.store(false, Ordering::SeqCst);
+        // Second clic : index conforme jamais augmenté → neuf, la référence est posée.
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Ok(true));
+        apres_creation_compteur(Some(poste.dir.path()), poste.p.as_ref());
+        let session = poste.lancer();
+        engager_tentative(&session).unwrap();
+        assert_eq!(*session.failed_totp.lock(), 1);
     }
 
     #[test]
@@ -1681,7 +1720,7 @@ mod tests {
         std::fs::remove_file(poste.reference()).unwrap();
         poste.p.tpm_supprimer(crate::protection_cle::CLE_TPM_ECHECS).unwrap();
 
-        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Ok(false));
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Ok(false), "index déjà augmenté : réutilisé");
         assert_eq!(compteur_pret(poste.p.as_ref()), Ok(()));
         let session = poste.lancer();
         engager_tentative(&session).unwrap();

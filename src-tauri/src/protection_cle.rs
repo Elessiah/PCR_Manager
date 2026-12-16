@@ -931,6 +931,10 @@ pub(crate) mod faux {
         Refusee,
         /// Assistant terminé avec ce code de sortie sans rien créer.
         Code(u32),
+        /// Index créé, puis l'attente de l'assistant échoue (délai dépassé).
+        CreePuisErreur,
+        /// Index créé, puis le TPM ne répond plus (relecture impossible jusqu'au test suivant).
+        CreeMaisEtatIllisible,
     }
 
     impl FauxProtecteur {
@@ -1030,6 +1034,15 @@ pub(crate) mod faux {
                 ),
                 FauxUac::Refusee => Err(erreur(crate::assistant_compteur::ERREUR_UAC_REFUSEE)),
                 FauxUac::Code(c) => crate::assistant_compteur::interpreter(c),
+                FauxUac::CreePuisErreur => {
+                    crate::assistant_compteur::executer(&self.tpm_nv);
+                    Err(erreur("assistant du compteur sans réponse"))
+                }
+                FauxUac::CreeMaisEtatIllisible => {
+                    crate::assistant_compteur::executer(&self.tpm_nv);
+                    self.refuser_compteur.store(true, Ordering::SeqCst);
+                    Err(erreur("assistant du compteur sans réponse"))
+                }
             }
         }
     }

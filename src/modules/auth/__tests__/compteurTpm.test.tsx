@@ -90,6 +90,18 @@ describe('TotpSetupPage — compteur du TPM', () => {
     expect(screen.queryByRole('button', { name: 'Créer le compteur' })).not.toBeInTheDocument();
   });
 
+  it('TotpSetupPage_setupStartCompteurAbsent_showsCreationBox', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === 'methodes_connexion') throw 'TBS indisponible';
+      if (cmd === 'totp_setup_start') throw MESSAGE_TPM;
+      return undefined;
+    });
+    renderWithProviders(<TotpSetupPage />, { route: '/totp-setup' });
+
+    expect(await screen.findByRole('button', { name: 'Créer le compteur' })).toBeInTheDocument();
+    expect(screen.queryByText(MESSAGE_TPM)).not.toBeInTheDocument();
+  });
+
   it('TotpSetupPage_annuler_navigatesBack', async () => {
     setup('a_creer');
     const user = userEvent.setup();

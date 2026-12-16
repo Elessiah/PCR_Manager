@@ -25,7 +25,12 @@ export default function TotpSetupPage() {
     setStep('loading');
     api.totpAuth.setupStart()
       .then(uri => { setQrUri(uri); setStep('scan'); })
-      .catch(e => { setError(totpErrorMessage(e, 'setup')); setStep('error'); });
+      .catch(e => {
+        // Compteur absent (état non lu plus tôt) : proposer sa création plutôt qu'une impasse.
+        if (/n'est pas encore créé/.test(String(e))) { setStep('compteur'); return; }
+        setError(totpErrorMessage(e, 'setup'));
+        setStep('error');
+      });
   }, []);
 
   // Compteur de tentatives du TPM pas encore créé : explication puis confirmation de Windows

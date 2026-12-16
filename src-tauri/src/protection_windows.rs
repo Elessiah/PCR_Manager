@@ -170,6 +170,25 @@ fn lancer_assistant_eleve(fenetre: isize) -> Result<u32, ErreurProtection> {
     let fichier = HSTRING::from(exe.as_os_str());
     let verbe = HSTRING::from("runas");
     let parametres = HSTRING::from(crate::assistant_compteur::ARGUMENT);
+    // COM initialisé sur ce fil avant ShellExecuteEx (documentation Microsoft : le verbe peut
+    // passer par des extensions du shell). Libéré à la fin si l'initialisation a réussi.
+    struct Com(bool);
+    impl Drop for Com {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY : un CoUninitialize pour le CoInitializeEx réussi de ce fil.
+                unsafe { windows::Win32::System::Com::CoUninitialize() };
+            }
+        }
+    }
+    // SAFETY : appel sans pointeur ; S_FALSE (déjà initialisé) compte aussi comme réussi.
+    let _com = Com(unsafe {
+        windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_APARTMENTTHREADED | windows::Win32::System::Com::COINIT_DISABLE_OLE1DDE,
+        )
+    }
+    .is_ok());
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
