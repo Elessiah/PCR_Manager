@@ -47,7 +47,7 @@ npx vite build
 | Couche | Technologie | Version |
 |--------|------------|---------|
 | **Frontend** | React | 19 |
-| | TypeScript | 5.9 |
+| | TypeScript | 6.0 |
 | | Vite | 8 |
 | | React Router | 8 |
 | | TanStack Query | 5 |
