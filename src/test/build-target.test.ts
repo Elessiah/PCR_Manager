@@ -72,6 +72,18 @@ const API_APRES_CHROME_130: Array<[string, RegExp]> = [
   ['Temporal', /\bTemporal\.(?:Now|PlainDate|PlainDateTime|ZonedDateTime|Instant|Duration)\b/],
 ];
 
+/**
+ * Syntaxes JavaScript absentes de Chrome 130 qu'Oxc abaisse pour la cible : leur présence dans le
+ * bundle prouverait que `build.target` n'a pas été appliqué. À compléter avec la cible.
+ */
+const SYNTAXE_APRES_CHROME_130: Array<[string, RegExp]> = [
+  ['déclaration using / await using (Chrome 134)', /(?:^|[;{}(\s])(?:await\s+)?using\s+[A-Za-z_$][\w$]*\s*=/],
+];
+
+function syntaxesRecentes(code: string): string[] {
+  return SYNTAXE_APRES_CHROME_130.filter(([, motif]) => motif.test(code)).map(([nom]) => nom);
+}
+
 /** API récentes trouvées dans `code` (noms lisibles, dans l'ordre de la liste). */
 function apiRecentes(code: string): string[] {
   return API_APRES_CHROME_130.filter(([, motif]) => motif.test(code)).map(([nom]) => nom);
@@ -132,6 +144,19 @@ describe('détection des API plus récentes que Chrome 130', () => {
     expect(apiRecentes('u8.setFromHex(s)')).toEqual(['Uint8Array base64 / hex (Chrome 140)']);
     expect(apiRecentes('m.getOrInsert(k, v)')).toEqual(['Map / WeakMap getOrInsert']);
     expect(apiRecentes('Temporal.Now.instant()')).toEqual(['Temporal']);
+  });
+
+  it('signale une déclaration using restée dans du code minifié, pas un identifiant homonyme', async () => {
+    expect(syntaxesRecentes('function f(g){using r=g();return r.v}')).toEqual([
+      'déclaration using / await using (Chrome 134)',
+    ]);
+    expect(syntaxesRecentes('async function f(g){await using r=g()}')).toEqual([
+      'déclaration using / await using (Chrome 134)',
+    ]);
+    expect(syntaxesRecentes('const using = 1; f(using); "using x = 1"; x.using=2')).toEqual([]);
+    // Ce qu'Oxc produit pour la cible ne contient plus la syntaxe.
+    const abaisse = await transformer('export function f(g) { using r = g(); return r.v; }', await productionTarget());
+    expect(syntaxesRecentes(abaisse)).toEqual([]);
   });
 
   it("n'en signale aucune dans du code ordinaire", () => {
@@ -222,6 +247,14 @@ describe('bundle de production : aucune API plus récente que Chrome 130', () =>
 
   it('le bundle contient du JavaScript', () => {
     expect(js.length).toBeGreaterThan(1000);
+  });
+
+  it('le bundle livré ne contient aucune syntaxe plus récente que Chrome 130 (cible appliquée au build)', () => {
+    // Revue sécurité W4b : les tests de transformation ci-dessus vérifient Oxc seul. Ici, le bundle
+    // réellement produit : si un plugin ou une option court-circuitait `build.target`, une syntaxe
+    // plus récente que Chrome 130 y resterait. (Retransformer tout le bundle avec Oxc fait planter
+    // le diagnostic de Rolldown : recherche ciblée à la place.)
+    expect(syntaxesRecentes(js)).toEqual([]);
   });
 
   it("le bundle n'appelle aucune API absente de Chrome 130", () => {
