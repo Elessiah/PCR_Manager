@@ -293,6 +293,13 @@ pub(crate) fn confirmation_valide(session: &SessionState) -> bool {
 pub(crate) const MESSAGE_CONFIRMATION: &str =
     "Confirmez d'abord votre identité avec une méthode de connexion active.";
 
+/// Activation de Windows Hello sans session : permise seulement au premier lancement (aucune
+/// méthode active, aucun ancien code TOTP du lot W1 ; un doute compte comme protégé). Sinon
+/// session ouverte et confirmation récente exigées (audit des commandes sans session, W7).
+pub(crate) fn activation_exige_session(actives: Methodes, ancien_totp: bool) -> bool {
+    actives.hello || actives.totp || ancien_totp
+}
+
 /// Activation refusée faute de session : rien ne reste en mémoire des secrets lus pour savoir
 /// si l'installation était protégée.
 pub(crate) fn refuser_sans_session<T>(session: Result<(), String>, kc: &Keychain) -> Result<T, String> {
@@ -313,10 +320,14 @@ pub async fn hello_activer(
     crate::reinitialisation::refuser_si_inachevee(&app)?;
     let m = magasin(&app);
     let actives = m.methodes_effectives();
-    let protege = actives.hello || actives.totp;
     // Ancien élément DPAPI (lot W1) avec un code TOTP sans marqueur ni fichier enveloppé :
     // protégé aussi (jamais d'activation sans connexion ; un doute compte comme protégé).
-    let protege = protege || blocking(&app, crate::auth_totp::has_totp).await.unwrap_or(true);
+    let ancien_totp = if actives.hello || actives.totp {
+        true
+    } else {
+        blocking(&app, crate::auth_totp::has_totp).await.unwrap_or(true)
+    };
+    let protege = activation_exige_session(actives, ancien_totp);
     if protege {
         let session_ok = ensure_authenticated(&session);
         if session_ok.is_err() {
@@ -466,6 +477,28 @@ pub fn surveiller_verrouillage(_app: tauri::AppHandle) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Audit des commandes sans session (lot W7) : Hello activé sans session au premier
+    // lancement seulement.
+    #[test]
+    fn activation_exige_session_premier_lancement_sans_session() {
+        assert!(!activation_exige_session(Methodes { hello: false, totp: false }, false));
+    }
+
+    #[test]
+    fn activation_exige_session_hello_actif_exige_session() {
+        assert!(activation_exige_session(Methodes { hello: true, totp: false }, false));
+    }
+
+    #[test]
+    fn activation_exige_session_totp_actif_exige_session() {
+        assert!(activation_exige_session(Methodes { hello: false, totp: true }, false));
+    }
+
+    #[test]
+    fn activation_exige_session_ancien_totp_w1_exige_session() {
+        assert!(activation_exige_session(Methodes { hello: false, totp: false }, true));
+    }
 
     #[test]
     fn confirmation_consommee_une_seule_fois() {

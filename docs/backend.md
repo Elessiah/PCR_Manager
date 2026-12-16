@@ -23,7 +23,7 @@ Dépendances clés avec versions exactes :
 | Fichier | Rôle |
 |---------|------|
 | `main.rs` | Point d'entrée Tauri, builder, enregistrement commandes |
-| `lib.rs` | Exports, commande `ping`, orchestration setup |
+| `lib.rs` | Exports, orchestration setup, liste figée des commandes sans session (test) |
 | `db.rs` | Ouverture connexion SQLite, migrations, type `DbState` |
 | `reinitialisation.rs` | Réinitialisation complète depuis l'écran de connexion (lot L) |
 | `keychain.rs` | Secrets (clé de la base, secret TOTP) : logique commune derrière le trait `SecretStore` |
@@ -125,13 +125,6 @@ Wrapper frontend : `api.reinitialisation.executer(confirmation)` ; composant
 
 ## Commandes Tauri publiques
 
-### Utilitaires & DB
-
-| Commande | Entrée | Sortie |
-|----------|--------|--------|
-| `ping` | — | `&'static str` ("pong") |
-| `init_db` | `state: DbState` | `Result<(), String>` |
-
 ### Connexion (lots W2, sans session sauf mention)
 
 | Commande | Rôle |
@@ -139,7 +132,9 @@ Wrapper frontend : `api.reinitialisation.executer(confirmation)` ; composant
 | `session_check` | `{ authenticated }` |
 | `methodes_connexion` | Méthodes actives et disponibles (Hello, TOTP, TPM), aucun secret |
 | `hello_login` | Connexion par Windows Hello |
-| `totp_available`, `totp_login` | Code TOTP : disponibilité, connexion |
+| `totp_login` | Connexion par code TOTP |
+| `startup_open_db` | Ouvre la base au premier lancement seulement (aucune méthode) |
+| `compteur_totp_creer` | Création du compteur d'échecs du TPM (invite UAC) ; premier lancement ou code TOTP configuré |
 | `hello_activer`, `totp_setup_start`, `totp_setup_confirm` | Premier lancement ; ensuite session et confirmation récente exigées |
 | `connexion_confirmer` | Confirmation par la méthode actuelle (session exigée) |
 | `hello_retirer`, `totp_revoke` | Retrait d'une méthode (session exigée, il en reste toujours une) |

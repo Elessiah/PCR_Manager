@@ -1354,7 +1354,6 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     // ── Auth ────────────────────────────────────────────────────────────────
     case 'startup_open_db':     return undefined as T;
     case 'session_check':       return { authenticated: true } as T;
-    case 'ping':                return 'pong' as T;
     case 'totp_login':          return undefined as T;
     case 'logout':              return undefined as T;
     case 'totp_setup_start':

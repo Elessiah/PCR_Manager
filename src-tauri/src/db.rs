@@ -435,7 +435,7 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
     // Rappel de sauvegarde (lot W2) : déclencheurs de comptage des écritures, recréés à chaque
     // ouverture d'après les colonnes actuelles des tables, APRÈS les écritures automatiques
     // (premier établissement, délais, démo), qui ne sont pas des écritures de l'utilisateur.
-    // Recréés aussi après un échec (la connexion peut rester ouverte, `init_db`), mais
+    // Recréés aussi après un échec (la connexion peut rester ouverte), mais
     // seulement si `sauvegarde_suivi` existe : sinon chaque écriture échouerait.
     let declencheurs = if resultat.is_ok() || suivi_present(conn) {
         creer_declencheurs_suivi(conn).context("Déclencheurs du rappel de sauvegarde")
@@ -932,12 +932,6 @@ pub async fn startup_open_db(
         }
     }
     Ok(())
-}
-
-#[tauri::command]
-pub async fn init_db(state: tauri::State<'_, DbState>) -> Result<(), String> {
-    let mut conn = state.get()?;
-    run_migrations(&mut conn).map_err(|e| e.to_string())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

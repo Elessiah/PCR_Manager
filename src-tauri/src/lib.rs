@@ -17,11 +17,6 @@ mod durcissement;
 
 use tauri::Manager;
 
-#[tauri::command]
-fn ping() -> &'static str {
-    "pong"
-}
-
 /// Assistant élevé du compteur du TPM (`assistant_compteur.rs`) : appelé par `main` avant
 /// Tauri. `None` : application ordinaire ; sinon le code de sortie du processus.
 pub fn assistant_compteur_tpm<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Option<i32> {
@@ -110,12 +105,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            ping,
-            db::init_db,
             db::startup_open_db,
             auth_totp::session_check,
             auth_totp::logout,
-            auth_totp::totp_available,
             auth_totp::totp_setup_start,
             auth_totp::totp_setup_confirm,
             auth_totp::totp_login,
@@ -219,4 +211,86 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("erreur Tauri");
+}
+
+#[cfg(test)]
+mod tests_commandes_sans_session {
+    //! Audit des commandes sans session (lot W7, décision du 16/12/2026) : liste figée. Une
+    //! nouvelle commande enregistrée sans `ensure_authenticated` fait échouer ce test ; l'ajouter
+    //! ici exige une décision de l'utilisateur et la mise à jour de CLAUDE.md (« Auth guard »).
+
+    /// Commandes permises sans session, chacune justifiée dans CLAUDE.md.
+    const SANS_SESSION: [&str; 11] = [
+        "compteur_totp_creer",
+        "hello_activer",
+        "hello_login",
+        "logout",
+        "methodes_connexion",
+        "reinitialiser_application",
+        "session_check",
+        "startup_open_db",
+        "totp_login",
+        "totp_setup_confirm",
+        "totp_setup_start",
+    ];
+
+    /// Contrôles de session inconditionnels reconnus dans le corps d'une commande (un contrôle
+    /// conditionnel, comme celui de `hello_activer` hors premier lancement, ne compte pas).
+    const GARDES: [&str; 2] = ["ensure_authenticated(&session)?", "verrou_captures_authentifie(&session).await?"];
+
+    fn source(module: &str) -> String {
+        let chemin = format!("{}/src/{}.rs", env!("CARGO_MANIFEST_DIR"), module.replace("::", "/"));
+        std::fs::read_to_string(&chemin).unwrap_or_else(|e| panic!("{chemin} : {e}"))
+    }
+
+    /// Chemins `module::fonction` de `generate_handler![]`.
+    fn commandes_enregistrees() -> Vec<String> {
+        let lib = source("lib");
+        let debut = lib.find("generate_handler![").expect("generate_handler!") + "generate_handler![".len();
+        let fin = debut + lib[debut..].find(']').expect("fin de la liste");
+        lib[debut..fin]
+            .split(',')
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+            .collect()
+    }
+
+    /// Corps de la fonction `nom` (de sa signature jusqu'à la première ligne `}` en colonne 0).
+    fn corps(src: &str, nom: &str) -> String {
+        let debut = [format!("pub async fn {nom}("), format!("pub fn {nom}("), format!("fn {nom}(")]
+            .iter()
+            .find_map(|s| src.find(s.as_str()))
+            .unwrap_or_else(|| panic!("commande {nom} introuvable"));
+        let fin = debut + src[debut..].find("\n}\n").unwrap_or_else(|| panic!("fin de {nom}"));
+        src[debut..fin].to_string()
+    }
+
+    fn commandes_sans_session() -> Vec<String> {
+        let mut sans: Vec<String> = commandes_enregistrees()
+            .iter()
+            .filter_map(|chemin| {
+                let (module, nom) = chemin.rsplit_once("::").unwrap_or(("lib", chemin.as_str()));
+                let corps = corps(&source(module), nom);
+                (!GARDES.iter().any(|g| corps.contains(g))).then(|| nom.to_string())
+            })
+            .collect();
+        sans.sort();
+        sans
+    }
+
+    #[test]
+    fn commandes_sans_session_liste_figee_exactement_les_onze_justifiees() {
+        assert_eq!(commandes_sans_session(), SANS_SESSION.to_vec());
+    }
+
+    #[test]
+    fn commandes_sans_session_commandes_retirees_plus_enregistrees() {
+        let enregistrees = commandes_enregistrees();
+        for retiree in ["ping", "init_db", "totp_available"] {
+            assert!(
+                !enregistrees.iter().any(|c| c == retiree || c.ends_with(&format!("::{retiree}"))),
+                "{retiree} retirée (audit W7)"
+            );
+        }
+    }
 }

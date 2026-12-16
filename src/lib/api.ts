@@ -60,12 +60,6 @@ export interface EtatSauvegarde {
 }
 
 export const api = {
-  ping: () => invoke<string>('ping'),
-
-  db: {
-    init: () => invoke<void>('init_db'),
-  },
-
   etablissement: {
     list: () => invoke<Etablissement[]>('etablissement_list'),
     get: (id: number) => invoke<Etablissement>('etablissement_get', { id }),

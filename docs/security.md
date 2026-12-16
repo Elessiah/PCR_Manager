@@ -162,13 +162,13 @@ une ancienne clé refusée garde toujours la connexion bloquée (décision du lo
   l'effacement, ni garder un secret TOTP en attente généré avant. Tant que le marqueur existe,
   aucune lecture du magasin des secrets n'a lieu : le contrôle est refait dans `Keychain::load`, sous le
   verrou des secrets que l'effacement du magasin des secrets prend aussi (un appel sans `StartupLock`, par
-  exemple `totp_available` ou `logout`, qui attendait ce verrou trouve le marqueur et ne relit
+  exemple `logout`, qui attendait ce verrou trouve le marqueur et ne relit
   rien), et `has_totp_checked` répond « protégé » :
   aucune migration ne réécrit `secrets_v2` ni un fichier d'état depuis un ancien élément pas
   encore effacé, et aucune nouvelle configuration n'est proposée (`totp_setup_start` affiche
   alors le message de réinitialisation inachevée). Dossier de données introuvable ou illisible
   (aucune réinitialisation commencée) : le magasin des secrets n'est ni lu ni écrit, aucun fichier d'état
-  n'est écrit (jamais dans le dossier courant) et `totp_available` / `totp_setup_start` rendent
+  n'est écrit (jamais dans le dossier courant) et `startup_open_db` / `totp_setup_start` rendent
   le message « Rien n'a été effacé » au lieu d'inventer un mode TOTP. Le marqueur `totp_actif` n'est reposé par une lecture du magasin des secrets que sous le
   verrou des secrets, que la réinitialisation prend pour vider le magasin des secrets : il ne peut pas
   réapparaître après l'étape 6. Les écritures de documents se font sous le verrou de la base, que la
@@ -450,8 +450,9 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
   `compteur_totp_creer` (crée seulement le compteur d'échecs du TPM avec la confirmation de
   Windows, ne lit ni ne rend aucune donnée ; sans session, permis seulement au premier lancement
   ou quand un code TOTP est configuré, jamais pour Windows Hello seul ; voir « Compteur d'échecs
-  TOTP »). Liste complète des commandes sans session : CLAUDE.md, « Auth guard » (réécrite au
-  lot W7).
+  TOTP »). Liste complète des commandes sans session (audit du lot W7 : `ping`, `init_db` et
+  `totp_available` retirées) : CLAUDE.md, « Auth guard », figée par le test Rust
+  `tests_commandes_sans_session`.
 - **Chaque méthode suffit seule** : avec Hello et TOTP actifs, un `cle_totp.bin` illisible
   n'empêche pas la connexion par Hello (copie déchiffrée par Hello utilisée) ; rien n'est
   supprimé. Hello n'est pas activé tant que le code TOTP d'une installation W1 est encore dans
@@ -576,7 +577,7 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
 Le frontend n'appelle le backend que par les commandes Tauri déclarées dans `lib.rs`
 (`invoke_handler!`), enveloppées dans `src/lib/api.ts`. Toute commande de données commence par
 `ensure_authenticated` ; les seules exceptions (connexion, première configuration,
-réinitialisation) sont listées dans CLAUDE.md, « Auth guard ». Aucun port réseau n'est ouvert aujourd'hui (le serveur de saisie depuis le téléphone, lot P, n'en ouvrira un que pendant une session active : voir [saisie-telephone.md](./saisie-telephone.md)). La communication inter-processus se limite à l'appel de commandes Tauri depuis le webview vers le backend Rust, sans exposition à la surface d'attaque réseau. Pour une documentation complète des commandes, consulter [backend.md](./backend.md).
+compteur d'échecs du TPM, `session_check`, `logout`, réinitialisation) sont listées dans CLAUDE.md, « Auth guard ». Aucun port réseau n'est ouvert aujourd'hui (le serveur de saisie depuis le téléphone, lot P, n'en ouvrira un que pendant une session active : voir [saisie-telephone.md](./saisie-telephone.md)). La communication inter-processus se limite à l'appel de commandes Tauri depuis le webview vers le backend Rust, sans exposition à la surface d'attaque réseau. Pour une documentation complète des commandes, consulter [backend.md](./backend.md).
 
 ## Content Security Policy (webview)
 

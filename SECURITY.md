@@ -75,7 +75,7 @@ PCR Manager est une application Tauri 2 pour Windows 11 (client macOS retiré au
 
 **Authentification requise** : toute commande Tauri qui lit ou modifie des données commence par `ensure_authenticated()` ; sans session, aucune requête n'atteint la base.
 
-**Commandes sans session** : uniquement la connexion (`methodes_connexion`, `hello_login`, `totp_login`), la première configuration (`hello_activer`, `totp_setup_start`, `totp_setup_confirm`, `startup_open_db`, refusées ou sans effet dès qu'une méthode existe), des commandes sans donnée (`ping`, `session_check`, `logout`, `totp_available`, `init_db`) et `reinitialiser_application` (efface seulement, après le mot « EFFACER »). Liste tenue à jour dans CLAUDE.md, « Auth guard ».
+**Commandes sans session** : uniquement la connexion (`methodes_connexion`, `hello_login`, `totp_login`), la première configuration (`hello_activer`, `totp_setup_start`, `totp_setup_confirm`, `startup_open_db`, refusées ou sans effet dès qu'une méthode existe), la création du compteur d'échecs du TPM (`compteur_totp_creer`, premier lancement ou code TOTP configuré), deux commandes sans donnée (`session_check`, `logout`) et `reinitialiser_application` (efface seulement, après le mot « EFFACER »). Liste tenue à jour dans CLAUDE.md, « Auth guard ».
 
 ## 8. Isolation réseau
 
