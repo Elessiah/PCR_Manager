@@ -83,7 +83,7 @@ describe('écran de démarrage (public/splash.js)', () => {
     expect(times[0].textContent).toBe('');
   });
 
-  it("prévient qu'une étape est lente, avec l'aide du trousseau pour la base", () => {
+  it("prévient qu'une étape est lente (base), sans aide propre à macOS", () => {
     splashApi().step('db');
     const slow = $('[data-splash-slow]');
     expect(slow.hidden).toBe(true);
@@ -92,15 +92,15 @@ describe('écran de démarrage (public/splash.js)', () => {
     vi.advanceTimersByTime(500);
     expect(slow.hidden).toBe(false);
     expect(slow.textContent).toMatch(/Tant que le compteur avance/);
-    expect(slow.textContent).toMatch(/Toujours autoriser/);
+    expect(slow.textContent).not.toMatch(/trousseau|macOS|Toujours autoriser/);
     splashApi().step('session');
     expect(slow.hidden).toBe(true);
   });
 
-  it("n'ajoute pas l'aide du trousseau pour une autre étape lente", () => {
+  it("prévient aussi pour une autre étape lente", () => {
     vi.advanceTimersByTime(10000);
     expect($('[data-splash-slow]').hidden).toBe(false);
-    expect($('[data-splash-slow]').textContent).not.toMatch(/trousseau/);
+    expect($('[data-splash-slow]').textContent).toMatch(/Tant que le compteur avance/);
   });
 
   it("retire l'écran à la fin et arrête le compteur", () => {

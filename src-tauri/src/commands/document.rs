@@ -814,16 +814,7 @@ fn argument_entre_guillemets(path: &std::path::Path) -> Result<std::ffi::OsStrin
     Ok(argument)
 }
 
-#[cfg(target_os = "macos")]
-fn open_with_system_default(path: &std::path::Path) -> Result<(), String> {
-    std::process::Command::new("open")
-        .arg(path)
-        .spawn()
-        .map_err(|e| format!("Impossible d'ouvrir le fichier : {}", e))?;
-    Ok(())
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(not(target_os = "windows"))]
 fn open_with_system_default(_path: &std::path::Path) -> Result<(), String> {
     Err("Ouverture non supportée sur cette plateforme".to_string())
 }

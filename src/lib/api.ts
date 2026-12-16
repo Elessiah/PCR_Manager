@@ -60,12 +60,6 @@ export interface EtatSauvegarde {
 }
 
 export const api = {
-  ping: () => invoke<string>('ping'),
-
-  db: {
-    init: () => invoke<void>('init_db'),
-  },
-
   etablissement: {
     list: () => invoke<Etablissement[]>('etablissement_list'),
     get: (id: number) => invoke<Etablissement>('etablissement_get', { id }),
@@ -520,24 +514,17 @@ export const api = {
     capturesEcranDefinir: (exclure: boolean) => invoke<boolean>('captures_ecran_definir', { exclure }),
   },
 
-  macAuth: {
-    available: () => invoke<boolean>('mac_auth_available'),
-    start: () => invoke<void>('mac_auth_start'),
-    activate: () => invoke<void>('mac_se_activate'),
-  },
-
   reinitialisation: {
-    /** Efface toutes les données du Mac (sans authentification) ; `confirmation` doit valoir EFFACER. */
+    /** Efface toutes les données du PC (sans authentification) ; `confirmation` doit valoir EFFACER. */
     executer: (confirmation: string) => invoke<void>('reinitialiser_application', { confirmation }),
   },
 
   startup: {
-    /** Ouvre la base au démarrage (mode legacy) ; peut attendre une demande d'accès au trousseau. */
+    /** Ouvre la base au démarrage (aucune méthode de connexion active) ; sinon ne fait rien. */
     openDb: () => invoke<void>('startup_open_db'),
   },
 
   totpAuth: {
-    available: () => invoke<boolean>('totp_available'),
     setupStart: () => invoke<string>('totp_setup_start'),
     setupConfirm: (code: string) => invoke<void>('totp_setup_confirm', { code }),
     login: (code: string) => invoke<void>('totp_login', { code }),

@@ -2,13 +2,13 @@
 //! 06/12/2026) : « Code perdu ? Réinitialiser l'application ».
 //!
 //! Efface TOUTES les données du poste (base SQLCipher et ses copies mises de côté, documents
-//! joints stockés en clair, éléments du trousseau, clé Secure Enclave du mode Mac, fichiers
-//! d'état) puis l'application revient à la première configuration, comme une installation neuve.
+//! joints stockés en clair, élément du Gestionnaire d'identifiants Windows, clés Windows Hello et
+//! TPM, fichiers d'état) puis l'application revient à la première configuration, comme une installation neuve.
 //! Seule une sauvegarde chiffrée faite auparavant permet de retrouver les données.
 //!
 //! Volontairement accessible SANS authentification (c'est le but : code perdu) ; la seule
 //! protection est le mot de confirmation `EFFACER`, vérifié ici, qui évite une erreur de
-//! manipulation. Accès physique au Mac = possibilité d'effacer, jamais de lire.
+//! manipulation. Accès physique au PC = possibilité d'effacer, jamais de lire.
 //!
 //! Ordre (reprenable, jamais silencieux) :
 //! 1. marqueur `reinitialisation_en_cours` (si impossible : rien n'est effacé) ; tant qu'il
@@ -17,10 +17,10 @@
 //! 3. documents joints (en clair : en premier), puis sauvegardes en cours de préparation ou de
 //!    transmission (`sauvegardes-en-cours`, chiffrées : effacées au mieux, sans échec signalé) ;
 //! 4. base `pcr.db` (+ `-wal`, `-shm`, `-journal`) et copies `pcr.db.illisible-*` ;
-//! 5. éléments du trousseau (`secrets_v2`, anciens `db_encryption_key` et `totp_secret`) ;
-//! 6. clé Secure Enclave du mode Mac ;
-//! 7. fichiers d'état (marqueur TOTP, migration, clés enveloppées, appairages iPhone…) ;
-//! 8. marqueur retiré seulement si TOUT a réussi. Sinon : message listant les étapes en échec,
+//! 5. éléments du Gestionnaire d'identifiants Windows (`secrets_v2`, anciens `db_encryption_key`
+//!    et `totp_secret`) et clés Windows Hello / TPM des méthodes de connexion ;
+//! 6. fichiers d'état (marqueur TOTP, migration, clés enveloppées, anciens fichiers macOS…) ;
+//! 7. marqueur retiré seulement si TOUT a réussi. Sinon : message listant les étapes en échec,
 //!    et la réinitialisation peut être relancée (chaque étape tolère un élément déjà absent).
 //!
 //! Aucune donnée n'est renvoyée ni journalisée : les messages ne citent que des étapes.
@@ -36,8 +36,8 @@ pub const MOT_CONFIRMATION: &str = "EFFACER";
 pub const MARQUEUR_REINITIALISATION: &str = "reinitialisation_en_cours";
 
 /// Fichiers d'état de l'application (hors base et documents), tous effacés.
-/// `wrapped_db_key.bin` et `pairings_meta.json` viennent de l'ancien mode iPhone (retiré du
-/// code) : effacés s'il en reste.
+/// `mac_wrapped_db_key.bin`, `wrapped_db_key.bin` et `pairings_meta.json` viennent des anciens
+/// modes macOS et iPhone (retirés du code, lot W7) : effacés s'il en reste (dossier copié).
 pub const FICHIERS_ETAT: &[&str] = &[
     TOTP_MARKER_FILE,
     MIGRATION_PENDING_FILE,
@@ -53,6 +53,7 @@ pub const FICHIERS_ETAT: &[&str] = &[
     "cle_totp.bin.tmp",
     "cle_hello.bin.tmp",
     "base_sans_methode",
+    "base_sans_methode.tmp",
     // Échecs de code TOTP gardés entre deux lancements (décision utilisateur du 15/12/2026).
     crate::auth_totp::FICHIER_ECHECS_TOTP,
     crate::auth_totp::FICHIER_ECHECS_TOTP_TMP,
@@ -62,7 +63,7 @@ pub const FICHIERS_ETAT: &[&str] = &[
 
 /// Message affiché au démarrage (et à toute ouverture de la base) tant que la réinitialisation
 /// n'est pas terminée.
-pub const MESSAGE_INACHEVEE: &str = "Une réinitialisation de PCR Manager a été commencée mais n'est pas terminée : certaines données peuvent encore se trouver sur ce Mac. Cliquez « Code perdu ? Réinitialiser l'application » ci-dessous et saisissez EFFACER pour la terminer.";
+pub const MESSAGE_INACHEVEE: &str = "Une réinitialisation de PCR Manager a été commencée mais n'est pas terminée : certaines données peuvent encore se trouver sur ce PC. Cliquez « Code perdu ? Réinitialiser l'application » ci-dessous et saisissez EFFACER pour la terminer.";
 
 /// Message quand l'état ne peut pas être vérifié (dossier de données introuvable ou illisible) :
 /// aucune base n'est ouverte, mais rien n'indique une réinitialisation commencée. Jamais le
@@ -98,15 +99,28 @@ fn commencer(dir: &Path) -> Result<(), String> {
 }
 
 /// Refuse une ouverture de base ou une authentification pendant une réinitialisation inachevée
-/// (ou quand l'état ne peut pas être vérifié).
+/// (ou quand l'état ne peut pas être vérifié), ou dans un dossier copié depuis l'ancienne
+/// version macOS.
 pub fn refuser_si_inachevee(app: &tauri::AppHandle) -> Result<(), String> {
     verifier_app(app).map_err(String::from)
 }
 
-/// Contrôle de `verifier_etat` sur le dossier de données de l'application. Dossier introuvable :
-/// jamais le dossier courant par défaut (refus, état invérifiable).
+/// Contrôle de `verifier_dossier` sur le dossier de données de l'application. Dossier
+/// introuvable : jamais le dossier courant par défaut (refus, état invérifiable).
 pub fn verifier_app(app: &tauri::AppHandle) -> Result<(), &'static str> {
-    verifier_etat(app.path().app_local_data_dir().ok().as_deref())
+    verifier_dossier(app.path().app_local_data_dir().ok().as_deref())
+}
+
+/// `verifier_etat`, puis refus d'un dossier copié depuis l'ancienne version macOS
+/// (`db::refuser_dossier_mac`, revue de sécurité W7) : contrôlé avant toute lecture des secrets,
+/// toute première configuration et tout effacement de la base d'un premier lancement non
+/// terminé. Une réinitialisation inachevée garde la priorité (son message permet de la terminer).
+pub fn verifier_dossier(dir: Option<&Path>) -> Result<(), &'static str> {
+    verifier_etat(dir)?;
+    match dir {
+        Some(dir) => crate::db::refuser_dossier_mac(dir),
+        None => Err(MESSAGE_ETAT_INVERIFIABLE),
+    }
 }
 
 /// `Ok` si aucune réinitialisation n'est en cours dans `dir`. Marqueur présent (de n'importe quel
@@ -194,10 +208,10 @@ fn est_fichier_de_base(nom: &str) -> bool {
     nom.starts_with("pcr.db")
 }
 
-/// Fichiers d'état conservés tant qu'un élément du trousseau n'a pas pu être supprimé : le
+/// Fichiers d'état conservés tant qu'un élément du magasin des secrets n'a pas pu être supprimé : le
 /// marqueur TOTP et le fichier des anciens éléments périmés (lot I) empêchent de reconstruire
 /// l'élément combiné sans code ou depuis des anciens éléments ; la migration inachevée garde son
-/// suivi. Ils sont effacés à la relance qui supprime enfin le trousseau.
+/// suivi. Ils sont effacés à la relance qui supprime enfin l'élément.
 const FICHIERS_ETAT_LIES_AU_TROUSSEAU: &[&str] =
     &[TOTP_MARKER_FILE, LEGACY_STALE_FILE, MIGRATION_PENDING_FILE];
 
@@ -222,16 +236,12 @@ fn reste_des_donnees(dir: &Path) -> (bool, bool) {
     (documents, base)
 }
 
-/// Efface tout ce que PCR Manager a stocké pour ce poste. `supprimer_cle_se` efface la clé
-/// Secure Enclave du mode Mac (remplaçable en test). La base doit être fermée par l'appelant.
+/// Efface tout ce que PCR Manager a stocké pour ce poste. La base doit être fermée par
+/// l'appelant.
 /// Erreur : marqueur impossible à poser (rien n'a été effacé), ou liste des étapes en échec
 /// (le marqueur reste, la réinitialisation est à relancer). Chaque étape est tentée même si
 /// une précédente a échoué.
-pub fn effacer_tout(
-    dir: &Path,
-    kc: &Keychain,
-    supprimer_cle_se: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
+pub fn effacer_tout(dir: &Path, kc: &Keychain) -> Result<(), String> {
     poser_marqueur(dir)?;
     // Protection des dossiers du démarrage terminée (dossier tenu ouvert sans partage de
     // suppression pendant celle-ci), et aucune autre pendant l'effacement.
@@ -251,13 +261,10 @@ pub fn effacer_tout(
     }
     let trousseau_efface = kc.effacer_elements().is_ok();
     if !trousseau_efface {
-        echecs.push("éléments « PCRManager » du trousseau macOS");
-    }
-    if supprimer_cle_se().is_err() {
-        echecs.push("clé de déverrouillage Mac (Secure Enclave)");
+        echecs.push("éléments « PCRManager » du Gestionnaire d'identifiants Windows et clés de connexion (Windows Hello, TPM)");
     }
     // Tous les fichiers sont tentés (pas d'arrêt au premier échec), sauf ceux qui protègent un
-    // élément du trousseau encore présent.
+    // élément du magasin des secrets encore présent.
     let a_effacer: Vec<&str> = FICHIERS_ETAT
         .iter()
         .copied()
@@ -286,7 +293,7 @@ pub fn effacer_tout(
         echecs.push("marqueur de réinitialisation");
     }
     Err(format!(
-        "La réinitialisation n'est pas terminée. Non effacé : {}. Fermez les autres programmes qui utilisent ces fichiers ; pour le trousseau, cliquez « Autoriser » quand macOS le demande (ou supprimez les éléments « PCRManager » dans l'app Trousseau d'accès). Puis relancez la réinitialisation : les éléments déjà effacés sont ignorés.",
+        "La réinitialisation n'est pas terminée. Non effacé : {}. Fermez les autres programmes qui utilisent ces fichiers, puis relancez la réinitialisation : les éléments déjà effacés sont ignorés.",
         echecs.join(" ; ")
     ))
 }
@@ -332,7 +339,7 @@ pub async fn reinitialiser_application(
     crate::commands::import_travailleurs_excel::oublier_analyse(&app);
     // Sauvegardes à noter de l'ancienne base : oubliées (lot W2).
     crate::commands::parametres::oublier_en_attente();
-    // Secrets effacés de la mémoire (zeroize) avant de toucher au trousseau.
+    // Secrets effacés de la mémoire (zeroize) avant de toucher au magasin des secrets.
     app.state::<Keychain>().forget();
 
     // Aucun changement du réglage des captures pendant l'effacement (lot W5).
@@ -340,7 +347,7 @@ pub async fn reinitialiser_application(
     let handle = app.clone();
     let resultat = tauri::async_runtime::spawn_blocking(move || {
         let kc = handle.state::<Keychain>();
-        effacer_tout(&dir, &kc, crate::auth_mac::supprimer_cle_secure_enclave)
+        effacer_tout(&dir, &kc)
     })
     .await
     .map_err(|_| "La réinitialisation a été interrompue : relancez-la.".to_string())?;
@@ -420,18 +427,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         installation_complete(dir.path());
         std::fs::write(dir.path().join("autre-fichier"), b"garde").unwrap();
+        // Fichier de l'ancien mode Mac posé après la lecture : sa présence refuse toute lecture
+        // des secrets (revue W7, cycle 2), la réinitialisation l'efface quand même.
+        let mac = dir.path().join(crate::db::ANCIEN_FICHIER_MAC);
+        std::fs::remove_file(&mac).unwrap();
         let store = store_complet();
         let kc = keychain(&store, dir.path());
         kc.with_secrets(Creation::MustExist, |_| ()).unwrap();
-        let mut se_appelee = false;
+        std::fs::write(&mac, [4u8; 97]).unwrap();
+        effacer_tout(dir.path(), &kc).unwrap();
 
-        effacer_tout(dir.path(), &kc, || {
-            se_appelee = true;
-            Ok(())
-        })
-        .unwrap();
-
-        assert!(se_appelee);
         assert_eq!(contenu(dir.path()), vec!["autre-fichier".to_string()], "seuls les fichiers inconnus restent");
         assert!(store.items.lock().is_empty(), "trousseau vidé");
         assert!(!kc.is_loaded(), "secrets effacés de la mémoire");
@@ -446,12 +451,89 @@ mod tests {
     }
 
     #[test]
+    fn effacer_tout_dossier_copie_du_mac_puis_dossier_accepte() {
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "cle-du-mac");
+        std::fs::write(dir.path().join(crate::db::ANCIEN_FICHIER_MAC), [4u8; 97]).unwrap();
+        assert!(crate::db::refuser_dossier_mac(dir.path()).is_err());
+        let store = FakeStore::with(&[]);
+        let kc = keychain(&store, dir.path());
+
+        effacer_tout(dir.path(), &kc).unwrap();
+
+        assert!(!dir.path().join(crate::db::ANCIEN_FICHIER_MAC).exists());
+        assert_eq!(crate::db::refuser_dossier_mac(dir.path()), Ok(()), "installation neuve possible");
+    }
+
+    // ── Revue de sécurité W7 : refus du dossier Mac dans le contrôle commun ──
+
+    #[test]
+    fn fichiers_etat_contiennent_tous_les_fichiers_de_protection() {
+        for f in crate::protection_cle::FICHIERS_PROTECTION {
+            assert!(FICHIERS_ETAT.contains(f), "{f} absent de FICHIERS_ETAT");
+        }
+    }
+
+    #[test]
+    fn verifier_dossier_dossier_mac_refuse() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(crate::db::ANCIEN_FICHIER_MAC), [4u8; 97]).unwrap();
+
+        assert_eq!(verifier_dossier(Some(dir.path())), Err(crate::db::MESSAGE_DOSSIER_MAC));
+    }
+
+    #[test]
+    fn verifier_dossier_reinitialisation_inachevee_prioritaire() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(crate::db::ANCIEN_FICHIER_MAC), [4u8; 97]).unwrap();
+        std::fs::write(dir.path().join(MARQUEUR_REINITIALISATION), b"1").unwrap();
+
+        assert_eq!(verifier_dossier(Some(dir.path())), Err(MESSAGE_INACHEVEE));
+    }
+
+    #[test]
+    fn verifier_dossier_dossier_neuf_accepte() {
+        let dir = tempfile::tempdir().unwrap();
+
+        assert_eq!(verifier_dossier(Some(dir.path())), Ok(()));
+    }
+
+    #[test]
+    fn verifier_dossier_dossier_inconnu_refuse() {
+        assert_eq!(verifier_dossier(None), Err(MESSAGE_ETAT_INVERIFIABLE));
+    }
+
+    /// Garde de source : le contrôle commun (`verifier_app`, qui refuse le dossier Mac) passe
+    /// avant l'effacement de la base d'un premier lancement et avant toute lecture des secrets
+    /// dans les commandes de première configuration.
+    #[test]
+    fn refus_dossier_mac_avant_effacement_et_premiere_configuration() {
+        let corps = |source: &'static str, debut: &str| -> &'static str {
+            let s = &source[source.find(debut).unwrap()..];
+            &s[..s.find("\n}\n").unwrap()]
+        };
+        assert!(include_str!("reinitialisation.rs").contains("verifier_dossier(app.path().app_local_data_dir()"));
+        let demarrage = corps(include_str!("db.rs"), "pub async fn startup_open_db(");
+        assert!(
+            demarrage.find("verifier_app(&handle)").unwrap()
+                < demarrage.find("effacer_base_sans_methode()").unwrap()
+        );
+        let hello = corps(include_str!("auth_windows.rs"), "pub async fn hello_activer(");
+        assert!(hello.find("refuser_si_inachevee(&app)").unwrap() < hello.find("has_totp").unwrap());
+        let totp = include_str!("auth_totp.rs");
+        for f in ["pub async fn totp_setup_start(", "pub async fn totp_setup_confirm("] {
+            let c = corps(totp, f);
+            assert!(c.find("refuser_si_inachevee(&app)").unwrap() < c.find("has_totp").unwrap(), "{f}");
+        }
+    }
+
+    #[test]
     fn dossier_absent_et_rien_a_effacer_reussit() {
         let parent = tempfile::tempdir().unwrap();
         let dir = parent.path().join("absent");
         let store = FakeStore::with(&[]);
         let kc = keychain(&store, &dir);
-        effacer_tout(&dir, &kc, || Ok(())).unwrap();
+        effacer_tout(&dir, &kc).unwrap();
         assert!(!inachevee(&dir));
     }
 
@@ -461,8 +543,8 @@ mod tests {
         installation_complete(dir.path());
         let store = store_complet();
         let kc = keychain(&store, dir.path());
-        effacer_tout(dir.path(), &kc, || Ok(())).unwrap();
-        effacer_tout(dir.path(), &kc, || Ok(())).unwrap();
+        effacer_tout(dir.path(), &kc).unwrap();
+        effacer_tout(dir.path(), &kc).unwrap();
         assert!(contenu(dir.path()).is_empty());
     }
 
@@ -474,8 +556,8 @@ mod tests {
         store.deny_delete.lock().insert(ACCOUNT_SECRETS.into());
         let kc = keychain(&store, dir.path());
 
-        let err = effacer_tout(dir.path(), &kc, || Ok(())).unwrap_err();
-        assert!(err.contains("trousseau"), "{err}");
+        let err = effacer_tout(dir.path(), &kc).unwrap_err();
+        assert!(err.contains("Gestionnaire d'identifiants Windows"), "{err}");
         assert!(!err.contains("documents joints"), "{err}");
         assert!(inachevee(dir.path()), "réinitialisation signalée comme inachevée");
         // Les autres étapes sont faites malgré le refus : plus rien en clair.
@@ -491,23 +573,9 @@ mod tests {
         assert!(!dir.path().join("pairings_meta.json").exists());
 
         store.deny_delete.lock().clear();
-        effacer_tout(dir.path(), &kc, || Ok(())).unwrap();
+        effacer_tout(dir.path(), &kc).unwrap();
         assert!(store.items.lock().is_empty());
         assert!(contenu(dir.path()).is_empty());
-    }
-
-    #[test]
-    fn cle_secure_enclave_refusee_est_signalee_et_reprenable() {
-        let dir = tempfile::tempdir().unwrap();
-        installation_complete(dir.path());
-        let store = store_complet();
-        let kc = keychain(&store, dir.path());
-        let err = effacer_tout(dir.path(), &kc, || Err("détail interne".into())).unwrap_err();
-        assert!(err.contains("Secure Enclave"), "{err}");
-        assert!(!err.contains("détail interne"), "aucun détail technique brut");
-        assert!(inachevee(dir.path()));
-        effacer_tout(dir.path(), &kc, || Ok(())).unwrap();
-        assert!(!inachevee(dir.path()));
     }
 
     #[cfg(unix)]
@@ -520,7 +588,7 @@ mod tests {
         std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(0o500)).unwrap();
         let store = store_complet();
         let kc = keychain(&store, dir.path());
-        let res = effacer_tout(dir.path(), &kc, || Ok(()));
+        let res = effacer_tout(dir.path(), &kc);
         std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(0o700)).unwrap();
         // En root (certains conteneurs), les droits ne bloquent pas : rien à vérifier alors.
         if docs.join("rapport.pdf").exists() {
@@ -530,7 +598,7 @@ mod tests {
             // Les autres étapes sont faites.
             assert!(!dir.path().join("pcr.db").exists());
             assert!(store.items.lock().is_empty());
-            effacer_tout(dir.path(), &kc, || Ok(())).unwrap();
+            effacer_tout(dir.path(), &kc).unwrap();
             assert!(!docs.exists());
         }
     }
@@ -543,7 +611,7 @@ mod tests {
         crate::fichiers_prives::lien_dossier_pour_test(&dir.path().join("documents"), ailleurs.path());
         let store = FakeStore::with(&[]);
         let kc = keychain(&store, dir.path());
-        effacer_tout(dir.path(), &kc, || Ok(())).unwrap();
+        effacer_tout(dir.path(), &kc).unwrap();
         assert!(std::fs::symlink_metadata(dir.path().join("documents")).is_err());
         assert!(ailleurs.path().join("a.pdf").exists());
     }
@@ -576,14 +644,8 @@ mod tests {
         std::fs::write(&dir, b"pas un dossier").unwrap();
         let store = store_complet();
         let kc = keychain(&store, &dir);
-        let mut se_appelee = false;
-        let err = effacer_tout(&dir, &kc, || {
-            se_appelee = true;
-            Ok(())
-        })
-        .unwrap_err();
+        let err = effacer_tout(&dir, &kc).unwrap_err();
         assert!(err.contains("Rien n'a été effacé"), "{err}");
-        assert!(!se_appelee);
         assert_eq!(store.items.lock().len(), 3, "trousseau intact");
     }
 
@@ -610,8 +672,8 @@ mod tests {
         store.deny_delete.lock().insert(LEGACY_ACCOUNT_DB_KEY.into());
         let kc = keychain(&store, dir.path());
 
-        let err = effacer_tout(dir.path(), &kc, || Ok(())).unwrap_err();
-        assert!(err.contains("trousseau"), "{err}");
+        let err = effacer_tout(dir.path(), &kc).unwrap_err();
+        assert!(err.contains("Gestionnaire d'identifiants Windows"), "{err}");
         assert!(inachevee(dir.path()));
         // Jamais d'ancienne clé de base sans son ancien secret TOTP ni sans marqueur TOTP.
         assert!(!store.has(ACCOUNT_SECRETS));
@@ -623,7 +685,7 @@ mod tests {
         assert!(!dir.path().join("pcr.db").exists());
 
         store.deny_delete.lock().clear();
-        effacer_tout(dir.path(), &kc, || Ok(())).unwrap();
+        effacer_tout(dir.path(), &kc).unwrap();
         assert!(store.items.lock().is_empty());
         assert!(contenu(dir.path()).is_empty());
     }
@@ -635,7 +697,7 @@ mod tests {
         let store = store_complet();
         store.deny_delete.lock().insert(LEGACY_ACCOUNT_TOTP.into());
         let kc = keychain(&store, dir.path());
-        assert!(effacer_tout(dir.path(), &kc, || Ok(())).is_err());
+        assert!(effacer_tout(dir.path(), &kc).is_err());
         assert!(!store.has(LEGACY_ACCOUNT_DB_KEY));
         assert!(store.has(LEGACY_ACCOUNT_TOTP));
         assert!(dir.path().join(TOTP_MARKER_FILE).exists());
@@ -650,7 +712,7 @@ mod tests {
         assert!(inachevee(dir.path()));
         let store = store_complet();
         let kc = keychain(&store, dir.path());
-        effacer_tout(dir.path(), &kc, || Ok(())).unwrap();
+        effacer_tout(dir.path(), &kc).unwrap();
         assert!(!inachevee(dir.path()));
         assert!(contenu(dir.path()).is_empty());
     }
@@ -680,8 +742,8 @@ mod tests {
         std::os::unix::fs::symlink(&absent, dir2.path().join(MARQUEUR_REINITIALISATION)).unwrap();
 
         let store = FakeStore::with(&[]);
-        effacer_tout(dir.path(), &keychain(&store, dir.path()), || Ok(())).unwrap();
-        effacer_tout(dir2.path(), &keychain(&store, dir2.path()), || Ok(())).unwrap();
+        effacer_tout(dir.path(), &keychain(&store, dir.path())).unwrap();
+        effacer_tout(dir2.path(), &keychain(&store, dir2.path())).unwrap();
         assert_eq!(std::fs::read(&cible).unwrap(), b"contenu hors application");
         assert!(!absent.exists());
         assert!(!inachevee(dir.path()) && !inachevee(dir2.path()));
@@ -712,11 +774,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         installation_complete(dir.path());
         std::fs::remove_file(dir.path().join(TOTP_MARKER_FILE)).unwrap();
+        // Dossier Windows (sans fichier de l'ancien mode Mac, qui refuserait toute lecture).
+        std::fs::remove_file(dir.path().join(crate::db::ANCIEN_FICHIER_MAC)).unwrap();
         let store = store_complet();
         let kc = keychain(&store, dir.path());
         // Lecture concurrente juste avant l'effacement : le marqueur est reposé sous le verrou.
         assert_eq!(crate::auth_totp::has_totp_checked(&kc), Ok(true));
-        effacer_tout(dir.path(), &kc, || Ok(())).unwrap();
+        effacer_tout(dir.path(), &kc).unwrap();
         // Après l'effacement : plus de secret en mémoire ni au trousseau, aucun marqueur réécrit.
         assert_eq!(crate::auth_totp::has_totp_checked(&kc), Ok(false));
         assert!(!dir.path().join(TOTP_MARKER_FILE).exists());
@@ -786,8 +850,8 @@ mod tests {
         store.doublons.lock().insert(ACCOUNT_SECRETS.into(), 1);
         let kc = keychain(&store, dir.path());
 
-        let err = effacer_tout(dir.path(), &kc, || Ok(())).unwrap_err();
-        assert!(err.contains("trousseau"), "{err}");
+        let err = effacer_tout(dir.path(), &kc).unwrap_err();
+        assert!(err.contains("Gestionnaire d'identifiants Windows"), "{err}");
         assert!(inachevee(dir.path()));
         assert!(store.has(ACCOUNT_SECRETS), "le doublon est toujours là");
         for f in FICHIERS_ETAT_LIES_AU_TROUSSEAU {
@@ -795,7 +859,7 @@ mod tests {
         }
 
         // Relance : le doublon suivant est supprimé, la réinitialisation se termine.
-        effacer_tout(dir.path(), &kc, || Ok(())).unwrap();
+        effacer_tout(dir.path(), &kc).unwrap();
         assert!(store.items.lock().is_empty());
         assert!(contenu(dir.path()).is_empty());
     }
@@ -807,7 +871,7 @@ mod tests {
         let store = store_complet();
         store.doublons.lock().insert(LEGACY_ACCOUNT_DB_KEY.into(), 1);
         let kc = keychain(&store, dir.path());
-        assert!(effacer_tout(dir.path(), &kc, || Ok(())).is_err());
+        assert!(effacer_tout(dir.path(), &kc).is_err());
         // Invariant du lot I : jamais d'ancienne clé de base sans son ancien secret TOTP.
         assert!(store.has(LEGACY_ACCOUNT_DB_KEY) && store.has(LEGACY_ACCOUNT_TOTP));
         assert!(dir.path().join(TOTP_MARKER_FILE).exists());
@@ -820,7 +884,7 @@ mod tests {
         let store = store_complet();
         store.deny_delete.lock().insert(LEGACY_ACCOUNT_DB_KEY.into());
         let kc = keychain(&store, dir.path());
-        assert!(effacer_tout(dir.path(), &kc, || Ok(())).is_err());
+        assert!(effacer_tout(dir.path(), &kc).is_err());
         assert!(!store.has(ACCOUNT_SECRETS) && store.has(LEGACY_ACCOUNT_DB_KEY));
         // Même sans les fichiers d'état qui protègent l'ancienne clé, aucune migration ne
         // reconstruit `secrets_v2` tant que la réinitialisation n'est pas terminée.
@@ -835,7 +899,7 @@ mod tests {
         assert!(!un_fichier_reste(dir.path(), FICHIERS_ETAT), "aucun fichier d'état recréé");
 
         store.deny_delete.lock().clear();
-        effacer_tout(dir.path(), &kc, || Ok(())).unwrap();
+        effacer_tout(dir.path(), &kc).unwrap();
         assert!(store.items.lock().is_empty());
         assert_eq!(crate::auth_totp::has_totp_checked(&kc), Ok(false), "installation neuve ensuite");
     }
@@ -847,13 +911,14 @@ mod tests {
     #[test]
     fn commandes_d_authentification_attendent_le_verrou_de_reinitialisation() {
         let totp = include_str!("auth_totp.rs");
-        let mac = include_str!("auth_mac.rs");
+        let windows = include_str!("auth_windows.rs");
         let commandes = [
             (totp, "totp_setup_start"),
             (totp, "totp_setup_confirm"),
             (totp, "totp_login"),
-            (mac, "mac_auth_start"),
-            (mac, "mac_se_activate"),
+            (windows, "hello_login"),
+            (windows, "hello_activer"),
+            (windows, "hello_retirer"),
         ];
         for (source, nom) in commandes {
             let debut = source.find(&format!("pub async fn {nom}(")).expect(nom);
@@ -866,6 +931,21 @@ mod tests {
                 .unwrap_or_else(|| panic!("{nom} : contrôle du marqueur"));
             assert!(verrou < controle, "{nom} : marqueur contrôlé sous le verrou");
         }
+        // Confirmation par code TOTP : verrou puis marqueur dans la branche « totp ».
+        let debut = windows.find("pub async fn connexion_confirmer(").expect("connexion_confirmer");
+        let corps = &windows[debut..];
+        let corps = &corps[..corps[1..].find("#[tauri::command]").map_or(corps.len(), |i| i + 1)];
+        let branche = &corps[corps.find("\"totp\" if actives.totp").expect("branche totp")..];
+        let verrou = branche.find("lock.0.lock().await").expect("connexion_confirmer : verrou");
+        let controle = branche.find("refuser_si_inachevee(&app)").expect("connexion_confirmer : marqueur");
+        assert!(verrou < controle, "connexion_confirmer : marqueur contrôlé sous le verrou");
+        // Retrait du code TOTP : verrou pris avant toute écriture (session exigée ensuite).
+        let debut = totp.find("pub async fn totp_revoke(").expect("totp_revoke");
+        let corps = &totp[debut..];
+        let corps = &corps[..corps[1..].find("#[tauri::command]").map_or(corps.len(), |i| i + 1)];
+        let verrou = corps.find("lock.0.lock().await").expect("totp_revoke : verrou");
+        let session = corps.find("session.authenticated.lock()").expect("totp_revoke : session");
+        assert!(verrou < session, "totp_revoke : verrou pris d'abord");
     }
 
     #[test]

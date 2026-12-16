@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 pub(crate) use crate::keychain::KEYCHAIN_DENIED;
 
-// ── Session (partagée avec auth_mac) ─────────────────────────────────────────
+// ── Session (partagée avec auth_windows) ─────────────────────────────────────────
 
 pub struct SessionState {
     pub authenticated: Mutex<bool>,
@@ -48,9 +48,9 @@ impl SessionState {
 }
 
 // ── Commandes Tauri ───────────────────────────────────────────────────────────
-// Toute lecture du Trousseau passe par `blocking` : hors du fil principal (une demande d'accès
-// macOS ne fige pas la fenêtre) et hors des fils du runtime asynchrone (une demande en attente
-// ne bloque pas les autres commandes).
+// Toute lecture du magasin des secrets passe par `blocking` : hors du fil principal (une invite
+// Windows Hello ne fige pas la fenêtre) et hors des fils du runtime asynchrone (une demande en
+// attente ne bloque pas les autres commandes).
 
 #[tauri::command]
 pub fn session_check(session: tauri::State<'_, SessionState>) -> serde_json::Value {
@@ -83,40 +83,15 @@ pub async fn logout(
     *session.totp_config_autorisee.lock() = None;
     // Analyse d'un import Excel non confirmée (lot V) : effacée avec la session.
     crate::commands::import_travailleurs_excel::oublier_analyse(&app);
-    let mac = crate::db::has_mac_wrapped_key(&app);
     // Vérification impossible (tâche interrompue) : on considère le mode protégé, la base est
     // fermée et la mémoire vidée (jamais une déconnexion qui laisse la base ouverte).
-    let protected = mac
-        || app.state::<Keychain>().hello_actif()
+    let protected = app.state::<Keychain>().hello_actif()
         || blocking(&app, has_totp).await.unwrap_or(true);
     if protected {
         *db.conn.lock() = None;
         app.state::<Keychain>().forget();
     }
     Ok(())
-}
-
-/// Vrai si le mode TOTP est activé. Sans lecture du trousseau quand le marqueur est présent.
-/// En mode Mac Keychain, aucune lecture du trousseau : seul le marqueur répond. Contrairement à la
-/// 1.5.0 (qui lisait le trousseau), un TOTP configuré en 1.5.0 n'est signalé que si le marqueur a
-/// été posé (la 1.5.0 ne le posait pas ; la migration du trousseau le pose quand elle a eu lieu
-/// avant le passage au mode Mac). Sans effet sur la connexion : la page de
-/// connexion choisit le déverrouillage Mac dès que `mac_auth_available` (même condition) est vrai.
-#[tauri::command]
-pub async fn totp_available(app: tauri::AppHandle) -> Result<bool, String> {
-    if crate::db::has_mac_wrapped_key(&app) {
-        return Ok(app.state::<Keychain>().totp_marker());
-    }
-    blocking(&app, totp_disponible).await?
-}
-
-/// Réponse de `totp_available` : comme `has_totp` (un refus du trousseau laisse le code exigé),
-/// sauf un dossier de données invérifiable, rendu en erreur (« Rien n'a été effacé »).
-pub fn totp_disponible(kc: &Keychain) -> Result<bool, String> {
-    match has_totp_checked(kc) {
-        Err(LoadError::EtatInverifiable) => Err(LoadError::EtatInverifiable.message()),
-        r => Ok(r.unwrap_or(true)),
-    }
 }
 
 /// Génère un nouveau secret TOTP et retourne l'URI otpauth. Le secret reste en mémoire : il
@@ -135,10 +110,10 @@ pub async fn totp_setup_start(
     // Réinitialisation inachevée ou dossier invérifiable : message explicite plutôt que
     // « mode de protection déjà configuré ».
     crate::reinitialisation::refuser_si_inachevee(&app)?;
-    let already_protected = crate::db::has_mac_wrapped_key(&app)
-        || app.state::<Keychain>().hello_actif()
+    let already_protected = app.state::<Keychain>().hello_actif()
         || blocking(&app, has_totp).await?;
-    if already_protected && !*session.authenticated.lock() {
+    // Sans session : premier lancement seulement (aucune protection), comme la confirmation.
+    if setup_refused(already_protected, *session.authenticated.lock()) {
         return Err("Un mode de protection est déjà configuré : authentification requise pour réinitialiser".to_string());
     }
     // Compteur d'échecs du TPM utilisable (créé avec la confirmation de Windows, attributs
@@ -168,7 +143,7 @@ pub async fn totp_setup_start(
 /// Si valide, marque la session comme authentifiée (le premier scan ouvre immédiatement l'app).
 /// Mêmes limites de tentatives que la connexion. La protection est revérifiée ici : un secret en
 /// attente ne permet jamais d'authentifier une session si un mode de protection a été activé
-/// entre-temps (déverrouillage Mac, par exemple) sans connexion.
+/// entre-temps (Windows Hello, par exemple) sans connexion.
 #[tauri::command]
 pub async fn totp_setup_confirm(
     code: String,
@@ -181,9 +156,7 @@ pub async fn totp_setup_confirm(
     // Jamais en même temps qu'une réinitialisation, ni pendant une réinitialisation inachevée.
     let _guard = lock.0.lock().await;
     crate::reinitialisation::refuser_si_inachevee(&app)?;
-    let mac = crate::db::has_mac_wrapped_key(&app);
-    let already_protected = mac || blocking(&app, has_totp).await?;
-    let already_protected = already_protected || app.state::<Keychain>().hello_actif();
+    let already_protected = blocking(&app, has_totp).await? || app.state::<Keychain>().hello_actif();
     if setup_refused(already_protected, *session.authenticated.lock()) {
         *session.pending_totp.lock() = None;
         return Err("Un mode de protection est déjà configuré : authentification requise pour réinitialiser".to_string());
@@ -192,9 +165,6 @@ pub async fn totp_setup_confirm(
     if already_protected && !config_totp_autorisee(&session) {
         return Err(crate::auth_windows::MESSAGE_CONFIRMATION.into());
     }
-    // Mode Mac : la clé de la base est protégée par le Secure Enclave, jamais une nouvelle clé
-    // générée dans le trousseau (elle n'ouvrirait pas la base).
-    let creation = if mac { Creation::MustExist } else { Creation::CreateIfMissing };
     let pending = session
         .pending_totp
         .lock()
@@ -204,7 +174,7 @@ pub async fn totp_setup_confirm(
     if !verify_code(&pending, &code)? {
         return Err("Code TOTP invalide".into());
     }
-    blocking(&app, move |kc| enable_totp(kc, &pending, creation)).await??;
+    blocking(&app, move |kc| enable_totp(kc, &pending, Creation::CreateIfMissing)).await??;
     reset_failures_hors_fil(&app).await;
     *session.pending_totp.lock() = None;
     *session.totp_config_autorisee.lock() = None;
@@ -242,7 +212,7 @@ pub async fn totp_login(
     reset_failures_hors_fil(&app).await;
 
     if db.conn.lock().is_none() {
-        let conn = crate::db::open_and_migrate(&app, None).map_err(|e| e.to_string())?;
+        let conn = crate::db::open_and_migrate(&app).map_err(|e| e.to_string())?;
         *db.conn.lock() = Some(conn);
     }
     *session.authenticated.lock() = true;
@@ -250,7 +220,7 @@ pub async fn totp_login(
     Ok(())
 }
 
-/// Supprime le secret TOTP du Keychain (désactivation du mode TOTP).
+/// Supprime le secret TOTP du magasin des secrets (désactivation du mode TOTP).
 #[tauri::command]
 pub async fn totp_revoke(
     app: tauri::AppHandle,
@@ -259,9 +229,7 @@ pub async fn totp_revoke(
 ) -> Result<(), String> {
     // Jamais en même temps qu'une réinitialisation (l'élément du trousseau serait réécrit).
     let _guard = lock.0.lock().await;
-    if !*session.authenticated.lock() {
-        return Err("Authentification requise pour révoquer le TOTP".to_string());
-    }
+    ensure_authenticated(&session)?;
     // Lot W2 : confirmation récente exigée ; le code n'est retiré que si Windows Hello reste
     // actif (au moins une méthode, vérifié aussi par le magasin protégé).
     if !app.state::<Keychain>().hello_actif() {
@@ -734,6 +702,10 @@ fn revoke(kc: &Keychain) -> Result<(), String> {
 /// Vrai si le mode TOTP est configuré.
 /// Marqueur présent → vrai sans lire le trousseau. Sinon l'élément du trousseau fait foi (lu au
 /// plus une fois, puis gardé en mémoire) et le marqueur est reposé s'il manquait.
+/// Toute erreur (`DossierMac`, `EtatInverifiable`, refus…) compte comme « TOTP actif » : ses
+/// appelants (déconnexion, `totp_setup_*`, `hello_activer`) l'utilisent comme garde « déjà
+/// protégé », donc un doute ferme la base et refuse toute configuration sans session (revue de
+/// sécurité W7, cycle 3). Pour afficher la raison d'un refus : `has_totp_checked`.
 pub fn has_totp(kc: &Keychain) -> bool {
     has_totp_checked(kc).unwrap_or(true)
 }
@@ -750,6 +722,8 @@ pub fn has_totp_checked(kc: &Keychain) -> Result<bool, LoadError> {
     match kc.etat_reinitialisation() {
         Ok(()) => {}
         Err(m) if m == crate::reinitialisation::MESSAGE_INACHEVEE => return Ok(true),
+        // Dossier copié depuis l'ancienne version macOS : aucune lecture, aucun marqueur réécrit.
+        Err(m) if m == crate::db::MESSAGE_DOSSIER_MAC => return Err(LoadError::DossierMac),
         Err(_) => return Err(LoadError::EtatInverifiable),
     }
     if kc.totp_marker() || kc.fichier_present(crate::protection_cle::FICHIER_TOTP) {
@@ -1066,7 +1040,7 @@ mod tests {
     }
 
     #[test]
-    fn enable_totp_mode_mac_ne_genere_jamais_de_cle_de_base() {
+    fn enable_totp_cle_exigee_ne_genere_jamais_de_cle_de_base() {
         let dir = tempfile::tempdir().unwrap();
         let store = FakeStore::with(&[]);
         let kc = keychain(&store, dir.path());
@@ -1579,8 +1553,8 @@ mod tests {
             Box::new(|_, _| crate::keychain::Probe::Unknown),
         );
         assert_eq!(has_totp_checked(&kc), Err(LoadError::EtatInverifiable));
-        let message = totp_disponible(&kc).unwrap_err();
-        assert!(message.contains("Rien n'a été effacé"), "jamais un écran de code inventé");
+        let message = has_totp_checked(&kc).map_err(|e| e.message()).unwrap_err();
+        assert!(message.contains("Rien n'a été effacé"), "jamais un écran de code inventé (startup_open_db)");
         assert!(has_totp(&kc), "ailleurs, fermé par défaut (déconnexion : base fermée)");
         assert!(matches!(kc.with_secrets(Creation::CreateIfMissing, |_| ()), Err(LoadError::EtatInverifiable)));
         assert!(kc.update(|s| s.totp_secret = None).is_err());
@@ -1590,17 +1564,55 @@ mod tests {
         assert_eq!(store.combined().unwrap().totp_secret.as_deref(), Some(SECRET), "rien modifié");
     }
 
+    // Revue de sécurité W7, cycle 2 : dossier copié depuis l'ancienne version macOS.
     #[test]
-    fn totp_disponible_inchange_hors_dossier_inverifiable() {
+    fn has_totp_checked_dossier_mac_erreur_sans_lecture_ni_marqueur() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(crate::db::ANCIEN_FICHIER_MAC), [4u8; 97]).unwrap();
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", Some(SECRET)))]);
+        let kc = keychain(&store, dir.path());
+
+        assert_eq!(has_totp_checked(&kc), Err(LoadError::DossierMac));
+        assert_eq!(has_totp_checked(&kc).map_err(|e| e.message()), Err(crate::db::MESSAGE_DOSSIER_MAC.to_string()));
+        assert_eq!(store.reads(), 0);
+        assert!(!kc.totp_marker());
+    }
+
+    #[test]
+    fn has_totp_dossier_mac_considere_protege_sans_lecture() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(crate::db::ANCIEN_FICHIER_MAC), [4u8; 97]).unwrap();
+        let store = FakeStore::with(&[]);
+        let kc = keychain(&store, dir.path());
+
+        assert!(has_totp(&kc), "garde « déjà protégé » : aucune configuration sans session");
+        assert_eq!(store.reads(), 0);
+    }
+
+    #[test]
+    fn with_secrets_dossier_mac_refuse_sans_lecture() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(crate::db::ANCIEN_FICHIER_MAC), [4u8; 97]).unwrap();
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None))]);
+        let kc = keychain(&store, dir.path());
+
+        let resultat = kc.with_secrets(Creation::CreateIfMissing, |_| ());
+
+        assert!(matches!(resultat, Err(LoadError::DossierMac)));
+        assert_eq!(store.reads(), 0);
+    }
+
+    #[test]
+    fn has_totp_refus_du_trousseau_ou_reinitialisation_laisse_le_code_exige() {
         let dir = tempfile::tempdir().unwrap();
         let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None))]);
         let kc = keychain(&store, dir.path());
-        assert_eq!(totp_disponible(&kc), Ok(false));
+        assert!(!has_totp(&kc));
         store.deny_get.lock().insert(ACCOUNT_SECRETS.into());
         kc.forget();
-        assert_eq!(totp_disponible(&kc), Ok(true), "un refus du trousseau laisse le code exigé");
+        assert!(has_totp(&kc), "un refus du trousseau laisse le code exigé");
         std::fs::write(dir.path().join(crate::reinitialisation::MARQUEUR_REINITIALISATION), b"").unwrap();
-        assert_eq!(totp_disponible(&kc), Ok(true), "réinitialisation inachevée : mode protégé");
+        assert!(has_totp(&kc), "réinitialisation inachevée : mode protégé");
     }
 
     #[cfg(unix)]
@@ -1612,7 +1624,6 @@ mod tests {
         let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None))]);
         let kc = keychain(&store, &dir);
         assert_eq!(has_totp_checked(&kc), Err(LoadError::EtatInverifiable));
-        assert!(totp_disponible(&kc).is_err());
         assert_eq!(store.reads(), 0);
     }
 

@@ -1,6 +1,6 @@
 # PCR Manager — Documentation technique
 
-PCR Manager est une application de suivi de radioprotection conçue comme client lourd Tauri 2, avec données chiffrées localement et authentification Passkey.
+PCR Manager est une application de suivi de radioprotection conçue comme client lourd Tauri 2 pour Windows 11, avec données chiffrées localement et authentification Windows Hello et / ou code TOTP (clé de la base liée au TPM).
 
 ## Démarrage rapide
 
@@ -25,7 +25,7 @@ Cela lance le serveur Tauri en développement et expose Vite sur `http://localho
 npm run build
 ```
 
-Produit l'installeur final (NSIS pour Windows, DMG pour macOS).
+Produit l'installeur final (NSIS pour Windows 11, WebView2 embarquée).
 
 Pour bundler le frontend seul vers le dossier `dist/`, sans Tauri backend :
 
@@ -57,7 +57,7 @@ npx vite build
 | **Backend** | Rust | 2021 edition |
 | | Tauri | 2 |
 | | rusqlite | 0.31 (bundled-sqlcipher-vendored-openssl) |
-| | webauthn-rs | 0.5 |
+| | windows (TPM, Windows Hello, Gestionnaire d'identifiants) | 0.62 |
 | | chrono | 0.4 |
 | | anyhow, thiserror | 1 |
 | | directories | 5 |
@@ -76,7 +76,7 @@ La documentation technique couvre les domaines suivants :
 - [Backend Rust](./backend.md) — structure du projet Tauri, commandes, API interne.
 - [Frontend React](./frontend.md) — composants, routing, state management.
 - [Logique métier](./business-logic.md) — règles métier, workflows radioprotection.
-- [Sécurité](./security.md) — authentification Passkey, chiffrement, bonnes pratiques.
+- [Sécurité](./security.md) — Windows Hello, TPM, chiffrement, bonnes pratiques.
 - [Build & déploiement](./build-deploy.md) — processus de build, distribution, CI/CD.
 - [Tests](./testing.md) — stratégie de test, couverture, exécution.
 

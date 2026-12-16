@@ -5,7 +5,8 @@ import { renderWithProviders, screen, waitFor, fireEvent } from '../../../test/t
 import { invoke } from '@tauri-apps/api/core';
 import LoginPage from '../LoginPage';
 import TotpSetupPage from '../TotpSetupPage';
-import { helloErrorMessage, macAuthErrorMessage, sanitizeTotp, totpErrorMessage } from '../authErrors';
+import * as authErrors from '../authErrors';
+import { helloErrorMessage, sanitizeTotp, totpErrorMessage } from '../authErrors';
 
 // jsdom n'implémente pas <canvas> : on remplace le QR code par un simple élément.
 vi.mock('../../../components/ui/QrCode', () => ({
@@ -25,9 +26,8 @@ describe('authErrors', () => {
     expect(totpErrorMessage('Code TOTP invalide', 'setup')).toMatch(/QR code/);
   });
 
-  it('reformule les erreurs Keychain', () => {
-    expect(macAuthErrorMessage('Déchiffrement ECIES échoué')).toMatch(/Déverrouillage annulé ou refusé/);
-    expect(macAuthErrorMessage('boom')).toMatch(/^Le déverrouillage a échoué : boom/);
+  it('ne garde plus de message du déverrouillage macOS (lot W7)', () => {
+    expect(Object.keys(authErrors)).not.toContain('macAuthErrorMessage');
   });
 });
 

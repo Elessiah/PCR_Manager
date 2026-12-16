@@ -2,48 +2,28 @@
 
 ## 1. Architecture générale
 
-PCR Manager est une application Tauri (desktop Mac/Windows) pour la gestion de dossiers de radioprotection. Le frontend est servi localement sur `http://127.0.0.1:1420` (via tauri-plugin-localhost), sans exposition réseau externe. Les données résident dans une base SQLite chiffrée (SQLCipher) sur la machine de l'opérateur (PCR). Aucune transmission cloud, aucune API tierce — les données restent isolées sur le poste de travail.
+PCR Manager est une application Tauri 2 pour Windows 11 (client macOS retiré au lot W7) de gestion des dossiers de radioprotection. L'interface s'affiche dans WebView2 et appelle le backend Rust par les commandes Tauri (aucun serveur local, aucun port ouvert). Les données résident dans une base SQLite chiffrée (SQLCipher) dans `%LOCALAPPDATA%\PCRManager` (dossier local à DACL privée). Aucune transmission cloud, aucune API tierce, aucune télémétrie. Détail complet : [docs/security.md](docs/security.md).
 
 ## 2. Authentification
 
-**Méthode** : iPhone Secure Enclave P-256 ECDSA (passwordless)
+**Méthodes** (lot W2) : **Windows Hello** (code PIN, visage ou empreinte) et / ou **code TOTP** (application d'authentification sur le téléphone). Les deux peuvent être actives, chacune suffit, il en reste toujours au moins une ; en changer exige la session et une confirmation par la méthode actuelle.
 
-**Flux d'appairage** (une seule fois) :
-- Mac génère `invitation_id` (UUID) + `nonce` (32 bytes aléatoires)
-- Mac démarre un serveur HTTP temporaire sur le réseau local (port aléatoire)
-- QR code transmis à l'iPhone : `pcrauth://pair?v=1&host=…&port=…&id=…&nonce=…&mac_id=…`
-- iPhone scanne → Secure Enclave signe SHA-256(`invitation_id` || `nonce`) → HTTP POST → Mac vérifie signature ECDSA et stocke clé publique P-256
+- **Windows Hello** : signature Hello d'un défi aléatoire stocké → HKDF-SHA256 → clé AES-256-GCM, enveloppée par une clé non exportable du TPM (`cle_hello.bin`).
+- **TOTP** : RFC 6238 (HMAC-SHA1, 6 chiffres, 30 s) ; la clé de la base et le secret TOTP sont enveloppés par une clé non exportable du TPM (`cle_totp.bin`) ; refusé sans TPM. Compteur d'échecs dans un compteur NV monotone du TPM.
+- **Aucun code de récupération** : en cas de perte, réinitialisation (« EFFACER ») puis import d'une sauvegarde chiffrée.
 
-**Flux d'authentification** (quotidien) :
-- Mac génère `challenge_id` (UUID) + `nonce` (32 bytes) + serveur HTTP
-- QR code : `pcrauth://auth?v=1&host=…&port=…&challenge_id=…&nonce=…&mac_id=…&pairing_id=…&counter=…`
-- iPhone scanne → Face ID déverrouille Secure Enclave → signe challenge → HTTP POST → Mac vérifie signature et compteur anti-rejeu
-- Compteur monotone pour éviter les rejeux de signature
-
-**Durée TTL** :
-- Pairing challenge : 300 secondes (5 min), fenêtre timestamp ±300 secondes
-- Auth challenge : 60 secondes, fenêtre timestamp ±30 secondes
-- Clé privée P-256 : reste toujours dans le Secure Enclave iPhone (jamais transmise)
-
-**Session** : états authentifié/déauthentifié en mémoire (SessionState, Mutex<bool>), effacé à la fermeture de l'app
+**Session** : drapeau en mémoire (`SessionState`), perdu à la fermeture ; verrouillage à la mise en veille, à Win+L et après 15 min d'inactivité (base refermée).
 
 ## 3. Chiffrement de la base de données
 
-**Moteur** : SQLCipher (crate rusqlite 0.31, feature `bundled-sqlcipher-vendored-openssl`)
-
-**Algorithme** : AES-256 (default SQLCipher)
+**Moteur** : SQLCipher 4 (crate `rusqlite`, feature `bundled-sqlcipher-vendored-openssl`), AES-256.
 
 **Clé de chiffrement** :
-- 32 octets aléatoires (64 caractères hexadécimaux) générés à la première ouverture
-- Stockée dans le trousseau macOS via crate `keyring` v2
-- Entrée trousseau : service="PCRManager", account="secrets_v2" (JSON avec la clé de la base et,
-  en mode TOTP, le secret TOTP), lue au plus une fois par connexion (voir docs/security.md, lot I).
-  Les anciens éléments `db_encryption_key` et `totp_secret` sont migrés puis supprimés (seulement
-  si leur valeur est conservée dans `secrets_v2` et que la base s'ouvre avec la clé migrée).
-- Clé jamais transmise en clair dans le code applicatif
-- PRAGMA key appliquée à la connexion via `conn.execute_batch("PRAGMA key = '…'")`
+- 32 octets aléatoires générés à la première ouverture, jamais en dur ni dérivés d'un mot de passe.
+- Rangée avec le secret TOTP dans l'élément `secrets_v2` (service `PCRManager`) du Gestionnaire d'identifiants Windows, contenu enveloppé par Windows Hello et / ou le TPM (format versionné `PCRW`) ; lue au plus une fois par connexion (docs/security.md, lots I et W2).
+- Appliquée à la connexion par `PRAGMA key` ; jamais écrite en clair sur le disque ni dans les journaux.
 
-**Modes** : WAL activé (PRAGMA journal_mode = WAL) pour intégrité transactionnelle
+**Modes** : WAL activé (PRAGMA journal_mode = WAL) pour l'intégrité transactionnelle.
 
 ## 4. Protection des données sensibles
 
@@ -93,44 +73,35 @@ PCR Manager est une application Tauri (desktop Mac/Windows) pour la gestion de d
 
 ## 7. Contrôle d'accès
 
-**Authentification requise** : Toutes les commandes Tauri exposant les données métier (travailleur, appareil, etc.) vérifient `ensure_authenticated()` avant accès à la base de données
+**Authentification requise** : toute commande Tauri qui lit ou modifie des données commence par `ensure_authenticated()` ; sans session, aucune requête n'atteint la base.
 
-**Retour d'erreur immédiat** : Si SessionState.authenticated == false, pas d'accès DB
-
-**Commandes sans authentification** (publiques) :
-- `session_check` : vérification de l'état de session
-- `iphone_network_available` : détection réseau local
-- `iphone_has_paired_device` : vérification pairing
-- `ping` : health check
-- `bluetooth_check` : vérification connectivité
+**Commandes sans session** : uniquement la connexion (`methodes_connexion`, `hello_login`, `totp_login`), la première configuration (`hello_activer`, `totp_setup_start`, `totp_setup_confirm`, `startup_open_db`, refusées ou sans effet dès qu'une méthode existe), la création du compteur d'échecs du TPM (`compteur_totp_creer`, premier lancement ou code TOTP configuré), deux commandes sans donnée (`session_check`, `logout`) et `reinitialiser_application` (efface seulement, après le mot « EFFACER »). Liste tenue à jour dans CLAUDE.md, « Auth guard ».
 
 ## 8. Isolation réseau
 
-- Frontend servi localement via `http://127.0.0.1:1420` (tauri-plugin-localhost)
-- Aucune donnée transmise vers serveur externe
-- Serveur HTTP d'authentification iPhone : temporaire, ouvert uniquement pendant la fenêtre de challenge (60–300 secondes)
-- Serveur HTTP : accès réseau local uniquement (0.0.0.0:port, accepte connexion iPhone sur LAN)
+- Aucune requête réseau à l'exécution, aucun port ouvert : l'interface est embarquée et appelle le backend par l'IPC de Tauri ; CSP sans origine distante.
+- Le réseau ne servira qu'à la saisie depuis le téléphone (lot P, en pause), sur un appareil appairé et avec un chiffrement de bout en bout.
 
 ## 9. Dépendances de sécurité
 
-| Crate | Version | Rôle |
-|-------|---------|------|
-| rusqlite | 0.31 | SQLCipher AES-256 |
-| p256 | 0.13 | ECDSA P-256 cryptographie |
-| aes-gcm | 0.10 | Chiffrement (support futur) |
-| argon2 | 0.5 | Dérivation de clé (support futur) |
-| keyring | 2 | Stockage clé OS (Credential Manager / Keychain) |
-| base64 | 0.22 | Encodage QR payload |
-| sha2 | 0.10 | Hachage SHA-256 (Secure Enclave) |
+| Crate | Rôle |
+|-------|------|
+| rusqlite (SQLCipher) | Base chiffrée AES-256 |
+| windows | TPM (CNG « Microsoft Platform Crypto Provider »), Windows Hello, Gestionnaire d'identifiants, DACL |
+| keyring | Interface du magasin des secrets (sous Windows : Gestionnaire d'identifiants à persistance locale, `secrets.rs` ; magasin par défaut pour les tests Linux de la CI) |
+| aes-gcm, hkdf, sha2 | Enveloppe Windows Hello, sauvegardes chiffrées |
+| argon2 | Dérivation du code des sauvegardes `.pcrexp` |
+| hmac, sha1 | Codes TOTP (RFC 6238) |
+| zeroize | Effacement des secrets en mémoire |
 
 ## 10. Limitations connues et recommandations
 
-**Application monoposte** : Un seul opérateur (le PCR) par installation, pas de gestion multi-utilisateurs.
+**Application monoposte** : un seul opérateur (le PCR) par installation, pas de gestion multi-utilisateurs.
 
-**Portabilité du trousseau** : Le fichier `pcr.db` chiffré peut être copié, mais la clé AES-256 reste dans le trousseau OS du poste. La clé ne traverse pas le poste.
+**Portabilité** : le fichier `pcr.db` copié seul est illisible ; la clé reste liée au TPM et au compte Windows du poste. Les échanges entre postes passent uniquement par les sauvegardes chiffrées `.pcrexp` (code de 16 caractères).
 
-**Recommandation de sauvegarde** : Exporter la clé du trousseau ou utiliser une fonction d'export chiffré de l'application pour une récupération d'urgence.
+**Recommandation de sauvegarde** : faire régulièrement une sauvegarde chiffrée sur un support externe ; c'est le seul moyen de récupérer les données après la perte de Windows Hello ou du code TOTP.
 
-**Journal non réplicable** : Le `journal_acces` est local, non transmis. Conserver les sauvegardes si audit trail persistant est requis.
+**Journal non réplicable** : le `journal_acces` est local, non transmis. Conserver les sauvegardes si un historique durable est requis.
 
-**Threat model** : Protection contre l'accès non autorisé au poste de travail ; pas de protection contre un administrateur local qui aurait accès au trousseau ou au fichier DB brut.
+**Modèle de menace** : protection contre l'accès au poste sans Windows Hello ni code TOTP, et contre la copie du disque (TPM, BitLocker XTS-AES-256 recommandé). Pas de protection contre un programme malveillant qui tourne sous le compte de l'utilisateur : pendant une session ouverte quelle que soit la méthode, et **à tout moment en mode TOTP** (la clé TPM qui protège `cle_totp.bin` ne demande aucun code, ce programme peut lui faire déchiffrer la clé de la base sans le code TOTP, application fermée ou verrouillée). Seul Windows Hello demande une vérification de l'utilisateur à chaque déchiffrement ; avec les deux méthodes actives, la protection est celle de la plus faible (TOTP). Voir docs/security.md, « Limites acceptées ».

@@ -4329,14 +4329,14 @@ fn ecrire_fichier_atomique_depuis(dest: &std::path::Path, source: &mut dyn Read)
         Err(e) => return Err(e),
     };
     // Fichier remplacé : ses droits Unix (et, sous Windows, son attribut lecture seule) sont
-    // gardés, comme avec `fs::write` ; nouveau fichier : 0600 sous Unix. `synchroniser` :
-    // `FlushFileBuffers` sous Windows, `F_FULLFSYNC` sous macOS.
+    // gardés, comme avec `fs::write` ; nouveau fichier : 0600 sous Unix. `sync_all` :
+    // `FlushFileBuffers` sous Windows.
     let resultat = std::io::copy(source, &mut f)
         .and_then(|_| match &existant {
             Some(m) => f.set_permissions(m.permissions()),
             None => Ok(()),
         })
-        .and_then(|_| synchroniser(&f));
+        .and_then(|_| f.sync_all());
     drop(f);
     let resultat = resultat.and_then(|_| crate::fichiers_prives::renommer_durable(&tmp, dest));
     if resultat.is_err() {
@@ -4364,29 +4364,6 @@ fn fichier_non_modifiable(dest: &std::path::Path, m: &fs::Metadata) -> bool {
             fs::OpenOptions::new().write(true).open(dest),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied
         )
-}
-
-/// Synchronisation du fichier temporaire. Sur macOS, `sync_all` passe par `F_FULLFSYNC`, que
-/// certains systèmes de fichiers refusent (partage réseau…) : repli sur `fsync`, comme SQLite,
-/// sinon l'enregistrement y échouerait alors que l'ancienne écriture directe y réussissait.
-/// Une vraie erreur d'écriture fait échouer les deux : l'erreur d'origine est rendue.
-fn synchroniser(f: &fs::File) -> std::io::Result<()> {
-    #[cfg(target_os = "macos")]
-    let repli = || {
-        use std::os::unix::io::AsRawFd;
-        // SAFETY: descripteur valide, détenu par `f` pendant tout l'appel.
-        if unsafe { libc::fsync(f.as_raw_fd()) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
-    };
-    #[cfg(not(target_os = "macos"))]
-    let repli = || Err(std::io::Error::other("pas de repli"));
-    synchroniser_avec(f.sync_all(), repli)
-}
-
-fn synchroniser_avec(
-    complet: std::io::Result<()>,
-    repli: impl FnOnce() -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    complet.or_else(|e| repli().map_err(|_| e))
 }
 
 /// Enregistre la sauvegarde chiffrée préparée par `data_export_encrypted` (`fichier`) à
@@ -5312,21 +5289,6 @@ mod tests {
         assert_eq!(format_short_code("ab3kd7xq2mp"), "AB3K-D7XQ-2MP");
         assert_eq!(format_short_code(""), "");
         assert_eq!(format_short_code("AB3K"), "AB3K");
-    }
-
-    #[test]
-    fn synchronisation_repli_si_la_synchronisation_complete_est_refusee() {
-        let refus = || Err(std::io::Error::other("F_FULLFSYNC refusé"));
-        // Synchronisation complète réussie : pas de repli.
-        assert!(synchroniser_avec(Ok(()), || panic!("repli inutile")).is_ok());
-        // Refusée, repli réussi : enregistrement accepté.
-        assert!(synchroniser_avec(refus(), || Ok(())).is_ok());
-        // Les deux échouent : l'erreur d'origine est rendue.
-        let e = synchroniser_avec(refus(), || Err(std::io::Error::other("fsync"))).unwrap_err();
-        assert_eq!(e.to_string(), "F_FULLFSYNC refusé");
-        // Fichier réel : la synchronisation de la plateforme réussit.
-        let f = tempfile::tempfile().unwrap();
-        synchroniser(&f).unwrap();
     }
 
     #[cfg(unix)]

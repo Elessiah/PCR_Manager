@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { api } from '../api';
 import { invoke } from '@tauri-apps/api/core';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 vi.mocked(invoke);
 
@@ -9,20 +11,12 @@ describe('api', () => {
     vi.mocked(invoke).mockReset();
   });
 
-  describe('ping', () => {
-    it('should call invoke with ping command', async () => {
-      vi.mocked(invoke).mockResolvedValue('pong');
-      const result = await api.ping();
-      expect(vi.mocked(invoke)).toHaveBeenCalledWith('ping');
-      expect(result).toBe('pong');
-    });
-  });
-
-  describe('db', () => {
-    it('should call invoke with init_db command', async () => {
-      vi.mocked(invoke).mockResolvedValue(undefined);
-      await api.db.init();
-      expect(vi.mocked(invoke)).toHaveBeenCalledWith('init_db');
+  describe('commandes sans session retirées (lot W7)', () => {
+    it('n\'expose plus ping, init_db ni totp_available', () => {
+      expect(api).not.toHaveProperty('ping');
+      expect(api).not.toHaveProperty('db');
+      const source = readFileSync(resolve(__dirname, '../api.ts'), 'utf8');
+      expect(source).not.toMatch(/'(ping|init_db|totp_available)'/);
     });
   });
 

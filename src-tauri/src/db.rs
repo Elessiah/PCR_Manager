@@ -33,18 +33,9 @@ pub(crate) fn app_data_dir(app: &tauri::AppHandle) -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("."))
 }
 
-/// Chemin du bundle ECIES Mac Keychain.
-pub fn mac_wrapped_key_path(app: &tauri::AppHandle) -> PathBuf {
-    app_data_dir(app).join("mac_wrapped_db_key.bin")
-}
-
-/// Vrai si le bundle Mac Keychain existe (mode Mac Keychain activé).
-pub fn has_mac_wrapped_key(app: &tauri::AppHandle) -> bool {
-    mac_wrapped_key_path(app).exists()
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
-// Gestion de la clé DB (trousseau macOS — mode legacy et mode TOTP) : voir `keychain.rs`
+// Gestion de la clé DB (élément combiné `secrets_v2`, enveloppé par Windows Hello et / ou le
+// TPM) : voir `keychain.rs` et `protection_cle.rs`
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Essaie `key` sur la base `pcr.db` de `dir` (base absente → `Opens`).
@@ -76,7 +67,7 @@ pub fn key_opens_db(dir: &std::path::Path, key: &str) -> crate::keychain::Probe 
 // Ouverture de la connexion SQLCipher
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Ouvre la DB avec une clé explicite (mode iPhone).
+/// Ouvre la DB avec une clé explicite.
 pub fn open_db_with_key(app: &tauri::AppHandle, key: &str) -> Result<Connection> {
     let dir = app_data_dir(app);
     std::fs::create_dir_all(&dir).context("Impossible de créer le dossier AppData")?;
@@ -106,52 +97,44 @@ pub fn temp_store_en_memoire(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Ouvre la DB avec la clé stockée dans le keyring (mode legacy).
-/// La clé vient de la mémoire si le trousseau a déjà été lu pendant cette connexion.
+/// Ouvre la DB avec la clé de l'élément combiné `secrets_v2`.
+/// La clé vient de la mémoire si les secrets ont déjà été lus pendant cette connexion.
 pub fn open_db_keyring(app: &tauri::AppHandle) -> Result<Connection> {
     let kc = app.state::<crate::keychain::Keychain>();
     kc.with_secrets(crate::keychain::Creation::CreateIfMissing, |s| open_db_with_key(app, &s.db_key))
         .map_err(|e| anyhow::anyhow!(e.message()))?
 }
 
-/// Ouvre la DB et exécute les migrations en attente.
-/// `key` = None → mode legacy (keyring), Some(k) → clé déballée par le Secure Enclave.
-/// En mode keyring uniquement : si la clé ne correspond plus à la DB (SQLITE_NOTADB), la DB
-/// est mise de côté (renommée, jamais supprimée : elle reste récupérable si l'ancienne clé
-/// réapparaît) et une base vide est créée pour que l'application reste utilisable.
-/// En mode clé explicite, ne JAMAIS supprimer : la DB peut encore être déverrouillée
-/// par une autre clé (ex. activation SE interrompue, l'ancienne clé keyring existe encore).
-pub fn open_and_migrate(app: &tauri::AppHandle, key: Option<&str>) -> Result<Connection> {
+/// Ouvre la DB avec la clé de `secrets_v2` et exécute les migrations en attente.
+/// Si la clé ne correspond plus à la DB (SQLITE_NOTADB), la DB est mise de côté (renommée,
+/// jamais supprimée : elle reste récupérable si l'ancienne clé réapparaît) et une base vide est
+/// créée pour que l'application reste utilisable.
+pub fn open_and_migrate(app: &tauri::AppHandle) -> Result<Connection> {
     // Réinitialisation commencée et non terminée : aucune base n'est ouverte (ni créée).
     if let Err(m) = crate::reinitialisation::verifier_app(app) {
         return Err(anyhow::anyhow!(m));
     }
-    let mut conn = match key {
-        Some(k) => open_db_with_key(app, k)?,
-        None    => open_db_keyring(app)?,
-    };
+    // Dossier copié depuis l'ancienne version macOS : refus explicite, jamais une base vide à
+    // la place de la base du Mac (revue W7).
+    if let Err(m) = refuser_dossier_mac(&app_data_dir(app)) {
+        return Err(anyhow::anyhow!(m));
+    }
+    let mut conn = open_db_keyring(app)?;
     if let Err(e) = run_migrations(&mut conn) {
         let is_wrong_key = e.to_string().contains("not a database")
             || e.to_string().contains("SQLITE_NOTADB");
         if is_wrong_key {
-            if key.is_some() || has_mac_wrapped_key(app) {
-                // Clé explicite erronée, ou DB re-chiffrée par le Secure Enclave alors
-                // qu'on tente une ouverture keyring : la DB reste déverrouillable par
-                // ailleurs, ne pas la détruire.
-                return Err(anyhow::anyhow!(
-                    "La clé fournie ne correspond pas à la base de données existante. \
-                     Suppression refusée : restaurez une sauvegarde ou réactivez le mode de protection."
-                ));
-            }
             // La clé du keyring ne correspond plus à la DB (credential perdu/réinitialisé).
             // On ne détruit jamais les données : la base est renommée et conservée.
             drop(conn);
             let kept = set_aside_unreadable_db(&app_data_dir(app))?;
             // Nouvelle base : aucune sauvegarde de l'ancienne n'y sera notée (lot W2).
             crate::commands::parametres::oublier_en_attente();
+            // Nom du fichier seulement : jamais le chemin complet, qui contient le nom du compte
+            // Windows (revue de sécurité W7).
             eprintln!(
-                "PCR Manager : base illisible avec la clé du trousseau, conservée sous {}",
-                kept.display()
+                "PCR Manager : base illisible avec la clé enregistrée, conservée sous {}",
+                nom_journalisable(&kept)
             );
             let mut fresh_conn = open_db_keyring(app)?;
             run_migrations(&mut fresh_conn)?;
@@ -168,13 +151,38 @@ pub fn open_and_migrate(app: &tauri::AppHandle, key: Option<&str>) -> Result<Con
     Ok(conn)
 }
 
+/// Clé enveloppée de l'ancien mode Mac (versions macOS, code retiré au lot W7). Sa présence
+/// signale un dossier de données copié depuis un Mac : la base qu'il contient ne s'ouvre qu'avec
+/// la clé du trousseau de ce Mac.
+pub const ANCIEN_FICHIER_MAC: &str = "mac_wrapped_db_key.bin";
+
+/// Message affiché quand le dossier de données vient de l'ancienne version macOS.
+pub const MESSAGE_DOSSIER_MAC: &str = "Ce dossier de données vient de l'ancienne version macOS de PCR Manager : sa base ne peut pas être ouverte sous Windows. Rien n'a été modifié.\n1. Sur le Mac, faites une sauvegarde chiffrée (.pcrexp).\n2. Sur ce PC, cliquez « Code perdu ? Réinitialiser l'application » : cela efface définitivement le dossier copié, d'où l'étape 1.\n3. Importez la sauvegarde .pcrexp.\nSans le Mac ni sauvegarde .pcrexp, ne réinitialisez pas : gardez ce dossier.";
+
+/// `Ok` si `dir` ne contient pas de fichier de l'ancien mode Mac. Fichier présent (quel que soit
+/// son type) : `MESSAGE_DOSSIER_MAC`. Erreur autre que « absent » : fermé par défaut.
+pub fn refuser_dossier_mac(dir: &std::path::Path) -> Result<(), &'static str> {
+    match std::fs::symlink_metadata(dir.join(ANCIEN_FICHIER_MAC)) {
+        Ok(_) => Err(MESSAGE_DOSSIER_MAC),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(crate::reinitialisation::MESSAGE_ETAT_INVERIFIABLE),
+    }
+}
+
+/// Nom de fichier seul de `chemin`, pour les journaux (jamais le dossier, qui contient le nom du
+/// compte Windows).
+fn nom_journalisable(chemin: &std::path::Path) -> String {
+    chemin.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 /// Renomme `pcr.db` (et ses fichiers -wal / -shm) en `pcr.db.illisible-<horodatage>` dans `dir`.
 /// Ne supprime rien ; échoue si le renommage est impossible (on n'ouvre alors pas de base vide).
 fn set_aside_unreadable_db(dir: &std::path::Path) -> Result<PathBuf> {
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let target = dir.join(format!("pcr.db.illisible-{stamp}"));
     std::fs::rename(dir.join("pcr.db"), &target)
-        .with_context(|| format!("Impossible de mettre de côté la base illisible vers {}", target.display()))?;
+        // Nom de fichier seul : le message peut atteindre l'écran de démarrage, sans session.
+        .with_context(|| format!("Impossible de mettre de côté la base illisible vers {}", nom_journalisable(&target)))?;
     for suffix in ["-wal", "-shm"] {
         let side = dir.join(format!("pcr.db{suffix}"));
         if side.exists() {
@@ -184,20 +192,6 @@ fn set_aside_unreadable_db(dir: &std::path::Path) -> Result<PathBuf> {
     Ok(target)
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Re-keying (lors du premier appairage iPhone en mode v2)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Modifie la clé SQLCipher de la connexion ouverte.
-/// La connexion reste valide après l'appel.
-#[cfg(target_os = "macos")]
-pub fn rekey_db(conn: &Connection, new_key: &str) -> Result<()> {
-    // Clé effacée de la mémoire après usage, comme pour `PRAGMA key`.
-    let escaped = Zeroizing::new(new_key.replace('\'', "''"));
-    conn.execute_batch(&Zeroizing::new(format!("PRAGMA rekey = '{}';", escaped.as_str())))
-        .context("PRAGMA rekey échoué")?;
-    Ok(())
-}
 
 /// Génère une clé DB aléatoire (32 octets → 64 chars hex).
 pub fn generate_db_key() -> String {
@@ -442,7 +436,7 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
     // Rappel de sauvegarde (lot W2) : déclencheurs de comptage des écritures, recréés à chaque
     // ouverture d'après les colonnes actuelles des tables, APRÈS les écritures automatiques
     // (premier établissement, délais, démo), qui ne sont pas des écritures de l'utilisateur.
-    // Recréés aussi après un échec (la connexion peut rester ouverte, `init_db`), mais
+    // Recréés aussi après un échec (la connexion peut rester ouverte), mais
     // seulement si `sauvegarde_suivi` existe : sinon chaque écriture échouerait.
     let declencheurs = if resultat.is_ok() || suivi_present(conn) {
         creer_declencheurs_suivi(conn).context("Déclencheurs du rappel de sauvegarde")
@@ -884,14 +878,14 @@ pub struct StartupLock(pub tauri::async_runtime::Mutex<()>);
 
 /// Vrai s'il faut ouvrir la DB dès le démarrage : seulement en mode legacy (aucun mode de
 /// protection configuré), pour permettre l'activation, et si elle n'est pas déjà ouverte.
-/// En mode Mac Keychain ou TOTP, la DB reste fermée jusqu'à l'authentification.
+/// Avec Windows Hello ou TOTP, la DB reste fermée jusqu'à l'authentification.
 fn should_open_at_startup(protected: bool, already_open: bool) -> bool {
     !protected && !already_open
 }
 
 /// Ouvre la DB au démarrage (mode legacy) hors du fil principal.
-/// Appelée par le frontend une fois la fenêtre affichée : une demande d'accès au trousseau
-/// macOS ne fige donc plus l'interface, et un refus est affiché au lieu d'un blocage.
+/// Appelée par le frontend une fois la fenêtre affichée : une lecture lente du magasin des
+/// secrets ne fige donc pas l'interface, et un refus est affiché au lieu d'un blocage.
 /// Idempotente : ne fait rien si la DB est déjà ouverte ou si un mode protégé est actif.
 #[tauri::command]
 pub async fn startup_open_db(
@@ -908,11 +902,10 @@ pub async fn startup_open_db(
         // Réinitialisation inachevée : signalée dès le démarrage (quel que soit le mode), avec
         // la possibilité de la terminer ; rien n'est lu ni ouvert.
         crate::reinitialisation::verifier_app(&handle).map_err(String::from)?;
-        // Mode Mac Keychain : aucune lecture du trousseau. Mode TOTP avec marqueur : aucune
-        // lecture non plus (le trousseau sera lu une fois, à la saisie du code).
+        // Windows Hello, ou mode TOTP avec marqueur : aucune lecture du magasin des secrets (il
+        // sera lu une fois, à la connexion).
         // Refus d'accès ou contenu illisible : erreur affichée avec « Réessayer », base fermée.
-        let protected = has_mac_wrapped_key(&handle)
-            || handle.state::<crate::keychain::Keychain>().hello_actif()
+        let protected = handle.state::<crate::keychain::Keychain>().hello_actif()
             || crate::auth_totp::has_totp_checked(&handle.state::<crate::keychain::Keychain>())
                 .map_err(|e| e.message())?;
         if !should_open_at_startup(protected, false) {
@@ -924,9 +917,11 @@ pub async fn startup_open_db(
         if magasin.base_sans_methode_a_effacer() {
             magasin.effacer_base_sans_methode().map_err(|e| format!("Base du premier lancement : {}", e.0))?;
         }
-        open_and_migrate(&handle, None)
-            .map(Some)
-            .map_err(|e| format!("{e:#}"))
+        let conn = open_and_migrate(&handle).map_err(|e| format!("{e:#}"))?;
+        // Base du premier lancement (clé encore en mémoire) : son en-tête est noté dans le
+        // marqueur, pour ne jamais effacer au lancement suivant une autre base posée à sa place.
+        magasin.noter_base_sans_methode();
+        Ok(Some(conn))
     })
     .await
     .map_err(|e| format!("Échec de l'ouverture de la base : {e}"))??;
@@ -938,12 +933,6 @@ pub async fn startup_open_db(
         }
     }
     Ok(())
-}
-
-#[tauri::command]
-pub async fn init_db(state: tauri::State<'_, DbState>) -> Result<(), String> {
-    let mut conn = state.get()?;
-    run_migrations(&mut conn).map_err(|e| e.to_string())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1954,6 +1943,17 @@ mod tests {
     }
 
     #[test]
+    fn set_aside_unreadable_db_echec_message_sans_dossier() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let message = format!("{:#}", set_aside_unreadable_db(dir.path()).unwrap_err());
+
+        let dossier = dir.path().to_string_lossy().into_owned();
+        assert!(message.contains("pcr.db.illisible-"), "{message}");
+        assert!(!message.contains(&dossier), "chemin complet dans le message : {message}");
+    }
+
+    #[test]
     fn test_set_aside_unreadable_db_fails_without_db() {
         let dir = tempfile::tempdir().unwrap();
         assert!(set_aside_unreadable_db(dir.path()).is_err());
@@ -2276,4 +2276,66 @@ mod tests {
         assert!(suivi_present(&c));
     }
 
+    // ── Dossier copié depuis l'ancienne version macOS (revue W7) ──
+
+    #[test]
+    fn refuser_dossier_mac_dossier_sans_fichier_mac_accepte() {
+        let dir = tempfile::tempdir().unwrap();
+
+        assert_eq!(refuser_dossier_mac(dir.path()), Ok(()));
+    }
+
+    #[test]
+    fn refuser_dossier_mac_fichier_mac_present_refuse_sans_toucher_a_la_base() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("mac_wrapped_db_key.bin"), [4u8; 97]).unwrap();
+        std::fs::write(dir.path().join("pcr.db"), b"base du Mac").unwrap();
+
+        assert_eq!(refuser_dossier_mac(dir.path()), Err(MESSAGE_DOSSIER_MAC));
+        assert_eq!(std::fs::read(dir.path().join("pcr.db")).unwrap(), b"base du Mac");
+        let noms: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(!noms.iter().any(|n| n.starts_with("pcr.db.illisible-")), "{noms:?}");
+    }
+
+    #[test]
+    fn refuser_dossier_mac_fichier_mac_est_un_dossier_refuse() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("mac_wrapped_db_key.bin")).unwrap();
+
+        assert_eq!(refuser_dossier_mac(dir.path()), Err(MESSAGE_DOSSIER_MAC));
+    }
+
+    #[test]
+    fn message_dossier_mac_oriente_vers_une_sauvegarde_chiffree() {
+        assert!(MESSAGE_DOSSIER_MAC.contains("Rien n'a été modifié"));
+        assert!(MESSAGE_DOSSIER_MAC.contains(".pcrexp"));
+        assert!(MESSAGE_DOSSIER_MAC.contains("Réinitialiser l'application"));
+        assert!(MESSAGE_DOSSIER_MAC.contains("efface définitivement"));
+        assert!(MESSAGE_DOSSIER_MAC.contains("Sans le Mac ni sauvegarde"));
+        assert!(MESSAGE_DOSSIER_MAC.contains('\n'), "étapes sur des lignes séparées");
+    }
+
+    /// Garde de source : le refus passe avant toute lecture des secrets et avant la mise de côté
+    /// d'une base illisible (jamais une base vide à la place de celle du Mac).
+    #[test]
+    fn open_and_migrate_refuse_le_dossier_mac_avant_les_secrets_et_la_mise_de_cote() {
+        let source = include_str!("db.rs");
+        let debut = source.find("pub fn open_and_migrate(").unwrap();
+        let corps = &source[debut..];
+        let corps = &corps[..corps.find("\n}\n").unwrap()];
+
+        let refus = corps.find("refuser_dossier_mac(").expect("refus du dossier Mac");
+        assert!(refus < corps.find("open_db_keyring(").unwrap());
+        assert!(refus < corps.find("set_aside_unreadable_db(").unwrap());
+    }
+
+    #[test]
+    fn nom_journalisable_chemin_complet_nom_seul() {
+        let chemin = std::path::Path::new("C:/Users/prenom.nom/AppData/Local/PCRManager/pcr.db.illisible-20261216-010203");
+
+        assert_eq!(nom_journalisable(chemin), "pcr.db.illisible-20261216-010203");
+    }
 }

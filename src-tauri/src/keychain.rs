@@ -1,10 +1,11 @@
-//! Secrets de PCR Manager dans le trousseau macOS (mode legacy et mode TOTP).
+//! Secrets de PCR Manager dans le magasin des secrets du système (Gestionnaire d'identifiants
+//! Windows, choisi dans `secrets.rs`), enveloppés par Windows Hello et / ou le TPM
+//! (`protection_cle.rs`, décorateur du `SecretStore`). Le nom du module (`keychain`, « trousseau »
+//! dans les commentaires) vient de la version macOS, retirée au lot W7.
 //!
-//! Un SEUL élément de trousseau (service `PCRManager`, compte `secrets_v2`) contient la clé de la
+//! Un SEUL élément (service `PCRManager`, compte `secrets_v2`) contient la clé de la
 //! base et, si le mode TOTP est activé, le secret TOTP. Il est lu au plus une fois par connexion
 //! puis gardé en mémoire (effacé à la déconnexion / au verrouillage, et à la libération).
-//! Avant ce module, chaque connexion lisait deux éléments distincts, parfois plusieurs fois, et
-//! chaque lecture pouvait afficher une demande d'accès au trousseau.
 //!
 //! La présence du TOTP est signalée par un fichier marqueur NON secret (`totp_actif`) dans le
 //! dossier de l'application, pour savoir sans lire le trousseau qu'il faut demander le code.
@@ -40,8 +41,8 @@ pub const LEGACY_STALE_FILE: &str = "anciens_elements_perimes";
 /// Nombre de suppressions refusées des anciens éléments après lequel on arrête de réessayer.
 const MAX_CLEANUP_ATTEMPTS: u32 = 3;
 
-/// Message d'erreur quand le trousseau refuse de livrer un secret de PCR Manager.
-pub(crate) const KEYCHAIN_DENIED: &str = "Accès au trousseau macOS refusé. Quittez PCR Manager, relancez-le et, quand macOS demande l'accès au trousseau, saisissez le mot de passe de la session puis cliquez « Toujours autoriser ».";
+/// Message d'erreur quand le magasin des secrets refuse de livrer un secret de PCR Manager.
+pub(crate) const KEYCHAIN_DENIED: &str = "Accès au Gestionnaire d'identifiants Windows refusé : la base reste fermée et rien n'a été modifié. Quittez PCR Manager puis relancez-le ; si le problème persiste, redémarrez Windows.";
 
 // ── Abstraction du trousseau (remplaçable en test) ───────────────────────────
 
@@ -65,7 +66,8 @@ pub trait SecretStore: Send + Sync {
 }
 
 /// Magasin réel du système (crate `keyring`, service `PCRManager`) : Gestionnaire
-/// d'identifiants sous Windows, trousseau sous macOS. Choix de la plateforme : `secrets.rs`.
+/// d'identifiants Windows (magasin par défaut de `keyring` ailleurs, CI Linux seulement).
+/// Choix de la plateforme : `secrets.rs`.
 pub struct KeyringStore;
 
 pub(crate) fn keyring_error(e: keyring::Error) -> StoreError {
@@ -115,7 +117,7 @@ const SUPPRESSIONS_MAX: usize = 16;
 
 /// Supprime un élément jusqu'à ce qu'il soit absent : `supprimer_une_fois` rend `Ok(true)` si une
 /// copie a été supprimée, `Ok(false)` si l'élément est absent. Un seul élément est supprimé par
-/// appel au trousseau macOS : des doublons (autres trousseaux) sont supprimés jusqu'au dernier,
+/// appel au magasin du système : des doublons (autres trousseaux) sont supprimés jusqu'au dernier,
 /// avec une limite pour ne jamais boucler. Un refus en cours de route est une erreur.
 fn supprimer_jusqu_a_absence(
     mut supprimer_une_fois: impl FnMut() -> Result<bool, StoreError>,
@@ -199,20 +201,55 @@ pub enum LoadError {
     /// secrets, juste avant toute lecture du trousseau. Ni lecture, ni migration, ni écriture :
     /// une lecture en attente du verrou pendant l'effacement ne recrée jamais `secrets_v2`.
     ReinitialisationInachevee,
+    /// Aucun secret (ni élément combiné, ni ancien élément) alors qu'une base non vide existe
+    /// dans le dossier : elle n'a pas été créée sur ce PC (dossier copié depuis l'ancienne
+    /// version macOS ou un autre ordinateur) ou sa clé est perdue. Aucune clé n'est générée, la
+    /// base n'est ni ouverte ni mise de côté : rien n'est modifié (revue de sécurité W7).
+    BaseSansCle,
+    /// Dossier copié depuis l'ancienne version macOS (`db::refuser_dossier_mac`) : contrôlé SOUS
+    /// le verrou des secrets, avant toute lecture ou migration (revue de sécurité W7, cycle 2).
+    DossierMac,
+    /// Comme `BaseSansCle`, mais le marqueur du premier lancement est présent : la base a sans
+    /// doute été créée par un premier lancement interrompu (clé gardée en mémoire seulement).
+    /// Message distinct : l'exception « rien à perdre » n'est jamais montrée pour un dossier sans
+    /// ce marqueur (copié d'un autre ordinateur ; revue de sécurité W7, cycle 3). Rien modifié.
+    PremierLancementInterrompu,
+    /// Premier lancement : le marqueur du premier lancement n'a pas pu être écrit (dossier de
+    /// données non inscriptible) ; message `protection_cle::MESSAGE_MARQUEUR_IMPOSSIBLE`, rien créé.
+    DossierNonInscriptible(String),
+}
+
+/// Message de `LoadError::BaseSansCle`.
+pub const MESSAGE_BASE_SANS_CLE: &str = "Le dossier de données contient une base PCR Manager dont la clé n'est pas enregistrée sur ce PC (dossier copié depuis un Mac ou un autre ordinateur, ou clé perdue) : elle ne peut pas être ouverte. Rien n'a été modifié.\n1. Sur l'ordinateur d'origine, faites une sauvegarde chiffrée (.pcrexp).\n2. Sur ce PC, cliquez « Code perdu ? Réinitialiser l'application » : cela efface définitivement ce dossier, d'où l'étape 1.\n3. Importez la sauvegarde .pcrexp.\nSans sauvegarde .pcrexp, ne réinitialisez pas : gardez ce dossier.";
+
+/// Message de `LoadError::PremierLancementInterrompu`.
+pub const MESSAGE_PREMIER_LANCEMENT_INTERROMPU: &str = "Le premier lancement de PCR Manager sur ce PC a sans doute été interrompu avant le choix de la méthode de connexion : la base créée à ce moment ne peut plus être ouverte (sa clé n'était gardée qu'en mémoire). Rien n'a été modifié.\nSi ce dossier n'a jamais été copié depuis un autre ordinateur et qu'aucune donnée n'a jamais été saisie dans PCR Manager sur ce PC, cliquez « Code perdu ? Réinitialiser l'application » : rien ne sera perdu.\nSinon, ne réinitialisez pas : faites d'abord une sauvegarde chiffrée (.pcrexp) sur l'ordinateur d'origine, car la réinitialisation efface définitivement ce dossier.";
+
+/// Vrai si `pcr.db` existe et n'est pas vide dans `dir`. Erreur autre que « absent » : `Err`.
+fn base_non_vide(dir: &std::path::Path) -> Result<bool, ()> {
+    match std::fs::symlink_metadata(dir.join("pcr.db")) {
+        Ok(m) => Ok(!m.is_file() || m.len() > 0),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(()),
+    }
 }
 
 impl LoadError {
     pub fn message(&self) -> String {
         match self {
-            LoadError::NotFound => "Secret non trouvé dans le trousseau".into(),
+            LoadError::NotFound => "Secret non trouvé dans le Gestionnaire d'identifiants Windows".into(),
             LoadError::Denied(detail) => format!("{KEYCHAIN_DENIED} (détail : {detail})"),
-            LoadError::Invalid => "Le contenu du trousseau de PCR Manager est illisible : rien n'a été modifié. Restaurez une sauvegarde.".into(),
-            LoadError::LegacyKeyDenied(detail) => format!("La clé de la base de données se trouve encore dans l'ancien élément du trousseau « PCRManager » (compte « db_encryption_key »), dont l'accès est refusé : la base reste fermée et rien n'a été modifié (aucune donnée perdue). Relancez PCR Manager et cliquez « Toujours autoriser » quand macOS demande l'accès. Si la demande n'apparaît plus : ouvrez l'app Trousseau d'accès, double-cliquez sur cet élément, onglet « Contrôle d'accès », ajoutez PCR Manager, enregistrez puis relancez PCR Manager. (détail : {detail})"),
-            LoadError::TotpSecretMissing => "Le code TOTP est activé sur ce Mac, mais le secret TOTP est introuvable dans le trousseau (élément « PCRManager », compte « secrets_v2 », absent ou illisible). La base reste fermée et rien n'a été modifié (aucune donnée supprimée) : PCR Manager ne crée jamais de base sans code à la place. Restaurez le trousseau de la session depuis une sauvegarde du Mac.".into(),
-            LoadError::LegacyStale => "L'élément « PCRManager » (compte « secrets_v2 ») du trousseau est absent ou illisible, et les anciens éléments « db_encryption_key » / « totp_secret » ne correspondent plus au secret TOTP actuel : ils ne sont pas réutilisés. La base reste fermée et rien n'a été modifié (aucune donnée supprimée). Restaurez le trousseau de la session depuis une sauvegarde du Mac.".into(),
+            LoadError::Invalid => "Le contenu de l'élément de PCR Manager dans le Gestionnaire d'identifiants Windows est illisible : rien n'a été modifié. Restaurez une sauvegarde.".into(),
+            LoadError::LegacyKeyDenied(detail) => format!("La clé de la base de données se trouve encore dans l'ancien élément « PCRManager » (compte « db_encryption_key ») du Gestionnaire d'identifiants Windows, dont l'accès est refusé : la base reste fermée et rien n'a été modifié (aucune donnée perdue). Quittez PCR Manager puis relancez-le ; si le problème persiste, redémarrez Windows. (détail : {detail})"),
+            LoadError::TotpSecretMissing => "Le code TOTP est activé sur ce PC, mais le secret TOTP est introuvable dans le Gestionnaire d'identifiants Windows (élément « PCRManager », compte « secrets_v2 », absent ou illisible). La base reste fermée et rien n'a été modifié (aucune donnée supprimée) : PCR Manager ne crée jamais de base sans code à la place. Quittez PCR Manager puis relancez-le. Si le message revient, restaurez l'élément « PCRManager » du Gestionnaire d'identifiants Windows (sauvegarde de Windows) ; en dernier recours seulement, « Code perdu ? Réinitialiser l'application » efface définitivement toutes les données de ce PC, puis importez votre dernière sauvegarde chiffrée. Si ce dossier a été copié depuis un Mac (ancienne version macOS de PCR Manager), ne réinitialisez pas avant d'avoir fait une sauvegarde chiffrée (.pcrexp) sur le Mac.".into(),
+            LoadError::LegacyStale => "L'élément « PCRManager » (compte « secrets_v2 ») du Gestionnaire d'identifiants Windows est absent ou illisible, et les anciens éléments « db_encryption_key » / « totp_secret » ne correspondent plus au secret TOTP actuel : ils ne sont pas réutilisés. La base reste fermée et rien n'a été modifié (aucune donnée supprimée). Quittez PCR Manager puis relancez-le. Si le message revient, restaurez l'élément « PCRManager » du Gestionnaire d'identifiants Windows (sauvegarde de Windows) ; en dernier recours seulement, « Code perdu ? Réinitialiser l'application » efface définitivement toutes les données de ce PC, puis importez votre dernière sauvegarde chiffrée.".into(),
             LoadError::EtatInverifiable => crate::reinitialisation::MESSAGE_ETAT_INVERIFIABLE.into(),
             LoadError::ReinitialisationInachevee => crate::reinitialisation::MESSAGE_INACHEVEE.into(),
-            LoadError::KeyConflictUnverified => "Migration du trousseau inachevée : la clé de la base enregistrée dans l'élément « secrets_v2 » diffère de celle de l'ancien élément « db_encryption_key », et la base n'a pas pu être ouverte pour savoir laquelle est la bonne (base occupée ou dossier inaccessible). La base reste fermée, rien n'a été modifié et aucune donnée n'est perdue. Fermez les autres programmes qui utilisent la base, vérifiez que le dossier de données de PCR Manager est accessible en écriture, puis relancez PCR Manager.".into(),
+            LoadError::BaseSansCle => MESSAGE_BASE_SANS_CLE.into(),
+            LoadError::DossierMac => crate::db::MESSAGE_DOSSIER_MAC.into(),
+            LoadError::PremierLancementInterrompu => MESSAGE_PREMIER_LANCEMENT_INTERROMPU.into(),
+            LoadError::DossierNonInscriptible(m) => m.clone(),
+            LoadError::KeyConflictUnverified => "Migration des secrets de PCR Manager inachevée : la clé de la base enregistrée dans l'élément « secrets_v2 » diffère de celle de l'ancien élément « db_encryption_key », et la base n'a pas pu être ouverte pour savoir laquelle est la bonne (base occupée ou dossier inaccessible). La base reste fermée, rien n'a été modifié et aucune donnée n'est perdue. Fermez les autres programmes qui utilisent la base, vérifiez que le dossier de données de PCR Manager est accessible en écriture, puis relancez PCR Manager.".into(),
         }
     }
 }
@@ -277,7 +314,7 @@ impl Keychain {
     }
 
     /// Comme `update`, avec la règle de création à appliquer si les secrets doivent être relus
-    /// (mode Mac : `MustExist`, jamais de clé de base générée par une relecture).
+    /// (`MustExist` : jamais de clé de base générée par une relecture).
     pub fn update_with(&self, creation: Creation, f: impl FnOnce(&mut Secrets)) -> Result<(), String> {
         let mut cache = self.cache.lock();
         if cache.is_none() {
@@ -335,7 +372,7 @@ impl Keychain {
         // survit ne doit jamais laisser annoncer une réinitialisation réussie. Avec le trousseau
         // réel, `delete` ne rend `Ok` qu'après une recherche « élément absent » dans le même
         // trousseau (`supprimer_jusqu_a_absence`) : la relecture ne trouve alors rien et ne lit
-        // aucun secret (pas de demande macOS supplémentaire). Conservée (cycle data-2/data-3).
+        // aucun secret (aucune lecture supplémentaire). Conservée (cycle data-2/data-3).
         let supprimer = |compte: &str| -> Result<(), StoreError> {
             self.store.delete(compte)?;
             match self.store.relire_apres_suppression(compte)? {
@@ -365,11 +402,12 @@ impl Keychain {
         self.cache.lock().is_some()
     }
 
-    /// État de réinitialisation du dossier de données (`reinitialisation::verifier_etat`) :
-    /// `MESSAGE_INACHEVEE` (commencée, non terminée) ou `MESSAGE_ETAT_INVERIFIABLE` (dossier
-    /// inconnu ou illisible).
+    /// État du dossier de données (`reinitialisation::verifier_dossier`) : `MESSAGE_INACHEVEE`
+    /// (réinitialisation commencée, non terminée), `MESSAGE_ETAT_INVERIFIABLE` (dossier inconnu ou
+    /// illisible) ou `db::MESSAGE_DOSSIER_MAC` (dossier copié depuis l'ancienne version macOS :
+    /// aucun secret lu ni écrit, revue de sécurité W7 cycle 2).
     pub fn etat_reinitialisation(&self) -> Result<(), &'static str> {
-        crate::reinitialisation::verifier_etat(self.dir_connu.then_some(self.dir.as_path()))
+        crate::reinitialisation::verifier_dossier(self.dir_connu.then_some(self.dir.as_path()))
     }
 
     pub fn totp_marker(&self) -> bool {
@@ -432,6 +470,7 @@ impl Keychain {
             Err(m) if m == crate::reinitialisation::MESSAGE_INACHEVEE => {
                 return Err(LoadError::ReinitialisationInachevee)
             }
+            Err(m) if m == crate::db::MESSAGE_DOSSIER_MAC => return Err(LoadError::DossierMac),
             Err(_) => return Err(LoadError::EtatInverifiable),
         }
         match self.get(ACCOUNT_SECRETS)? {
@@ -508,8 +547,26 @@ impl Keychain {
             totp_secret: old_totp.as_ref().map(|t| t.to_string()),
         };
         if !legacy {
+            // Aucun secret mais une base non vide : jamais de nouvelle clé (la base serait mise de
+            // côté et remplacée par une base vide sans rien dire) ; refus explicite, rien modifié.
+            match base_non_vide(&self.dir) {
+                Ok(false) => {}
+                Ok(true) if self.dir.join(crate::protection_cle::FICHIER_BASE_SANS_METHODE).exists() => {
+                    return Err(LoadError::PremierLancementInterrompu)
+                }
+                Ok(true) => return Err(LoadError::BaseSansCle),
+                Err(()) => return Err(LoadError::EtatInverifiable),
+            }
             // Première installation : la clé doit être enregistrée avant de créer la base.
-            self.write_verified(&secrets).map_err(LoadError::Denied)?;
+            // Marqueur du premier lancement impossible à écrire : message propre (pas un refus du
+            // Gestionnaire d'identifiants), rien n'est créé.
+            self.write_verified(&secrets).map_err(|m| {
+                if m.starts_with(crate::protection_cle::MESSAGE_MARQUEUR_IMPOSSIBLE) {
+                    LoadError::DossierNonInscriptible(m)
+                } else {
+                    LoadError::Denied(m)
+                }
+            })?;
             return Ok(secrets);
         }
         // Le marqueur est posé AVANT l'écriture : un arrêt brutal après l'écriture laisse une
@@ -531,7 +588,7 @@ impl Keychain {
     /// Une clé combinée qui n'ouvre pas la base n'est jamais rendue tant qu'une autre clé connue
     /// n'a pas été écartée : sinon la base serait mise de côté avec une clé fausse.
     /// `known_legacy_key` : ancienne clé déjà lue dans cette même lecture (`Some`), pour ne pas
-    /// relire l'ancien élément (une demande macOS de plus) ; `None` : à lire si nécessaire.
+    /// relire l'ancien élément (une lecture de plus) ; `None` : à lire si nécessaire.
     fn finish_migration(
         &self,
         combined: Secrets,
@@ -669,7 +726,7 @@ impl Keychain {
     /// TOTP ensuite : un arrêt entre les deux ne laisse jamais un ancien TOTP absent à côté
     /// d'une ancienne clé qui servirait à reconstruire l'élément sans TOTP.
     /// Si la suppression est refusée : au plus `MAX_CLEANUP_ATTEMPTS` essais au total (premier
-    /// essai compris, une demande macOS à chaque fois), puis les anciens éléments sont laissés en
+    /// essai compris, une lecture à chaque fois), puis les anciens éléments sont laissés en
     /// place.
     fn cleanup_legacy(&self, combined: &Secrets) {
         let done = (|| -> Result<(), ()> {
@@ -696,7 +753,13 @@ impl Keychain {
     /// Écrit l'élément combiné puis le relit : l'écriture n'est acquise que si la relecture
     /// redonne exactement le même contenu.
     fn write_verified(&self, s: &Secrets) -> Result<(), String> {
-        let denied = |e: StoreError| LoadError::Denied(e.0).message();
+        let denied = |e: StoreError| {
+            if e.0.starts_with(crate::protection_cle::MESSAGE_MARQUEUR_IMPOSSIBLE) {
+                e.0
+            } else {
+                LoadError::Denied(e.0).message()
+            }
+        };
         self.store.set(ACCOUNT_SECRETS, &s.to_json()).map_err(denied)?;
         match self.store.get(ACCOUNT_SECRETS).map_err(denied)? {
             Some(raw) if Secrets::parse(&raw).as_ref() == Some(s) => Ok(()),
@@ -715,7 +778,7 @@ pub(crate) mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Trousseau factice : jamais d'accès au trousseau réel. Compte les lectures (chaque lecture
-    /// réelle peut afficher une demande macOS).
+    /// réelle coûte un accès au magasin du système).
     #[derive(Default)]
     pub(crate) struct FakeStore {
         pub items: Mutex<HashMap<String, String>>,
@@ -811,6 +874,86 @@ pub(crate) mod tests {
 
     fn db_key(kc: &Keychain, creation: Creation) -> Result<String, LoadError> {
         kc.with_secrets(creation, |s| s.db_key.clone())
+    }
+
+    // ── Revue de sécurité W7 : base sans clé connue sur ce PC ──
+
+    #[test]
+    fn migrate_base_non_vide_sans_secret_refuse_sans_generer_de_cle() {
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "cle-d-un-autre-ordinateur");
+        let avant = std::fs::read(dir.path().join("pcr.db")).unwrap();
+        let store = FakeStore::with(&[]);
+        let kc = keychain(&store, dir.path());
+
+        let resultat = db_key(&kc, Creation::CreateIfMissing);
+
+        assert_eq!(resultat, Err(LoadError::BaseSansCle));
+        assert!(store.items.lock().is_empty(), "aucune clé générée ni enregistrée");
+        assert_eq!(std::fs::read(dir.path().join("pcr.db")).unwrap(), avant, "base intacte");
+    }
+
+    #[test]
+    fn migrate_base_vide_premiere_installation() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pcr.db"), b"").unwrap();
+        let store = FakeStore::with(&[]);
+        let kc = keychain(&store, dir.path());
+
+        let cle = db_key(&kc, Creation::CreateIfMissing).unwrap();
+
+        assert_eq!(store.combined().unwrap().db_key, cle);
+    }
+
+    #[test]
+    fn migrate_base_non_vide_avec_ancienne_cle_reprend_la_cle() {
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "old-key");
+        let store = FakeStore::with(&[(LEGACY_ACCOUNT_DB_KEY, "old-key")]);
+        let kc = keychain(&store, dir.path());
+
+        assert_eq!(db_key(&kc, Creation::CreateIfMissing).unwrap(), "old-key");
+    }
+
+    // Revue de sécurité W7, cycle 3 : l'exception « rien à perdre » n'est montrée qu'avec le
+    // marqueur du premier lancement, jamais pour un dossier copié sans ce marqueur.
+    #[test]
+    fn migrate_base_non_vide_avec_marqueur_premier_lancement_interrompu() {
+        let dir = tempfile::tempdir().unwrap();
+        make_db(dir.path(), "cle-perdue");
+        std::fs::write(dir.path().join(crate::protection_cle::FICHIER_BASE_SANS_METHODE), b"1").unwrap();
+        let store = FakeStore::with(&[]);
+        let kc = keychain(&store, dir.path());
+
+        let resultat = db_key(&kc, Creation::CreateIfMissing);
+
+        assert_eq!(resultat, Err(LoadError::PremierLancementInterrompu));
+        assert!(store.items.lock().is_empty(), "aucune clé générée");
+        assert!(dir.path().join("pcr.db").exists());
+    }
+
+    #[test]
+    fn premier_lancement_interrompu_message_conditionne_a_un_dossier_jamais_copie() {
+        let m = LoadError::PremierLancementInterrompu.message();
+        assert!(m.contains("Rien n'a été modifié"));
+        assert!(m.contains("n'a jamais été copié depuis un autre ordinateur"));
+        assert!(m.contains("ne réinitialisez pas"));
+    }
+
+    #[test]
+    fn base_sans_cle_message_sans_exception_rien_a_perdre() {
+        let m = LoadError::BaseSansCle.message();
+        assert!(!m.contains("rien ne sera perdu"));
+        assert!(!m.contains("ne fait rien perdre"));
+    }
+
+    #[test]
+    fn base_sans_cle_message_rien_modifie_et_sauvegarde_d_abord() {
+        let m = LoadError::BaseSansCle.message();
+        assert!(m.starts_with("Le dossier de données contient une base PCR Manager dont la clé"));
+        assert!(m.contains("Rien n'a été modifié"));
+        assert!(m.contains(".pcrexp"));
+        assert!(m.contains("ne réinitialisez pas"));
     }
 
     #[test]
@@ -1399,7 +1542,7 @@ pub(crate) mod tests {
     #[test]
     fn message_ancienne_cle_refusee_designe_l_element_sans_secret() {
         let m = LoadError::LegacyKeyDenied("refus".into()).message();
-        assert!(m.contains("db_encryption_key") && m.contains("Toujours autoriser"));
+        assert!(m.contains("db_encryption_key") && m.contains("relancez-le"));
         assert!(m.contains("aucune donnée perdue"));
     }
 
@@ -1463,7 +1606,7 @@ pub(crate) mod tests {
     #[test]
     fn migration_base_occupee_ne_relit_pas_l_ancienne_cle() {
         // Première migration, base momentanément verrouillée : l'ancienne clé vient d'être lue,
-        // elle n'est pas relue (pas de demande macOS de plus, pas de refus possible).
+        // elle n'est pas relue (pas de lecture de plus, pas de refus possible).
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("pcr.db"), b"x").unwrap();
         let store = FakeStore::with(&[(LEGACY_ACCOUNT_DB_KEY, "k"), (LEGACY_ACCOUNT_TOTP, "S")]);
@@ -1699,7 +1842,7 @@ pub(crate) mod tests {
 
     #[test]
     fn ancienne_cle_refusee_pendant_la_synchro_anciens_elements_perimes() {
-        // Lecture de l'ancienne clé refusée (demande macOS refusée) : jamais de silence, les
+        // Lecture de l'ancienne clé refusée (accès refusé) : jamais de silence, les
         // anciens éléments sont déclarés périmés.
         let dir = tempfile::tempdir().unwrap();
         make_db(dir.path(), "k");
@@ -1746,6 +1889,12 @@ pub(crate) mod tests {
         for m in [LoadError::TotpSecretMissing.message(), LoadError::LegacyStale.message()] {
             assert!(m.contains("secrets_v2") && m.contains("rien n'a été modifié"));
             assert!(!m.contains("Restaurez une sauvegarde."), "pas le message « illisible » générique");
+            // Étape sans perte d'abord ; la réinitialisation n'est proposée qu'en dernier recours,
+            // avec son effet (l'ancienne clé peut encore ouvrir la base).
+            let relance = m.find("relancez-le").expect("relance proposée");
+            let reinit = m.find("Réinitialiser l'application").expect("réinitialisation citée");
+            assert!(relance < reinit, "relance proposée avant la réinitialisation");
+            assert!(m.contains("en dernier recours") && m.contains("efface définitivement"));
         }
     }
 

@@ -88,7 +88,7 @@ export function validateImportFile(file: File | null): string | null {
     return `« ${file.name} » n'est pas un fichier d'export PCR Manager. Sélectionnez un fichier se terminant par .pcrexp (ex. pcr-export-20250315.pcrexp).`;
   }
   if (file.size === 0) {
-    return `« ${file.name} » est vide. Refaites l'export depuis le Mac d'origine puis réessayez.`;
+    return `« ${file.name} » est vide. Refaites l'export depuis le poste d'origine puis réessayez.`;
   }
   return null;
 }
@@ -148,13 +148,13 @@ export function importErrorMessage(err: unknown): string {
   const m = rawMessage(err);
   if (/code incorrect/i.test(m)) {
     return `Code incorrect pour ce fichier. Vérifiez les 16 caractères (ex. ${IMPORT_CODE_EXAMPLE}), ou les 10 d'une sauvegarde plus ancienne : il doit s'agir du code affiché lors de CET export précis. `
-      + 'Si le code est correct, le fichier a pu être abîmé pendant la copie : refaites l\'export depuis le Mac d\'origine.';
+      + 'Si le code est correct, le fichier a pu être abîmé pendant la copie : refaites l\'export depuis le poste d\'origine.';
   }
   if (/fichier invalide|fichier trop court|base64 invalide/i.test(m)) {
     return 'Ce fichier n\'est pas un export PCR Manager valide. Sélectionnez le fichier .pcrexp créé via « Données › Exporter (chiffré) ».';
   }
   if (/compression|json invalide/i.test(m)) {
-    return 'Le contenu du fichier est illisible (fichier abîmé ou incomplet). Refaites l\'export depuis le Mac d\'origine, puis réessayez.';
+    return 'Le contenu du fichier est illisible (fichier abîmé ou incomplet). Refaites l\'export depuis le poste d\'origine, puis réessayez.';
   }
   if (/version non support/i.test(m)) {
     return 'Ce fichier a été créé par une version plus récente de PCR Manager. Mettez l\'application à jour, puis relancez l\'import.';
@@ -166,7 +166,7 @@ export function importErrorMessage(err: unknown): string {
 export function exportErrorMessage(err: unknown, step: 'generate' | 'save'): string {
   const m = rawMessage(err);
   if (step === 'save' && /chemin de destination invalide/i.test(m)) {
-    return 'Emplacement d\'enregistrement invalide. Choisissez un dossier de votre Mac (ex. Documents) et un nom se terminant par .pcrexp.';
+    return 'Emplacement d\'enregistrement invalide. Choisissez un dossier de votre PC (ex. Documents) et un nom se terminant par .pcrexp.';
   }
   if (step === 'save' && /permission denied|operation not permitted|refus/i.test(m)) {
     return 'Impossible d\'écrire dans ce dossier (accès refusé). Choisissez un autre emplacement, par exemple le dossier Documents.';

@@ -1,4 +1,4 @@
-// Messages d'erreur des écrans d'authentification (TOTP, Keychain macOS),
+// Messages d'erreur des écrans d'authentification (TOTP, Windows Hello),
 // reformulés pour dire à l'utilisateur quoi faire.
 import { getErrorMessage } from '../../lib/errors';
 
@@ -35,23 +35,6 @@ export function totpErrorMessage(err: unknown, context: 'login' | 'setup' = 'log
   // Compteur de tentatives du TPM (lot W2) : message Rust déjà rédigé pour l'utilisateur.
   if (/puce de sécurité \(TPM\)|confirmation de Windows/i.test(m)) return m;
   return getErrorMessage(err, context === 'setup' ? 'La configuration a échoué' : 'La connexion a échoué');
-}
-
-/** Erreur du déverrouillage / de l'activation par le Keychain macOS. */
-export function macAuthErrorMessage(err: unknown, context: 'unlock' | 'activate' = 'unlock'): string {
-  const m = rawMessage(err);
-  if (/non disponible sur cette plateforme/i.test(m)) {
-    return 'Le déverrouillage par le Keychain n\'est pas disponible sur cet ordinateur. Utilisez Google Authenticator / Authy.';
-  }
-  if (/annul|cancel|déchiffrement ecies|user canceled|-128/i.test(m)) {
-    return context === 'unlock'
-      ? 'Déverrouillage annulé ou refusé. Cliquez à nouveau sur « Déverrouiller » puis saisissez votre mot de passe de session macOS (ou utilisez Touch ID).'
-      : 'Activation annulée ou refusée. Cliquez à nouveau sur le bouton puis saisissez votre mot de passe de session macOS (ou utilisez Touch ID).';
-  }
-  if (/clé secure enclave non trouvée|clé db invalide|lecture bundle/i.test(m)) {
-    return 'La clé de déverrouillage de ce Mac est introuvable ou endommagée. Fermez puis relancez l\'application ; si le problème persiste, restaurez vos données depuis un export chiffré.';
-  }
-  return getErrorMessage(err, context === 'unlock' ? 'Le déverrouillage a échoué' : 'L\'activation a échoué');
 }
 
 /** Erreur de la création du compteur de tentatives du TPM (confirmation de Windows) — lot W2. */

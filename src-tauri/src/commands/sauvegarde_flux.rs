@@ -1045,7 +1045,7 @@ pub(crate) fn creer_en_cours(base: &Path, sens: Sens, jeton: &str) -> io::Result
 /// Ouvre le fichier en cours `jeton` existant, en lecture ou en ajout à la fin, sans jamais
 /// suivre un lien : vérifié par `chemin_en_cours`, puis à l'ouverture (`fichiers_prives::
 /// ouvrir_sans_lien` : Windows `FILE_FLAG_OPEN_REPARSE_POINT` et refus d'un point d'analyse,
-/// macOS `O_NOFOLLOW`) : aucun lien posé entre la vérification et l'ouverture n'est suivi.
+/// Linux en CI : vérification préalable seule) : aucun lien posé entre la vérification et l'ouverture n'est suivi.
 pub(crate) fn ouvrir_en_cours(base: &Path, sens: Sens, jeton: &str, ajout: bool) -> io::Result<fs::File> {
     let chemin = chemin_en_cours(base, sens, jeton).map_err(io::Error::other)?;
     let mut options = fs::OpenOptions::new();

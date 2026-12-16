@@ -235,7 +235,7 @@ function reinitialiserStore(): void {
 const newId = () => nextId++;
 
 // Miroirs de check_date_with_months / check_date_within_years / check_date_not_expired
-// (habilitation.rs) : jour local du Mac, date ISO réelle exigée, fin de mois bornée
+// (habilitation.rs) : jour local du PC, date ISO réelle exigée, fin de mois bornée
 // (31/01 + 1 mois = 29/02), date pas dans le futur. Aucun calcul de fuseau.
 function checkDateWithMonths(dateStr: string, months: number): boolean {
   if (!isValidIsoDate(dateStr)) return false;
@@ -1354,11 +1354,6 @@ async function handleCommand<T>(cmd: string, args?: unknown): Promise<T> {
     // ── Auth ────────────────────────────────────────────────────────────────
     case 'startup_open_db':     return undefined as T;
     case 'session_check':       return { authenticated: true } as T;
-    case 'ping':                return 'pong' as T;
-    case 'mac_auth_available':  return false as T;
-    case 'totp_available':      return false as T;
-    case 'mac_auth_start':      return undefined as T;
-    case 'mac_se_activate':     return undefined as T;
     case 'totp_login':          return undefined as T;
     case 'logout':              return undefined as T;
     case 'totp_setup_start':

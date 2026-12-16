@@ -28,7 +28,7 @@ PCR Manager est une **application desktop locale** pour centraliser la gestion r
 | **Shell applicatif** | Tauri 2 (Rust) |
 | **Frontend** | React 18 + TypeScript + Tailwind CSS |
 | **Base de données** | SQLite + SQLCipher |
-| **Authentification** | WebAuthn / Passkey (biométrie, PIN) |
+| **Authentification** | Windows Hello et / ou code TOTP (clé de la base liée au TPM) |
 | **Plateforme** | Windows 11 (WebView2) |
 
 ---
@@ -86,7 +86,7 @@ npm run tauri build
 
 ## 🔐 Sécurité
 
-- **Authentification**: Passkey (WebAuthn) — pas de mots de passe
+- **Authentification**: Windows Hello et / ou code TOTP, clé de la base liée au TPM — pas de mots de passe
 - **Chiffrement BD**: SQLCipher AES-256
 - **Données sensibles**: NSS et données médicales chiffrées
 - **Conformité**: RGPD (responsable de traitement local)
@@ -112,7 +112,8 @@ Consulter le **cahier des charges** pour les détails:
 
 ## 📅 Historique
 
-- **v2.0** (Mai 2026): Migration Tauri, SQLCipher, Passkey, interface rénovée
+- **v2.0** (Mai 2026): Migration Tauri, SQLCipher, interface rénovée
+- **Lot W** (Décembre 2026): passage sur Windows 11 (Windows Hello, TPM), client macOS retiré
 - **v1.0**: Prototype initial
 
 ---
