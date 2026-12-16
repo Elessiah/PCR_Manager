@@ -8,7 +8,7 @@ import React from 'react';
 export function BlocCorrections({ id, children }: { id: string; children: React.ReactNode }) {
   const titreId = `${id}-corrections-titre`;
   return (
-    <div role="group" aria-labelledby={titreId} className="p-3 rounded border border-warnBorder bg-warnBg space-y-3.5">
+    <div role="group" aria-labelledby={titreId} className="p-3 rounded border border-warnBorder bg-warnBg espace-y-3.5">
       <p id={titreId} className="text-sm text-warn leading-snug">
         Valeurs enregistrées à corriger dans d'autres sections : elles empêchent l'enregistrement et partiront avec cette section.
       </p>

@@ -13,9 +13,9 @@ export interface CalendrierProps {
   min?: string;
   max?: string;
   /** Élément sous lequel le calendrier s'affiche (le champ de saisie). */
-  ancreRef: React.RefObject<HTMLElement>;
+  ancreRef: React.RefObject<HTMLElement | null>;
   /** Zone dont un clic ne ferme pas le calendrier (champ + bouton + calendrier). */
-  zoneRef: React.RefObject<HTMLElement>;
+  zoneRef: React.RefObject<HTMLElement | null>;
   onSelect: (iso: string) => void;
   /** Fermeture sans choix ; `rendreFocus` : rendre le focus au bouton (Échap). */
   onClose: (rendreFocus: boolean) => void;
@@ -235,7 +235,7 @@ export function Calendrier({ valeur, min, max, ancreRef, zoneRef, onSelect, onCl
       onMouseDown={surPression}
       onTouchStart={surPression}
       style={{ position: 'fixed', top: 0, left: 0 }}
-      className="z-[60] w-72 rounded-lg border border-border bg-surface p-3 text-text shadow-lg"
+      className="z-60 w-72 rounded-lg border border-border bg-surface p-3 text-text shadow-lg"
     >
       <div className="flex items-center justify-between mb-2">
         <button
@@ -315,7 +315,7 @@ export function Calendrier({ valeur, min, max, ancreRef, zoneRef, onSelect, onCl
                         choisir(iso);
                       }}
                       className={cn(
-                        'w-8 h-8 rounded tabular-nums focus:outline-none focus:ring-2 focus:ring-accent',
+                        'w-8 h-8 rounded tabular-nums focus:outline-hidden focus:ring-2 focus:ring-accent',
                         autreMois ? 'text-textSoft' : 'text-text',
                         estAujourdhui && !choisi && 'font-semibold border border-accent',
                         choisi ? 'bg-accent text-white' : !desactive && 'hover:bg-surfaceHover',

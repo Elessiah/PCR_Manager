@@ -110,7 +110,7 @@ function RapportPdfLecture({ entite, entiteId, documents, libelle }: ProprietesR
       .then(() => setEnregistrement(false));
   };
   return (
-    <div className="inline-flex items-center flex-wrap [&>*]:mr-1.5" data-rapport={`${entite}-${entiteId}`}>
+    <div className="inline-flex items-center flex-wrap *:mr-1.5" data-rapport={`${entite}-${entiteId}`}>
       <span className="inline-flex items-center text-[12px] text-textMuted max-w-48 truncate" title={doc.nom_fichier}>
         <FileText size={12} className="shrink-0 mr-1" /> {doc.nom_fichier}
       </span>

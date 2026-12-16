@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
 import { appVersionPlugin } from './vite-app-version'
@@ -11,8 +12,12 @@ const { version } = JSON.parse(
 
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => ({
-  plugins: [react(), appVersionPlugin(version)],
+  // Tailwind 4 : plugin Vite officiel (la configuration est dans src/index.css, bloc @theme).
+  plugins: [react(), tailwindcss(), appVersionPlugin(version)],
   clearScreen: false,
+  // Pas de PostCSS : Tailwind 4 passe par son plugin Vite. Config vide explicite pour que Vite
+  // ne remonte pas chercher un postcss.config.js dans un dossier parent.
+  css: { postcss: {} },
   build: {
     // Tauri affiche l'interface dans WebView2 (Windows 11) : cible minimale Chrome 130 / ES2024,
     // gardée par build-target.test.ts (décision utilisateur du 15/12/2026, lot W4).

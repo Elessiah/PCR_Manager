@@ -162,7 +162,7 @@ export default function Sidebar() {
         <img
           src="/logo.png"
           alt="PCR Manager"
-          className="w-8 h-8 flex-shrink-0 rounded"
+          className="w-8 h-8 shrink-0 rounded"
         />
         <div>
           <div className="font-bold text-sm tracking-tight">Gestionnaire PCR</div>
@@ -191,7 +191,7 @@ export default function Sidebar() {
               const isActive = actifRoute;
               return (
               <>
-                <span className="flex-shrink-0">{item.icon}</span>
+                <span className="shrink-0">{item.icon}</span>
                 <span className="flex-1">{item.label}</span>
                 {item.count !== undefined && (
                   <span
@@ -228,7 +228,7 @@ export default function Sidebar() {
             isActive ? 'bg-accentSoft text-accent' : 'text-textMuted hover:bg-surfaceHover hover:text-text'
           }`}
         >
-          <span className="flex-shrink-0"><Settings size={16} strokeWidth={1.75} /></span>
+          <span className="shrink-0"><Settings size={16} strokeWidth={1.75} /></span>
           <span className="flex-1">Paramètres</span>
         </NavLink>
       </div>
@@ -236,7 +236,7 @@ export default function Sidebar() {
       {/* Footer */}
       <div className="flex items-center gap-2.5 px-3 py-3 border-t border-border">
         <div
-          className="w-[30px] h-[30px] rounded-full grid place-items-center font-bold text-xs text-accent flex-shrink-0"
+          className="w-[30px] h-[30px] rounded-full grid place-items-center font-bold text-xs text-accent shrink-0"
           style={{ background: 'oklch(0.85 0.04 245)' }}
         >
           {etablissement ? getInitials(etablissement.denomination) : '—'}

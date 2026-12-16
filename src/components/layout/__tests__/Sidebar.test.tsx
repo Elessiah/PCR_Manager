@@ -126,8 +126,8 @@ describe('Sidebar', () => {
     renderWithProviders(<Sidebar />, { route: '/' });
 
     const ville = await screen.findByText('Paris');
-    expect(ville).toHaveClass('break-words');
-    expect(ville.previousElementSibling).toHaveClass('break-words');
+    expect(ville).toHaveClass('wrap-break-word');
+    expect(ville.previousElementSibling).toHaveClass('wrap-break-word');
   });
 
   it('should display footer with etablissement initials, name, and role', async () => {

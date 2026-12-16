@@ -83,7 +83,7 @@ npm run typecheck
 
 ## Architecture
 
-**Tauri 2** desktop app — React 18 + TypeScript frontend, Rust backend, SQLCipher database.
+**Tauri 2** desktop app — React 19 + TypeScript frontend, Rust backend, SQLCipher database.
 
 ```
 src/                    React frontend (Vite)
@@ -148,7 +148,7 @@ Ne jamais ajouter d'autre commande sans authentification ni élargir celles-ci. 
 
 ### Frontend pour WebView2 (Windows 11)
 L'interface s'affiche dans **WebView2** (Chromium Edge, mis à jour par Windows ; lot W4, décision utilisateur du 15/12/2026).
-- **Cible** : `build.target` vient de `build-target.ts` (`['es2024', 'chrome130']`) ; ne pas la changer sans décision. `src/test/build-target.test.ts` la garde et vérifie que le bundle n'appelle aucune API plus récente que Chrome 130 (esbuild transforme la syntaxe, pas les API) : étendre sa liste si une API récente apparaît. WebView2 est le runtime « Evergreen » : Windows le met à jour (Windows Update / service de mise à jour d'Edge) ; l'installeur ne l'installe que s'il manque, et une machine restée longtemps sans mises à jour peut garder une version ancienne, d'où la marge de la cible.
+- **Cible** : `build.target` vient de `build-target.ts` (`['es2024', 'chrome130']`) ; ne pas la changer sans décision. `src/test/build-target.test.ts` la garde et vérifie que le bundle n'appelle aucune API plus récente que Chrome 130 (Oxc, le transformateur de Vite 8, transforme la syntaxe, pas les API) : étendre sa liste si une API récente apparaît. WebView2 est le runtime « Evergreen » : Windows le met à jour (Windows Update / service de mise à jour d'Edge) ; l'installeur ne l'installe que s'il manque, et une machine restée longtemps sans mises à jour peut garder une version ancienne, d'où la marge de la cible.
 - **CSP stricte** (`tauri.conf.json`, aucune origine distante) et **ressources embarquées** (polices locales, aucun CDN) : gardées par `src/test/offline-assets.test.ts`.
 - **Installeur** : `bundle.windows.webviewInstallMode = offlineInstaller` (WebView2 embarquée dans l'installeur, jamais de bootstrapper qui télécharge), gardé par le même test.
 - L'écran de démarrage (`public/splash.js`) affiche la raison exacte d'un échec de chargement et la version de WebView2 : la demander à l'utilisateur plutôt que deviner.

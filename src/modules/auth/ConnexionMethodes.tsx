@@ -87,11 +87,11 @@ export default function ConnexionMethodes({ methodes, onSucces }: Props) {
   }, [totpEnCours, helloEnCours, methodes.totp, methodes.hello]);
 
   return (
-    <div className="space-y-4">
+    <div className="espace-y-4">
       {error && <p role="alert" className="text-danger text-sm text-center">{error}</p>}
 
       {methodes.hello && (
-        <div className="space-y-2">
+        <div className="espace-y-2">
           <button
             ref={helloRef}
             type="button"
@@ -116,7 +116,7 @@ export default function ConnexionMethodes({ methodes, onSucces }: Props) {
       )}
 
       {methodes.totp && (
-        <div className="space-y-2">
+        <div className="espace-y-2">
           <p className="text-sm text-textSoft text-center">
             Saisissez le code à 6 chiffres affiché dans Google Authenticator ou Authy.
           </p>
@@ -143,7 +143,7 @@ export default function ConnexionMethodes({ methodes, onSucces }: Props) {
             }}
             disabled={totpEnCours || helloEnCours}
             placeholder="123456"
-            className={`w-full text-center text-3xl tracking-[0.5em] font-mono py-3 px-4 rounded-lg bg-surface2 border text-text placeholder:text-textSoft/50 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-accent/50 ${error ? 'border-danger' : 'border-border'}`}
+            className={`w-full text-center text-3xl tracking-[0.5em] font-mono py-3 px-4 rounded-lg bg-surface2 border text-text placeholder:text-textSoft/50 disabled:opacity-50 focus:outline-hidden focus:ring-2 focus:ring-accent/50 ${error ? 'border-danger' : 'border-border'}`}
           />
           <p id="totp-login-hint" className="text-xs text-textSoft text-center">
             {code.length > 0 && code.length < 6

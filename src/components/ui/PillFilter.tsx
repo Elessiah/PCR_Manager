@@ -24,7 +24,7 @@ export const PillFilter = React.forwardRef<HTMLDivElement, PillFilterProps>(
           className={cn(
             'px-3 py-1.5 text-sm rounded font-medium transition-colors',
             value === option.value
-              ? 'bg-surface shadow-sm text-text'
+              ? 'bg-surface shadow-xs text-text'
               : 'text-textMuted hover:text-text'
           )}
         >

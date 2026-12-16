@@ -12,7 +12,7 @@ describe('ReadField', () => {
 
   it('autorise le retour à la ligne d\'une valeur très longue (pas de débordement de la carte)', () => {
     render(<ReadField label="N°" value={'A'.repeat(50)} mono />)
-    expect(screen.getByText('A'.repeat(50))).toHaveClass('break-words', 'font-mono')
+    expect(screen.getByText('A'.repeat(50))).toHaveClass('wrap-break-word', 'font-mono')
     expect(screen.getByText('N°').parentElement).toHaveClass('min-w-0')
   })
 })

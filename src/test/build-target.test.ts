@@ -12,10 +12,20 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { transform } from 'esbuild';
-import { build, resolveConfig } from 'vite';
+import { build, resolveConfig, transformWithOxc } from 'vite';
 
 const ROOT = resolve(__dirname, '../..');
+
+/**
+ * Transforme `code` avec Oxc, le transformateur de Vite 8 (celui du build, à la place d'esbuild),
+ * pour la cible donnée. Échoue si Oxc signale une erreur ou un avertissement (syntaxe qu'il ne sait
+ * pas abaisser pour la cible).
+ */
+async function transformer(code: string, target: string | string[]): Promise<string> {
+  const resultat = await transformWithOxc(code, 'cible.js', { target, lang: 'js' });
+  expect(resultat.warnings ?? []).toEqual([]);
+  return resultat.code;
+}
 
 /** Fichiers .ts/.tsx de src/ (hors tests), lus récursivement. */
 function sourcesApplication(dir = join(ROOT, 'src')): Array<[string, string]> {
@@ -44,7 +54,7 @@ async function productionTarget(): Promise<string[]> {
 }
 
 /**
- * API absentes de Chrome 130 (MDN, colonne Chrome / WebView2) : esbuild transforme la syntaxe,
+ * API absentes de Chrome 130 (MDN, colonne Chrome / WebView2) : Oxc (Vite 8) transforme la syntaxe,
  * pas les API. Le bundle ne doit pas les appeler. À compléter si une API récente apparaît.
  */
 const API_APRES_CHROME_130: Array<[string, RegExp]> = [
@@ -61,6 +71,18 @@ const API_APRES_CHROME_130: Array<[string, RegExp]> = [
   ['Map / WeakMap getOrInsert', /\.getOrInsert(?:Computed)?\(/],
   ['Temporal', /\bTemporal\.(?:Now|PlainDate|PlainDateTime|ZonedDateTime|Instant|Duration)\b/],
 ];
+
+/**
+ * Syntaxes JavaScript absentes de Chrome 130 qu'Oxc abaisse pour la cible : leur présence dans le
+ * bundle prouverait que `build.target` n'a pas été appliqué. À compléter avec la cible.
+ */
+const SYNTAXE_APRES_CHROME_130: Array<[string, RegExp]> = [
+  ['déclaration using / await using (Chrome 134)', /(?:^|[;{}(\s])(?:await\s+)?using\s+[A-Za-z_$][\w$]*\s*=/],
+];
+
+function syntaxesRecentes(code: string): string[] {
+  return SYNTAXE_APRES_CHROME_130.filter(([, motif]) => motif.test(code)).map(([nom]) => nom);
+}
 
 /** API récentes trouvées dans `code` (noms lisibles, dans l'ordre de la liste). */
 function apiRecentes(code: string): string[] {
@@ -94,9 +116,9 @@ describe('cible de compilation du frontend (WebView2)', () => {
   });
 
   it('garde la syntaxe déjà connue de Chrome 130 (champs privés, ?., ??=)', async () => {
-    const { code } = await transform(
+    const code = await transformer(
       'export class A { #x = 1; get(o) { o.y ??= 2; return o?.z ?? this.#x; } }',
-      { target: await productionTarget(), format: 'esm' },
+      await productionTarget(),
     );
     expect(code).toContain('#x');
     expect(code).toContain('??=');
@@ -104,11 +126,11 @@ describe('cible de compilation du frontend (WebView2)', () => {
   });
 
   it('transforme `using` (Chrome 134), inconnu de Chrome 130', async () => {
-    const { code } = await transform(
-      'export function f(g) { using r = g(); return r.v; }',
-      { target: await productionTarget(), format: 'esm', loader: 'js' },
-    );
+    const source = 'export function f(g) { using r = g(); return r.v; }';
+    const code = await transformer(source, await productionTarget());
     expect(code).not.toMatch(/\busing\s+r\b/);
+    // Contrôle du contrôle : sans cible, Oxc garde `using` (le test ci-dessus voit bien la cible).
+    expect(await transformer(source, 'esnext')).toMatch(/\busing\s+r\b/);
   });
 });
 
@@ -122,6 +144,19 @@ describe('détection des API plus récentes que Chrome 130', () => {
     expect(apiRecentes('u8.setFromHex(s)')).toEqual(['Uint8Array base64 / hex (Chrome 140)']);
     expect(apiRecentes('m.getOrInsert(k, v)')).toEqual(['Map / WeakMap getOrInsert']);
     expect(apiRecentes('Temporal.Now.instant()')).toEqual(['Temporal']);
+  });
+
+  it('signale une déclaration using restée dans du code minifié, pas un identifiant homonyme', async () => {
+    expect(syntaxesRecentes('function f(g){using r=g();return r.v}')).toEqual([
+      'déclaration using / await using (Chrome 134)',
+    ]);
+    expect(syntaxesRecentes('async function f(g){await using r=g()}')).toEqual([
+      'déclaration using / await using (Chrome 134)',
+    ]);
+    expect(syntaxesRecentes('const using = 1; f(using); "using x = 1"; x.using=2')).toEqual([]);
+    // Ce qu'Oxc produit pour la cible ne contient plus la syntaxe.
+    const abaisse = await transformer('export function f(g) { using r = g(); return r.v; }', await productionTarget());
+    expect(syntaxesRecentes(abaisse)).toEqual([]);
   });
 
   it("n'en signale aucune dans du code ordinaire", () => {
@@ -214,6 +249,14 @@ describe('bundle de production : aucune API plus récente que Chrome 130', () =>
     expect(js.length).toBeGreaterThan(1000);
   });
 
+  it('le bundle livré ne contient aucune syntaxe plus récente que Chrome 130 (cible appliquée au build)', () => {
+    // Revue sécurité W4b : les tests de transformation ci-dessus vérifient Oxc seul. Ici, le bundle
+    // réellement produit : si un plugin ou une option court-circuitait `build.target`, une syntaxe
+    // plus récente que Chrome 130 y resterait. (Retransformer tout le bundle avec Oxc fait planter
+    // le diagnostic de Rolldown : recherche ciblée à la place.)
+    expect(syntaxesRecentes(js)).toEqual([]);
+  });
+
   it("le bundle n'appelle aucune API absente de Chrome 130", () => {
     expect(apiRecentes(js)).toEqual([]);
   });
@@ -224,13 +267,13 @@ describe('bundle de production : aucune API plus récente que Chrome 130', () =>
   });
 
   it("l'écran de démarrage n'utilise aucune syntaxe à transformer pour Chrome 130", async () => {
-    // Copié sans esbuild : une syntaxe plus récente que la cible y casserait l'écran censé
+    // Copié sans transformation : une syntaxe plus récente que la cible y casserait l'écran censé
     // afficher la raison d'un échec. Transformé pour la cible, il doit rester identique.
     const [cible, sansCible] = await Promise.all([
-      transform(splash, { target: await productionTarget(), loader: 'js' }),
-      transform(splash, { target: 'esnext', loader: 'js' }),
+      transformer(splash, await productionTarget()),
+      transformer(splash, 'esnext'),
     ]);
-    expect(cible.code).toBe(sansCible.code);
+    expect(cible).toBe(sansCible);
   });
 
   it('le bundle est construit en mode production (React sans avertissements de développement)', () => {

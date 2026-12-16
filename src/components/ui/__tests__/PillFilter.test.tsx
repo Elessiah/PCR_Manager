@@ -55,7 +55,7 @@ describe('PillFilter', () => {
 
     const pillA = screen.getByText('Option A') as HTMLButtonElement;
     expect(pillA).toHaveClass('bg-surface');
-    expect(pillA).toHaveClass('shadow-sm');
+    expect(pillA).toHaveClass('shadow-xs');
     expect(pillA).toHaveClass('text-text');
   });
 

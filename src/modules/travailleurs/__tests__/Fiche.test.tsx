@@ -121,7 +121,7 @@ describe('TravailleurFiche', () => {
     renderWithProviders(<TravailleurFiche />, { route: '/travailleurs/1' })
 
     const titre = await screen.findByRole('heading', { name: /Jean\s+Dupont/ })
-    expect(titre).toHaveClass('break-words')
+    expect(titre).toHaveClass('wrap-break-word')
     expect(titre.parentElement).toHaveClass('min-w-0')
   })
 

@@ -26,7 +26,7 @@ function Avatar({ name, size = 28 }: { name: string; size?: number }) {
   const hue = name.split('').reduce((acc, c) => acc + c.charCodeAt(0), 0) % 360;
   return (
     <span
-      className="inline-grid place-items-center rounded-full font-bold flex-shrink-0"
+      className="inline-grid place-items-center rounded-full font-bold shrink-0"
       style={{ width: size, height: size, background: `oklch(0.92 0.04 ${hue})`, color: `oklch(0.45 0.15 ${hue})`, fontSize: size * 0.4 }}
       data-testid={`avatar-${name}`}
     >{initials}</span>
@@ -104,7 +104,7 @@ export default function TravailleursList() {
   const habToLabel = (s: string) => s === 'validee' ? 'Validée' : s === 'partielle' ? 'Partielle' : 'Non validée';
 
   return (
-    <div className="space-y-4">
+    <div className="espace-y-4">
       <PageHead
         title="Travailleurs"
         sub={`${travailleurs.length} personnes suivies`}
@@ -132,7 +132,7 @@ export default function TravailleursList() {
           {filters.map(f => (
             <button key={f.value} onClick={() => setFilter(f.value)}
               className={`border-0 px-[11px] py-[5px] font-semibold text-[12.5px] rounded-sm ${
-                filter === f.value ? 'bg-surface text-text shadow-sm' : 'bg-transparent text-textMuted'
+                filter === f.value ? 'bg-surface text-text shadow-xs' : 'bg-transparent text-textMuted'
               }`}
               data-testid={`filter-pill-${f.value}`}>
               {f.label} <span className="font-mono text-[11.5px] opacity-60 ml-1.5">{f.count}</span>
@@ -231,7 +231,7 @@ function AddTravailleurModal({ onClose }: { onClose: () => void }) {
           (n° de sécurité sociale, RPPS, dosimétrie…) pourront être complétées depuis la fiche.
         </p>
 
-        <form noValidate onSubmit={handleSubmit} className="space-y-4">
+        <form noValidate onSubmit={handleSubmit} className="espace-y-4">
           <TravailleurFormFields
             values={form.values}
             errors={form.errors}

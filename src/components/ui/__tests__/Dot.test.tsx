@@ -20,31 +20,31 @@ describe('Dot', () => {
     it('applies ok variant classes', () => {
       render(<Dot variant="ok" data-testid="dot-ok" />);
       const dot = screen.getByTestId('dot-ok');
-      expect(dot).toHaveStyle({ backgroundColor: 'var(--ok)' });
+      expect(dot.style.backgroundColor).toBe('var(--ok)');
     });
 
     it('applies warn variant classes', () => {
       render(<Dot variant="warn" data-testid="dot-warn" />);
       const dot = screen.getByTestId('dot-warn');
-      expect(dot).toHaveStyle({ backgroundColor: 'var(--warn)' });
+      expect(dot.style.backgroundColor).toBe('var(--warn)');
     });
 
     it('applies danger variant classes', () => {
       render(<Dot variant="danger" data-testid="dot-danger" />);
       const dot = screen.getByTestId('dot-danger');
-      expect(dot).toHaveStyle({ backgroundColor: 'var(--danger)' });
+      expect(dot.style.backgroundColor).toBe('var(--danger)');
     });
 
     it('applies neutral variant classes', () => {
       render(<Dot variant="neutral" data-testid="dot-neutral" />);
       const dot = screen.getByTestId('dot-neutral');
-      expect(dot).toHaveStyle({ backgroundColor: 'var(--neutral)' });
+      expect(dot.style.backgroundColor).toBe('var(--neutral)');
     });
 
     it('uses neutral variant by default', () => {
       render(<Dot data-testid="dot-default" />);
       const dot = screen.getByTestId('dot-default');
-      expect(dot).toHaveStyle({ backgroundColor: 'var(--neutral)' });
+      expect(dot.style.backgroundColor).toBe('var(--neutral)');
     });
   });
 

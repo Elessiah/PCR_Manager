@@ -317,7 +317,7 @@ export default function Actions() {
   };
 
   return (
-    <div className="space-y-4">
+    <div className="espace-y-4">
       <PageHead
         title="Actions"
         sub="Toutes les échéances réglementaires à effectuer"
@@ -353,7 +353,7 @@ export default function Actions() {
               <TR>
                 <TD colSpan={7} className="text-center text-textSoft py-10">
                   {actifs ? (
-                    <div className="space-y-3">
+                    <div className="espace-y-3">
                       <p>Aucune action ne correspond aux filtres choisis.</p>
                       <Button size="sm" onClick={reinitialiser}>Réinitialiser les filtres</Button>
                     </div>

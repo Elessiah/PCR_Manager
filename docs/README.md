@@ -46,14 +46,14 @@ npx vite build
 
 | Couche | Technologie | Version |
 |--------|------------|---------|
-| **Frontend** | React | 18.2.0 |
-| | TypeScript | 5.3.0 |
-| | Vite | 5.0.0 |
-| | React Router | 6.20.0 |
-| | TanStack Query | 5.28.0 |
-| | Tailwind CSS | 3.4.0 |
-| | lucide-react | 0.344.0 |
-| | @tauri-apps/api | 2.0.0 |
+| **Frontend** | React | 19 |
+| | TypeScript | 6.0 |
+| | Vite | 8 |
+| | React Router | 8 |
+| | TanStack Query | 5 |
+| | Tailwind CSS | 4 |
+| | lucide-react | 1 |
+| | @tauri-apps/api | 2.12 |
 | **Backend** | Rust | 2021 edition |
 | | Tauri | 2 |
 | | rusqlite | 0.31 (bundled-sqlcipher-vendored-openssl) |
@@ -63,7 +63,7 @@ npx vite build
 | | directories | 5 |
 | | parking_lot | 0.12 |
 | | uuid | 1 |
-| **Tests** | Vitest | 1.1.0 |
+| **Tests** | Vitest | 5 |
 | | @testing-library/react | 14.2.0 |
 | | jsdom | 28.1.0 |
 

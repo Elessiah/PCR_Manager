@@ -53,7 +53,7 @@ interface SectionProps {
 // (`overflow-wrap: break-word` + `min-width: 0`).
 function ReadValue({ children, mono }: { children: React.ReactNode; mono?: boolean }) {
   return (
-    <div className={`min-w-0 break-words px-3 py-2 bg-surface2 border border-border rounded text-sm text-text${mono ? ' font-mono' : ''}`}>
+    <div className={`min-w-0 wrap-break-word px-3 py-2 bg-surface2 border border-border rounded text-sm text-text${mono ? ' font-mono' : ''}`}>
       {children || '—'}
     </div>
   );

@@ -89,7 +89,7 @@ export default function LogoSection({ etablissementId }: { etablissementId: numb
       <CardHead>
         <CardTitle>Logo</CardTitle>
       </CardHead>
-      <CardBody className="space-y-3">
+      <CardBody className="espace-y-3">
         <div className="flex items-center gap-4">
           <div className="w-32 h-20 border border-border rounded bg-surface2 flex items-center justify-center overflow-hidden">
             {logo ? (
@@ -98,7 +98,7 @@ export default function LogoSection({ etablissementId }: { etablissementId: numb
               <span className="text-xs text-textSoft">Aucun logo</span>
             )}
           </div>
-          <div className="space-y-2">
+          <div className="espace-y-2">
             <p className="text-xs text-textSoft">
               Imprimé en tête des PDF (évaluations des compétences). Image PNG ou JPEG, 512 Ko et 4000 × 4000 pixels au plus.
             </p>

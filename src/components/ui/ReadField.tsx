@@ -11,7 +11,7 @@ export const ReadField = React.forwardRef<HTMLDivElement, ReadFieldProps>(
   ({ label, value, mono, className, ...props }, ref) => (
     <div ref={ref} className={cn('flex flex-col gap-1.5 min-w-0', className)} {...props}>
       <div className="text-xs font-medium text-textMuted">{label}</div>
-      <div className={cn('text-sm text-text break-words', mono && 'font-mono')}>
+      <div className={cn('text-sm text-text wrap-break-word', mono && 'font-mono')}>
         {value || '–'}
       </div>
     </div>

@@ -35,7 +35,8 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
 export function ZoneVerrouillable({ children }: { children: React.ReactNode }) {
   const { isLocked } = useAuth();
   const contenuRef = useRef<HTMLDivElement>(null);
-  // `inert` (pas encore typé par React 18) : rien de cliquable ni de focalisable derrière l'écran.
+  // `inert` posé par le DOM (le code date de React 18, qui ne le typait pas) : rien de cliquable
+  // ni de focalisable derrière l'écran.
   useEffect(() => {
     const el = contenuRef.current;
     if (!el) return;

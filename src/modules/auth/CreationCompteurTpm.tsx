@@ -32,7 +32,7 @@ export default function CreationCompteurTpm({ onCree, onAnnuler }: Props) {
   }, [onCree]);
 
   return (
-    <div className="space-y-3 rounded-lg border border-border bg-surface2 p-4" aria-busy={enCours || undefined}>
+    <div className="espace-y-3 rounded-lg border border-border bg-surface2 p-4" aria-busy={enCours || undefined}>
       <p className="text-sm font-semibold text-text">Compteur de tentatives à créer</p>
       <p className="text-sm text-textSoft">
         Pour limiter les essais de code, PCR Manager compte les tentatives dans la puce de sécurité (TPM)

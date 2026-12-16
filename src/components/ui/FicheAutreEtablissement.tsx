@@ -18,7 +18,7 @@ export default function FicheAutreEtablissement({ etablissementId, retour, libel
   const proprietaire = etablissements.find((e) => e.id === etablissementId);
   return (
     <Card data-testid="fiche-autre-etablissement">
-      <CardBody className="space-y-3">
+      <CardBody className="espace-y-3">
         <p className="text-[14px] text-text">
           Cette fiche appartient à un autre établissement
           {proprietaire ? ` (« ${proprietaire.denomination.trim() || 'Établissement sans nom'} »)` : ''}.

@@ -2,7 +2,7 @@
 
 ## Pré-requis
 
-- **Node.js** 22.13+, 24 ou ≥ 26 (requis par Vitest 5 et ESLint 10 ; la CI utilise Node 24)
+- **Node.js** 22.22.2+, 24.15+ ou ≥ 26 (requis par jsdom 31, react-router 8, Vitest 5 et ESLint 10 ; la CI utilise Node 24)
 - **npm** ≥ 9.0.0
 - **Rust** stable (installer via [rustup](https://rustup.rs/))
 - Cible de build : Windows 11, installeur NSIS (.exe) avec WebView2 embarquée (le client macOS
@@ -143,7 +143,7 @@ Paramètres clés :
 
 Fichier : `vite.config.ts`
 
-- **Version** : Vite 7
+- **Version** : Vite 8 (Rolldown), plugin React 6
 - **Plugin React** : `@vitejs/plugin-react` pour JSX
 - **Dev server** :
   - Port : `1420`
@@ -392,8 +392,8 @@ Ces réglages sont faits par l'utilisateur, jamais par l'application.
 
 ## Stack technique
 
-- **Frontend** : React 18 + TypeScript + Tailwind
-- **Build** : Vite 7
+- **Frontend** : React 19 + TypeScript + Tailwind 4
+- **Build** : Vite 8
 - **Desktop** : Tauri 2
 - **Backend Rust** : SQLCipher (SQLite chiffré), Serde, crate `windows` (TPM, Windows Hello)
 - **Tests** : Vitest + Testing Library

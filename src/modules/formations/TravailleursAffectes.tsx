@@ -111,7 +111,7 @@ export default function TravailleursAffectes({ appareilId, designation }: { appa
           </Button>
         )}
       </CardHead>
-      <CardBody className="space-y-4">
+      <CardBody className="espace-y-4">
         {isLoading && <div className="text-[13px] text-textSoft">Chargement…</div>}
         {error && <div role="alert" className="text-[13px] text-danger">{getErrorMessage(error, 'Impossible de charger les travailleurs affectés')}</div>}
         {!isLoading && !error && affectes.length === 0 && (
@@ -120,7 +120,7 @@ export default function TravailleursAffectes({ appareilId, designation }: { appa
           </div>
         )}
         {affectes.length > 0 && (
-          <ul className="divide-y divide-border" aria-label={`Travailleurs affectés à ${designation}`}>
+          <ul className="divise-y" aria-label={`Travailleurs affectés à ${designation}`}>
             {affectes.map((t) => (
               <li key={t.id} className="flex items-center gap-3 py-2.5">
                 <button
@@ -141,7 +141,7 @@ export default function TravailleursAffectes({ appareilId, designation }: { appa
         )}
 
         {saisie && (
-          <fieldset className="border border-border rounded-md p-3 space-y-3" data-testid="saisie-groupee-formation" onKeyDown={surTouche}>
+          <fieldset className="border border-border rounded-md p-3 espace-y-3" data-testid="saisie-groupee-formation" onKeyDown={surTouche}>
             <legend id={legendId} className="px-1 text-[13px] font-semibold">Formation à {designation}</legend>
             <p className="text-[12.5px] text-textSoft">
               Cochez les travailleurs formés, puis saisissez la date de la formation. Une date déjà saisie est remplacée ;
@@ -157,7 +157,7 @@ export default function TravailleursAffectes({ appareilId, designation }: { appa
                 Cocher les travailleurs à former ({aFormer.length})
               </Button>
             )}
-            <div ref={premiereCaseRef} role="group" aria-labelledby={legendId} className="max-h-64 overflow-y-auto border border-border rounded bg-bg divide-y divide-border">
+            <div ref={premiereCaseRef} role="group" aria-labelledby={legendId} className="max-h-64 overflow-y-auto border border-border rounded bg-bg divise-y">
               {tous.map((t) => (
                 <label key={t.id} className="flex items-center gap-3 px-3 py-2 cursor-pointer hover:bg-surface">
                   <input

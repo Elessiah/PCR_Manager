@@ -349,11 +349,11 @@ export function SectionEditable({
           </Button>
         )}
       </CardHead>
-      <CardBody className={cn('space-y-3.5', bodyClassName)}>
+      <CardBody className={cn('espace-y-3.5', bodyClassName)}>
         <form
           id={idFormulaireSection(id)}
           noValidate
-          className="space-y-3.5"
+          className="espace-y-3.5"
           aria-labelledby={titreId}
           onSubmit={e => {
             e.preventDefault();

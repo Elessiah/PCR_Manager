@@ -88,7 +88,7 @@ export default function TotpSetupPage() {
   if (step === 'compteur') {
     return (
       <div className="min-h-screen bg-bg flex items-center justify-center p-4">
-        <div className="bg-surface border border-border rounded-xl shadow-xl w-full max-w-sm p-8 space-y-4">
+        <div className="bg-surface border border-border rounded-xl shadow-xl w-full max-w-sm p-8 espace-y-4">
           <div className="text-center text-2xl font-bold text-text">Configuration TOTP</div>
           <CreationCompteurTpm
             onCree={demarrer}
@@ -102,7 +102,7 @@ export default function TotpSetupPage() {
   if (step === 'error') {
     return (
       <div className="min-h-screen bg-bg flex items-center justify-center p-4">
-        <div className="bg-surface border border-border rounded-xl shadow-xl w-full max-w-sm p-8 space-y-4 text-center">
+        <div className="bg-surface border border-border rounded-xl shadow-xl w-full max-w-sm p-8 espace-y-4 text-center">
           <p className="text-danger text-sm">{error}</p>
           <button
             onClick={() => navigate(retour ?? '/login', { replace: true })}
@@ -117,17 +117,17 @@ export default function TotpSetupPage() {
 
   return (
     <div className="min-h-screen bg-bg flex items-center justify-center p-4">
-      <div className="bg-surface border border-border rounded-xl shadow-xl w-full max-w-sm p-8 space-y-6">
+      <div className="bg-surface border border-border rounded-xl shadow-xl w-full max-w-sm p-8 espace-y-6">
 
-        <div className="text-center space-y-1">
+        <div className="text-center espace-y-1">
           <div className="text-2xl font-bold text-text">Configuration TOTP</div>
           <div className="text-textSoft text-sm">Google Authenticator / Authy</div>
         </div>
 
         {/* QR code */}
-        <div className="space-y-3">
+        <div className="espace-y-3">
           <div className="flex justify-center">
-            <div className="bg-white p-3 rounded-xl shadow-sm">
+            <div className="bg-white p-3 rounded-xl shadow-xs">
               <QrCode data={qrUri} size={200} />
             </div>
           </div>
@@ -138,7 +138,7 @@ export default function TotpSetupPage() {
         </div>
 
         {/* Code de confirmation */}
-        <div className="space-y-3">
+        <div className="espace-y-3">
           <p className="text-sm text-textSoft text-center">
             Entrez le code affiché pour confirmer la configuration.
           </p>
@@ -162,7 +162,7 @@ export default function TotpSetupPage() {
             disabled={verifying}
             placeholder="123456"
             autoFocus
-            className={`w-full text-center text-3xl tracking-[0.5em] font-mono py-3 px-4 rounded-lg bg-surface2 border text-text placeholder:text-textSoft/50 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-accent/50 ${error ? 'border-danger' : 'border-border'}`}
+            className={`w-full text-center text-3xl tracking-[0.5em] font-mono py-3 px-4 rounded-lg bg-surface2 border text-text placeholder:text-textSoft/50 disabled:opacity-50 focus:outline-hidden focus:ring-2 focus:ring-accent/50 ${error ? 'border-danger' : 'border-border'}`}
           />
           <p id="totp-setup-hint" className="text-xs text-textSoft text-center">
             {code.length > 0 && code.length < 6

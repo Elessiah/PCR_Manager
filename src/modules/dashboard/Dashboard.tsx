@@ -857,7 +857,7 @@ export default function Dashboard() {
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="espace-y-6">
       <PageHead
         title="Tableau de bord"
         sub={`État réglementaire du service au ${todayFormatted}`}
@@ -1006,7 +1006,7 @@ export default function Dashboard() {
                 const IconComponent = src.icon;
                 return (
                   <div key={src.key} className="flex items-center gap-2.5">
-                    <div className="w-7 h-7 rounded-md bg-surface2 border border-border grid place-items-center text-textMuted flex-shrink-0">
+                    <div className="w-7 h-7 rounded-md bg-surface2 border border-border grid place-items-center text-textMuted shrink-0">
                       <IconComponent size={14} />
                     </div>
                     <div className="flex-1 text-sm font-medium">{src.label}</div>
@@ -1182,7 +1182,7 @@ export default function Dashboard() {
             )}
 
             {exportCode && (
-              <div className="space-y-4">
+              <div className="espace-y-4">
                 <div className="flex items-center justify-between mb-4">
                   <h2 id="export-titre" className="text-lg font-semibold">Exporter les données</h2>
                   <button
@@ -1207,7 +1207,7 @@ export default function Dashboard() {
                     {exportDocumentsVolumineux} document(s) joint(s) trop volumineux (plus de 50 Mo, la limite d'un document joint) n'ont pas été inclus dans la sauvegarde.
                     Les autres données et documents sont bien exportés. Compressez ces documents puis joignez-les de nouveau depuis les fiches concernées.
                     {exportDocumentsExclus.length > 0 && (
-                      <ul className="mt-2 list-disc pl-5 space-y-0.5 max-h-40 overflow-y-auto" data-testid="export-documents-exclus">
+                      <ul className="mt-2 list-disc pl-5 espace-y-0.5 max-h-40 overflow-y-auto" data-testid="export-documents-exclus">
                         {exportDocumentsExclus.map((d, i) => <li key={i}>{d}</li>)}
                       </ul>
                     )}
@@ -1299,7 +1299,7 @@ export default function Dashboard() {
                 onCancel={handleCancelConflits}
               />
             ) : !importSuccess ? (
-              <form noValidate onSubmit={handleImport} className="space-y-4">
+              <form noValidate onSubmit={handleImport} className="espace-y-4">
                 {/* Sémantique réelle (export_import.rs) : INSERT OR IGNORE par identifiant, dans une transaction. */}
                 <p className="text-xs text-textSoft" data-testid="import-help">
                   Les données du fichier (tous les établissements de la sauvegarde) s'ajoutent à celles déjà présentes sur ce poste. Un élément qui existe déjà
@@ -1396,12 +1396,12 @@ export default function Dashboard() {
                 </button>
               </form>
             ) : (
-              <div className="space-y-4">
+              <div className="espace-y-4">
                 <div className="p-3 bg-green-50 border border-green-200 rounded-md text-xs text-green-800">
                   <strong>✓ Import réussi</strong>
                 </div>
 
-                <div className="text-xs space-y-2">
+                <div className="text-xs espace-y-2">
                   {importSuccess.etablissements_added > 0 && (
                     <p>{importSuccess.etablissements_added} établissement(s) importé(s)</p>
                   )}
@@ -1471,7 +1471,7 @@ export default function Dashboard() {
                 </div>
 
                 {(importSuccess.appareils_non_rattaches?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 espace-y-1">
                     <p className="font-semibold">
                       Appareil(s) non rattaché(s) : {importSuccess.appareils_non_rattaches.join(', ')}
                     </p>
@@ -1484,7 +1484,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.appareils_numero_serie_en_double?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1" data-testid="import-numero-serie-en-double">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 espace-y-1" data-testid="import-numero-serie-en-double">
                     <p className="font-semibold">
                       Appareil(s) non importé(s), numéro de série déjà attribué : {importSuccess.appareils_numero_serie_en_double?.join(', ')}
                     </p>
@@ -1496,7 +1496,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.travailleurs_non_rattaches?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 espace-y-1">
                     <p className="font-semibold">
                       Travailleur(s) non rattaché(s) : {importSuccess.travailleurs_non_rattaches.join(', ')}
                     </p>
@@ -1509,7 +1509,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.lignes_orphelines ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 espace-y-1">
                     <p className="font-semibold">
                       {importSuccess.lignes_orphelines} ligne(s) du fichier non importée(s)
                     </p>
@@ -1521,7 +1521,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.appareils_hors_limites?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 espace-y-1">
                     <p className="font-semibold">
                       Appareil(s) aux contrôles ou vérifications trop nombreux : {importSuccess.appareils_hors_limites.join(', ')}
                     </p>
@@ -1533,7 +1533,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.dates_non_reprises?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 espace-y-1">
                     <p className="font-semibold">
                       Date(s) non reprise(s) pour : {importSuccess.dates_non_reprises.join(', ')}
                     </p>
@@ -1545,7 +1545,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.numeros_dosimetrie_non_repris?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 espace-y-1">
                     <p className="font-semibold">
                       Numéro(s) de dosimétrie non repris pour : {importSuccess.numeros_dosimetrie_non_repris.join(', ')}
                     </p>
@@ -1557,7 +1557,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.mises_en_service_non_reprises?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1" data-testid="import-mises-en-service-non-reprises">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 espace-y-1" data-testid="import-mises-en-service-non-reprises">
                     <p className="font-semibold">
                       Date(s) de mise en service non reprise(s) pour : {importSuccess.mises_en_service_non_reprises?.join(', ')}
                     </p>
@@ -1569,7 +1569,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.externes_planifies_en_double?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 espace-y-1">
                     <p className="font-semibold">
                       Contrôle(s) externe(s) en double : {importSuccess.externes_planifies_en_double.join(', ')}
                     </p>
@@ -1581,7 +1581,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.controles_a_verifier?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 espace-y-1">
                     <p className="font-semibold">
                       Contrôle(s) à vérifier : {importSuccess.controles_a_verifier.join(', ')}
                     </p>
@@ -1593,7 +1593,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.grilles_non_rattachees?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1" data-testid="import-grilles-non-rattachees">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 espace-y-1" data-testid="import-grilles-non-rattachees">
                     <p className="font-semibold">
                       Grille(s) de vérification technique interne non importée(s) : {importSuccess.grilles_non_rattachees?.join(', ')}
                     </p>
@@ -1605,7 +1605,7 @@ export default function Dashboard() {
                 )}
 
                 {(importSuccess.verifications_a_verifier?.length ?? 0) > 0 && (
-                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 space-y-1">
+                  <div role="alert" className="text-xs rounded-md border border-warnBorder bg-warnBg text-warn p-3 espace-y-1">
                     <p className="font-semibold">
                       Vérification(s) à vérifier : {importSuccess.verifications_a_verifier.join(', ')}
                     </p>

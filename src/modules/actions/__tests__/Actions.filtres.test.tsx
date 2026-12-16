@@ -229,7 +229,7 @@ describe('Actions — filtres statut et catégorie (lot U)', () => {
     const ligne = screen.getByText('À former : Arceau').closest('tr')!;
     const badge = within(ligne).getByTitle('Travailleurs');
     expect(badge).toHaveTextContent('Formation appareil');
-    expect(badge.querySelector('[aria-hidden="true"]')).toHaveStyle({ backgroundColor: 'var(--dom-travailleurs)' });
+    expect((badge.querySelector('[aria-hidden="true"]') as HTMLElement).style.backgroundColor).toBe('var(--dom-travailleurs)');
   });
   it('filtres_etatActif_marqueVisibleSansCouleur', async () => {
     await rendre();

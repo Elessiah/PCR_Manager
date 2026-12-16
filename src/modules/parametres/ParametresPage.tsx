@@ -111,7 +111,7 @@ function Confirmation({ methodes, action, onConfirme, onAnnuler }: {
       aria-labelledby="confirmation-titre"
       className="fixed top-0 right-0 bottom-0 left-0 z-50 bg-black/40 flex items-center justify-center p-4"
     >
-      <div className="bg-surface border border-border rounded-xl shadow-xl w-full max-w-sm p-6 space-y-4">
+      <div className="bg-surface border border-border rounded-xl shadow-xl w-full max-w-sm p-6 espace-y-4">
         <h2 id="confirmation-titre" className="text-lg font-semibold">Confirmez votre identité</h2>
         <p className="text-sm text-textSoft">
           Pour {LIBELLES_ACTION[action]}, confirmez avec une méthode de connexion active.
@@ -198,7 +198,7 @@ function CapturesEcran() {
   };
 
   return (
-    <section aria-labelledby="parametres-ecran" aria-busy={exclure === undefined && !erreurLecture} className="bg-surface border border-border rounded-lg p-5 space-y-3">
+    <section aria-labelledby="parametres-ecran" aria-busy={exclure === undefined && !erreurLecture} className="bg-surface border border-border rounded-lg p-5 espace-y-3">
       <h2 id="parametres-ecran" className="text-base font-semibold">Écran</h2>
       {exclure === undefined && !erreurLecture && (
         <p className="text-sm text-textSoft">Chargement du réglage…</p>
@@ -225,7 +225,7 @@ function CapturesEcran() {
               aria-busy={enCours}
               onChange={e => { void changer(e.target.checked); }}
               aria-describedby="captures-ecran-aide"
-              className="mt-0.5 w-4 h-4 accent-accent cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              className="mt-0.5 w-4 h-4 accent-accent cursor-pointer focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             />
             <span className="font-medium">Masquer PCR Manager dans les captures et le partage d'écran (recommandé)</span>
           </label>
@@ -298,10 +298,10 @@ export default function ParametresPage() {
   const derniere = nbActives <= 1;
 
   return (
-    <div className="space-y-6 max-w-3xl">
+    <div className="espace-y-6 max-w-3xl">
       <h1 className="text-2xl font-bold tracking-tight">Paramètres</h1>
 
-      <section aria-labelledby="parametres-connexion" className="bg-surface border border-border rounded-lg p-5 space-y-4">
+      <section aria-labelledby="parametres-connexion" className="bg-surface border border-border rounded-lg p-5 espace-y-4">
         <h2 id="parametres-connexion" className="text-base font-semibold">Connexion</h2>
         {erreurMethodes && (
           <p role="alert" className="text-danger text-sm">Impossible de lire les méthodes de connexion.</p>
@@ -312,7 +312,7 @@ export default function ParametresPage() {
               Chaque méthode active suffit pour ouvrir PCR Manager ; il en reste toujours au moins une.
               Avec les deux, la protection est celle de la plus faible.
             </p>
-            <ul className="divide-y divide-border border border-border rounded-md">
+            <ul className="divise-y border border-border rounded-md">
               <li className="flex items-center gap-3 px-4 py-3">
                 <div className="flex-1">
                   <div className="text-sm font-medium">Windows Hello</div>
@@ -398,7 +398,7 @@ export default function ParametresPage() {
         )}
       </section>
 
-      <section aria-labelledby="parametres-sauvegarde" className="bg-surface border border-border rounded-lg p-5 space-y-3">
+      <section aria-labelledby="parametres-sauvegarde" className="bg-surface border border-border rounded-lg p-5 espace-y-3">
         <h2 id="parametres-sauvegarde" className="text-base font-semibold">Sauvegarde</h2>
         {sauvegarde && (
           <>

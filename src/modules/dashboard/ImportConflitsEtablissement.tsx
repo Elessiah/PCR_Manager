@@ -130,7 +130,7 @@ function TableSimple({ titre, lignes, importes, loading, choisir }: {
                         aria-label={`${l.libelle} : garder la valeur actuelle, ${l.actuel}`}
                         className="mt-0.5"
                       />
-                      <span className="break-words">{l.actuel}</span>
+                      <span className="wrap-break-word">{l.actuel}</span>
                     </label>
                   </td>
                   <td className="py-2">
@@ -144,7 +144,7 @@ function TableSimple({ titre, lignes, importes, loading, choisir }: {
                         aria-label={`${l.libelle} : prendre la valeur importée, ${l.importe}`}
                         className="mt-0.5"
                       />
-                      <span className="break-words">{l.importe}</span>
+                      <span className="wrap-break-word">{l.importe}</span>
                     </label>
                   </td>
                 </tr>
@@ -180,7 +180,7 @@ function Valeur({ champ, valeur, avertir }: { champ: ChampConflitEtablissement; 
   if (valeur === null) {
     return <span className="italic text-textMuted">(vide){avertir ? SUFFIXE_EFFACE : ''}</span>;
   }
-  return <span className="break-words">{texteValeur(champ, valeur)}</span>;
+  return <span className="wrap-break-word">{texteValeur(champ, valeur)}</span>;
 }
 
 interface Props {
@@ -274,8 +274,8 @@ export function ImportConflitsEtablissement({
   const btnSecondaire = 'px-3 py-1.5 text-xs font-semibold border border-border rounded-md hover:bg-surface2 disabled:opacity-50';
 
   return (
-    <form noValidate onSubmit={handleSubmit} className="space-y-4" data-testid="import-conflits">
-      <h3 ref={titreRef} tabIndex={-1} className="text-sm font-semibold outline-none">
+    <form noValidate onSubmit={handleSubmit} className="espace-y-4" data-testid="import-conflits">
+      <h3 ref={titreRef} tabIndex={-1} className="text-sm font-semibold outline-hidden">
         {conflits.length > 0 ? 'Établissement : valeurs différentes' : 'Valeurs différentes'}
       </h3>
       {conflits.length > 0 ? (

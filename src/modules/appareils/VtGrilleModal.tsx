@@ -235,7 +235,7 @@ export function VtGrilleModal({ appareil, grille, observations: observationsInit
 
   return (
     <ModalShell title={grille ? 'Modifier la vérification technique interne' : 'Vérification technique interne — grille'} onClose={onClose} wide dirty={modifiee}>
-      <form onSubmit={handleSubmit} className="space-y-5" noValidate>
+      <form onSubmit={handleSubmit} className="espace-y-5" noValidate>
         <p className="text-[12.5px] text-textMuted">Appareil contrôlé : <strong>{appareil.designation}</strong>. Tous les champs sont obligatoires, sauf les observations.</p>
         <div className="grid grid-cols-2 gap-3">
           <FormField label="Date" required hint="Ex. 15/03/2025. Ne peut pas être dans le futur." error={shown('date_realisation')}>
@@ -248,7 +248,7 @@ export function VtGrilleModal({ appareil, grille, observations: observationsInit
         </datalist>
         {texte('salle', 'Salle', "Lieu d'utilisation de l'appareil, modifiable pour cette vérification.")}
 
-        <fieldset className="space-y-3">
+        <fieldset className="espace-y-3">
           <legend className="text-[13px] font-semibold mb-1">Détecteur utilisé</legend>
           <div className="grid grid-cols-2 gap-3">
             {texte('detecteur_marque', 'Marque')}
@@ -260,7 +260,7 @@ export function VtGrilleModal({ appareil, grille, observations: observationsInit
           </div>
         </fieldset>
 
-        <fieldset className="space-y-3">
+        <fieldset className="espace-y-3">
           <legend className="text-[13px] font-semibold mb-1">Réglages appliqués</legend>
           <div className="grid grid-cols-2 gap-3">
             {texte('reglage_distance', 'Distance foyer / diffuseur', 'Ex. 1 m')}
@@ -270,7 +270,7 @@ export function VtGrilleModal({ appareil, grille, observations: observationsInit
           </div>
         </fieldset>
 
-        <fieldset className="space-y-3">
+        <fieldset className="espace-y-3">
           <legend className="text-[13px] font-semibold mb-1">Résultats (µSv/h)</legend>
           <div className="grid grid-cols-2 gap-3">
             {VT_DOSES.map(d => (
@@ -283,7 +283,7 @@ export function VtGrilleModal({ appareil, grille, observations: observationsInit
 
         <fieldset>
           <legend className="text-[13px] font-semibold mb-2">Autres contrôles — C : conforme, NC : non concerné, AR : à réaliser</legend>
-          <div className="divide-y divide-border border border-border rounded-md">
+          <div className="divise-y border border-border rounded-md">
             {VT_ITEMS.map(item => {
               const err = shown(`item_${item.code}`);
               return (

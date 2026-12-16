@@ -33,7 +33,7 @@ export function Pastille({ couleur }: { couleur: string }) {
   return (
     <span
       aria-hidden="true"
-      className="inline-block w-2 h-2 rounded-full flex-shrink-0"
+      className="inline-block w-2 h-2 rounded-full shrink-0"
       style={{ backgroundColor: couleur }}
     />
   );
@@ -65,10 +65,10 @@ function Pill({ actif, onClick, count, variante, couleur, fort, children }: Pill
         // Sans résultat : texte atténué (contraste AA conservé), jamais masqué.
         count === 0 && !actif ? 'text-textMuted' : 'text-text',
         fort || actif ? 'font-semibold' : 'font-medium',
-        actif ? cn(ACTIF[variante], 'shadow-sm') : 'bg-surface border-border hover:bg-surfaceHover',
+        actif ? cn(ACTIF[variante], 'shadow-xs') : 'bg-surface border-border hover:bg-surfaceHover',
       )}
     >
-      {actif && <Check size={12} strokeWidth={3} aria-hidden="true" className="flex-shrink-0" />}
+      {actif && <Check size={12} strokeWidth={3} aria-hidden="true" className="shrink-0" />}
       {couleur && <Pastille couleur={couleur} />}
       {children} <span className="font-mono text-[11.5px] text-textMuted tabular-nums">{count}</span>
     </button>
@@ -88,9 +88,9 @@ interface Props {
 
 export function ActionFiltersBar({ filtres, compteStatut, compteCategorie, nombreResultats, actifs, onStatut, onCategorie, onReinitialiser }: Props) {
   return (
-    <div className="bg-surface border border-border rounded p-3 space-y-3 min-w-0">
+    <div className="bg-surface border border-border rounded p-3 espace-y-3 min-w-0">
       <div className="flex flex-wrap items-start gap-x-3 gap-y-1.5">
-        <span id="filtre-statut-titre" className="w-[78px] flex-shrink-0 pt-[5px] text-[11.5px] font-semibold uppercase tracking-wide text-textMuted">
+        <span id="filtre-statut-titre" className="w-[78px] shrink-0 pt-[5px] text-[11.5px] font-semibold uppercase tracking-wide text-textMuted">
           Statut
         </span>
         <div role="group" aria-labelledby="filtre-statut-titre" className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
@@ -110,10 +110,10 @@ export function ActionFiltersBar({ filtres, compteStatut, compteCategorie, nombr
       </div>
 
       <div className="flex flex-wrap items-start gap-x-3 gap-y-1.5">
-        <span id="filtre-categorie-titre" className="w-[78px] flex-shrink-0 pt-[5px] text-[11.5px] font-semibold uppercase tracking-wide text-textMuted">
+        <span id="filtre-categorie-titre" className="w-[78px] shrink-0 pt-[5px] text-[11.5px] font-semibold uppercase tracking-wide text-textMuted">
           Catégorie
         </span>
-        <div role="group" aria-labelledby="filtre-categorie-titre" className="space-y-2 min-w-0 flex-1">
+        <div role="group" aria-labelledby="filtre-categorie-titre" className="espace-y-2 min-w-0 flex-1">
           <div>
             <Pill actif={filtres.categorie === 'toutes'} onClick={() => onCategorie('toutes')} count={compteCategorie.toutes} variante="accent">
               Toutes

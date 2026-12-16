@@ -294,12 +294,12 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
     },
   ];
   return (
-    <div className="space-y-4">
+    <div className="espace-y-4">
       <Card>
         <CardHead>
           <CardTitle>Items d'habilitation</CardTitle>
         </CardHead>
-        <CardBody className="space-y-0">
+        <CardBody className="espace-y-0">
           {habItems.map((item, i) => (
             <div
               key={item.id}
@@ -402,7 +402,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
         <CardHead>
           <CardTitle>Appareils et formation</CardTitle>
         </CardHead>
-        <CardBody className="space-y-4">
+        <CardBody className="espace-y-4">
           {appareilsAssignes.length > 0 && chargementFormations ? (
             <div className="text-[13px] text-textSoft">Chargement des formations…</div>
           ) : appareilsAssignes.length > 0 && erreurFormations ? (
@@ -410,7 +410,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
               {getErrorMessage(erreurFormations, 'Impossible de charger les dates de formation aux appareils')}
             </div>
           ) : appareilsAssignes.length > 0 ? (
-            <ul className="divide-y divide-border -my-3" aria-label="Appareils assignés et formation">
+            <ul className="divise-y -my-3" aria-label="Appareils assignés et formation">
               {appareilsAssignes.map(appareil => (
                 <FormationAppareilLigne
                   key={appareil.id}
@@ -431,7 +431,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
           {availableAppareils.length > 0 && (
             <>
               <div className="border-t border-border" />
-              <div className="space-y-3">
+              <div className="espace-y-3">
                 <label className="block text-[13px] font-semibold text-textMuted">
                   Ajouter des appareils
                 </label>
@@ -444,7 +444,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
                     placeholder="Rechercher un appareil..."
                     value={appareilSearchQuery}
                     onChange={(e) => setAppareilSearchQuery(e.target.value)}
-                    className="w-full pl-9 pr-3 py-2 bg-bg border border-border rounded text-[13px] placeholder:text-textMuted focus:outline-none focus:border-accent"
+                    className="w-full pl-9 pr-3 py-2 bg-bg border border-border rounded text-[13px] placeholder:text-textMuted focus:outline-hidden focus:border-accent"
                   />
                 </div>
 
@@ -466,7 +466,7 @@ export default function HabilitationTab({ travailleurId }: HabilitationTabProps)
                             }}
                             className="w-4 h-4 rounded cursor-pointer accent-accent"
                           />
-                          <Monitor size={14} className="text-textMuted flex-shrink-0" />
+                          <Monitor size={14} className="text-textMuted shrink-0" />
                           <span className="text-[13px] flex-1 min-w-0">{appareil.designation}</span>
                         </label>
                         {index < filtered.length - 1 && <div className="border-b border-border" />}
@@ -677,7 +677,7 @@ export function EditModalDosimetrie({
           </button>
         </div>
 
-        <form noValidate onSubmit={handleSubmit} className="space-y-4">
+        <form noValidate onSubmit={handleSubmit} className="espace-y-4">
           <FormField
             label="Date d'inscription"
             required
@@ -797,7 +797,7 @@ function EditModalDateItem({
           </button>
         </div>
 
-        <form noValidate onSubmit={handleSubmit} className="space-y-4">
+        <form noValidate onSubmit={handleSubmit} className="espace-y-4">
           <FormField
             label="Date de réalisation"
             hint={`${DATE_REALISATION_HINT} Renouvellement tous les ${config.renewalYears} ans.`}
@@ -883,7 +883,7 @@ function VisiteMedicaleModeduree({ habilitation, onSave, isLoading, travailleurI
   };
 
   return (
-    <form noValidate onSubmit={handleSubmit} className="space-y-4">
+    <form noValidate onSubmit={handleSubmit} className="espace-y-4">
       <FormField label="Date de visite" required hint="Ex. 15/03/2025" error={attempted || visitTouched ? visitError : null}>
         <DateInput value={visitDate} onChange={setVisitDate} onBlur={() => setVisitTouched(true)} max={todayIso()} autoFocus />
       </FormField>
@@ -971,7 +971,7 @@ function VisiteMedicaleModeDateDirecte({ habilitation, onSave, isLoading, travai
   };
 
   return (
-    <form noValidate onSubmit={handleSubmit} className="space-y-4">
+    <form noValidate onSubmit={handleSubmit} className="espace-y-4">
       <FormField label="Date de visite" required hint="Ex. 15/03/2025" error={attempted || touched.visit ? visitError : null}>
         <DateInput
           value={visitDate}
@@ -1035,7 +1035,7 @@ function EditModalVisiteMedicale({ isOpen, habilitation, onClose, onSave, isLoad
             <X className="w-5 h-5" />
           </button>
         </div>
-        <div className="space-y-4">
+        <div className="espace-y-4">
           <div className="flex gap-4">
             <label className="flex items-center gap-2 cursor-pointer">
               <input type="radio" checked={mode === 'duree'} onChange={() => setMode('duree')} className="w-4 h-4" />
@@ -1111,7 +1111,7 @@ function AlerteDelaiConfirmModal({
   if (!pending) return null;
 
   return (
-    <div style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex z-[60] overflow-y-auto p-4">
+    <div style={{ marginTop: 0 }} className="fixed inset-0 bg-black/50 flex z-60 overflow-y-auto p-4">
       <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="bg-surface rounded-lg shadow-lg w-[480px] p-6 m-auto">
         <div className="flex items-center justify-between mb-4">
           <h2 id={titleId} className="text-lg font-semibold">Délai d'alerte modifié</h2>
@@ -1120,7 +1120,7 @@ function AlerteDelaiConfirmModal({
           </button>
         </div>
 
-        <div className="space-y-4">
+        <div className="espace-y-4">
           <p className="text-sm text-textMuted">
             Vous avez changé le délai d'alerte «&nbsp;À prévoir&nbsp;» pour&nbsp;
             <span className="font-medium text-text">{pending.itemLabel}</span>&nbsp;:
@@ -1131,13 +1131,13 @@ function AlerteDelaiConfirmModal({
             Souhaitez-vous appliquer ce nouveau délai à&nbsp;:
           </p>
 
-          <div className="space-y-3">
+          <div className="espace-y-3">
             <button
               onClick={onAllWorkers}
               disabled={isLoading}
               className="w-full flex items-start gap-4 p-4 rounded-lg border border-border hover:border-accent hover:bg-surface2 transition-colors text-left disabled:opacity-50"
             >
-              <div className="w-9 h-9 rounded-full bg-accentSoft flex items-center justify-center flex-shrink-0 mt-0.5">
+              <div className="w-9 h-9 rounded-full bg-accentSoft flex items-center justify-center shrink-0 mt-0.5">
                 <Users className="w-4 h-4 text-accent" />
               </div>
               <div>
@@ -1153,7 +1153,7 @@ function AlerteDelaiConfirmModal({
               disabled={isLoading}
               className="w-full flex items-start gap-4 p-4 rounded-lg border border-border hover:border-accent hover:bg-surface2 transition-colors text-left disabled:opacity-50"
             >
-              <div className="w-9 h-9 rounded-full bg-warnBg flex items-center justify-center flex-shrink-0 mt-0.5">
+              <div className="w-9 h-9 rounded-full bg-warnBg flex items-center justify-center shrink-0 mt-0.5">
                 <Star className="w-4 h-4 text-warn" />
               </div>
               <div>

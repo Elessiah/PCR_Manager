@@ -97,8 +97,8 @@ export function ImportRattachementEtablissements({ aRattacher, poste, initiaux =
   };
 
   return (
-    <form noValidate onSubmit={handleSubmit} className="space-y-4" data-testid="import-rattachement">
-      <h3 ref={titreRef} tabIndex={-1} className="text-sm font-semibold outline-none">
+    <form noValidate onSubmit={handleSubmit} className="espace-y-4" data-testid="import-rattachement">
+      <h3 ref={titreRef} tabIndex={-1} className="text-sm font-semibold outline-hidden">
         {aRattacher.length > 1 ? 'Établissements à placer' : 'Établissement à placer'}
       </h3>
       <p className="text-xs text-textSoft">
@@ -119,11 +119,11 @@ export function ImportRattachementEtablissements({ aRattacher, poste, initiaux =
         return (
           <fieldset
             key={e.ligne}
-            className={`border rounded-md p-3 space-y-2 ${err ? 'border-danger' : 'border-border'}`}
+            className={`border rounded-md p-3 espace-y-2 ${err ? 'border-danger' : 'border-border'}`}
             aria-describedby={err ? `${id}-erreur` : undefined}
             data-testid={id}
           >
-            <legend className="px-1 text-xs font-semibold break-words">
+            <legend className="px-1 text-xs font-semibold wrap-break-word">
               « {e.denomination} »{e.siret ? ` (SIRET ${e.siret})` : ''}
             </legend>
             {e.meme_siret !== null && (
@@ -132,7 +132,7 @@ export function ImportRattachementEtablissements({ aRattacher, poste, initiaux =
             {e.meme_siret === null && e.meme_nom !== null && (
               <p className="text-xs text-textMuted">Même nom que « {nomPoste(e.meme_nom)} » de ce poste, mais un autre SIRET.</p>
             )}
-            <div className="space-y-1">
+            <div className="espace-y-1">
               <label className="flex items-center text-xs cursor-pointer">
                 <input
                   id={`${id}-fusionner`}
@@ -157,7 +157,7 @@ export function ImportRattachementEtablissements({ aRattacher, poste, initiaux =
                 ))}
               </select>
             </div>
-            <div className="space-y-1">
+            <div className="espace-y-1">
               <label className="flex items-center text-xs cursor-pointer">
                 <input
                   id={`${id}-creer`}

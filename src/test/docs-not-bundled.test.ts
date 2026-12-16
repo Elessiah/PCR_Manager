@@ -19,8 +19,6 @@ const SCANNED_FILES = [
   'vitest.e2e.config.ts',
   'vite-app-version.ts',
   'build-target.ts',
-  'tailwind.config.ts',
-  'postcss.config.js',
   'eslint.config.js',
   'src-tauri/build.rs',
 ];

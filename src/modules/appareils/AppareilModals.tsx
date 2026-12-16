@@ -80,7 +80,7 @@ export function ModalShell({ title, onClose, children, wide, dirty }: {
           role="dialog"
           aria-modal="true"
           aria-label={title}
-          className={`bg-surface rounded-xl shadow-xl w-full ${wide ? 'max-w-lg' : 'max-w-md'} p-6 space-y-4 m-auto`}
+          className={`bg-surface rounded-xl shadow-xl w-full ${wide ? 'max-w-lg' : 'max-w-md'} p-6 espace-y-4 m-auto`}
           onClick={e => e.stopPropagation()}
         >
           <div className="flex items-center justify-between">
@@ -296,7 +296,7 @@ export function ChampsAppareil({ values, set, blur, erreur, champs = APPAREIL_CH
           values.utilisationPartagee ? 'bg-accent' : 'bg-border',
         ].join(' ')}>
           <span className={[
-            'absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform duration-200',
+            'absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow-xs transition-transform duration-200',
             values.utilisationPartagee ? 'translate-x-4' : 'translate-x-0',
           ].join(' ')} />
         </span>
@@ -382,7 +382,7 @@ export function AppareilFormModal({ onClose }: { onClose: () => void }) {
 
   return (
     <ModalShell title="Ajouter un appareil" onClose={onClose}>
-      <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+      <form onSubmit={handleSubmit} className="espace-y-4" noValidate>
         <ChampsAppareil values={values} set={set} blur={blur} erreur={shown} autoFocus />
         <FormError>{submitError}</FormError>
         <FormActions onCancel={onClose} pending={mutation.isPending} submitLabel="Ajouter" />
@@ -480,7 +480,7 @@ export function VerificationFormModal({ appareilId, type: typeImpose, verificati
       title={verification ? `Modifier la ${verificationTypeLabel(type).toLowerCase()}` : typeImpose ? `${verificationTypeLabel(type)} — saisie simple` : 'Nouvelle vérification technique'}
       onClose={onClose}
     >
-      <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+      <form onSubmit={handleSubmit} className="espace-y-4" noValidate>
         {!typeImpose && !verification && (
           <FormField label="Type de vérification" required>
             <Select id="verif-type" value={type} onChange={e => setType(e.target.value)} autoFocus>
@@ -580,7 +580,7 @@ export function ControleExterneModal({ appareilId, onClose }: { appareilId: numb
 
   return (
     <ModalShell title="Nouveau contrôle qualité externe" onClose={onClose}>
-      <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+      <form onSubmit={handleSubmit} className="espace-y-4" noValidate>
         <FormField label="Date de réalisation" required hint={hint} error={shownErr}>
           <DateInput
             id="cqext-dateRealisation"
@@ -703,7 +703,7 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
       <p className="text-[13px] text-textSoft">
         {libelle} · échéance le <span className="font-mono">{formatDateFr(echeance ?? controle.date_echeance)}</span>
       </p>
-      <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+      <form onSubmit={handleSubmit} className="espace-y-4" noValidate>
         <FormField label="Date de réalisation" required hint="Date à laquelle le contrôle a été fait. Ex. 15/03/2025." error={shownErr}>
           <DateInput
             id="cqint-dateRealisation"
@@ -735,7 +735,7 @@ export function ControleInterneRealisationModal({ controle: snapshot, libelle, e
         )}
         <FormError>{submitError}</FormError>
         {confirmAnnulation && (
-          <div role="alert" className="rounded-md border border-border bg-surfaceHover p-3 text-[13px] space-y-2">
+          <div role="alert" className="rounded-md border border-border bg-surfaceHover p-3 text-[13px] espace-y-2">
             <p>Le contrôle repasse en « Planifié » : la date, « réalisé par » et le résultat saisis seront effacés. Continuer ?</p>
             <div className="flex gap-2">
               <Button type="button" variant="dangerGhost" size="sm" onClick={() => { setSubmitError(null); mutation.mutate(false); }} disabled={mutation.isPending}>

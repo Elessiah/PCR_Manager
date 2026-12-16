@@ -2,11 +2,11 @@
 
 ## Bootstrap
 
-React 18 est initialisé dans `src/main.tsx` avec `ReactDOM.createRoot()`. Le rendu s'effectue dans l'élément `#root` du DOM.
+React 19 est initialisé dans `src/main.tsx` avec `ReactDOM.createRoot()`. Le rendu s'effectue dans l'élément `#root` du DOM.
 
 TanStack Query v5 est configuré dans `main.tsx` via un `QueryClient` sans options explicites de retry, gcTime ou staleTime (utilise les défauts). Le client est fourni à l'application via `QueryClientProvider`.
 
-L'application utilise `BrowserRouter` de React Router v6. `App.tsx` constitue la racine des routes.
+L'application utilise `BrowserRouter` de React Router 8 (mode déclaratif, imports depuis `react-router`). `App.tsx` constitue la racine des routes.
 
 ```tsx
 <QueryClientProvider client={queryClient}>
@@ -20,8 +20,8 @@ L'application utilise `BrowserRouter` de React Router v6. `App.tsx` constitue la
 
 Sous Windows 11, Tauri affiche l'interface dans **WebView2** (Chromium Edge, mis à jour par Windows). Lot W4 (décision utilisateur du 15/12/2026) :
 
-- cible de compilation `['es2024', 'chrome130']` (`build-target.ts`, utilisée par `vite.config.ts`), gardée par `src/test/build-target.test.ts` : cible exacte, syntaxe plus récente transformée, aucune API plus récente que Chrome 130 dans le bundle produit (esbuild transforme la syntaxe, pas les API) ;
-- les anciens contournements de Safari 13 (repli `gap` flex, plugin PostCSS, garde `safari13-compat`) sont retirés ; `browserslist` = `chrome >= 130` (autoprefixer) ;
+- cible de compilation `['es2024', 'chrome130']` (`build-target.ts`, utilisée par `vite.config.ts`), gardée par `src/test/build-target.test.ts` : cible exacte, syntaxe plus récente transformée, aucune API plus récente que Chrome 130 dans le bundle produit (Oxc, le transformateur de Vite 8, abaisse la syntaxe, pas les API) ;
+- les anciens contournements de Safari 13 (repli `gap` flex, plugin PostCSS, garde `safari13-compat`) sont retirés ; plus de PostCSS ni d'autoprefixer depuis Tailwind 4 (lot W4b) ;
 - CSP stricte et ressources embarquées, gardées par `src/test/offline-assets.test.ts` ;
 - l'installeur embarque WebView2 (`webviewInstallMode: offlineInstaller`), sans téléchargement à l'installation ; il ne l'installe que si aucune WebView2 n'est présente : une WebView2 déjà installée mais plus ancienne que Chrome 130 (poste jamais mis à jour) reste en place. Pas de `minimumWebview2Version` (sa mise à jour passe par EdgeUpdate, donc par le réseau) : l'écran de démarrage refuse de continuer et demande de mettre Windows à jour ;
 - en cas d'échec de chargement, l'écran de démarrage (`public/splash.js`) affiche la raison exacte et la version de WebView2.
@@ -68,12 +68,14 @@ Domaines : `etablissement`, `travailleur`, `habilitation`, `formation`, `evaluat
 
 ### Tailwind + OKLCH
 
-Tailwind CSS 3.4 est configuré dans `tailwind.config.ts` avec des variables CSS OKLCH définies dans `src/index.css` :
+Tailwind CSS 4 (lot W4b) passe par le plugin Vite `@tailwindcss/vite` ; sa configuration est en CSS, dans le bloc `@theme` de `src/index.css` (plus de `tailwind.config.ts` ni de PostCSS ; `vite.config.ts` fixe `css.postcss` à vide pour ne pas lire un `postcss.config.js` d'un dossier parent). Les couleurs du thème renvoient aux variables CSS OKLCH définies dans le même fichier :
 
 - Neutres : `--bg`, `--surface`, `--surface-2`, `--surface-hover`, `--border`, `--border-strong`, `--text`, `--text-muted`, `--text-soft`
 - Accent (bleu) : `--accent`, `--accent-hover`, `--accent-soft`, `--accent-soft-border`
 - Statuts : `--ok`, `--ok-bg`, `--ok-border` ; `--warn`, `--warn-bg`, `--warn-border` ; `--danger`, `--danger-bg`, `--danger-border` ; `--neutral`, `--neutral-bg`, `--neutral-border`
 - Rayon : `--radius: 6px`, `--radius-sm: 4px`
+
+Rendu identique à Tailwind 3 (vérifié en comparant les styles calculés de chaque élément des écrans principaux, données de démonstration, 1024 et 1440 px) grâce à des compatibilités dans `src/index.css` : bordure par défaut grise, texte indicatif gris, curseur main sur les boutons, marge d'origine des cellules de tableau, hauteurs de ligne absolues de `text-xs` à `text-3xl`, couleurs `green-*` / `orange-*` utilisées aux valeurs de Tailwind 3. L'espacement vertical entre enfants s'écrit **`espace-y-N`** (utilitaire du projet) et non `space-y-N` : il reprend la règle de Tailwind 3 (marge haute sur chaque enfant visible sauf le premier, marges propres des enfants neutralisées), alors que le `space-y-*` de Tailwind 4 met une marge basse sur tous les enfants sauf le dernier, ce qui décalait les fiches et rognait le bas des fonds de fenêtre `fixed inset-0`. De même, les séparateurs de liste s'écrivent **`divise-y`** (le `divide-y divide-border` de Tailwind 3). Les classes ne sont cherchées que dans `index.html` et `src/` (`@import 'tailwindcss' source(none)` puis `@source`), comme le `content` de Tailwind 3 : sinon Tailwind 4 parcourt tout le dépôt, worktrees compris. Seul changement visible voulu : les opacités sur les couleurs du thème (`hover:bg-danger/90`, `hover:bg-accent/90`, `focus:ring-accent/50`, `focus:ring-danger/50`, `placeholder:text-textSoft/50`), ignorées par Tailwind 3 (couleurs en `var()`), s'appliquent désormais comme écrites (un bouton de suppression reste rouge au survol au lieu de passer au bleu). Garde : `src/test/tailwind4-compat.test.ts`.
 
 Polices : Public Sans (sans-serif, graisses 400/500/600/700), JetBrains Mono (monospace, 400/500), **embarquées** dans l'application : `src/fonts.css` (importé dans `main.tsx`) déclare les `@font-face` sur les fichiers woff2 des paquets `@fontsource/public-sans` et `@fontsource/jetbrains-mono` (licence SIL OFL 1.1, texte dans `public/licences/`, livré avec l'application ; sous-ensembles latin, latin-ext et vietnamese ; `font-display: swap`), copiés par Vite dans `dist/assets` (jamais intégrés en `data:` : `build.assetsInlineLimit` de `vite.config.ts`). Aucun appel à Google Fonts ni à aucun autre service en ligne (règle hors-ligne) : la CSP de `src-tauri/tauri.conf.json` limite `style-src` et `font-src` à `'self'` (+ `'unsafe-inline'` pour les styles), et `src/test/offline-assets.test.ts` vérifie qu'aucune origine distante ne revient dans la CSP, `index.html` ou les feuilles `src/**/*.css`.
 

@@ -42,11 +42,11 @@ export default function StatutEcheance({ label, sub, derniere, deadline, status,
         {children}
       </div>
       <div>
-        <div className="text-[11px] font-semibold text-textSoft uppercase tracking-[0.05em]">{derniereLabel}</div>
+        <div className="text-[11px] font-semibold text-textSoft uppercase tracking-wider">{derniereLabel}</div>
         <div className="font-mono text-[13px]">{formatDateFr(derniere)}</div>
       </div>
       <div>
-        <div className="text-[11px] font-semibold text-textSoft uppercase tracking-[0.05em]">Échéance</div>
+        <div className="text-[11px] font-semibold text-textSoft uppercase tracking-wider">Échéance</div>
         <div className="font-mono text-[13px]">{formatDateFr(deadline)}</div>
       </div>
       {/* Sans réalisation précédente, l'élément n'a jamais été fait : « À venir », pas « Valide ». */}

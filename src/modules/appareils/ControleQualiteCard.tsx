@@ -89,7 +89,7 @@ export default function ControleQualiteCard({ appareil, echeances, controles, do
           <Plus size={12} /> Saisir CQ externe
         </Button>
       </CardHead>
-      <CardBody className="space-y-3.5">
+      <CardBody className="espace-y-3.5">
         {!externe && (
           <p className="text-[13px] text-textSoft leading-relaxed">
             {cqCycles.orphans.length > 0
@@ -134,7 +134,7 @@ export default function ControleQualiteCard({ appareil, echeances, controles, do
         )}
 
         {internes.length > 0 && (
-          <div className="space-y-2">
+          <div className="espace-y-2">
             {internes.map((controle, idx) => {
               const realise = isRealise(controle);
               const due = chaine.internes.get(controle.id) ?? jourIso(controle.date_echeance);

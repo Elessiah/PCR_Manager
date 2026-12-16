@@ -59,7 +59,7 @@ export default function SuppressionLigne({ libelle, consequences, supprimer, inv
         <div
           role="group"
           aria-label={`Confirmer la suppression : ${libelle}`}
-          className="basis-full mt-2 p-3 rounded-lg border border-dangerBorder bg-dangerBg space-y-2"
+          className="basis-full mt-2 p-3 rounded-lg border border-dangerBorder bg-dangerBg espace-y-2"
           onKeyDown={e => {
             if (e.key === 'Escape' && !mutation.isPending) {
               e.stopPropagation();
@@ -68,7 +68,7 @@ export default function SuppressionLigne({ libelle, consequences, supprimer, inv
           }}
         >
           <p className="text-[13px] font-semibold text-danger">Supprimer la {libelle} ?</p>
-          <ul className="text-[12.5px] text-text space-y-0.5 list-disc pl-5">
+          <ul className="text-[12.5px] text-text espace-y-0.5 list-disc pl-5">
             {consequences.map(c => <li key={c}>{c}</li>)}
             <li>Cette action est irréversible.</li>
           </ul>

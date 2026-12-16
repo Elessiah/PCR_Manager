@@ -91,7 +91,7 @@ export default function DonneesPersonnellesTab({ travailleur, dataUpdatedAt, cle
   const sexeLabel = travailleur.sexe === 'M' ? 'Masculin' : travailleur.sexe === 'F' ? 'Féminin' : travailleur.sexe === 'Autre' ? 'Autre' : travailleur.sexe || null;
 
   const champs = (section: SectionTravailleur) => fiche.valeurs && (
-    <div className="space-y-4">
+    <div className="espace-y-4">
       <TravailleurFormFields
         values={fiche.valeurs}
         errors={fiche.erreurs}
@@ -125,7 +125,7 @@ export default function DonneesPersonnellesTab({ travailleur, dataUpdatedAt, cle
 
   const section = (id: SectionTravailleur, lecture: ReactNode) => (
     <SectionEditable {...fiche.propsSection(id)}>
-      {fiche.edition(id) ? champs(id) : <div className="form-grid space-y-4">{lecture}</div>}
+      {fiche.edition(id) ? champs(id) : <div className="form-grid espace-y-4">{lecture}</div>}
       {corrections(id)}
     </SectionEditable>
   );

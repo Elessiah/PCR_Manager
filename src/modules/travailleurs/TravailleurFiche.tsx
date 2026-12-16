@@ -151,7 +151,7 @@ function FicheTravailleur() {
   const anneeDebut = normalizeDateValue(travailleur.date_debut_activite)?.slice(0, 4);
 
   return (
-    <div className="space-y-4">
+    <div className="espace-y-4">
       <button
         onClick={retourListe}
         className="inline-flex items-center gap-1.5 text-textSoft text-[13px] hover:text-text transition-colors"
@@ -162,7 +162,7 @@ function FicheTravailleur() {
       <div className="flex items-center gap-4 mb-6">
         <Avatar name={`${travailleur.prenom} ${travailleur.nom}`} size={64} />
         <div className="flex-1 min-w-0">
-          <h1 className="text-2xl font-bold tracking-tight break-words">
+          <h1 className="text-2xl font-bold tracking-tight wrap-break-word">
             {travailleur.prenom} {travailleur.nom}
           </h1>
           <div className="flex items-center gap-2.5 flex-wrap text-[14px] text-textMuted mt-1">

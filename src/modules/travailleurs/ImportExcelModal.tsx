@@ -29,7 +29,7 @@ function Motifs({ ligne }: { ligne: LigneApercuImport }) {
   ];
   if (motifs.length === 0 && !ligne.doublon) return <span className="text-textSoft">—</span>;
   return (
-    <ul className="space-y-1">
+    <ul className="espace-y-1">
       {ligne.doublon && <li className="text-textMuted">{ligne.doublon}</li>}
       {motifs.map((m, i) => (
         <li key={i} className={m.type === 'erreur' ? 'text-danger' : 'text-warn'}>
@@ -110,7 +110,7 @@ export default function ImportExcelModal({ apercu, onClose }: { apercu: ApercuIm
         ref={dialogRef}
         role="dialog" aria-modal="true" aria-labelledby="import-excel-titre" aria-describedby={termine ? undefined : 'import-excel-intro'}
         tabIndex={-1}
-        className="bg-surface border border-border rounded-lg shadow-lg w-full max-w-3xl p-6 m-auto outline-none"
+        className="bg-surface border border-border rounded-lg shadow-lg w-full max-w-3xl p-6 m-auto outline-hidden"
         onClick={(e) => e.stopPropagation()}
         data-testid="import-excel-modal"
       >
@@ -119,7 +119,7 @@ export default function ImportExcelModal({ apercu, onClose }: { apercu: ApercuIm
         </h2>
 
         {termine ? (
-          <div className="space-y-3" data-testid="import-excel-rapport" role="status">
+          <div className="espace-y-3" data-testid="import-excel-rapport" role="status">
             <p className="text-sm">
               {importes === 0 ? 'Aucun travailleur n\'a été ajouté.' : `${travailleursLabel(importes)} ajouté${importes > 1 ? 's' : ''} à l'établissement.`}
             </p>
@@ -138,7 +138,7 @@ export default function ImportExcelModal({ apercu, onClose }: { apercu: ApercuIm
             </div>
           </div>
         ) : (
-          <div className="space-y-4">
+          <div className="espace-y-4">
             <p id="import-excel-intro" className="text-xs text-textSoft">
               Rien n'est encore enregistré. Seules les lignes « À importer » seront ajoutées ; une fiche existante
               n'est jamais modifiée. La durée de la visite médicale vient de son échéance en années (12 mois si

@@ -71,11 +71,12 @@ src/components/ui/
 
 ### Gardes du build (src/test/)
 
-- `build-target.test.ts` : cible WebView2 `['es2024', 'chrome130']` exacte, syntaxe plus récente transformée, aucune API plus récente que Chrome 130 dans le bundle de production (construit dans un dossier temporaire).
+- `build-target.test.ts` : cible WebView2 `['es2024', 'chrome130']` exacte, syntaxe plus récente transformée (par Oxc, le transformateur du build depuis Vite 8), aucune API plus récente que Chrome 130 dans le bundle de production (construit dans un dossier temporaire).
 - `offline-assets.test.ts` : aucune ressource distante, CSP stricte, polices embarquées, installeur WebView2 hors ligne (`offlineInstaller`), installeur NSIS seul.
+- `dependances-declarees.test.ts` : chaque paquet importé (code, tests, E2E, scripts, configuration) est déclaré dans `package.json` ; sinon Node le trouverait dans un `node_modules` parent (dépôt principal au-dessus des worktrees) et un `npm ci` propre casserait, ou une garde disparaîtrait sans bruit (lot W4b).
 - `splash-script.test.ts` : écran de démarrage, raison d'un échec de chargement et version de WebView2.
 
-Navigateur des tests E2E : Chrome de Puppeteer, même moteur que WebView2. Les règles Safari 13 (lot K) ne s'appliquent plus depuis le lot W4.
+Navigateur des tests E2E : Chrome de Puppeteer, même moteur que WebView2. Le script d'installation de Puppeteer télécharge ce Chrome (Chrome for Testing, hors de registry.npmjs.org) lors de `npm ci` sur le poste de développement et en CI : réseau au moment de l'installation des outils de test seulement, jamais dans l'application livrée (`PUPPETEER_SKIP_DOWNLOAD=1` l'évite si un Chrome local est fourni). Les règles Safari 13 (lot K) ne s'appliquent plus depuis le lot W4.
 
 ### Couverture actuelle
 

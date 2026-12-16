@@ -35,17 +35,17 @@ export default function EcranVerrouillage() {
       role="dialog"
       aria-modal="true"
       aria-labelledby="verrouillage-titre"
-      className="fixed top-0 right-0 bottom-0 left-0 z-[1000] bg-bg flex items-center justify-center p-4 focus:outline-none"
+      className="fixed top-0 right-0 bottom-0 left-0 z-1000 bg-bg flex items-center justify-center p-4 focus:outline-hidden"
     >
-      <div className="bg-surface border border-border rounded-xl shadow-xl w-full max-w-sm p-8 space-y-6">
-        <div className="text-center space-y-1">
+      <div className="bg-surface border border-border rounded-xl shadow-xl w-full max-w-sm p-8 espace-y-6">
+        <div className="text-center espace-y-1">
           <h1 id="verrouillage-titre" className="text-xl font-bold text-text">Session verrouillée</h1>
           <p className="text-textSoft text-sm">
             Reconnectez-vous pour reprendre : une saisie en cours est conservée en mémoire. Fermer l'application la perd.
           </p>
         </div>
         {erreur && (
-          <div className="space-y-2 text-center">
+          <div className="espace-y-2 text-center">
             <p role="alert" className="text-danger text-sm">{erreur}</p>
             <button
               type="button"

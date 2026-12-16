@@ -15,7 +15,7 @@ export default function HistoriquePage() {
   const [searchParams] = useSearchParams();
   const ouvrir = appareilAOuvrir(searchParams.get('ouvrir'));
   return (
-    <div className="space-y-4">
+    <div className="espace-y-4">
       <PageHead
         title="Historique"
         sub="Contrôles qualité, vérifications techniques et maintenances de tous les appareils, avec leurs rapports PDF. Les prochaines échéances sont dans la fiche de chaque appareil et dans « Actions »."

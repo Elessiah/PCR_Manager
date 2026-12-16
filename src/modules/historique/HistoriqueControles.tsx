@@ -191,13 +191,13 @@ function ContenuLigne({ e, appareil, documents, exporter, exportEnCours, dansLaF
   const libelle = libelleAccessible(e);
   const avecRapport = e.categorie !== 'cq' || e.resultat.kind === 'realise';
   return (
-    <div className="flex flex-wrap items-center [&>*]:mr-4 [&>*]:my-0.5">
+    <div className="flex flex-wrap items-center *:mr-4 *:my-0.5">
       <div className="font-mono text-[13px] w-24 shrink-0">{e.date ? formatDateFr(e.date) : e.dateBrute || '—'}</div>
       <div className="flex-1 min-w-48">
         <div className="text-[13px] font-medium">{e.libelle}</div>
         {e.intervenants && <div className="text-[12px] text-textSoft">{e.intervenants}</div>}
         {e.noteDate && <div className="text-[12px] text-textSoft">{e.noteDate}</div>}
-        {e.texte && <div className="text-[12px] text-textSoft whitespace-pre-line break-words">{e.texte}</div>}
+        {e.texte && <div className="text-[12px] text-textSoft whitespace-pre-line wrap-break-word">{e.texte}</div>}
         {e.ar.map(a => (
           <div key={a.libelle} className="text-[12px] text-textSoft">À réaliser : {a.libelle} — {a.etat}</div>
         ))}
@@ -251,13 +251,13 @@ function Entrees({ section, documents, dansLaFiche, ouvrir = null }: {
   }
   const reste = section.entrees.length - limite;
   return (
-    <div className="space-y-3">
+    <div className="espace-y-3">
       {affichees.map(g => {
         const titre = g.annee === null ? 'Date illisible' : String(g.annee);
         return (
           <div key={titre}>
             <h3 className="px-3 pt-1 text-[12.5px] font-semibold text-textMuted">{titre}</h3>
-            <ul className={dansLaFiche ? 'divide-y divide-border px-3' : 'divide-y divide-border'} aria-label={`${section.appareil.designation} : ${titre}`}>
+            <ul className={dansLaFiche ? 'divise-y px-3' : 'divise-y'} aria-label={`${section.appareil.designation} : ${titre}`}>
               {g.entrees.map(e => (
                 <Ligne key={e.cle} e={e} appareil={section.appareil} documents={documents} exporter={exporter} exportEnCours={enCours} dansLaFiche={dansLaFiche} ouvrir={ouvrir} />
               ))}
@@ -519,7 +519,7 @@ export default function HistoriqueControles({ donnees, ouvrirInitial = null }: {
   );
 
   return (
-    <div className="space-y-4">
+    <div className="espace-y-4">
       <Filtres
         filtres={filtres}
         setFiltres={setFiltres}
@@ -542,14 +542,14 @@ export default function HistoriqueControles({ donnees, ouvrirInitial = null }: {
         )}
       </div>
       {visibles.length === 0 || (dansLaFiche && nombreEntrees === 0 && filtre) ? (
-        <div className="text-[13px] text-textSoft space-y-2" data-testid="historique-aucun-resultat">
+        <div className="text-[13px] text-textSoft espace-y-2" data-testid="historique-aucun-resultat">
           <p>Aucune entrée ne correspond aux filtres.</p>
           <Button size="sm" variant="ghost" type="button" onClick={reinitialiser}>Réinitialiser les filtres</Button>
         </div>
       ) : dansLaFiche ? (
         visibles[0] && <Entrees section={visibles[0]} documents={documents} dansLaFiche ouvrir={setModale} />
       ) : (
-        <div className="space-y-2.5">
+        <div className="espace-y-2.5">
           {visibles.map(s => (
             <Section key={s.appareil.id} section={s} documents={documents} ouvert={estOuvert(s.appareil.id)} basculer={() => basculer(s.appareil.id)} />
           ))}

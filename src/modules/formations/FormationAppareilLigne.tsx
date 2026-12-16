@@ -82,9 +82,9 @@ export default function FormationAppareilLigne({ travailleurId, appareil, dateFo
   };
 
   return (
-    <li ref={ligneRef} className="py-3 space-y-2" data-testid={`formation-appareil-${appareil.id}`}>
+    <li ref={ligneRef} className="py-3 espace-y-2" data-testid={`formation-appareil-${appareil.id}`}>
       <div className="flex items-center gap-3 flex-wrap">
-        <Monitor size={14} className="text-textMuted flex-shrink-0" aria-hidden="true" />
+        <Monitor size={14} className="text-textMuted shrink-0" aria-hidden="true" />
         <button
           type="button"
           onClick={onOuvrirAppareil}
@@ -143,7 +143,7 @@ export default function FormationAppareilLigne({ travailleurId, appareil, dateFo
       )}
 
       {mode === 'effacer' && (
-        <div role="alert" className="pl-6 text-[13px] space-y-2" onKeyDown={surToucheEffacer}>
+        <div role="alert" className="pl-6 text-[13px] espace-y-2" onKeyDown={surToucheEffacer}>
           <p>
             Effacer la date de formation à <strong>{designation}</strong> ? L'appareil repassera « À former ».
           </p>

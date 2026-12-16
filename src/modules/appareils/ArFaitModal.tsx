@@ -59,7 +59,7 @@ export function ArFaitModal({ itemId, depuis, libelle, onClose }: {
   return (
     <ModalShell title="Marquer comme fait" onClose={onClose}>
       <p className="text-sm text-textMuted">{libelle}</p>
-      <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+      <form onSubmit={handleSubmit} className="espace-y-4" noValidate>
         <FormField label="Date de réalisation" required hint="Ex. 15/03/2025. Ni dans le futur, ni avant la vérification." error={attempted ? erreur ?? undefined : undefined}>
           <DateInput id="ar-fait-date" value={date} onChange={setDate} min={depuis} max={todayIso()} autoFocus />
         </FormField>
