@@ -136,7 +136,7 @@ Paramètres clés :
 
 Fichier : `vite.config.ts`
 
-- **Version** : Vite 7
+- **Version** : Vite 8 (Rolldown), plugin React 6
 - **Plugin React** : `@vitejs/plugin-react` pour JSX
 - **Dev server** :
   - Port : `1420`
@@ -378,7 +378,7 @@ Ces réglages sont faits par l'utilisateur, jamais par l'application.
 ## Stack technique
 
 - **Frontend** : React 19 + TypeScript + Tailwind 4
-- **Build** : Vite 7
+- **Build** : Vite 8
 - **Desktop** : Tauri 2
 - **Backend Rust** : SQLCipher (SQLite chiffré), Serde, crate `windows` (TPM, Windows Hello)
 - **Tests** : Vitest + Testing Library
