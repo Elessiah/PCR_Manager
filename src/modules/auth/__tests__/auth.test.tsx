@@ -50,7 +50,8 @@ describe('LoginPage (TOTP)', () => {
     renderWithProviders(<LoginPage />, { route: '/login' });
     const input = await screen.findByLabelText('Code à 6 chiffres');
     expect(input).toHaveAttribute('inputMode', 'numeric');
-    expect(document.activeElement).toBe(input);
+    // Focus posé par un effet après l'affichage du champ : attendu, pas supposé immédiat.
+    await waitFor(() => expect(document.activeElement).toBe(input));
     fireEvent.change(input, { target: { value: '12a3' } });
     expect(input).toHaveValue('123');
     expect(screen.getByText(/3\/6 chiffres/)).toBeInTheDocument();
