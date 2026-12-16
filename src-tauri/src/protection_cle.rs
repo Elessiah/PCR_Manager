@@ -110,10 +110,14 @@ pub trait ProtecteurCle: Send + Sync {
     /// Compteur monotone du TPM (échecs du code TOTP, `compteur_tpm.rs`) : valeur actuelle,
     /// `None` s'il n'existe pas encore.
     fn compteur_lire(&self) -> Result<Option<u64>, ErreurProtection>;
-    /// Crée le compteur s'il manque, l'augmente de 1 et rend la nouvelle valeur.
+    /// Augmente de 1 le compteur existant et rend la nouvelle valeur (ne le crée jamais).
     fn compteur_augmenter(&self) -> Result<u64, ErreurProtection>;
-    /// Supprime le compteur (réinitialisation « EFFACER » seulement). Absent : pas une erreur.
-    fn compteur_supprimer(&self) -> Result<(), ErreurProtection>;
+    /// Index du compteur : absent, conforme (exactement nos attributs) ou non conforme.
+    fn compteur_etat(&self) -> Result<crate::compteur_tpm::EtatIndex, ErreurProtection>;
+    /// Fait créer l'index par l'assistant élevé (confirmation de Windows, invite UAC) et attend
+    /// sa fin. `fenetre` : fenêtre parente de la demande (0 : aucune). L'appelant relit ensuite
+    /// l'index (`compteur_etat`) : ce retour ne suffit jamais à lui faire confiance.
+    fn compteur_creer(&self, fenetre: isize) -> Result<(), ErreurProtection>;
 }
 
 fn aleatoire<const N: usize>() -> [u8; N] {
@@ -794,12 +798,10 @@ impl SecretStore for MagasinProtege {
                 erreur.get_or_insert(StoreError(e.0));
             }
         }
-        // Compteur d'échecs TOTP : la référence (fichier d'état) est effacée avec les autres
-        // fichiers, ce qui remet les échecs à zéro. L'index du TPM est aussi supprimé, sans
-        // bloquer la réinitialisation s'il ne peut pas l'être (recréé, il ne recule jamais).
-        if let Err(e) = self.protecteur.compteur_supprimer() {
-            eprintln!("[reinitialisation] compteur du TPM non supprimé : {}", e.0);
-        }
+        // Compteur d'échecs TOTP : la référence (fichier d'état) et sa clé TPM sont effacées,
+        // ce qui remet les échecs à zéro. L'index du TPM est GARDÉ (décision utilisateur du
+        // 16/12/2026) : le supprimer exigerait des droits d'administrateur, et il ne recule
+        // jamais ; la configuration suivante du code repart de sa valeur actuelle.
         if let Err(e) = self.protecteur.hello_supprimer() {
             erreur.get_or_insert(StoreError(e.0));
         }
@@ -881,8 +883,11 @@ impl ProtecteurCle for SansProtecteur {
     fn compteur_augmenter(&self) -> Result<u64, ErreurProtection> {
         Err(erreur("TPM indisponible"))
     }
-    fn compteur_supprimer(&self) -> Result<(), ErreurProtection> {
-        Ok(())
+    fn compteur_etat(&self) -> Result<crate::compteur_tpm::EtatIndex, ErreurProtection> {
+        Err(erreur("TPM indisponible"))
+    }
+    fn compteur_creer(&self, _: isize) -> Result<(), ErreurProtection> {
+        Err(erreur("TPM indisponible"))
     }
 }
 
@@ -911,6 +916,21 @@ pub(crate) mod faux {
         pub tpm_nv: crate::compteur_tpm::faux::FauxTpm,
         /// Compteur indisponible (TPM qui refuse l'index, TBS absent).
         pub refuser_compteur: AtomicBool,
+        /// Réponse simulée à la confirmation de Windows (invite UAC) de `compteur_creer`.
+        pub uac: Mutex<FauxUac>,
+        /// Nombre de lancements de l'assistant élevé.
+        pub assistants: AtomicUsize,
+    }
+
+    /// Comportement simulé de l'invite UAC et de l'assistant élevé.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum FauxUac {
+        /// Confirmation acceptée : l'assistant (vrai code, faux TPM) crée l'index.
+        Acceptee,
+        /// Refus ou annulation (compte sans droits d'administrateur compris).
+        Refusee,
+        /// Assistant terminé avec ce code de sortie sans rien créer.
+        Code(u32),
     }
 
     impl FauxProtecteur {
@@ -925,8 +945,11 @@ pub(crate) mod faux {
                 refuser_signature: AtomicBool::new(false),
                 signature_instable: AtomicBool::new(false),
                 refuser_suppression: AtomicBool::new(false),
-                tpm_nv: Default::default(),
+                // Index déjà créé par l'assistant (cas ordinaire) ; les tests de création le retirent.
+                tpm_nv: crate::compteur_tpm::faux::FauxTpm::avec_index(),
                 refuser_compteur: AtomicBool::new(false),
+                uac: Mutex::new(FauxUac::Acceptee),
+                assistants: AtomicUsize::new(0),
             })
         }
     }
@@ -993,8 +1016,21 @@ pub(crate) mod faux {
             }
             crate::compteur_tpm::augmenter(&self.tpm_nv, crate::compteur_tpm::INDEX_NV)
         }
-        fn compteur_supprimer(&self) -> Result<(), ErreurProtection> {
-            crate::compteur_tpm::supprimer(&self.tpm_nv, crate::compteur_tpm::INDEX_NV)
+        fn compteur_etat(&self) -> Result<crate::compteur_tpm::EtatIndex, ErreurProtection> {
+            if self.refuser_compteur.load(Ordering::SeqCst) {
+                return Err(erreur("compteur indisponible"));
+            }
+            crate::compteur_tpm::etat(&self.tpm_nv, crate::compteur_tpm::INDEX_NV)
+        }
+        fn compteur_creer(&self, _: isize) -> Result<(), ErreurProtection> {
+            self.assistants.fetch_add(1, Ordering::SeqCst);
+            match *self.uac.lock() {
+                FauxUac::Acceptee => crate::assistant_compteur::interpreter(
+                    crate::assistant_compteur::executer(&self.tpm_nv) as u32,
+                ),
+                FauxUac::Refusee => Err(erreur(crate::assistant_compteur::ERREUR_UAC_REFUSEE)),
+                FauxUac::Code(c) => crate::assistant_compteur::interpreter(c),
+            }
         }
     }
 }
@@ -1671,22 +1707,25 @@ mod tests {
     }
 
     #[test]
-    fn reinitialisation_efface_cle_tpm_des_echecs_et_compteur() {
+    fn reinitialisation_efface_cle_tpm_des_echecs_mais_garde_l_index_du_compteur() {
         let b = Banc::new(true, false, &[]);
         let (_m, kc) = b.ouvrir();
         envelopper_echecs(b.p.as_ref(), 4).unwrap();
         b.p.compteur_augmenter().unwrap();
+        b.p.compteur_augmenter().unwrap();
         kc.effacer_elements().unwrap();
         assert!(!b.p.cles_tpm.lock().contains_key(CLE_TPM_ECHECS));
-        assert_eq!(b.p.compteur_lire(), Ok(None));
+        // Index gardé (sa suppression exigerait des droits d'administrateur) et jamais reculé.
+        assert_eq!(b.p.compteur_etat(), Ok(crate::compteur_tpm::EtatIndex::Conforme));
+        assert_eq!(b.p.compteur_lire(), Ok(Some(2)));
+        assert_eq!(b.p.assistants.load(std::sync::atomic::Ordering::SeqCst), 0, "aucune élévation");
     }
 
     #[test]
-    fn reinitialisation_compteur_non_supprime_ne_bloque_pas() {
+    fn reinitialisation_compteur_indisponible_ne_bloque_pas() {
         let b = Banc::new(true, false, &[]);
         let (_m, kc) = b.ouvrir();
-        b.p.compteur_augmenter().unwrap();
-        b.p.tpm_nv.forcer.lock().push((crate::compteur_tpm::CC_NV_UNDEFINE, 0x9A2));
+        b.p.refuser_compteur.store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(kc.effacer_elements().is_ok());
     }
 

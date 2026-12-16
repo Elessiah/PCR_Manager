@@ -380,7 +380,11 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
   secret lu), `hello_login` et `totp_login` (ce sont les connexions), `totp_setup_*` et
   `hello_activer` au **premier lancement seulement** (aucune méthode active, aucun ancien
   élément DPAPI portant un code TOTP, pas de mode Mac : sinon session et confirmation récente
-  exigées). La règle de CLAUDE.md sera réécrite au lot W7 (nettoyage de la documentation macOS).
+  exigées), `compteur_totp_creer` (crée seulement le compteur d'échecs du TPM avec la
+  confirmation de Windows, ne lit ni ne rend aucune donnée ; sans session, permis seulement au
+  premier lancement ou quand un code TOTP est configuré, jamais pour Windows Hello seul ; voir
+  « Compteur d'échecs TOTP »). La règle de CLAUDE.md sera réécrite au lot W7 (nettoyage de la
+  documentation macOS).
 - **Chaque méthode suffit seule** : avec Hello et TOTP actifs, un `cle_totp.bin` illisible
   n'empêche pas la connexion par Hello (copie déchiffrée par Hello utilisée) ; rien n'est
   supprimé. Hello n'est pas activé tant que le code TOTP d'une installation W1 est encore dans
@@ -400,21 +404,51 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
   (attente la plus longue, 300 s), donc la supprimer ne fait gagner aucun temps. À partir de 5
   échecs, attente de 30 s doublée jusqu'à 300 s ; au lancement suivant, la première tentative
   impose d'abord l'attente due aux échecs déjà comptés. Remise à zéro : référence mise à la
-  valeur du compteur après un code juste ; « EFFACER » efface la référence (et supprime l'index
-  du TPM, sans bloquer la réinitialisation s'il ne peut pas l'être). Aucune donnée personnelle
+  valeur du compteur après un code juste ; « EFFACER » efface la référence et sa clé TPM, et
+  **garde l'index** (le supprimer exigerait des droits d'administrateur ; il ne recule jamais) :
+  la configuration suivante du code réutilise l'index s'il est exactement le nôtre et repart de
+  sa valeur actuelle (aucune élévation). Aucune donnée personnelle
   ne passe par le TPM. Une seule vérification de code à la fois (connexion, confirmation,
   configuration). Le code est comparé en temps constant, sans copie du code attendu dans une
   chaîne. Code TOTP d'une installation du lot W1 migré au démarrage : la référence est posée
   tout de suite (aucun échec), pas d'attente de 5 min à la première connexion. Référence
   absente sur un TPM neuf (compteur sous 9) : le compteur est d'abord augmenté jusqu'à 9.
   `TPM_RC_NV_RATE` : nouvel essai après 1 s (au plus ~5 s), les autres avertissements après
-  100 ms. **Création de l'index bloquée** : sur le Dell (15/12/2026), TBS refuse
-  `TPM2_NV_DefineSpace` à un processus non élevé (`TPM_E_COMMAND_BLOCKED`, 0x80280400, liste
-  de blocage de Windows ; `NV_Increment`/`NV_Read` passent). Le code TOTP est alors refusé
-  avec un message dédié (jamais de repli logiciel). **Décision requise** : créer l'index une
-  fois avec des droits d'administrateur (installeur par machine, ou invite UAC à la
-  configuration du TOTP). Le TOTP n'est jamais disponible sans TPM (repli logiciel de
-  développement compris). Limites acceptées : l'index est créé avec l'autorisation vide de la
+  100 ms. **Création de l'index par un assistant élevé** (décision utilisateur du 16/12/2026) :
+  TBS refuse `TPM2_NV_DefineSpace` à un processus non élevé (`TPM_E_COMMAND_BLOCKED`,
+  0x80280400, constaté sur le Dell le 15/12/2026 ; `NV_Increment`/`NV_Read` passent).
+  L'application ne crée donc jamais l'index elle-même. À la configuration du code (ou à la
+  connexion d'une installation du lot W1 qui a un code sans index), l'interface explique que
+  Windows va demander une confirmation, puis `compteur_totp_creer` relance l'exécutable de
+  l'application par `ShellExecuteExW` (verbe « runas » : invite UAC, ou identifiants d'un
+  administrateur sur un compte standard) avec **un seul argument fixe**
+  (`--pcr-creer-compteur-tpm`, `assistant_compteur.rs`). Dans ce mode, `main` s'arrête avant
+  Tauri : aucune fenêtre, aucune base, aucun fichier lu ou écrit, aucun journal, aucune donnée
+  reçue de l'appelant (index et attributs sont des constantes ; tout autre argument, ou un
+  argument interne `--pcr-…` inconnu, est refusé avec un code de sortie). L'assistant crée
+  l'index (owner, AUTHWRITE | AUTHREAD | NO_DA, type compteur, SHA-256, sans politique,
+  8 octets) et sort. L'application non élevée ne croit pas le code de sortie : elle **relit la
+  zone publique** et n'utilise l'index que s'il est exactement conforme (seul TPMA_NV_WRITTEN
+  peut s'ajouter) ; un index déjà présent avec d'autres attributs, une politique, un autre
+  algorithme ou une autre taille est refusé, jamais réutilisé (message clair). Refus de l'invite
+  ou compte non administrateur : message clair, code TOTP non configuré, Windows Hello intact,
+  rien d'écrit. Un index neuf pose la référence d'un code déjà configuré (migration W1 : aucune
+  attente) ; un index réutilisé ne la pose jamais. Une seule demande à la fois ; sans session,
+  la création n'est permise que pour la première configuration ou une installation avec code
+  TOTP. Le message « compteur pas encore créé » reste le repli à la connexion. Le TOTP n'est
+  jamais disponible sans TPM (repli logiciel de développement compris).
+  **Modèle de menace de l'assistant** : un administrateur peut tout (supprimer l'index, effacer
+  le TPM, lire la mémoire) ; il est hors du modèle, comme pour BitLocker. Un programme
+  malveillant sous le compte de l'utilisateur, non élevé : il peut lancer lui-même l'assistant,
+  ce qui ne fait qu'afficher une invite UAC et créer au plus le même index (aucune donnée, aucun
+  effet sur les échecs déjà comptés) ; il peut afficher sa propre invite UAC à tout moment, avec
+  ou sans PCR Manager (l'invite montre le programme et l'éditeur : à vérifier par
+  l'utilisateur) ; il ne peut ni supprimer l'index ni le faire reculer, ni en créer un faux
+  (création réservée à un processus élevé). S'il peut remplacer l'exécutable de l'application
+  (installation dans un dossier de l'utilisateur), l'invite UAC lancerait son code élevé : c'est
+  le cas général de toute élévation d'un programme modifiable par l'utilisateur ; l'invite
+  affiche l'éditeur (signature du lot W5) et l'installation par machine (Program Files) le
+  ferme. Limites acceptées : l'index est créé avec l'autorisation vide de la
   hiérarchie propriétaire (vérifiée sur le Dell : `ownerAuthSet` = 0) ; un programme qui tourne sous le compte de l'utilisateur peut
   fabriquer une référence (clé publique du TPM) comme il peut déchiffrer `cle_totp.bin` — hors
   du modèle du TOTP (personne au clavier).

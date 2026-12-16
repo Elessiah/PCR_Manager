@@ -44,6 +44,11 @@ export interface MethodesConnexion {
   tpm_disponible: boolean;
   /** Fichier du code TOTP illisible (connexion faite par Windows Hello) : à reconfigurer. */
   totp_illisible?: boolean;
+  /**
+   * Compteur de tentatives du code TOTP dans le TPM : `a_creer` = à créer avec la confirmation
+   * de Windows (`compteurTotpCreer`) avant de configurer ou d'utiliser le code.
+   */
+  compteur_totp?: 'pret' | 'a_creer' | 'non_conforme' | 'indisponible';
 }
 
 /** Rappel de sauvegarde (lot W2). `derniere_sauvegarde` : AAAA-MM-JJ ou null. */
@@ -503,6 +508,8 @@ export const api = {
     /** Active Windows Hello ; rend vrai si l'attestation de la clé n'a pas pu être vérifiée. */
     helloActiver: () => invoke<boolean>('hello_activer'),
     helloRetirer: () => invoke<void>('hello_retirer'),
+    /** Crée le compteur de tentatives du TPM (Windows demande une confirmation, invite UAC). */
+    compteurTotpCreer: () => invoke<void>('compteur_totp_creer'),
   },
 
   parametres: {

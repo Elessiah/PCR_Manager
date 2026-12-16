@@ -6,6 +6,7 @@ mod fichiers_prives;
 mod secrets;
 mod protection_cle;
 mod compteur_tpm;
+mod assistant_compteur;
 #[cfg(target_os = "windows")]
 mod protection_windows;
 mod auth_windows;
@@ -19,6 +20,12 @@ use tauri::Manager;
 #[tauri::command]
 fn ping() -> &'static str {
     "pong"
+}
+
+/// Assistant élevé du compteur du TPM (`assistant_compteur.rs`) : appelé par `main` avant
+/// Tauri. `None` : application ordinaire ; sinon le code de sortie du processus.
+pub fn assistant_compteur_tpm<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Option<i32> {
+    assistant_compteur::point_entree(args)
 }
 
 pub fn run() {
@@ -87,6 +94,7 @@ pub fn run() {
             auth_windows::connexion_confirmer,
             auth_windows::hello_activer,
             auth_windows::hello_retirer,
+            auth_windows::compteur_totp_creer,
             auth_mac::mac_auth_available,
             auth_mac::mac_auth_start,
             auth_mac::mac_se_activate,

@@ -9,10 +9,18 @@
 //! Commandes TPM 2.0 construites ici (octets gros-boutistes, sans dépendance), envoyées par un
 //! `TransportTpm` : TBS (TPM Base Services) sous Windows (`protection_windows.rs`), faux TPM en
 //! mémoire dans les tests. Autorisation par mot de passe vide (`TPM_RS_PW`) : hiérarchie
-//! propriétaire (Windows ne lui donne pas de mot de passe depuis Windows 10 1607) pour créer et
-//! supprimer l'index, valeur d'autorisation vide de l'index pour l'augmenter et le lire.
+//! propriétaire (Windows ne lui donne pas de mot de passe depuis Windows 10 1607) pour créer
+//! l'index, valeur d'autorisation vide de l'index pour l'augmenter et le lire.
 //! Augmenter le compteur ne fait qu'ajouter des échecs : un autre programme qui le fait ne gagne
 //! rien. Aucune donnée personnelle ne passe par le TPM.
+//!
+//! Création de l'index (décision utilisateur du 16/12/2026) : Windows refuse
+//! `TPM2_NV_DefineSpace` à un programme non élevé (liste de blocage de TBS). L'application ne
+//! le crée donc jamais elle-même : `definir` n'est appelé que par l'assistant élevé
+//! (`assistant_compteur.rs`, lancé après confirmation de Windows, invite UAC). L'application
+//! relit ensuite les attributs (`etat`) et refuse un index qui n'est pas exactement le nôtre.
+//! L'index n'est jamais supprimé : la réinitialisation « EFFACER » le garde (il ne recule
+//! jamais) et une nouvelle configuration du code repart de sa valeur actuelle.
 //!
 //! Toute réponse est lue avec contrôle des longueurs : jamais de panique sur une réponse
 //! inattendue, seulement une erreur (sans donnée).
@@ -29,7 +37,6 @@ pub trait TransportTpm {
 
 const ST_NO_SESSIONS: u16 = 0x8001;
 const ST_SESSIONS: u16 = 0x8002;
-pub(crate) const CC_NV_UNDEFINE: u32 = 0x0000_0122;
 pub(crate) const CC_NV_DEFINE: u32 = 0x0000_012A;
 pub(crate) const CC_NV_INCREMENT: u32 = 0x0000_0134;
 pub(crate) const CC_NV_READ: u32 = 0x0000_014E;
@@ -41,7 +48,13 @@ const ALG_SHA256: u16 = 0x000B;
 /// TPMA_NV : AUTHWRITE (bit 2) | type compteur (TPM_NT_COUNTER = 1, bits 4-7) | AUTHREAD
 /// (bit 18) | NO_DA (bit 25 : jamais de verrouillage anti-martèlement du TPM à cause de lui).
 pub(crate) const ATTRIBUTS: u32 = (1 << 2) | (1 << 4) | (1 << 18) | (1 << 25);
+#[cfg(test)]
 const NT_COUNTER: u32 = 1;
+/// TPMA_NV_WRITTEN (bit 29) : posé par le TPM à la première augmentation, seul bit accepté en
+/// plus de `ATTRIBUTS`.
+pub(crate) const ATTRIBUT_WRITTEN: u32 = 1 << 29;
+/// Taille des données d'un compteur NV (u64).
+const TAILLE_COMPTEUR: u16 = 8;
 
 pub(crate) const RC_SUCCESS: u32 = 0;
 /// TPM_RC_NV_UNINITIALIZED : compteur créé mais jamais augmenté.
@@ -121,14 +134,6 @@ pub(crate) fn cmd_lire(index: u32) -> Vec<u8> {
     })
 }
 
-pub(crate) fn cmd_supprimer(index: u32) -> Vec<u8> {
-    commande(ST_SESSIONS, CC_NV_UNDEFINE, |o| {
-        o.extend_from_slice(&RH_OWNER.to_be_bytes());
-        o.extend_from_slice(&index.to_be_bytes());
-        session_mot_de_passe_vide(o);
-    })
-}
-
 fn u16_a(r: &[u8], i: usize) -> Option<u16> {
     r.get(i..i + 2).map(|b| u16::from_be_bytes([b[0], b[1]]))
 }
@@ -166,8 +171,30 @@ pub(crate) fn bloque_par_windows(e: &ErreurProtection) -> bool {
     e.0.ends_with(&format!("(code TPM 0x{RC_TBS_COMMANDE_BLOQUEE:03X})"))
 }
 
-/// Attributs de l'index, `None` s'il n'existe pas. L'index rendu doit être le nôtre.
-pub(crate) fn lire_reponse_public(r: &[u8], index: u32) -> Result<Option<u32>, ErreurProtection> {
+/// Zone publique d'un index NV (TPMS_NV_PUBLIC), telle que le TPM la rend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PublicNv {
+    pub nom_alg: u16,
+    pub attributs: u32,
+    /// Taille de `authPolicy` (0 : aucune politique).
+    pub taille_politique: u16,
+    pub taille_donnees: u16,
+}
+
+impl PublicNv {
+    /// Vrai si l'index est exactement celui que l'assistant crée : compteur de la hiérarchie
+    /// propriétaire (aucun bit PLATFORMCREATE), mêmes attributs (seul WRITTEN peut s'ajouter),
+    /// SHA-256, aucune politique, 8 octets. Tout autre index est refusé, jamais réutilisé.
+    pub(crate) fn est_le_notre(&self) -> bool {
+        self.nom_alg == ALG_SHA256
+            && self.attributs & !ATTRIBUT_WRITTEN == ATTRIBUTS
+            && self.taille_politique == 0
+            && self.taille_donnees == TAILLE_COMPTEUR
+    }
+}
+
+/// Zone publique de l'index, `None` s'il n'existe pas. L'index rendu doit être le nôtre.
+pub(crate) fn lire_reponse_public(r: &[u8], index: u32) -> Result<Option<PublicNv>, ErreurProtection> {
     let rc = code_retour(r)?;
     if index_absent(rc) {
         return Ok(None);
@@ -175,12 +202,22 @@ pub(crate) fn lire_reponse_public(r: &[u8], index: u32) -> Result<Option<u32>, E
     if rc != RC_SUCCESS {
         return Err(erreur_tpm("lecture de l'index du compteur", rc));
     }
-    // TPM2B_NV_PUBLIC : taille (u16), nvIndex (u32), nameAlg (u16), attributs (u32), …
-    let taille = u16_a(r, 10).ok_or_else(|| erreur("réponse du TPM illisible"))?;
-    if taille < 10 || u32_a(r, 12) != Some(index) {
-        return Err(erreur("réponse du TPM illisible"));
+    let illisible = || erreur("réponse du TPM illisible");
+    // TPM2B_NV_PUBLIC : taille (u16), nvIndex (u32), nameAlg (u16), attributs (u32),
+    // authPolicy (TPM2B : u16 + octets), dataSize (u16).
+    let taille = u16_a(r, 10).ok_or_else(illisible)? as usize;
+    if taille < 14 || u32_a(r, 12) != Some(index) || r.len() < 12 + taille {
+        return Err(illisible());
     }
-    u32_a(r, 18).map(Some).ok_or_else(|| erreur("réponse du TPM illisible"))
+    let nom_alg = u16_a(r, 16).ok_or_else(illisible)?;
+    let attributs = u32_a(r, 18).ok_or_else(illisible)?;
+    let taille_politique = u16_a(r, 22).ok_or_else(illisible)?;
+    let fin_politique = 24 + taille_politique as usize;
+    if fin_politique + 2 != 12 + taille {
+        return Err(illisible());
+    }
+    let taille_donnees = u16_a(r, fin_politique).ok_or_else(illisible)?;
+    Ok(Some(PublicNv { nom_alg, attributs, taille_politique, taille_donnees }))
 }
 
 /// Valeur du compteur, `None` s'il n'a jamais été augmenté.
@@ -216,13 +253,38 @@ fn envoyer(t: &dyn TransportTpm, cmd: &[u8]) -> Result<Vec<u8>, ErreurProtection
     Ok(r)
 }
 
-/// Vrai si l'index existe ; refuse un index qui n'est pas un compteur (un index ordinaire placé
-/// à cette adresse pourrait être réécrit à une valeur plus basse).
+/// État de l'index du compteur dans le TPM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EtatIndex {
+    /// Aucun index à cette adresse : à créer par l'assistant élevé (invite UAC).
+    Absent,
+    /// Index exactement conforme (`PublicNv::est_le_notre`) : utilisable.
+    Conforme,
+    /// Un autre index occupe l'adresse : jamais utilisé (un index ordinaire pourrait être
+    /// réécrit plus bas, une politique ou un autre propriétaire pourrait le contrôler).
+    NonConforme,
+}
+
+/// Erreur rendue quand l'index n'existe pas (création par l'assistant élevé nécessaire).
+pub(crate) const ERREUR_INDEX_ABSENT: &str = "compteur du TPM absent";
+/// Erreur rendue quand l'index n'est pas exactement le nôtre.
+pub(crate) const ERREUR_INDEX_NON_CONFORME: &str = "l'index du compteur n'a pas les attributs attendus";
+
+/// Lit et vérifie la zone publique de l'index.
+pub fn etat(t: &dyn TransportTpm, index: u32) -> Result<EtatIndex, ErreurProtection> {
+    Ok(match lire_reponse_public(&envoyer(t, &cmd_lire_public(index))?, index)? {
+        None => EtatIndex::Absent,
+        Some(p) if p.est_le_notre() => EtatIndex::Conforme,
+        Some(_) => EtatIndex::NonConforme,
+    })
+}
+
+/// Vrai si l'index existe et est conforme ; erreur s'il ne l'est pas.
 fn verifier_index(t: &dyn TransportTpm, index: u32) -> Result<bool, ErreurProtection> {
-    match lire_reponse_public(&envoyer(t, &cmd_lire_public(index))?, index)? {
-        None => Ok(false),
-        Some(a) if (a >> 4) & 0xF == NT_COUNTER => Ok(true),
-        Some(_) => Err(erreur("l'index du compteur n'est pas un compteur du TPM")),
+    match etat(t, index)? {
+        EtatIndex::Absent => Ok(false),
+        EtatIndex::Conforme => Ok(true),
+        EtatIndex::NonConforme => Err(erreur(ERREUR_INDEX_NON_CONFORME)),
     }
 }
 
@@ -234,16 +296,29 @@ pub fn lire(t: &dyn TransportTpm, index: u32) -> Result<Option<u64>, ErreurProte
     lire_reponse_valeur(&envoyer(t, &cmd_lire(index))?)
 }
 
-/// Crée le compteur s'il manque, l'augmente de 1 et rend la nouvelle valeur.
+/// Résultat de la création de l'index par l'assistant élevé.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Definition {
+    Cree,
+    /// Un index existait déjà à cette adresse (conforme ou non : l'application le vérifie).
+    DejaDefini,
+}
+
+/// Crée l'index du compteur avec nos attributs exacts (assistant élevé seulement : Windows le
+/// refuse à un programme non élevé, `bloque_par_windows`).
+pub fn definir(t: &dyn TransportTpm, index: u32) -> Result<Definition, ErreurProtection> {
+    match code_retour(&envoyer(t, &cmd_definir(index))?)? {
+        RC_SUCCESS => Ok(Definition::Cree),
+        RC_NV_DEFINED => Ok(Definition::DejaDefini),
+        rc => Err(erreur_tpm("création du compteur", rc)),
+    }
+}
+
+/// Augmente de 1 le compteur existant et rend la nouvelle valeur. Ne crée jamais l'index
+/// (absent : `ERREUR_INDEX_ABSENT`).
 pub fn augmenter(t: &dyn TransportTpm, index: u32) -> Result<u64, ErreurProtection> {
     if !verifier_index(t, index)? {
-        let rc = code_retour(&envoyer(t, &cmd_definir(index))?)?;
-        if rc != RC_SUCCESS && rc != RC_NV_DEFINED {
-            return Err(erreur_tpm("création du compteur", rc));
-        }
-        if !verifier_index(t, index)? {
-            return Err(erreur("compteur du TPM introuvable après sa création"));
-        }
+        return Err(erreur(ERREUR_INDEX_ABSENT));
     }
     let rc = code_retour(&envoyer(t, &cmd_augmenter(index))?)?;
     if rc != RC_SUCCESS {
@@ -251,15 +326,6 @@ pub fn augmenter(t: &dyn TransportTpm, index: u32) -> Result<u64, ErreurProtecti
     }
     lire_reponse_valeur(&envoyer(t, &cmd_lire(index))?)?
         .ok_or_else(|| erreur("compteur du TPM illisible après augmentation"))
-}
-
-/// Supprime l'index (réinitialisation « EFFACER » seulement). Absent : rien à faire.
-pub fn supprimer(t: &dyn TransportTpm, index: u32) -> Result<(), ErreurProtection> {
-    let rc = code_retour(&envoyer(t, &cmd_supprimer(index))?)?;
-    if rc == RC_SUCCESS || index_absent(rc) {
-        return Ok(());
-    }
-    Err(erreur_tpm("suppression du compteur", rc))
 }
 
 // ── Faux TPM (tests) ─────────────────────────────────────────────────────────
@@ -272,12 +338,33 @@ pub(crate) mod faux {
 
     /// Index NV simulés : `(attributs, valeur)` ; un nouveau compteur part de la plus grande
     /// valeur connue (comme un vrai TPM).
-    #[derive(Default)]
     pub(crate) struct FauxTpm {
         pub index: Mutex<HashMap<u32, (u32, Option<u64>)>>,
         pub max: Mutex<u64>,
         /// Code rendu à la place de la réponse normale, une fois, pour une commande.
         pub forcer: Mutex<Vec<(u32, u32)>>,
+        /// Zone publique rendue par NV_ReadPublic : algorithme du nom, politique, taille.
+        pub public: Mutex<(u16, &'static [u8], u16)>,
+    }
+
+    impl Default for FauxTpm {
+        fn default() -> Self {
+            Self {
+                index: Default::default(),
+                max: Default::default(),
+                forcer: Default::default(),
+                public: Mutex::new((ALG_SHA256, &[], TAILLE_COMPTEUR)),
+            }
+        }
+    }
+
+    impl FauxTpm {
+        /// TPM dont l'index a déjà été créé par l'assistant (jamais augmenté).
+        pub(crate) fn avec_index() -> Self {
+            let t = Self::default();
+            t.index.lock().insert(INDEX_NV, (ATTRIBUTS, None));
+            t
+        }
     }
 
     fn reponse(tag: u16, rc: u32, corps: &[u8]) -> Vec<u8> {
@@ -304,12 +391,17 @@ pub(crate) mod faux {
                     let i = u32_a(c, 10).unwrap();
                     match idx.get(&i) {
                         None => reponse(ST_NO_SESSIONS, 0x18B, &[]),
-                        Some((a, _)) => {
-                            let mut b = 14u16.to_be_bytes().to_vec();
+                        Some((a, v)) => {
+                            let (nom_alg, politique, taille) = *self.public.lock();
+                            // Le TPM pose WRITTEN à la première augmentation.
+                            let a = if v.is_some() { a | ATTRIBUT_WRITTEN } else { *a };
+                            let mut b = ((14 + politique.len()) as u16).to_be_bytes().to_vec();
                             b.extend_from_slice(&i.to_be_bytes());
-                            b.extend_from_slice(&ALG_SHA256.to_be_bytes());
+                            b.extend_from_slice(&nom_alg.to_be_bytes());
                             b.extend_from_slice(&a.to_be_bytes());
-                            b.extend_from_slice(&[0, 0, 0, 8]);
+                            b.extend_from_slice(&(politique.len() as u16).to_be_bytes());
+                            b.extend_from_slice(politique);
+                            b.extend_from_slice(&taille.to_be_bytes());
                             b.extend_from_slice(&[0, 0]); // nom vide
                             reponse(ST_NO_SESSIONS, 0, &b)
                         }
@@ -352,14 +444,6 @@ pub(crate) mod faux {
                         }
                     }
                 }
-                CC_NV_UNDEFINE => {
-                    let i = u32_a(c, 14).unwrap();
-                    if idx.remove(&i).is_some() {
-                        reponse(ST_SESSIONS, 0, &[0, 0, 0, 0])
-                    } else {
-                        reponse(ST_SESSIONS, 0x28B, &[])
-                    }
-                }
                 _ => reponse(ST_NO_SESSIONS, 0x143, &[]),
             })
         }
@@ -381,18 +465,11 @@ mod tests {
 
     #[test]
     fn commandes_taille_annoncee_egale_taille_reelle() {
-        for c in [
-            cmd_lire_public(INDEX_NV),
-            cmd_definir(INDEX_NV),
-            cmd_augmenter(INDEX_NV),
-            cmd_lire(INDEX_NV),
-            cmd_supprimer(INDEX_NV),
-        ] {
+        for c in [cmd_lire_public(INDEX_NV), cmd_definir(INDEX_NV), cmd_augmenter(INDEX_NV), cmd_lire(INDEX_NV)] {
             assert_eq!(u32_a(&c, 2).unwrap() as usize, c.len());
         }
         assert_eq!(cmd_augmenter(INDEX_NV).len(), 31);
         assert_eq!(cmd_lire(INDEX_NV).len(), 35);
-        assert_eq!(cmd_supprimer(INDEX_NV).len(), 31);
         assert_eq!(cmd_definir(INDEX_NV).len(), 45);
     }
 
@@ -439,7 +516,7 @@ mod tests {
         for n in 10..r.len() {
             let mut tronquee = r[..n].to_vec();
             tronquee[2..6].copy_from_slice(&(n as u32).to_be_bytes());
-            if n < 22 {
+            if n < 26 {
                 assert!(lire_reponse_public(&tronquee, 0x0130_0000).is_err());
             }
         }
@@ -475,66 +552,116 @@ mod tests {
     }
 
     #[test]
-    fn augmenter_cree_le_compteur_puis_augmente_de_un() {
-        let t = FauxTpm::default();
+    fn augmenter_index_cree_par_l_assistant_augmente_de_un() {
+        let t = FauxTpm::avec_index();
         *t.max.lock() = 41;
         assert_eq!(lire(&t, INDEX_NV), Ok(None));
         assert_eq!(augmenter(&t, INDEX_NV), Ok(42));
         assert_eq!(augmenter(&t, INDEX_NV), Ok(43));
         assert_eq!(lire(&t, INDEX_NV), Ok(Some(43)));
-        assert_eq!(t.index.lock()[&INDEX_NV].0, ATTRIBUTS);
+    }
+
+    #[test]
+    fn augmenter_index_absent_ne_le_cree_jamais() {
+        let t = FauxTpm::default();
+        assert_eq!(augmenter(&t, INDEX_NV), Err(erreur(ERREUR_INDEX_ABSENT)));
+        assert!(t.index.lock().is_empty(), "aucun NV_DefineSpace hors de l'assistant");
     }
 
     #[test]
     fn lire_compteur_cree_jamais_augmente_none() {
-        let t = FauxTpm::default();
-        t.index.lock().insert(INDEX_NV, (ATTRIBUTS, None));
+        let t = FauxTpm::avec_index();
         assert_eq!(lire(&t, INDEX_NV), Ok(None));
     }
 
     #[test]
-    fn supprimer_puis_recreer_ne_recule_jamais() {
+    fn definir_cree_l_index_avec_nos_attributs_exacts() {
         let t = FauxTpm::default();
-        for _ in 0..5 {
-            augmenter(&t, INDEX_NV).unwrap();
-        }
-        supprimer(&t, INDEX_NV).unwrap();
-        assert_eq!(lire(&t, INDEX_NV), Ok(None));
-        assert_eq!(augmenter(&t, INDEX_NV), Ok(6));
+        assert_eq!(definir(&t, INDEX_NV), Ok(Definition::Cree));
+        assert_eq!(t.index.lock()[&INDEX_NV].0, ATTRIBUTS);
+        assert_eq!(etat(&t, INDEX_NV), Ok(EtatIndex::Conforme));
     }
 
     #[test]
-    fn supprimer_index_absent_sans_erreur() {
-        assert_eq!(supprimer(&FauxTpm::default(), INDEX_NV), Ok(()));
-    }
-
-    #[test]
-    fn supprimer_refuse_par_le_tpm_erreur() {
+    fn definir_index_existant_deja_defini_sans_le_modifier() {
         let t = FauxTpm::default();
-        t.forcer.lock().push((CC_NV_UNDEFINE, 0x9A2));
-        assert!(supprimer(&t, INDEX_NV).is_err());
+        t.index.lock().insert(INDEX_NV, (ATTRIBUTS & !(1 << 25), Some(7)));
+        assert_eq!(definir(&t, INDEX_NV), Ok(Definition::DejaDefini));
+        assert_eq!(t.index.lock()[&INDEX_NV], (ATTRIBUTS & !(1 << 25), Some(7)));
     }
 
     #[test]
-    fn index_ordinaire_a_la_place_du_compteur_refuse() {
-        let t = FauxTpm::default();
-        // Index « ordinaire » (TPM_NT_ORDINARY) : sa valeur pourrait être réécrite plus bas.
-        t.index.lock().insert(INDEX_NV, (ATTRIBUTS & !(0xF << 4), Some(0)));
-        assert!(lire(&t, INDEX_NV).is_err());
-        assert!(augmenter(&t, INDEX_NV).is_err());
-    }
-
-    #[test]
-    fn creation_refusee_par_le_tpm_erreur_avec_code_sans_donnee() {
+    fn definir_refuse_par_le_tpm_erreur_avec_code_sans_donnee() {
         let t = FauxTpm::default();
         t.forcer.lock().push((CC_NV_DEFINE, 0x9A2)); // TPM_RC_BAD_AUTH (propriétaire protégé)
-        let e = augmenter(&t, INDEX_NV).unwrap_err();
+        let e = definir(&t, INDEX_NV).unwrap_err();
         assert!(e.0.contains("0x9A2"));
     }
 
     #[test]
-    fn augmentation_refusee_erreur() {
+    fn etat_index_absent() {
+        assert_eq!(etat(&FauxTpm::default(), INDEX_NV), Ok(EtatIndex::Absent));
+    }
+
+    #[test]
+    fn etat_index_augmente_bit_written_accepte() {
+        let t = FauxTpm::avec_index();
+        augmenter(&t, INDEX_NV).unwrap();
+        assert_eq!(etat(&t, INDEX_NV), Ok(EtatIndex::Conforme));
+    }
+
+    #[test]
+    fn etat_index_ordinaire_non_conforme_et_jamais_utilise() {
         let t = FauxTpm::default();
+        // Index « ordinaire » (TPM_NT_ORDINARY) : sa valeur pourrait être réécrite plus bas.
+        t.index.lock().insert(INDEX_NV, (ATTRIBUTS & !(0xF << 4), Some(0)));
+        assert_eq!(etat(&t, INDEX_NV), Ok(EtatIndex::NonConforme));
+        assert_eq!(lire(&t, INDEX_NV), Err(erreur(ERREUR_INDEX_NON_CONFORME)));
+        assert_eq!(augmenter(&t, INDEX_NV), Err(erreur(ERREUR_INDEX_NON_CONFORME)));
+    }
+
+    #[test]
+    fn etat_attribut_en_plus_ou_en_moins_non_conforme() {
+        for a in [
+            ATTRIBUTS | (1 << 30),  // PLATFORMCREATE : index de la plate-forme
+            ATTRIBUTS | (1 << 1),   // OWNERWRITE
+            ATTRIBUTS | (1 << 3),   // POLICYWRITE
+            ATTRIBUTS | (1 << 11),  // WRITELOCKED
+            ATTRIBUTS | (1 << 10),  // POLICY_DELETE
+            ATTRIBUTS & !(1 << 25), // sans NO_DA
+            ATTRIBUTS & !(1 << 2),  // sans AUTHWRITE
+        ] {
+            let t = FauxTpm::default();
+            t.index.lock().insert(INDEX_NV, (a, None));
+            assert_eq!(etat(&t, INDEX_NV), Ok(EtatIndex::NonConforme), "attributs {a:#X}");
+        }
+    }
+
+    #[test]
+    fn etat_politique_nom_ou_taille_differents_non_conforme() {
+        for public in [
+            (0x0004u16, &[][..], 8u16),      // SHA-1
+            (ALG_SHA256, &[1u8; 32][..], 8), // politique d'autorisation
+            (ALG_SHA256, &[][..], 4),        // taille autre que 8
+        ] {
+            let t = FauxTpm::avec_index();
+            *t.public.lock() = public;
+            assert_eq!(etat(&t, INDEX_NV), Ok(EtatIndex::NonConforme), "{public:?}");
+        }
+    }
+
+    #[test]
+    fn lire_reponse_public_taille_incoherente_erreur() {
+        let t = FauxTpm::avec_index();
+        let mut r = t.envoyer(&cmd_lire_public(INDEX_NV)).unwrap();
+        // Taille de la politique annoncée plus grande que la zone publique.
+        r[23] = 4;
+        assert!(lire_reponse_public(&r, INDEX_NV).is_err());
+    }
+
+    #[test]
+    fn augmentation_refusee_erreur() {
+        let t = FauxTpm::avec_index();
         augmenter(&t, INDEX_NV).unwrap();
         t.forcer.lock().push((CC_NV_INCREMENT, 0x98E)); // TPM_RC_AUTH_FAIL
         assert!(augmenter(&t, INDEX_NV).is_err());
@@ -542,7 +669,7 @@ mod tests {
 
     #[test]
     fn avertissement_passager_reessaye() {
-        let t = FauxTpm::default();
+        let t = FauxTpm::avec_index();
         augmenter(&t, INDEX_NV).unwrap();
         t.forcer.lock().push((CC_NV_INCREMENT, 0x922)); // TPM_RC_RETRY
         assert_eq!(augmenter(&t, INDEX_NV), Ok(2));
@@ -560,7 +687,7 @@ mod tests {
         // TPM_E_COMMAND_BLOCKED (0x80280400) dans le code de retour.
         let t = FauxTpm::default();
         t.forcer.lock().push((CC_NV_DEFINE, 0x8028_0400));
-        let e = augmenter(&t, INDEX_NV).unwrap_err();
+        let e = definir(&t, INDEX_NV).unwrap_err();
         assert!(bloque_par_windows(&e), "{}", e.0);
     }
 
@@ -568,15 +695,7 @@ mod tests {
     fn bloque_par_windows_autre_erreur_du_tpm_faux() {
         let t = FauxTpm::default();
         t.forcer.lock().push((CC_NV_DEFINE, 0x9A2));
-        let e = augmenter(&t, INDEX_NV).unwrap_err();
+        let e = definir(&t, INDEX_NV).unwrap_err();
         assert!(!bloque_par_windows(&e), "{}", e.0);
-    }
-
-    #[test]
-    fn index_deja_cree_par_un_appel_concurrent_accepte() {
-        let t = FauxTpm::default();
-        t.forcer.lock().push((CC_NV_READ_PUBLIC, 0x18B));
-        t.index.lock().insert(INDEX_NV, (ATTRIBUTS, None));
-        assert_eq!(augmenter(&t, INDEX_NV), Ok(1));
     }
 }
