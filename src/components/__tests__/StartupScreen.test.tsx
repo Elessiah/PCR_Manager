@@ -13,6 +13,9 @@ function baseCommands(command: string): Promise<unknown> {
   if (command === 'session_check') return Promise.resolve({ authenticated: false });
   if (command === 'mac_auth_available') return Promise.resolve(false);
   if (command === 'totp_available') return Promise.resolve(false);
+  if (command === 'methodes_connexion') {
+    return Promise.resolve({ hello: false, totp: false, hello_disponible: true, tpm_disponible: true });
+  }
   return Promise.resolve(undefined);
 }
 
@@ -42,7 +45,7 @@ describe('Écran de démarrage', () => {
     renderWithProviders(<App />, { route: '/login' });
 
     expect(await screen.findByText('Ouverture de la base de données…')).toBeInTheDocument();
-    expect(mockInvoke).not.toHaveBeenCalledWith('mac_auth_available');
+    expect(mockInvoke).not.toHaveBeenCalledWith('methodes_connexion');
     expect(mockInvoke).not.toHaveBeenCalledWith('session_check');
   });
 

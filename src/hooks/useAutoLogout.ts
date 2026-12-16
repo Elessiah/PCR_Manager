@@ -1,75 +1,75 @@
 import { useEffect, useRef } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { toast } from 'sonner';
 
-const SLEEP_TIMEOUT_MS     = 10 * 60 * 1000; // 10 min de veille PC
-const MINIMIZED_TIMEOUT_MS = 30 * 60 * 1000; // 30 min d'application minimisée
-const TICK_MS              = 1_000;
-const DRIFT_THRESHOLD_MS   = 3_000;           // drift > 3s = le PC était en veille
+export const INACTIVITY_TIMEOUT_MS = 15 * 60 * 1000; // 15 min sans clavier ni souris (lot W2)
+export const MINIMIZED_TIMEOUT_MS  = 30 * 60 * 1000; // 30 min d'application réduite
+const TICK_MS            = 1_000;
+// Dérive > 60 s = le PC était en veille. Jamais quelques secondes : un long calcul (import,
+// export) ou le ralentissement des minuteurs d'une fenêtre masquée ne doit pas verrouiller.
+export const DRIFT_THRESHOLD_MS = 60_000;
+
+const EVENEMENTS_ACTIVITE = ['mousemove', 'mousedown', 'keydown', 'wheel', 'touchstart'] as const;
 
 /**
- * Déconnexion automatique sur deux conditions :
- *  - veille PC : si le timer dérive de > DRIFT_THRESHOLD_MS, le PC était en veille ;
- *    on accumule la durée et on logout quand SLEEP_TIMEOUT_MS est atteint.
- *  - application minimisée : on note l'heure du minimize et on logout au restore
- *    si MINIMIZED_TIMEOUT_MS est dépassé.
+ * Verrouillage automatique (lot W2, décision W2-Q8) :
+ *  - mise en veille : verrouillage immédiat par le backend Rust (`PBT_APMSUSPEND`, et Win+L par
+ *    `WTS_SESSION_LOCK`) ; ici, seulement un repli par une dérive du minuteur de plus de 60 s ;
+ *  - 15 min sans clavier ni souris ;
+ *  - application réduite pendant 30 min (vérifié au retour).
+ * Le verrouillage garde l'application montée (saisie en cours conservée en mémoire).
  */
-export function useAutoLogout(logout: () => void, isAuthenticated: boolean): void {
+export function useVerrouillageAuto(lock: () => void, actif: boolean): void {
   const minimizedAtRef = useRef<number | null>(null);
   const lastTickRef    = useRef<number>(Date.now());
-  const sleepAccumRef  = useRef<number>(0);
+  const lastActivityRef = useRef<number>(Date.now());
 
   useEffect(() => {
-    if (!isAuthenticated) return;
+    if (!actif) return;
 
-    lastTickRef.current    = Date.now();
-    sleepAccumRef.current  = 0;
-    minimizedAtRef.current = null;
+    lastTickRef.current     = Date.now();
+    lastActivityRef.current = Date.now();
+    minimizedAtRef.current  = null;
 
     let active = true;
 
-    const doLogout = () => {
+    // `lock` peut ne rien verrouiller (aucune méthode active, déjà verrouillée) : le minuteur reste
+    // armé, avec un nouveau délai d'inactivité, au lieu d'être désactivé jusqu'au prochain cycle.
+    const doLock = () => {
       if (!active) return;
-      active = false;
-      toast.info('Session expirée, veuillez vous reconnecter.');
-      logout();
+      lastActivityRef.current = Date.now();
+      minimizedAtRef.current  = null;
+      lock();
     };
 
-    // Détection veille PC via drift du timer (désactivée quand minimisé pour
-    // éviter les faux positifs liés au throttling du WebView en arrière-plan).
-    const intervalId = setInterval(() => {
-      if (!active || minimizedAtRef.current !== null) return;
+    const onActivity = () => { lastActivityRef.current = Date.now(); };
+    for (const e of EVENEMENTS_ACTIVITE) window.addEventListener(e, onActivity, { passive: true });
 
+    // Veille (dérive du minuteur, désactivée quand réduite : le WebView ralentit les minuteurs en
+    // arrière-plan) et inactivité.
+    const intervalId = setInterval(() => {
+      if (!active) return;
       const now     = Date.now();
       const elapsed = now - lastTickRef.current;
       lastTickRef.current = now;
-
-      if (elapsed > TICK_MS + DRIFT_THRESHOLD_MS) {
-        sleepAccumRef.current += elapsed;
-        if (sleepAccumRef.current >= SLEEP_TIMEOUT_MS) doLogout();
-      } else {
-        sleepAccumRef.current = 0;
+      if (minimizedAtRef.current === null && !document.hidden && elapsed > TICK_MS + DRIFT_THRESHOLD_MS) {
+        doLock();
+        return;
       }
+      if (now - lastActivityRef.current >= INACTIVITY_TIMEOUT_MS) doLock();
     }, TICK_MS);
 
-    // Détection minimize via les événements de focus Tauri.
-    // Protégé par try/catch : getCurrentWindow() lance une TypeError en mode
-    // browser pur (window.__TAURI_INTERNALS__ absent), ce qui est attendu en dev.
+    // Réduction via les événements de focus Tauri (absents en mode navigateur).
     let unlisten: (() => void) | undefined;
-
     try {
       getCurrentWindow()
         .onFocusChanged(async ({ payload: focused }: { payload: boolean }) => {
           if (!active) return;
-
           if (focused) {
             const wasMinimizedAt   = minimizedAtRef.current;
             minimizedAtRef.current = null;
-            sleepAccumRef.current  = 0;
             lastTickRef.current    = Date.now();
-
             if (wasMinimizedAt !== null && Date.now() - wasMinimizedAt >= MINIMIZED_TIMEOUT_MS) {
-              doLogout();
+              doLock();
             }
           } else {
             const minimized = await getCurrentWindow().isMinimized();
@@ -80,13 +80,14 @@ export function useAutoLogout(logout: () => void, isAuthenticated: boolean): voi
         })
         .then((fn: () => void) => { unlisten = fn; });
     } catch {
-      // Mode browser sans contexte Tauri — détection de minimisation indisponible.
+      // Mode navigateur sans contexte Tauri : détection de la réduction indisponible.
     }
 
     return () => {
       active = false;
       clearInterval(intervalId);
+      for (const e of EVENEMENTS_ACTIVITE) window.removeEventListener(e, onActivity);
       unlisten?.();
     };
-  }, [isAuthenticated, logout]);
+  }, [actif, lock]);
 }

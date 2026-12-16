@@ -260,6 +260,20 @@ L'installeur NSIS (`*.exe`) :
 
 **Signature/Notarisation** : non configurées par défaut.
 
+**Chiffrement du disque (recommandé, lot W3)** : BitLocker en **XTS-AES-256** sur le disque du
+système. Windows 11 chiffre par défaut en XTS-AES-128 ; pour passer à 256 bits :
+
+1. Stratégie de groupe (`gpedit.msc`) : Configuration ordinateur › Modèles d'administration ›
+   Composants Windows › Chiffrement de lecteur BitLocker › « Choisir la méthode et la puissance
+   de chiffrement des lecteurs » › Activé, XTS-AES 256 bits pour les lecteurs du système
+   d'exploitation.
+2. Un lecteur déjà chiffré garde sa méthode : l'utilisateur doit **désactiver puis réactiver**
+   BitLocker (re-chiffrement complet, plusieurs heures) ; vérifier ensuite avec
+   `manage-bde -status` (« Méthode de chiffrement : XTS-AES 256 »).
+3. Clé de récupération imprimée, jamais envoyée dans le compte Microsoft.
+
+Ces réglages sont faits par l'utilisateur, jamais par l'application.
+
 ## Stack technique
 
 - **Frontend** : React 18 + TypeScript + Tailwind

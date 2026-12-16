@@ -1,15 +1,18 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import { api } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 import { QrCode } from '../../components/ui/QrCode';
 import { sanitizeTotp, totpErrorMessage } from './authErrors';
+import CreationCompteurTpm from './CreationCompteurTpm';
 
-type Step = 'loading' | 'scan' | 'confirm' | 'error';
+type Step = 'loading' | 'compteur' | 'scan' | 'confirm' | 'error';
 
 export default function TotpSetupPage() {
   const navigate = useNavigate();
   const { confirmAuth } = useAuth();
+  // Ouverte depuis les Paramètres (ajout ou reconfiguration du code) : retour aux Paramètres.
+  const retour = (useLocation().state as { retour?: string } | null)?.retour;
 
   const [step, setStep]       = useState<Step>('loading');
   const [qrUri, setQrUri]     = useState('');
@@ -18,11 +21,32 @@ export default function TotpSetupPage() {
   const [error, setError]     = useState<string | null>(null);
   const codeInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
+  const demarrer = useCallback(() => {
+    setStep('loading');
     api.totpAuth.setupStart()
       .then(uri => { setQrUri(uri); setStep('scan'); })
-      .catch(e => { setError(totpErrorMessage(e, 'setup')); setStep('error'); });
+      .catch(e => {
+        // Compteur absent (état non lu plus tôt) : proposer sa création plutôt qu'une impasse.
+        if (/n'est pas encore créé/.test(String(e))) { setStep('compteur'); return; }
+        setError(totpErrorMessage(e, 'setup'));
+        setStep('error');
+      });
   }, []);
+
+  // Compteur de tentatives du TPM pas encore créé : explication puis confirmation de Windows
+  // avant le QR code (sinon le code scanné ne pourrait pas être vérifié). Tout autre état est
+  // vérifié par `totp_setup_start` (message clair en cas de problème).
+  useEffect(() => {
+    let annule = false;
+    api.connexion.methodes()
+      .then(m => {
+        if (annule) return;
+        if (m.compteur_totp === 'a_creer') setStep('compteur');
+        else demarrer();
+      })
+      .catch(() => { if (!annule) demarrer(); });
+    return () => { annule = true; };
+  }, [demarrer]);
 
   const submitCode = useCallback(async (codeValue: string) => {
     if (codeValue.length !== 6) return;
@@ -31,7 +55,7 @@ export default function TotpSetupPage() {
     try {
       await api.totpAuth.setupConfirm(codeValue);
       const ok = await confirmAuth();
-      if (ok) navigate('/', { replace: true });
+      if (ok) navigate(retour ?? '/', { replace: true });
       else navigate('/login', { replace: true });
     } catch (e) {
       setError(totpErrorMessage(e, 'setup'));
@@ -39,7 +63,7 @@ export default function TotpSetupPage() {
     } finally {
       setVerifying(false);
     }
-  }, [confirmAuth, navigate]);
+  }, [confirmAuth, navigate, retour]);
 
   const handleCodeInput = useCallback((value: string) => {
     const digits = sanitizeTotp(value);
@@ -61,13 +85,27 @@ export default function TotpSetupPage() {
     );
   }
 
+  if (step === 'compteur') {
+    return (
+      <div className="min-h-screen bg-bg flex items-center justify-center p-4">
+        <div className="bg-surface border border-border rounded-xl shadow-xl w-full max-w-sm p-8 space-y-4">
+          <div className="text-center text-2xl font-bold text-text">Configuration TOTP</div>
+          <CreationCompteurTpm
+            onCree={demarrer}
+            onAnnuler={() => navigate(retour ?? '/login', { replace: true })}
+          />
+        </div>
+      </div>
+    );
+  }
+
   if (step === 'error') {
     return (
       <div className="min-h-screen bg-bg flex items-center justify-center p-4">
         <div className="bg-surface border border-border rounded-xl shadow-xl w-full max-w-sm p-8 space-y-4 text-center">
           <p className="text-danger text-sm">{error}</p>
           <button
-            onClick={() => navigate('/login', { replace: true })}
+            onClick={() => navigate(retour ?? '/login', { replace: true })}
             className="w-full py-2 text-sm text-textSoft hover:text-text transition-colors"
           >
             Retour

@@ -47,6 +47,15 @@ pub const FICHIERS_ETAT: &[&str] = &[
     "wrapped_db_key.bin",
     "wrapped_db_key.bin.tmp",
     "pairings_meta.json",
+    // Lot W2 : fichiers enveloppés des méthodes de connexion (aussi supprimés par le magasin).
+    "cle_totp.bin",
+    "cle_hello.bin",
+    "cle_totp.bin.tmp",
+    "cle_hello.bin.tmp",
+    "base_sans_methode",
+    // Échecs de code TOTP gardés entre deux lancements (décision utilisateur du 15/12/2026).
+    crate::auth_totp::FICHIER_ECHECS_TOTP,
+    crate::auth_totp::FICHIER_ECHECS_TOTP_TMP,
 ];
 
 /// Message affiché au démarrage (et à toute ouverture de la base) tant que la réinitialisation
@@ -67,6 +76,23 @@ const MESSAGE_DOSSIER_INACCESSIBLE: &str = "Réinitialisation impossible : le do
 /// tolérés, majuscules exigées). Même règle que `src/modules/auth/reinitialisation.ts`.
 pub fn confirmation_valide(mot: &str) -> bool {
     mot.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n')) == MOT_CONFIRMATION
+}
+
+/// Nombre de réinitialisations commencées pendant ce lancement : une opération qui relâche le
+/// verrou de démarrage (demande de confirmation de Windows) le relit pour savoir si une
+/// réinitialisation, même terminée, a eu lieu entre-temps.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Début d'une réinitialisation : marqueur posé (rien n'est modifié s'il ne peut pas l'être),
+/// puis génération augmentée.
+fn commencer(dir: &Path) -> Result<(), String> {
+    poser_marqueur(dir)?;
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
 }
 
 /// Refuse une ouverture de base ou une authentification pendant une réinitialisation inachevée
@@ -292,16 +318,18 @@ pub async fn reinitialiser_application(
     // Marqueur posé d'abord : s'il ne peut pas l'être, rien n'est modifié (session comprise).
     // Posé AVANT la fermeture de la base : une commande en cours garde la base jusqu'à sa fin,
     // mais plus aucune ne peut la rouvrir ensuite (`db::open_and_migrate`).
-    poser_marqueur(&dir)?;
+    commencer(&dir)?;
 
     // Session fermée et secret TOTP en attente effacé.
     *session.authenticated.lock() = false;
     *session.pending_totp.lock() = None;
-    *session.failed_totp.lock() = 0;
-    *session.locked_until.lock() = None;
+    // Échecs du code TOTP oubliés en mémoire (la référence est effacée avec les fichiers d'état).
+    crate::auth_totp::oublier_echecs(&session);
     *db.conn.lock() = None;
     // Analyse d'un import Excel non confirmée (lot V) : effacée.
     crate::commands::import_travailleurs_excel::oublier_analyse(&app);
+    // Sauvegardes à noter de l'ancienne base : oubliées (lot W2).
+    crate::commands::parametres::oublier_en_attente();
     // Secrets effacés de la mémoire (zeroize) avant de toucher au trousseau.
     app.state::<Keychain>().forget();
 
@@ -357,6 +385,12 @@ mod tests {
             .collect();
         v.sort();
         v
+    }
+
+    #[test]
+    fn fichiers_etat_comprennent_les_echecs_totp() {
+        assert!(FICHIERS_ETAT.contains(&crate::auth_totp::FICHIER_ECHECS_TOTP));
+        assert!(FICHIERS_ETAT.contains(&crate::auth_totp::FICHIER_ECHECS_TOTP_TMP));
     }
 
     #[test]
@@ -822,5 +856,21 @@ mod tests {
                 .unwrap_or_else(|| panic!("{nom} : contrôle du marqueur"));
             assert!(verrou < controle, "{nom} : marqueur contrôlé sous le verrou");
         }
+    }
+
+    #[test]
+    fn commencer_marqueur_pose_generation_augmente_marqueur_impossible_generation_inchangee() {
+        let dir = tempfile::tempdir().unwrap();
+        let avant = generation();
+        commencer(dir.path()).unwrap();
+        assert!(generation() > avant);
+        assert!(inachevee(dir.path()));
+
+        let parent = tempfile::tempdir().unwrap();
+        let fichier = parent.path().join("donnees");
+        std::fs::write(&fichier, b"pas un dossier").unwrap();
+        let apres = generation();
+        assert!(commencer(&fichier).is_err());
+        assert_eq!(generation(), apres);
     }
 }

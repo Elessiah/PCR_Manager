@@ -1,32 +1,33 @@
-import { renderHook, act } from '@testing-library/react';
+import { renderHook } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { useAutoLogout } from '../useAutoLogout';
+import { useVerrouillageAuto } from '../useAutoLogout';
 
-// Capture du callback onFocusChanged pour pouvoir le déclencher manuellement.
+// Capture du rappel onFocusChanged pour le déclencher à la main.
 let focusCallback: ((event: { payload: boolean }) => Promise<void>) | null = null;
 const mockUnlisten = vi.fn();
 const mockIsMinimized = vi.fn();
+const mockOnFocusChanged = vi.fn();
 
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({
-    onFocusChanged: vi.fn().mockImplementation((cb: (e: { payload: boolean }) => Promise<void>) => {
-      focusCallback = cb;
-      return Promise.resolve(mockUnlisten);
-    }),
+    onFocusChanged: mockOnFocusChanged,
     isMinimized: mockIsMinimized,
   }),
 }));
 
-vi.mock('sonner', () => ({
-  toast: { info: vi.fn() },
-}));
+const MINUTE = 60 * 1000;
 
-describe('useAutoLogout', () => {
+describe('useVerrouillageAuto', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     focusCallback = null;
     mockIsMinimized.mockResolvedValue(false);
     mockUnlisten.mockClear();
+    mockOnFocusChanged.mockReset();
+    mockOnFocusChanged.mockImplementation((cb: (e: { payload: boolean }) => Promise<void>) => {
+      focusCallback = cb;
+      return Promise.resolve(mockUnlisten);
+    });
   });
 
   afterEach(() => {
@@ -34,140 +35,85 @@ describe('useAutoLogout', () => {
     vi.restoreAllMocks();
   });
 
-  it('ne fait rien quand non authentifié', () => {
-    const logout = vi.fn();
-    renderHook(() => useAutoLogout(logout, false));
-    vi.advanceTimersByTime(35 * 60 * 1000);
-    expect(logout).not.toHaveBeenCalled();
+  it('useVerrouillageAuto_inactif_neVerrouillePasEtSansEcouteur', () => {
+    const lock = vi.fn();
+    renderHook(() => useVerrouillageAuto(lock, false));
+    vi.advanceTimersByTime(35 * MINUTE);
+    expect(lock).not.toHaveBeenCalled();
+    expect(mockOnFocusChanged).not.toHaveBeenCalled();
   });
 
-  it("n'enregistre pas d'écouteur Tauri quand non authentifié", async () => {
-    const windowMod = await import('@tauri-apps/api/window');
-    const onFocusChanged = (windowMod.getCurrentWindow() as ReturnType<typeof windowMod.getCurrentWindow>).onFocusChanged as ReturnType<typeof vi.fn>;
-    onFocusChanged.mockClear();
-
-    const logout = vi.fn();
-    renderHook(() => useAutoLogout(logout, false));
-    expect(onFocusChanged).not.toHaveBeenCalled();
+  it('useVerrouillageAuto_verrouillageSansEffet_resteArmePourLeCycleSuivant', () => {
+    // `lock` peut ne rien verrouiller (aucune méthode active) : le minuteur ne doit pas mourir.
+    const lock = vi.fn();
+    renderHook(() => useVerrouillageAuto(lock, true));
+    vi.advanceTimersByTime(15 * MINUTE + 1000);
+    expect(lock).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(15 * MINUTE + 1000);
+    expect(lock).toHaveBeenCalledTimes(2);
   });
 
-  it('détecte la veille PC via drift du timer et logout après 10 min accumulées', () => {
-    const logout = vi.fn();
-    const base = 1_000_000;
-    let callCount = 0;
-
-    vi.spyOn(Date, 'now').mockImplementation(() => {
-      callCount++;
-      // Premier appel : initialisation de lastTickRef dans useEffect
-      if (callCount <= 2) return base;
-      // Premier tick : simule 11 min de veille (drift énorme)
-      return base + 11 * 60 * 1000;
-    });
-
-    renderHook(() => useAutoLogout(logout, true));
-    vi.advanceTimersByTime(1_000); // déclenche un tick
-
-    expect(logout).toHaveBeenCalledOnce();
+  it('useVerrouillageAuto_15minSansActivite_verrouille', () => {
+    const lock = vi.fn();
+    renderHook(() => useVerrouillageAuto(lock, true));
+    vi.advanceTimersByTime(15 * MINUTE + 1000);
+    expect(lock).toHaveBeenCalledTimes(1);
   });
 
-  it('ne logout pas si la veille est inférieure à 10 min', () => {
-    const logout = vi.fn();
-    const base = 1_000_000;
-    let callCount = 0;
-
-    vi.spyOn(Date, 'now').mockImplementation(() => {
-      callCount++;
-      if (callCount <= 2) return base;
-      // 5 min de drift : pas encore atteint le seuil
-      return base + 5 * 60 * 1000;
-    });
-
-    renderHook(() => useAutoLogout(logout, true));
-    vi.advanceTimersByTime(1_000);
-
-    expect(logout).not.toHaveBeenCalled();
+  it('useVerrouillageAuto_activiteAvant15min_neVerrouillePas', () => {
+    const lock = vi.fn();
+    renderHook(() => useVerrouillageAuto(lock, true));
+    vi.advanceTimersByTime(14 * MINUTE);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+    vi.advanceTimersByTime(2 * MINUTE);
+    expect(lock).not.toHaveBeenCalled();
   });
 
-  it('logout après 30 min de minimize au moment du restore', async () => {
-    const logout = vi.fn();
+  it('useVerrouillageAuto_deriveDuMinuteurVeille_verrouilleImmediatement', () => {
+    const lock = vi.fn();
+    renderHook(() => useVerrouillageAuto(lock, true));
+    // Le PC dort 2 min : l'horloge avance sans que le minuteur ne tourne.
+    vi.setSystemTime(Date.now() + 2 * MINUTE);
+    vi.advanceTimersByTime(1000);
+    expect(lock).toHaveBeenCalledTimes(1);
+  });
+
+  it('useVerrouillageAuto_longCalculDeQuelquesSecondes_neVerrouillePas', () => {
+    const lock = vi.fn();
+    renderHook(() => useVerrouillageAuto(lock, true));
+    // Fil principal bloqué 5 s (import, export) : pas une mise en veille.
+    vi.setSystemTime(Date.now() + 5000);
+    vi.advanceTimersByTime(1000);
+    expect(lock).not.toHaveBeenCalled();
+  });
+
+  it('useVerrouillageAuto_reduite30min_verrouilleAuRetour', async () => {
     mockIsMinimized.mockResolvedValue(true);
-
-    renderHook(() => useAutoLogout(logout, true));
-
-    // Attendre que onFocusChange soit enregistré
-    await act(async () => { await Promise.resolve(); });
-
-    // Simulate blur + minimize
-    await act(async () => { await focusCallback!({ payload: false }); });
-
-    // Avancer 31 minutes
-    vi.advanceTimersByTime(31 * 60 * 1000);
-
-    // Simulate focus restore
-    await act(async () => { await focusCallback!({ payload: true }); });
-
-    expect(logout).toHaveBeenCalledOnce();
+    const lock = vi.fn();
+    renderHook(() => useVerrouillageAuto(lock, true));
+    await focusCallback!({ payload: false });
+    vi.setSystemTime(Date.now() + 30 * MINUTE);
+    await focusCallback!({ payload: true });
+    expect(lock).toHaveBeenCalledTimes(1);
   });
 
-  it('ne logout pas si restore avant 30 min', async () => {
-    const logout = vi.fn();
+  it('useVerrouillageAuto_reduiteMoinsDe30min_neVerrouillePasAuRetour', async () => {
     mockIsMinimized.mockResolvedValue(true);
-
-    renderHook(() => useAutoLogout(logout, true));
-    await act(async () => { await Promise.resolve(); });
-
-    await act(async () => { await focusCallback!({ payload: false }); });
-
-    vi.advanceTimersByTime(15 * 60 * 1000); // seulement 15 min
-
-    await act(async () => { await focusCallback!({ payload: true }); });
-
-    expect(logout).not.toHaveBeenCalled();
+    const lock = vi.fn();
+    renderHook(() => useVerrouillageAuto(lock, true));
+    await focusCallback!({ payload: false });
+    vi.setSystemTime(Date.now() + 29 * MINUTE);
+    await focusCallback!({ payload: true });
+    expect(lock).not.toHaveBeenCalled();
   });
 
-  it('ne démarre pas le minuteur minimize si la fenêtre est juste dé-focalisée (pas minimisée)', async () => {
-    const logout = vi.fn();
-    mockIsMinimized.mockResolvedValue(false); // pas minimisé, juste blur
-
-    renderHook(() => useAutoLogout(logout, true));
-    await act(async () => { await Promise.resolve(); });
-
-    await act(async () => { await focusCallback!({ payload: false }); });
-
-    vi.advanceTimersByTime(31 * 60 * 1000);
-
-    await act(async () => { await focusCallback!({ payload: true }); });
-
-    expect(logout).not.toHaveBeenCalled();
-  });
-
-  it('réinitialise les compteurs au restore', async () => {
-    const logout = vi.fn();
-    mockIsMinimized.mockResolvedValue(true);
-
-    renderHook(() => useAutoLogout(logout, true));
-    await act(async () => { await Promise.resolve(); });
-
-    // Premier cycle : 10 min minimisé puis restore
-    await act(async () => { await focusCallback!({ payload: false }); });
-    vi.advanceTimersByTime(10 * 60 * 1000);
-    await act(async () => { await focusCallback!({ payload: true }); });
-    expect(logout).not.toHaveBeenCalled();
-
-    // Deuxième cycle : encore 10 min → pas de cumul avec le premier
-    await act(async () => { await focusCallback!({ payload: false }); });
-    vi.advanceTimersByTime(10 * 60 * 1000);
-    await act(async () => { await focusCallback!({ payload: true }); });
-    expect(logout).not.toHaveBeenCalled();
-  });
-
-  it('nettoie le listener Tauri au démontage', async () => {
-    const logout = vi.fn();
-    const { unmount } = renderHook(() => useAutoLogout(logout, true));
-    await act(async () => { await Promise.resolve(); });
-
+  it('useVerrouillageAuto_demontage_retireLEcouteurTauri', async () => {
+    const lock = vi.fn();
+    const { unmount } = renderHook(() => useVerrouillageAuto(lock, true));
+    await Promise.resolve();
     unmount();
-
-    expect(mockUnlisten).toHaveBeenCalledOnce();
+    expect(mockUnlisten).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(20 * MINUTE);
+    expect(lock).not.toHaveBeenCalled();
   });
 });

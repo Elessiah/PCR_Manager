@@ -60,6 +60,8 @@ pub trait SecretStore: Send + Sync {
     fn relire_apres_suppression(&self, account: &str) -> Result<Option<Zeroizing<String>>, StoreError> {
         self.get(account)
     }
+    /// Efface les secrets gardés en mémoire par le magasin (déconnexion, verrouillage).
+    fn oublier(&self) {}
 }
 
 /// Magasin réel du système (crate `keyring`, service `PCRManager`) : Gestionnaire
@@ -302,6 +304,23 @@ impl Keychain {
     /// Efface les secrets de la mémoire (déconnexion, verrouillage).
     pub fn forget(&self) {
         *self.cache.lock() = None;
+        self.store.oublier();
+    }
+
+    /// Contenu actuel de l'élément combiné (JSON), pour l'envelopper par une nouvelle méthode
+    /// (lot W2). Jamais journalisé ni renvoyé au frontend.
+    pub fn json_actuel(&self, creation: Creation) -> Result<Zeroizing<String>, LoadError> {
+        self.with_secrets(creation, |s| s.to_json())
+    }
+
+    /// Vrai si le fichier d'état `nom` existe dans le dossier de données (non secret).
+    pub fn fichier_present(&self, nom: &str) -> bool {
+        self.dir_connu && self.dir.join(nom).is_file()
+    }
+
+    /// Vrai si Windows Hello est une méthode de connexion active (lot W2).
+    pub fn hello_actif(&self) -> bool {
+        self.fichier_present(crate::protection_cle::FICHIER_HELLO)
     }
 
     /// Réinitialisation complète (lot L) : supprime TOUS les éléments de PCR Manager du trousseau
@@ -1157,6 +1176,18 @@ pub(crate) mod tests {
         assert!(!kc.is_loaded());
         db_key(&kc, Creation::MustExist).unwrap();
         assert_eq!(store.reads(), 2);
+    }
+
+    #[test]
+    fn activation_hello_refusee_sans_session_efface_les_secrets_lus() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", Some("s")))]);
+        let kc = keychain(&store, dir.path());
+        db_key(&kc, Creation::MustExist).unwrap();
+        assert!(kc.is_loaded());
+        let r: Result<bool, String> = crate::auth_windows::refuser_sans_session(Err("non connecté".into()), &kc);
+        assert_eq!(r.unwrap_err(), "non connecté");
+        assert!(!kc.is_loaded());
     }
 
     #[test]

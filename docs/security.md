@@ -318,6 +318,165 @@ l'utilisateur du 15/12/2026, « le plus moderne, le plus sécurisé »).
   (décision utilisateur W1-Q2 : rien n'est changé si la pose échoue) ; l'utilisateur n'est pas
   prévenu à l'écran.
 
+## Clé de la base sous Windows : Windows Hello et TPM (lot W2, 15/12/2026)
+
+Code : `src-tauri/src/protection_cle.rs` (logique, testée avec un faux protecteur en mémoire),
+`protection_windows.rs` (CNG et `KeyCredentialManager`), `auth_windows.rs` (commandes,
+verrouillage). Le module se branche en décorateur du point d'extension `SecretStore` du lot W1 :
+l'élément combiné `secrets_v2` (clé de la base + secret TOTP) n'est plus jamais écrit dans le
+Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par méthode active.
+
+- **Code TOTP** (`cle_totp.bin`) : une clé RSA 2048 **non exportable** du TPM (« Microsoft
+  Platform Crypto Provider », nom `PCRManager-cle-totp`) enveloppe en RSA-OAEP-SHA256 une clé
+  AES-256-GCM aléatoire, qui chiffre le contenu. Sans TPM, la méthode est refusée.
+- **Windows Hello** (`cle_hello.bin`) : un défi aléatoire de 32 octets (non secret, dans le
+  fichier) est signé par la clé Hello (`KeyCredentialManager`, nom `PCRManager`, vérification de
+  l'utilisateur : code PIN, visage ou empreinte). KEK = HKDF-SHA256(signature, sel de 32 octets,
+  `PCRManager-win-hello-v1`) chiffre le contenu en AES-256-GCM, et le résultat est enveloppé une
+  seconde fois par une autre clé TPM non exportable (`PCRManager-cle-hello`). Le lien est donc
+  cryptographique (sans la signature Hello, pas de clé), pas seulement une demande de
+  consentement. L'activation signe deux fois le même défi : une signature instable (RSA-PSS
+  aléatoire) est refusée, puis le fichier est relu et déchiffré avant d'être gardé.
+- **Attestation** : une clé Hello purement logicielle (« attestation non prise en charge ») est
+  refusée ; si l'attestation est momentanément indisponible, l'activation est acceptée avec un
+  avertissement (la couche TPM reste là).
+- **Format versionné** : `PCRW` | version `1` | algorithme (`1` TPM, `2` Hello) | … ; l'en-tête
+  entier est la donnée authentifiée (AAD) de chaque couche AES-GCM : tout octet modifié est refusé.
+- **Les deux méthodes peuvent être actives** : chacune suffit pour ouvrir la base, la
+  protection vaut alors celle de la plus faible. Il reste toujours au moins une méthode active
+  (refusé côté Rust ; retirer Hello exige que le code TOTP déchiffre vraiment la clé). Ajouter,
+  retirer ou reconfigurer une méthode exige d'être connecté et une confirmation par une méthode
+  active (valable 2 minutes, consommée seulement par une opération réussie ; pour le code TOTP,
+  prise au début de la configuration, avant le QR code). Une confirmation par Hello ne touche pas
+  aux secrets de la session (une annulation ne déconnecte rien). Activer Hello déjà actif est
+  refusé (la nouvelle clé Hello rendrait l'ancien fichier illisible).
+- **Migration** : un ancien `secrets_v2` du Gestionnaire d'identifiants (W1, DPAPI seul) avec
+  TOTP est ré-enveloppé par le TPM dès le démarrage, avant l'écran de connexion ; l'ancien
+  élément n'est supprimé qu'après écriture, relecture et ouverture réussie de la base (schéma du
+  lot I). Sans TPM, l'ancien code reste proposé (marqueur `totp_actif`) et rien n'est perdu.
+  Au premier lancement, tant qu'aucune méthode n'est choisie, la clé reste en mémoire seulement
+  et un marqueur non secret (`base_sans_methode`) est posé : si l'application est fermée avant le
+  choix, la base créée (vide : aucune connexion n'était possible) est effacée au démarrage
+  suivant, jamais une base dont la clé est connue.
+- **Pas de code de récupération** (décision W2) : si Hello ou le TPM change (carte mère, TPM
+  effacé, compte Windows recréé), la clé ne se déchiffre plus. Un message clair l'explique ; la
+  base reste sur le disque, jamais supprimée ; seule issue : réinitialiser (« EFFACER ») puis
+  importer la dernière sauvegarde chiffrée. D'où le rappel de sauvegarde des Paramètres (30 jours
+  ou 50 créations, modifications ou suppressions).
+- **Verrouillage** : immédiat à la mise en veille (`PBT_APMSUSPEND`) et au verrouillage de la
+  session Windows (Win+L, `WTS_SESSION_LOCK`), détectés par Rust (repli côté interface : dérive
+  du minuteur de plus de 60 s) ; après 15 min sans clavier ni souris ; au retour après 30 min d'application réduite. La base est fermée, les secrets en
+  mémoire effacés (`zeroize`) et la clé Hello dérivée oubliée. Une saisie non enregistrée reste
+  **en mémoire seulement** (jamais `localStorage`, `sessionStorage`, IndexedDB ni disque), cachée
+  derrière l'écran de verrouillage et retrouvée après la reconnexion ; fermer l'application la
+  perd.
+- **Réinitialisation** : efface aussi les deux fichiers, les clés TPM et la clé Hello ; le mot
+  « EFFACER » reste exigé et rien n'est lu ni renvoyé.
+- **Fournisseur logiciel** : le fournisseur CNG logiciel (« Microsoft Software Key Storage
+  Provider ») n'est utilisé qu'en développement (`debug_assertions`, poste sans TPM) ; un test
+  vérifie qu'il ne peut pas servir en version publiée.
+- **Commandes de connexion sans session ouverte** (lot W2, en plus de `reinitialiser_application`) :
+  `methodes_connexion` (rend seulement les méthodes actives et disponibles, aucune donnée ni
+  secret lu), `hello_login` et `totp_login` (ce sont les connexions), `totp_setup_*` et
+  `hello_activer` au **premier lancement seulement** (aucune méthode active, aucun ancien
+  élément DPAPI portant un code TOTP, pas de mode Mac : sinon session et confirmation récente
+  exigées), `compteur_totp_creer` (crée seulement le compteur d'échecs du TPM avec la
+  confirmation de Windows, ne lit ni ne rend aucune donnée ; sans session, permis seulement au
+  premier lancement ou quand un code TOTP est configuré, jamais pour Windows Hello seul ; voir
+  « Compteur d'échecs TOTP »). La règle de CLAUDE.md sera réécrite au lot W7 (nettoyage de la
+  documentation macOS).
+- **Chaque méthode suffit seule** : avec Hello et TOTP actifs, un `cle_totp.bin` illisible
+  n'empêche pas la connexion par Hello (copie déchiffrée par Hello utilisée) ; rien n'est
+  supprimé. Hello n'est pas activé tant que le code TOTP d'une installation W1 est encore dans
+  l'ancien élément DPAPI (migration d'abord). L'ancien élément resté après une migration non
+  vérifiée (base occupée) est retiré à la connexion suivante, après vérification (lot I).
+- **Compteur d'échecs TOTP** (décisions utilisateur du 15/12/2026) : **compteur monotone du
+  TPM** (index NV de type compteur `0x01304352`, `compteur_tpm.rs`, commandes TPM 2.0 envoyées
+  par TBS). Chaque tentative augmente d'abord le compteur, **avant la vérification du code** ;
+  si le compteur est indisponible (TPM absent, TBS refusé, index qui n'est pas un compteur), la
+  vérification est refusée (jamais de repli logiciel, le mode TOTP exige déjà un TPM). Échecs =
+  valeur du compteur − référence ; la référence (valeur au dernier succès) est rangée dans
+  `echecs_totp.bin` (dossier privé, format `PCRW` algorithme 3, AES-256-GCM sous une clé
+  enveloppée par la clé TPM `PCRManager-echecs-totp`). Le compteur ne recule jamais : remettre
+  une ancienne copie de la référence donne plus d'échecs, pas moins ; supprimer l'index et le
+  recréer ne le fait pas reculer (le TPM part de la plus grande valeur connue), mais un
+  administrateur qui supprime l'index **et** la référence remet les échecs à zéro (index neuf :
+  référence posée à sa valeur) ; il est hors du modèle (voir plus bas). Référence
+  absente alors que le code est configuré, illisible ou plus haute que le compteur : 9 échecs
+  (attente la plus longue, 300 s), donc la supprimer ne fait gagner aucun temps. À partir de 5
+  échecs, attente de 30 s doublée jusqu'à 300 s ; au lancement suivant, la première tentative
+  impose d'abord l'attente due aux échecs déjà comptés. Remise à zéro : référence mise à la
+  valeur du compteur après un code juste ; « EFFACER » efface la référence et sa clé TPM, et
+  **garde l'index** (le supprimer exigerait des droits d'administrateur ; il ne recule jamais) :
+  la configuration suivante du code réutilise l'index s'il est exactement le nôtre et repart de
+  sa valeur actuelle (aucune élévation). Aucune donnée personnelle
+  ne passe par le TPM. Une seule vérification de code à la fois (connexion, confirmation,
+  configuration). Le code est comparé en temps constant, sans copie du code attendu dans une
+  chaîne. Code TOTP d'une installation du lot W1 migré au démarrage : la référence est posée
+  tout de suite (aucun échec), pas d'attente de 5 min à la première connexion. Référence
+  absente sur un TPM neuf (compteur sous 9) : le compteur est d'abord augmenté jusqu'à 9.
+  `TPM_RC_NV_RATE` : nouvel essai après 1 s (au plus ~5 s), les autres avertissements après
+  100 ms. **Création de l'index par un assistant élevé** (décision utilisateur du 16/12/2026) :
+  TBS refuse `TPM2_NV_DefineSpace` à un processus non élevé (`TPM_E_COMMAND_BLOCKED`,
+  0x80280400, constaté sur le Dell le 15/12/2026 ; `NV_Increment`/`NV_Read` passent).
+  L'application ne crée donc jamais l'index elle-même. À la configuration du code (ou à la
+  connexion d'une installation du lot W1 qui a un code sans index), l'interface explique que
+  Windows va demander une confirmation, puis `compteur_totp_creer` relance l'exécutable de
+  l'application par `ShellExecuteExW` (verbe « runas » : invite UAC, ou identifiants d'un
+  administrateur sur un compte standard) avec **un seul argument fixe**
+  (`--pcr-creer-compteur-tpm`, `assistant_compteur.rs`). Dans ce mode, `main` s'arrête avant
+  Tauri : aucune fenêtre, aucune base, aucun fichier lu ou écrit, aucun journal, aucune donnée
+  reçue de l'appelant (index et attributs sont des constantes ; tout autre argument, ou un
+  argument interne `--pcr-…` inconnu, est refusé avec un code de sortie). L'assistant crée
+  l'index (owner, AUTHWRITE | AUTHREAD | NO_DA, type compteur, SHA-256, sans politique,
+  8 octets) et sort. L'application non élevée ne croit pas le code de sortie : elle **relit la
+  zone publique** et n'utilise l'index que s'il est exactement conforme (seul TPMA_NV_WRITTEN
+  peut s'ajouter) ; un index déjà présent avec d'autres attributs, une politique, un autre
+  algorithme ou une autre taille est refusé, jamais réutilisé (message clair). Refus de l'invite
+  ou compte non administrateur : message clair, code TOTP non configuré, Windows Hello intact,
+  rien d'écrit. Un index neuf pose la référence d'un code déjà configuré (migration W1 : aucune
+  attente) ; un index réutilisé ne la pose jamais ; aucun code configuré, ou réinitialisation
+  commencée pendant la demande (même terminée, génération relue sous le verrou) : rien n'est
+  écrit. Après un refus ou un échec, nouvelle demande refusée pendant 10 s (pas d'invites UAC
+  enchaînées par un appel répété). Référence d'un code migré du lot W1 posée sur un fil à part
+  sous le verrou de démarrage (jamais de commande du TPM sur le fil principal). Augmentation
+  jusqu'à 9 sur un TPM neuf : au plus 9 commandes, la valeur doit monter à chaque fois, sinon
+  compteur indisponible (jamais de boucle sans fin). Une seule demande à la fois ; sans session,
+  la création n'est permise que pour la première configuration ou une installation avec code
+  TOTP. Le message « compteur pas encore créé » reste le repli à la connexion. Le TOTP n'est
+  jamais disponible sans TPM (repli logiciel de développement compris).
+  **Modèle de menace de l'assistant** : un administrateur peut tout (supprimer l'index, effacer
+  le TPM, lire la mémoire) ; il est hors du modèle, comme pour BitLocker. Un programme
+  malveillant sous le compte de l'utilisateur, non élevé : il peut lancer lui-même l'assistant,
+  ce qui ne fait qu'afficher une invite UAC et créer au plus le même index (aucune donnée, aucun
+  effet sur les échecs déjà comptés) ; il peut afficher sa propre invite UAC à tout moment, avec
+  ou sans PCR Manager (l'invite montre le programme et l'éditeur : à vérifier par
+  l'utilisateur) ; il ne peut ni supprimer l'index ni le faire reculer, ni en créer un faux
+  (création réservée à un processus élevé). S'il peut remplacer l'exécutable de l'application
+  (installation dans un dossier de l'utilisateur), l'invite UAC lancerait son code élevé : c'est
+  le cas général de toute élévation d'un programme modifiable par l'utilisateur ; l'invite
+  affiche l'éditeur (signature du lot W5) et l'installation par machine (Program Files) le
+  ferme. Même cas pour une DLL déposée dans le dossier d'une installation par utilisateur
+  (par exemple `tbs.dll`, chargée depuis le dossier de l'exécutable avant `System32`) : la
+  signature de l'exécutable ne la couvre pas ; seule l'installation par machine (lot W5,
+  `installMode: "perMachine"`, dossier non modifiable sans élévation) la ferme. D'ici là,
+  limite acceptée : un programme qui écrit dans ce dossier peut déjà se faire élever par sa
+  propre invite UAC. Limites acceptées : l'index est créé avec l'autorisation vide de la
+  hiérarchie propriétaire (vérifiée sur le Dell : `ownerAuthSet` = 0) ; un programme qui tourne sous le compte de l'utilisateur peut
+  fabriquer une référence (clé publique du TPM) comme il peut déchiffrer `cle_totp.bin` — hors
+  du modèle du TOTP (personne au clavier).
+- **Confirmation pour configurer le code TOTP** : prise au début de la configuration, valable
+  10 minutes (`DUREE_CONFIG_TOTP`, le temps de scanner le QR code) ; expirée, le secret en attente
+  est effacé et une nouvelle confirmation est exigée.
+- **Verrouillage côté interface** : l'application est cachée immédiatement, avant toute réponse
+  du backend ; sans réponse de `methodes_connexion` en 3 s, l'installation est considérée
+  protégée et la base est fermée.
+- **Effacement en mémoire** : les contrôles du contenu combiné (présence du code TOTP, clé de la
+  base) lisent une structure effacée à sa libération, jamais un `serde_json::Value` ; un contenu
+  déchiffré non UTF-8 ne laisse pas de copie ; la signature Windows Hello (qui dérive la KEK) est
+  effacée du tableau et du tampon WinRT. Une activation Hello qui échoue après la création de la
+  clé (signature annulée, erreur du TPM) retire la clé Hello et la clé TPM.
+
 ## Surface IPC
 
 L'application expose les commandes Tauri suivantes à la couche frontend :
@@ -597,6 +756,20 @@ inversement).
   profil `EBWebView`, hors SQLCipher), et Crashpad peut écrire un vidage mémoire de la page en
   cas de plantage. Leur désactivation est prévue au lot W5 (décisions du 15/12/2026) ; aucune
   version n'est publiée avant la fin du lot W.
+- **Enveloppes Windows Hello et TPM classiques** (lot W3, 15/12/2026) : RSA-OAEP du TPM et
+  signature Hello (RSA) ne sont pas post-quantiques, et le TPM 2.0 ne propose aucun algorithme
+  post-quantique. Raison de l'acceptation : ces enveloppes ne quittent jamais le poste ; pour les
+  attaquer il faut le disque **et** la clé non exportable du TPM de ce poste (qui ne sort pas de la
+  puce), et le disque entier est chiffré par BitLocker (XTS-AES-256 recommandé, `build-deploy.md`).
+  La couche symétrique (AES-256-GCM, HKDF-SHA256) est déjà de force post-quantique.
+- **Hybride X25519 + ML-KEM-768 reporté au lot P** (décision W3) : aucun échange de clés ne
+  passe par le réseau tant que la saisie depuis le téléphone est en pause ; aucune crate
+  post-quantique n'est ajoutée avant ce besoin.
+- **Code TOTP** : protège contre une personne au clavier (sans le téléphone, pas de connexion),
+  **pas** contre un programme malveillant qui tourne sous le compte de l'utilisateur (il peut
+  demander au TPM de déchiffrer `cle_totp.bin`, la clé TPM ne demandant pas de code). Windows
+  Hello demande au contraire une vérification de l'utilisateur à chaque déchiffrement. Avec les
+  deux méthodes actives, la protection est celle de la plus faible (TOTP).
 - **Signatures ECDSA** (certificats du lot P) : une signature ne se casse pas après coup pour lire
   des données ; ML-DSA en hybride seulement si iOS l'accepte (à vérifier en P2/P3).
 

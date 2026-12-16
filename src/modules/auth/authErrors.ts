@@ -13,7 +13,7 @@ function rawMessage(err: unknown): string {
 
 export const TOTP_INVALID_MESSAGE =
   'Code incorrect ou expiré. Le code change toutes les 30 secondes : saisissez celui affiché en ce moment dans '
-  + 'Google Authenticator / Authy. Si l\'erreur se répète, vérifiez que la date et l\'heure du Mac sont réglées automatiquement.';
+  + 'Google Authenticator / Authy. Si l\'erreur se répète, vérifiez que la date et l\'heure de ce poste sont réglées automatiquement (Paramètres Windows › Heure et langue).';
 
 /** Erreur de saisie d'un code TOTP (connexion ou confirmation de configuration). */
 export function totpErrorMessage(err: unknown, context: 'login' | 'setup' = 'login'): string {
@@ -30,8 +30,10 @@ export function totpErrorMessage(err: unknown, context: 'login' | 'setup' = 'log
     return 'La configuration Google Authenticator / Authy est introuvable ou endommagée. Revenez à l\'écran précédent et reconfigurez-la en scannant un nouveau QR code.';
   }
   if (/déjà configuré/i.test(m)) {
-    return 'Une protection est déjà configurée sur ce Mac. Revenez à l\'écran de connexion et déverrouillez l\'application avec la méthode existante.';
+    return 'Une protection est déjà configurée sur ce poste. Revenez à l\'écran de connexion et déverrouillez l\'application avec la méthode existante.';
   }
+  // Compteur de tentatives du TPM (lot W2) : message Rust déjà rédigé pour l'utilisateur.
+  if (/puce de sécurité \(TPM\)|confirmation de Windows/i.test(m)) return m;
   return getErrorMessage(err, context === 'setup' ? 'La configuration a échoué' : 'La connexion a échoué');
 }
 
@@ -52,7 +54,26 @@ export function macAuthErrorMessage(err: unknown, context: 'unlock' | 'activate'
   return getErrorMessage(err, context === 'unlock' ? 'Le déverrouillage a échoué' : 'L\'activation a échoué');
 }
 
+/** Erreur de la création du compteur de tentatives du TPM (confirmation de Windows) — lot W2. */
+export function compteurErrorMessage(err: unknown): string {
+  const m = rawMessage(err);
+  if (/puce de sécurité \(TPM\)|confirmation de Windows|Authentification requise/i.test(m)) return m;
+  return getErrorMessage(err, 'La création du compteur a échoué');
+}
+
 /** Ne garde que les chiffres (collage « 123 456 » accepté), 6 au maximum. */
 export function sanitizeTotp(value: string): string {
   return value.replace(/\D/g, '').slice(0, 6);
+}
+
+/** Erreur de Windows Hello / du TPM (connexion, activation, confirmation) — lot W2. */
+export function helloErrorMessage(err: unknown): string {
+  const m = rawMessage(err);
+  if (/annul/i.test(m)) {
+    return 'Windows Hello a été annulé. Cliquez à nouveau sur le bouton, puis saisissez votre code PIN Windows (ou utilisez votre visage ou votre empreinte).';
+  }
+  if (/EFFACER|ne peut plus être déchiffrée|logicielle|TPM|au moins une méthode|Confirmez/i.test(m)) {
+    return m;
+  }
+  return getErrorMessage(err, 'Windows Hello a échoué');
 }

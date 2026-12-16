@@ -276,6 +276,7 @@ pub(crate) fn creer_grille(
 ) -> Result<i64, String> {
     let err = err_grille;
     let tx = conn.transaction().map_err(err())?;
+    let avant = crate::db::compteur_suivi(&tx).map_err(err())?;
     crate::commands::verification::verifier_interne_unique(&tx, appareil_id, "annuelle_interne", &g.date_realisation, None)?;
     tx.execute(
         "INSERT INTO verification_technique (appareil_id, type, date_realisation, realise_par, observations) VALUES (?1, 'annuelle_interne', ?2, ?3, ?4)",
@@ -291,6 +292,7 @@ pub(crate) fn creer_grille(
         )
         .map_err(err())?;
     }
+    crate::db::compter_une_ecriture(&tx, avant).map_err(err())?;
     crate::db::journaliser(&tx, "CREATION", "verification_technique", Some(id), false).map_err(err())?;
     tx.commit().map_err(err())?;
     Ok(id)
@@ -306,6 +308,7 @@ pub(crate) fn modifier_grille(
 ) -> Result<(), String> {
     let err = err_grille;
     let tx = conn.transaction().map_err(err())?;
+    let avant = crate::db::compteur_suivi(&tx).map_err(err())?;
     let appareil_id: Option<i64> = tx
         .query_row(
             "SELECT v.appareil_id FROM verification_technique v JOIN vt_interne_grille g ON g.verification_id = v.id WHERE v.id = ?1",
@@ -357,6 +360,7 @@ pub(crate) fn modifier_grille(
             date_fr(&fait)
         ));
     }
+    crate::db::compter_une_ecriture(&tx, avant).map_err(err())?;
     crate::db::journaliser(&tx, "MODIFICATION", "verification_technique", Some(verification_id), false).map_err(err())?;
     tx.commit().map_err(err())?;
     Ok(())

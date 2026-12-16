@@ -4,6 +4,12 @@ mod auth_mac;
 mod keychain;
 mod fichiers_prives;
 mod secrets;
+mod protection_cle;
+mod compteur_tpm;
+mod assistant_compteur;
+#[cfg(target_os = "windows")]
+mod protection_windows;
+mod auth_windows;
 mod models;
 mod commands;
 mod validators;
@@ -14,6 +20,12 @@ use tauri::Manager;
 #[tauri::command]
 fn ping() -> &'static str {
     "pong"
+}
+
+/// Assistant élevé du compteur du TPM (`assistant_compteur.rs`) : appelé par `main` avant
+/// Tauri. `None` : application ordinaire ; sinon le code de sortie du processus.
+pub fn assistant_compteur_tpm<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Option<i32> {
+    assistant_compteur::point_entree(args)
 }
 
 pub fn run() {
@@ -27,15 +39,44 @@ pub fn run() {
                 conn: parking_lot::Mutex::new(None),
             });
             app.manage(db::StartupLock::default());
-            app.manage(auth_totp::SessionState::new());
+            let session = auth_totp::SessionState::new();
+            // Windows Hello et TPM (lot W2) : un seul accès, partagé par le magasin protégé et le
+            // compteur d'échecs du code TOTP.
+            let protecteur = secrets::protecteur_systeme();
+            // Échecs de code TOTP comptés par le TPM : un redémarrage ne les remet pas à zéro.
+            auth_totp::charger_echecs(&session, app.path().app_local_data_dir().ok().as_deref(), protecteur.clone());
+            app.manage(session);
             app.manage(commands::import_travailleurs_excel::ImportExcelState::default());
             // Construction sans lecture : le trousseau n'est lu qu'au premier besoin.
             // Dossier de données inconnu : jamais le dossier courant (trousseau ni lu ni écrit).
-            app.manage(keychain::Keychain::pour_dossier(
+            // Lot W2 : l'élément combiné est enveloppé par Windows Hello et / ou le TPM
+            // (`protection_cle.rs`), en décorateur du magasin du système.
+            let magasin = std::sync::Arc::new(protection_cle::MagasinProtege::new(
                 secrets::magasin_systeme(),
+                protecteur,
                 app.path().app_local_data_dir().ok(),
                 Box::new(db::key_opens_db),
             ));
+            // Ancien élément DPAPI avec TOTP (lot W1) : migré avant l'écran de connexion.
+            // Référence des échecs du code migré : posée sur un fil à part (commandes du TPM),
+            // sous le verrou de démarrage pris avant toute connexion possible.
+            if magasin.migrer_au_demarrage() {
+                let handle = app.handle().clone();
+                let m = magasin.clone();
+                std::thread::spawn(move || {
+                    let lock = handle.state::<db::StartupLock>();
+                    let _guard = lock.0.blocking_lock();
+                    m.poser_reference_apres_migration();
+                });
+            }
+            app.manage(magasin.clone());
+            app.manage(keychain::Keychain::pour_dossier(
+                Box::new(protection_cle::Partage(magasin)),
+                app.path().app_local_data_dir().ok(),
+                Box::new(db::key_opens_db),
+            ));
+            // Verrouillage immédiat à la mise en veille et au verrouillage de session (Win+L).
+            auth_windows::surveiller_verrouillage(app.handle().clone());
             // Dossier de l'application et `documents/` privés (Windows : DACL protégée utilisateur +
             // SYSTEM ; échec journalisé sans chemin). Fil à part : la première pose propage les
             // droits à tous les fichiers existants et ne doit pas retarder la fenêtre.
@@ -58,6 +99,12 @@ pub fn run() {
             auth_totp::totp_setup_confirm,
             auth_totp::totp_login,
             auth_totp::totp_revoke,
+            auth_windows::methodes_connexion,
+            auth_windows::hello_login,
+            auth_windows::connexion_confirmer,
+            auth_windows::hello_activer,
+            auth_windows::hello_retirer,
+            auth_windows::compteur_totp_creer,
             auth_mac::mac_auth_available,
             auth_mac::mac_auth_start,
             auth_mac::mac_se_activate,
@@ -129,6 +176,7 @@ pub fn run() {
             commands::import_etablissement::data_import_analyser,
             commands::export_import::choose_save_path,
             commands::export_import::save_export_file,
+            commands::parametres::sauvegarde_etat,
             commands::export_import::data_export_abandonner,
             commands::export_import::data_import_fichier_debut,
             commands::export_import::data_import_fichier_ajouter,

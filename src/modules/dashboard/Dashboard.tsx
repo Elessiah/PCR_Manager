@@ -552,6 +552,8 @@ export default function Dashboard() {
       if (!fichier) throw new Error('La sauvegarde à enregistrer est introuvable. Relancez l\'export.');
       setExportEnregistrement(true);
       await api.data.saveExportFile({ fichier, destPath });
+      // Rappel de sauvegarde (Paramètres, lot W2) remis à zéro.
+      void qc.invalidateQueries({ queryKey: ['sauvegarde-etat'] });
       setExportError('');
       setExportEnregistreDans(destPath);
       toast.success(`Fichier enregistré : ${destPath}`);

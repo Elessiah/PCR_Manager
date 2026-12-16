@@ -857,6 +857,7 @@ pub(crate) fn importer(
 /// observations (vérification à signaler).
 fn ecrire_grille_importee(tx: &rusqlite::Connection, id: i64, f: &GrilleFichier, remplacer: bool) -> Result<bool, String> {
     let g = &f.grille;
+    let avant = crate::db::compteur_suivi(tx).map_err(fail())?;
     if remplacer {
         tx.execute("DELETE FROM vt_interne_item WHERE verification_id = ?1", [id]).map_err(fail())?;
     }
@@ -912,6 +913,8 @@ fn ecrire_grille_importee(tx: &rusqlite::Connection, id: i64, f: &GrilleFichier,
     }
     tx.execute("UPDATE verification_technique SET realise_par = ?2 WHERE id = ?1", rusqlite::params![id, g.intervenant])
         .map_err(fail())?;
+    // Grille, items et vérification mise à jour : une seule écriture pour le rappel de sauvegarde.
+    crate::db::compter_une_ecriture(tx, avant).map_err(fail())?;
     Ok(complete)
 }
 

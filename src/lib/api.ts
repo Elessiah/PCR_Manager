@@ -36,6 +36,29 @@ import type {
 /** Tolère une réponse invalide (liste attendue). */
 const liste = <T,>(r: T[] | null | undefined): T[] => (Array.isArray(r) ? r : []);
 
+/** Méthodes de connexion (lot W2). */
+export interface MethodesConnexion {
+  hello: boolean;
+  totp: boolean;
+  hello_disponible: boolean;
+  tpm_disponible: boolean;
+  /** Fichier du code TOTP illisible (connexion faite par Windows Hello) : à reconfigurer. */
+  totp_illisible?: boolean;
+  /**
+   * Compteur de tentatives du code TOTP dans le TPM : `a_creer` = à créer avec la confirmation
+   * de Windows (`compteurTotpCreer`) avant de configurer ou d'utiliser le code.
+   */
+  compteur_totp?: 'pret' | 'a_creer' | 'non_conforme' | 'indisponible';
+}
+
+/** Rappel de sauvegarde (lot W2). `derniere_sauvegarde` : AAAA-MM-JJ ou null. */
+export interface EtatSauvegarde {
+  derniere_sauvegarde: string | null;
+  jours: number | null;
+  modifications: number;
+  rappel: boolean;
+}
+
 export const api = {
   ping: () => invoke<string>('ping'),
 
@@ -471,6 +494,26 @@ export const api = {
         jourAnalyse: input.jourAnalyse ?? null,
         rattachements: input.rattachements ?? [],
       }),
+  },
+
+  /** Méthodes de connexion sous Windows (lot W2) : Windows Hello et code TOTP. */
+  connexion: {
+    /** Méthodes actives et disponibles (aucun secret). */
+    methodes: () => invoke<MethodesConnexion>('methodes_connexion'),
+    /** Connexion par Windows Hello (demande Hello), puis ouverture de la base. */
+    helloLogin: () => invoke<void>('hello_login'),
+    /** Confirmation par une méthode active, exigée avant d'ajouter, retirer ou reconfigurer une méthode. */
+    confirmer: (methode: 'hello' | 'totp', code?: string) =>
+      invoke<void>('connexion_confirmer', { methode, code: code ?? null }),
+    /** Active Windows Hello ; rend vrai si l'attestation de la clé n'a pas pu être vérifiée. */
+    helloActiver: () => invoke<boolean>('hello_activer'),
+    helloRetirer: () => invoke<void>('hello_retirer'),
+    /** Crée le compteur de tentatives du TPM (Windows demande une confirmation, invite UAC). */
+    compteurTotpCreer: () => invoke<void>('compteur_totp_creer'),
+  },
+
+  parametres: {
+    sauvegardeEtat: () => invoke<EtatSauvegarde>('sauvegarde_etat'),
   },
 
   macAuth: {
