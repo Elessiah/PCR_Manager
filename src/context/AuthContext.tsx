@@ -46,7 +46,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const authentifieRef = useRef(false);
   /** Numéro du dernier verrouillage (une réponse tardive d'un verrouillage précédent est ignorée). */
   const verrouRef = useRef(0);
+  /** Délai d'attente des méthodes du verrouillage en cours (annulé dès la réponse ou au démontage). */
+  const minuterieRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Un verrouillage attend encore la liste des méthodes (sa déconnexion n'est pas encore décidée). */
+  const verrouEnAttenteRef = useRef(false);
   authentifieRef.current = isAuthenticated;
+
+  const arreterMinuterie = useCallback(() => {
+    if (minuterieRef.current !== null) {
+      clearTimeout(minuterieRef.current);
+      minuterieRef.current = null;
+    }
+  }, []);
+
+  // Démontage (rechargement à chaud, remontage) : le délai d'un verrouillage en cours ne doit pas
+  // expirer plus tard et déconnecter la session d'une nouvelle instance. On l'annule, et si la
+  // déconnexion n'était pas encore décidée on la fait tout de suite (choix sûr : base fermée).
+  useEffect(() => () => {
+    arreterMinuterie();
+    verrouRef.current += 1;
+    if (verrouEnAttenteRef.current) {
+      verrouEnAttenteRef.current = false;
+      api.totpAuth.logout().catch(() => {});
+    }
+  }, [arreterMinuterie]);
 
   useEffect(() => {
     let cancelled = false;
@@ -94,13 +117,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return authenticated;
   }, []);
 
+  /** Abandonne le verrouillage en attente (sa réponse tardive sera ignorée). */
+  const abandonnerVerrouillage = useCallback(() => {
+    arreterMinuterie();
+    verrouEnAttenteRef.current = false;
+    verrouRef.current += 1;
+  }, [arreterMinuterie]);
+
   const logout = useCallback(() => {
+    abandonnerVerrouillage();
     api.totpAuth.logout().catch(() => {});
     lockedRef.current = false;
     setIsLocked(false);
     focusManager.setFocused(undefined);
     setIsAuthenticated(false);
-  }, []);
+  }, [abandonnerVerrouillage]);
 
   const lock = useCallback(() => {
     // Rien à verrouiller avant la connexion (écran de connexion, premier lancement).
@@ -113,15 +144,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     focusManager.setFocused(false);
     void queryClient.cancelQueries();
     setIsLocked(true);
+    verrouEnAttenteRef.current = true;
     (async () => {
       // Sans méthode de connexion active (premier lancement), rien à protéger ni à reconnecter.
       // Sans réponse à temps, on considère l'installation protégée (base fermée).
+      arreterMinuterie();
       const m = await Promise.race([
         api.connexion.methodes().catch(() => null),
-        new Promise<null>(resolve => setTimeout(() => resolve(null), DELAI_METHODES_MS)),
+        new Promise<null>(resolve => {
+          minuterieRef.current = setTimeout(() => {
+            minuterieRef.current = null;
+            resolve(null);
+          }, DELAI_METHODES_MS);
+        }),
       ]);
-      // Déverrouillé ou reverrouillé entre-temps : ce verrouillage n'a plus rien à faire.
-      if (!lockedRef.current || verrouRef.current !== verrou) return;
+      // Déverrouillé, reverrouillé ou démonté entre-temps : ce verrouillage n'a plus rien à faire
+      // (la minuterie appartient alors au verrouillage suivant, ou a déjà été annulée).
+      if (verrouRef.current !== verrou) return;
+      arreterMinuterie();
+      verrouEnAttenteRef.current = false;
+      if (!lockedRef.current) return;
       if (m && !m.hello && !m.totp) {
         lockedRef.current = false;
         setIsLocked(false);
@@ -131,17 +173,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setIsAuthenticated(false);
       api.totpAuth.logout().catch(() => {});
     })();
-  }, [queryClient]);
+  }, [queryClient, arreterMinuterie]);
 
   const unlock = useCallback(async (): Promise<boolean> => {
     const ok = await confirmAuth();
     if (!ok) return false;
+    abandonnerVerrouillage();
     lockedRef.current = false;
     setIsLocked(false);
     focusManager.setFocused(undefined);
     void queryClient.invalidateQueries();
     return true;
-  }, [confirmAuth, queryClient]);
+  }, [confirmAuth, queryClient, abandonnerVerrouillage]);
 
   // Verrouillage par le système (veille, Win+L) : événement envoyé par le backend.
   useEffect(() => {
