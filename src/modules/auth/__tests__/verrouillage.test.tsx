@@ -91,10 +91,11 @@ describe('Verrouillage de la session (lot W2)', () => {
   });
 
   it('lock_methodesLentes_cacheImmediatementAvantLaReponse', async () => {
-    let repondre: ((v: unknown) => void) | null = null;
+    // Le verrouillage et l'écran de verrouillage lisent tous deux les méthodes : on garde chaque réponse en attente.
+    const repondre: ((v: unknown) => void)[] = [];
     vi.mocked(invoke).mockImplementation(async (cmd) => {
       if (cmd === 'session_check') return { authenticated: true };
-      if (cmd === 'methodes_connexion') return new Promise(resolve => { repondre = resolve; });
+      if (cmd === 'methodes_connexion') return new Promise(resolve => { repondre.push(resolve); });
       return undefined;
     });
     await rendre();
@@ -102,7 +103,11 @@ describe('Verrouillage de la session (lot W2)', () => {
 
     expect(screen.getByTestId('contenu-application')).toHaveStyle({ display: 'none' });
     expect(screen.getByTestId('contenu-application')).toHaveAttribute('inert');
-    expect(repondre).not.toBeNull();
+    expect(repondre.length).toBeGreaterThan(0);
+    // Répondre avant la fin du test : sinon le délai de 3 s de ce verrouillage expire pendant le
+    // test suivant et y ajoute un `logout` (échec intermittent constaté au lot W4b).
+    act(() => repondre.forEach(r => r({ hello: true, totp: false, hello_disponible: true, tpm_disponible: true })));
+    await waitFor(() => expect(appels('logout')).toHaveLength(1));
   });
 
   it('lock_methodesSansReponse_deconnexionApresDelai', async () => {
