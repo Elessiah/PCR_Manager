@@ -12,10 +12,20 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { transform } from 'esbuild';
-import { build, resolveConfig } from 'vite';
+import { build, resolveConfig, transformWithOxc } from 'vite';
 
 const ROOT = resolve(__dirname, '../..');
+
+/**
+ * Transforme `code` avec Oxc, le transformateur de Vite 8 (celui du build, à la place d'esbuild),
+ * pour la cible donnée. Échoue si Oxc signale une erreur ou un avertissement (syntaxe qu'il ne sait
+ * pas abaisser pour la cible).
+ */
+async function transformer(code: string, target: string | string[]): Promise<string> {
+  const resultat = await transformWithOxc(code, 'cible.js', { target, lang: 'js' });
+  expect(resultat.warnings ?? []).toEqual([]);
+  return resultat.code;
+}
 
 /** Fichiers .ts/.tsx de src/ (hors tests), lus récursivement. */
 function sourcesApplication(dir = join(ROOT, 'src')): Array<[string, string]> {
@@ -44,7 +54,7 @@ async function productionTarget(): Promise<string[]> {
 }
 
 /**
- * API absentes de Chrome 130 (MDN, colonne Chrome / WebView2) : esbuild transforme la syntaxe,
+ * API absentes de Chrome 130 (MDN, colonne Chrome / WebView2) : Oxc (Vite 8) transforme la syntaxe,
  * pas les API. Le bundle ne doit pas les appeler. À compléter si une API récente apparaît.
  */
 const API_APRES_CHROME_130: Array<[string, RegExp]> = [
@@ -94,9 +104,9 @@ describe('cible de compilation du frontend (WebView2)', () => {
   });
 
   it('garde la syntaxe déjà connue de Chrome 130 (champs privés, ?., ??=)', async () => {
-    const { code } = await transform(
+    const code = await transformer(
       'export class A { #x = 1; get(o) { o.y ??= 2; return o?.z ?? this.#x; } }',
-      { target: await productionTarget(), format: 'esm' },
+      await productionTarget(),
     );
     expect(code).toContain('#x');
     expect(code).toContain('??=');
@@ -104,11 +114,11 @@ describe('cible de compilation du frontend (WebView2)', () => {
   });
 
   it('transforme `using` (Chrome 134), inconnu de Chrome 130', async () => {
-    const { code } = await transform(
-      'export function f(g) { using r = g(); return r.v; }',
-      { target: await productionTarget(), format: 'esm', loader: 'js' },
-    );
+    const source = 'export function f(g) { using r = g(); return r.v; }';
+    const code = await transformer(source, await productionTarget());
     expect(code).not.toMatch(/\busing\s+r\b/);
+    // Contrôle du contrôle : sans cible, Oxc garde `using` (le test ci-dessus voit bien la cible).
+    expect(await transformer(source, 'esnext')).toMatch(/\busing\s+r\b/);
   });
 });
 
@@ -224,13 +234,13 @@ describe('bundle de production : aucune API plus récente que Chrome 130', () =>
   });
 
   it("l'écran de démarrage n'utilise aucune syntaxe à transformer pour Chrome 130", async () => {
-    // Copié sans esbuild : une syntaxe plus récente que la cible y casserait l'écran censé
+    // Copié sans transformation : une syntaxe plus récente que la cible y casserait l'écran censé
     // afficher la raison d'un échec. Transformé pour la cible, il doit rester identique.
     const [cible, sansCible] = await Promise.all([
-      transform(splash, { target: await productionTarget(), loader: 'js' }),
-      transform(splash, { target: 'esnext', loader: 'js' }),
+      transformer(splash, await productionTarget()),
+      transformer(splash, 'esnext'),
     ]);
-    expect(cible.code).toBe(sansCible.code);
+    expect(cible).toBe(sansCible);
   });
 
   it('le bundle est construit en mode production (React sans avertissements de développement)', () => {
