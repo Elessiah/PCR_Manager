@@ -206,10 +206,13 @@ pub enum LoadError {
     /// version macOS ou un autre ordinateur) ou sa clé est perdue. Aucune clé n'est générée, la
     /// base n'est ni ouverte ni mise de côté : rien n'est modifié (revue de sécurité W7).
     BaseSansCle,
+    /// Dossier copié depuis l'ancienne version macOS (`db::refuser_dossier_mac`) : contrôlé SOUS
+    /// le verrou des secrets, avant toute lecture ou migration (revue de sécurité W7, cycle 2).
+    DossierMac,
 }
 
 /// Message de `LoadError::BaseSansCle`.
-pub const MESSAGE_BASE_SANS_CLE: &str = "Le dossier de données contient une base PCR Manager dont la clé n'est pas enregistrée sur ce PC (dossier copié depuis un Mac ou un autre ordinateur, ou clé perdue) : elle ne peut pas être ouverte. Rien n'a été modifié.\n1. Sur l'ordinateur d'origine, faites une sauvegarde chiffrée (.pcrexp).\n2. Sur ce PC, cliquez « Code perdu ? Réinitialiser l'application » : cela efface définitivement ce dossier, d'où l'étape 1.\n3. Importez la sauvegarde .pcrexp.\nSans sauvegarde .pcrexp, ne réinitialisez pas : gardez ce dossier.";
+pub const MESSAGE_BASE_SANS_CLE: &str = "Le dossier de données contient une base PCR Manager dont la clé n'est pas enregistrée sur ce PC (dossier copié depuis un Mac ou un autre ordinateur, ou clé perdue) : elle ne peut pas être ouverte. Rien n'a été modifié.\n1. Sur l'ordinateur d'origine, faites une sauvegarde chiffrée (.pcrexp).\n2. Sur ce PC, cliquez « Code perdu ? Réinitialiser l'application » : cela efface définitivement ce dossier, d'où l'étape 1.\n3. Importez la sauvegarde .pcrexp.\nSans sauvegarde .pcrexp, ne réinitialisez pas : gardez ce dossier. Seule exception : si vous n'avez jamais saisi de données sur ce PC (premier lancement interrompu avant le choix de la connexion), la réinitialisation ne fait rien perdre.";
 
 /// Vrai si `pcr.db` existe et n'est pas vide dans `dir`. Erreur autre que « absent » : `Err`.
 fn base_non_vide(dir: &std::path::Path) -> Result<bool, ()> {
@@ -232,6 +235,7 @@ impl LoadError {
             LoadError::EtatInverifiable => crate::reinitialisation::MESSAGE_ETAT_INVERIFIABLE.into(),
             LoadError::ReinitialisationInachevee => crate::reinitialisation::MESSAGE_INACHEVEE.into(),
             LoadError::BaseSansCle => MESSAGE_BASE_SANS_CLE.into(),
+            LoadError::DossierMac => crate::db::MESSAGE_DOSSIER_MAC.into(),
             LoadError::KeyConflictUnverified => "Migration des secrets de PCR Manager inachevée : la clé de la base enregistrée dans l'élément « secrets_v2 » diffère de celle de l'ancien élément « db_encryption_key », et la base n'a pas pu être ouverte pour savoir laquelle est la bonne (base occupée ou dossier inaccessible). La base reste fermée, rien n'a été modifié et aucune donnée n'est perdue. Fermez les autres programmes qui utilisent la base, vérifiez que le dossier de données de PCR Manager est accessible en écriture, puis relancez PCR Manager.".into(),
         }
     }
@@ -385,11 +389,12 @@ impl Keychain {
         self.cache.lock().is_some()
     }
 
-    /// État de réinitialisation du dossier de données (`reinitialisation::verifier_etat`) :
-    /// `MESSAGE_INACHEVEE` (commencée, non terminée) ou `MESSAGE_ETAT_INVERIFIABLE` (dossier
-    /// inconnu ou illisible).
+    /// État du dossier de données (`reinitialisation::verifier_dossier`) : `MESSAGE_INACHEVEE`
+    /// (réinitialisation commencée, non terminée), `MESSAGE_ETAT_INVERIFIABLE` (dossier inconnu ou
+    /// illisible) ou `db::MESSAGE_DOSSIER_MAC` (dossier copié depuis l'ancienne version macOS :
+    /// aucun secret lu ni écrit, revue de sécurité W7 cycle 2).
     pub fn etat_reinitialisation(&self) -> Result<(), &'static str> {
-        crate::reinitialisation::verifier_etat(self.dir_connu.then_some(self.dir.as_path()))
+        crate::reinitialisation::verifier_dossier(self.dir_connu.then_some(self.dir.as_path()))
     }
 
     pub fn totp_marker(&self) -> bool {
@@ -452,6 +457,7 @@ impl Keychain {
             Err(m) if m == crate::reinitialisation::MESSAGE_INACHEVEE => {
                 return Err(LoadError::ReinitialisationInachevee)
             }
+            Err(m) if m == crate::db::MESSAGE_DOSSIER_MAC => return Err(LoadError::DossierMac),
             Err(_) => return Err(LoadError::EtatInverifiable),
         }
         match self.get(ACCOUNT_SECRETS)? {

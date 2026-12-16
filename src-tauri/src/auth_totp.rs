@@ -105,7 +105,7 @@ pub async fn totp_available(app: tauri::AppHandle) -> Result<bool, String> {
 /// sauf un dossier de données invérifiable, rendu en erreur (« Rien n'a été effacé »).
 pub fn totp_disponible(kc: &Keychain) -> Result<bool, String> {
     match has_totp_checked(kc) {
-        Err(LoadError::EtatInverifiable) => Err(LoadError::EtatInverifiable.message()),
+        Err(e @ (LoadError::EtatInverifiable | LoadError::DossierMac)) => Err(e.message()),
         r => Ok(r.unwrap_or(true)),
     }
 }
@@ -601,6 +601,8 @@ pub fn has_totp_checked(kc: &Keychain) -> Result<bool, LoadError> {
     match kc.etat_reinitialisation() {
         Ok(()) => {}
         Err(m) if m == crate::reinitialisation::MESSAGE_INACHEVEE => return Ok(true),
+        // Dossier copié depuis l'ancienne version macOS : aucune lecture, aucun marqueur réécrit.
+        Err(m) if m == crate::db::MESSAGE_DOSSIER_MAC => return Err(LoadError::DossierMac),
         Err(_) => return Err(LoadError::EtatInverifiable),
     }
     if kc.totp_marker() || kc.fichier_present(crate::protection_cle::FICHIER_TOTP) {
@@ -1439,6 +1441,33 @@ mod tests {
         assert!(!kc.totp_marker());
         assert_eq!(store.reads(), 0, "trousseau jamais lu");
         assert_eq!(store.combined().unwrap().totp_secret.as_deref(), Some(SECRET), "rien modifié");
+    }
+
+    // Revue de sécurité W7, cycle 2 : dossier copié depuis l'ancienne version macOS.
+    #[test]
+    fn has_totp_checked_dossier_mac_erreur_sans_lecture_ni_marqueur() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(crate::db::ANCIEN_FICHIER_MAC), [4u8; 97]).unwrap();
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", Some(SECRET)))]);
+        let kc = keychain(&store, dir.path());
+
+        assert_eq!(has_totp_checked(&kc), Err(LoadError::DossierMac));
+        assert_eq!(totp_disponible(&kc), Err(crate::db::MESSAGE_DOSSIER_MAC.to_string()));
+        assert_eq!(store.reads(), 0);
+        assert!(!kc.totp_marker());
+    }
+
+    #[test]
+    fn with_secrets_dossier_mac_refuse_sans_lecture() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(crate::db::ANCIEN_FICHIER_MAC), [4u8; 97]).unwrap();
+        let store = FakeStore::with(&[(ACCOUNT_SECRETS, &json("k", None))]);
+        let kc = keychain(&store, dir.path());
+
+        let resultat = kc.with_secrets(Creation::CreateIfMissing, |_| ());
+
+        assert!(matches!(resultat, Err(LoadError::DossierMac)));
+        assert_eq!(store.reads(), 0);
     }
 
     #[test]

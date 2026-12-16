@@ -53,6 +53,7 @@ pub const FICHIERS_ETAT: &[&str] = &[
     "cle_totp.bin.tmp",
     "cle_hello.bin.tmp",
     "base_sans_methode",
+    "base_sans_methode.tmp",
     // Échecs de code TOTP gardés entre deux lancements (décision utilisateur du 15/12/2026).
     crate::auth_totp::FICHIER_ECHECS_TOTP,
     crate::auth_totp::FICHIER_ECHECS_TOTP_TMP,
@@ -409,9 +410,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         installation_complete(dir.path());
         std::fs::write(dir.path().join("autre-fichier"), b"garde").unwrap();
+        // Fichier de l'ancien mode Mac posé après la lecture : sa présence refuse toute lecture
+        // des secrets (revue W7, cycle 2), la réinitialisation l'efface quand même.
+        let mac = dir.path().join(crate::db::ANCIEN_FICHIER_MAC);
+        std::fs::remove_file(&mac).unwrap();
         let store = store_complet();
         let kc = keychain(&store, dir.path());
         kc.with_secrets(Creation::MustExist, |_| ()).unwrap();
+        std::fs::write(&mac, [4u8; 97]).unwrap();
         effacer_tout(dir.path(), &kc).unwrap();
 
         assert_eq!(contenu(dir.path()), vec!["autre-fichier".to_string()], "seuls les fichiers inconnus restent");
@@ -443,6 +449,13 @@ mod tests {
     }
 
     // ── Revue de sécurité W7 : refus du dossier Mac dans le contrôle commun ──
+
+    #[test]
+    fn fichiers_etat_contiennent_tous_les_fichiers_de_protection() {
+        for f in crate::protection_cle::FICHIERS_PROTECTION {
+            assert!(FICHIERS_ETAT.contains(f), "{f} absent de FICHIERS_ETAT");
+        }
+    }
 
     #[test]
     fn verifier_dossier_dossier_mac_refuse() {
@@ -744,6 +757,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         installation_complete(dir.path());
         std::fs::remove_file(dir.path().join(TOTP_MARKER_FILE)).unwrap();
+        // Dossier Windows (sans fichier de l'ancien mode Mac, qui refuserait toute lecture).
+        std::fs::remove_file(dir.path().join(crate::db::ANCIEN_FICHIER_MAC)).unwrap();
         let store = store_complet();
         let kc = keychain(&store, dir.path());
         // Lecture concurrente juste avant l'effacement : le marqueur est reposé sous le verrou.
