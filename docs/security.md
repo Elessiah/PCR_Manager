@@ -311,12 +311,105 @@ l'utilisateur du 15/12/2026, « le plus moderne, le plus sécurisé »).
   SID) ou si le dossier est recopié tel quel vers un autre compte ou un autre poste, l'application
   ne peut plus le lire ; un administrateur le récupère (`takeown /r` puis `icacls /reset /t`).
   Le seul transfert prévu entre postes reste la sauvegarde chiffrée. Durcissement complémentaire
-  (indexation, vidages mémoire) : lot W5.
+  (indexation, vidages mémoire) : lot W5, section suivante.
   Si la DACL d'un dossier ne peut pas être posée (par exemple dossier dont un administrateur est
   propriétaire), l'application continue avec les droits existants (hérités de
   `%LOCALAPPDATA%`, déjà réservé au compte) et seul le journal le signale, sans chemin
   (décision utilisateur W1-Q2 : rien n'est changé si la pose échoue) ; l'utilisateur n'est pas
   prévenu à l'écran.
+
+## Durcissement propre à Windows (lot W5, 15/12/2026)
+
+Code : `src-tauri/src/durcissement.rs` (appelé au démarrage dans `lib.rs`), crochets de
+l'installeur `src-tauri/windows/hooks.nsh`, configuration `tauri.conf.json`. Aucun chemin ni
+aucune donnée n'est journalisé ; un échec ne bloque pas l'application, sauf pour
+l'environnement WebView2 et les réglages de saisie automatique (échec fermé, voir plus bas).
+
+- **Rapports d'erreurs Windows (WER)** : au démarrage, `WerAddExcludedApplication` (compte
+  courant, HKCU) exclut `pcr-manager.exe` des rapports, et `WerSetFlags(NOHEAP)` retire le tas
+  d'un éventuel vidage. L'installeur (par machine, donc administrateur) pose
+  `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\ExcludedApplications\pcr-manager.exe = 1`
+  (exclusion pour tous les comptes) et
+  `HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\pcr-manager.exe\DumpCount = 0`.
+  Cette clé par application active les vidages locaux de l'exécutable si Windows ne lit pas 0
+  comme « aucun » (revue W5) : par sécurité, `DumpType = 1` (le plus petit format) et
+  `DumpFolder = <Program Files>\PCR Manager\vidages-desactives`, qui est un **fichier vide**
+  posé par l'installeur (revue de sécurité W5, cycle 1) : aucun compte, pas même le service WER
+  (SYSTEM), ne peut y créer de dossier ni y écrire un vidage (avant, un dossier absent pouvait
+  être créé par WER avec les droits hérités de `Program Files`, lisibles par tous les comptes).
+  À la désinstallation (sauf mise à jour) : les deux valeurs HKLM, l'exclusion HKCU du compte
+  qui désinstalle et le fichier sont retirés (l'exclusion HKCU d'un autre compte qui a lancé
+  l'application reste : une valeur sans donnée, au seul nom `pcr-manager.exe` ; de même si
+  l'élévation se fait avec un autre compte administrateur, HKCU étant alors le sien). Échec
+  fermé (revue de sécurité W5, cycle 2) : si le fichier ne peut pas être créé, ou si un
+  dossier existe déjà à ce nom, la clé `LocalDumps` de l'exécutable n'est pas posée (et une
+  ancienne est retirée) : sans clé `LocalDumps`, Windows n'écrit aucun vidage local. Si WER
+  repliait malgré tout sur son dossier par défaut, l'application supprime au démarrage les
+  vidages `pcr-manager.exe.*.dmp` de `%LOCALAPPDATA%\CrashDumps` (fichiers ordinaires, jamais
+  à travers un lien, jamais ceux d'un autre programme). Effet à confirmer sur le Dell (plan
+  §5) ; s'il reste un vidage, retirer la clé (décision requise).
+- **WebView2** : remplissage automatique (`generalAutofillEnabled: false` dans la configuration,
+  puis `IsGeneralAutofillEnabled`), enregistrement des mots de passe (`IsPasswordAutosaveEnabled`)
+  et contrôle de réputation SmartScreen (`IsReputationCheckingRequired`, appel réseau)
+  désactivés sur la vue et vérifiés par relecture, au premier tour de la boucle d'événements
+  (avant toute saisie possible). **Échec fermé** (revue de sécurité W5, cycle 2) : si un réglage
+  ne peut pas être posé ou relu (WebView2 trop ancienne, par exemple), un message s'affiche et
+  l'application s'arrête ; tous les champs texte de l'interface portent
+  `autocomplete="off"` (composants `Input` / `Textarea` par défaut), gardé par
+  `src/test/durcissement-windows.test.ts`. Les arguments de WebView2 par défaut de Tauri
+  (`msSmartScreenProtection` désactivé) sont gardés.
+- **Captures d'écran** : la fenêtre est créée exclue des captures (`contentProtected`, soit
+  `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`) ; le choix de l'utilisateur (Paramètres ›
+  Écran, activé par défaut) est réappliqué au démarrage et à chaque changement, vérifié par
+  `GetWindowDisplayAffinity` ; l'application sur le fil de la fenêtre lit le **dernier** état
+  voulu, si bien qu'une demande restée en file après un délai dépassé (5 s) n'applique jamais
+  un état abandonné, et un échec remet l'état enregistré. Seul l'état « captures autorisées » est enregistré, par un fichier
+  vide `captures_ecran_autorisees` (aucune donnée personnelle) : absent, illisible, dossier ou
+  lien, la fenêtre reste exclue. « EFFACER » le supprime et réexclut la fenêtre. Commandes
+  `captures_ecran_etat` / `captures_ecran_definir` (session exigée, vérifiée de nouveau une fois
+  le verrou du réglage pris : une commande en attente derrière « EFFACER » ne réécrit jamais le
+  marqueur ; le dossier de l'application n'est jamais recréé par ce réglage).
+  `captures_ecran_etat` relit l'affinité de la fenêtre (pas seulement le fichier) et réapplique
+  le réglage si elle diffère (échec au démarrage) ; s'il ne peut pas l'être : erreur affichée.
+  **Limite acceptée** (revue W5) : un programme qui tourne sous le compte de l'utilisateur peut
+  créer le marqueur (captures autorisées aux lancements suivants), retirer l'affinité en
+  s'injectant dans le processus ou lire l'écran autrement ; aucun état gardé hors de la base ne
+  peut l'en empêcher, comme pour le TOTP (« protège contre une personne au clavier, pas contre
+  un logiciel malveillant du compte »). Le réglage est visible dans Paramètres › Écran.
+  L'appareil photo d'un téléphone n'est évidemment pas concerné.
+- **Indexation Windows Search** : `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED` posé au démarrage (après
+  la DACL du lot W1) sur `%LOCALAPPDATA%\PCRManager` et tout son contenu, dont `documents/`,
+  `pcr.db` et le profil `EBWebView`, par handle ouvert sans suivre de lien
+  (`FILE_FLAG_OPEN_REPARSE_POINT`, jonctions jamais traversées), puis relu ; profondeur bornée
+  (32). Un fichier ajouté entre deux lancements est marqué au lancement suivant ; le dossier
+  n'est de toute façon pas dans les emplacements indexés par défaut.
+- **Aucun fichier temporaire en clair dans `%TEMP%`** (audit du 15/12/2026) : aucun appel à
+  `temp_dir()` ni à `tempfile` hors des tests (`tempfile` est une dépendance de test) ; les
+  fichiers « en cours » restent dans le dossier privé de l'application ; SQLite garde ses
+  tables et tris temporaires en mémoire (`SQLITE_TEMP_STORE=2` de SQLCipher, plus
+  `PRAGMA temp_store = MEMORY` posé et relu à chaque ouverture, `db::temp_store_en_memoire`) ;
+  le frontend ne crée aucun fichier (pas de `createObjectURL` ni de téléchargement), les PDF et
+  sauvegardes passent par Rust vers l'emplacement choisi. Seul l'installeur extrait l'installeur
+  WebView2 de Microsoft dans `%TEMP%` à l'installation (aucune donnée).
+- **Installeur** : NSIS par machine (`installMode: perMachine`, dans `Program Files`, droits
+  d'administrateur à l'installation). La case « Supprimer les données de l'application » du
+  désinstalleur de Tauri est gardée, décochée par défaut (décision utilisateur). Cochée, elle
+  supprime `%LOCALAPPDATA%\PCRManager` **du compte qui lance la désinstallation** (si un autre
+  compte administrateur la lance, les données de l'utilisateur restent), par une suppression
+  ordinaire (pas d'effacement sûr ; BitLocker protège le disque) et sans toucher aux clés TPM ni
+  à la clé Windows Hello : pour tout effacer, lancer d'abord « EFFACER » dans l'application.
+- **Signature** : voir `build-deploy.md` (certificat auto-signé réservé à la signature de code,
+  clé RSA 2048 non exportable dans le TPM du PC de signature, signature locale sans horodatage
+  en ligne, signature Authenticode de l'installeur WebView2 en cache vérifiée avant).
+  **Limite acceptée** (décision utilisateur du 16/12/2026) : RSA 2048 et non 3072, car la
+  plupart des TPM 2.0 (firmware Intel PTT, AMD fTPM) ne créent pas de clé RSA 3072. RSA 2048
+  reste admis pour la signature de code (environ 112 bits de sécurité classique) ; une
+  signature ne protège aucune donnée et ne peut pas être « déchiffrée plus tard », et la clé
+  non exportable dans le TPM vaut mieux qu'une clé 3072 logicielle copiable. Le certificat dure
+  3 ans ; au renouvellement, passer à 3072 si le TPM le permet. Sans TPM (`-SansTpm`) : clé
+  logicielle RSA 3072. La règle « 3072 pour une clé logicielle » n'est vérifiable que sur le
+  PC de signature : sur le Dell, un `.cer` ne dit pas où vit la clé, seuls RSA 2048 au moins et
+  l'empreinte (à comparer) sont contrôlés.
 
 ## Clé de la base sous Windows : Windows Hello et TPM (lot W2, 15/12/2026)
 
@@ -454,14 +547,41 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
   l'utilisateur) ; il ne peut ni supprimer l'index ni le faire reculer, ni en créer un faux
   (création réservée à un processus élevé). S'il peut remplacer l'exécutable de l'application
   (installation dans un dossier de l'utilisateur), l'invite UAC lancerait son code élevé : c'est
-  le cas général de toute élévation d'un programme modifiable par l'utilisateur ; l'invite
-  affiche l'éditeur (signature du lot W5) et l'installation par machine (Program Files) le
-  ferme. Même cas pour une DLL déposée dans le dossier d'une installation par utilisateur
-  (par exemple `tbs.dll`, chargée depuis le dossier de l'exécutable avant `System32`) : la
-  signature de l'exécutable ne la couvre pas ; seule l'installation par machine (lot W5,
-  `installMode: "perMachine"`, dossier non modifiable sans élévation) la ferme. D'ici là,
-  limite acceptée : un programme qui écrit dans ce dossier peut déjà se faire élever par sa
-  propre invite UAC. Limites acceptées : l'index est créé avec l'autorisation vide de la
+  le cas général de toute élévation d'un programme modifiable par l'utilisateur. Même cas pour
+  une DLL déposée dans le dossier de l'exécutable (par exemple `tbs.dll`, qui n'est pas une
+  « KnownDLL »). **Fermé par le lot W5** : installation par machine (`installMode:
+  "perMachine"`, `C:\Program Files\PCR Manager`, dossier hérité de Program Files que seuls les
+  administrateurs, SYSTEM et TrustedInstaller peuvent modifier) ; la version publiée ne lance
+  l'invite UAC que si son propre exécutable (`current_exe`, chemin court 8.3 développé) est
+  dans un dossier placé **directement** dans Program Files (dossier connu
+  `FOLDERID_ProgramFiles`, jamais une variable d'environnement ; préfixe comparé par composant,
+  `.` et `..` refusés, sous-dossier plus profond refusé : un dossier d'éditeur tiers peut être
+  ouvert en écriture aux utilisateurs) **et** si ce dossier comme l'exécutable ont pour
+  propriétaire SYSTEM, Administrateurs ou TrustedInstaller et ne donnent aucun droit de
+  modification (écriture, ajout, suppression, renommage, DACL, propriétaire, droits génériques)
+  à un autre compte, ni sur l'objet ni en entrée héritable (sinon chaque fichier déposé
+  ensuite dans le dossier, DLL comprise, l'hériterait ; seul CREATOR OWNER y est admis) (DACL
+  relue, entrées autres qu'autorisation simple ou refus rejetées) ; Program Files lui-même
+  passe le même contrôle (jamais supposé protégé). Chaque objet (Program Files, dossier,
+  exécutable) est contrôlé sur une poignée gardée ouverte sans partage en suppression jusqu'au
+  retour de `ShellExecuteExW` : ni renommage ni remplacement pendant l'invite UAC, et c'est le
+  chemin long contrôlé, non le chemin brut, qui est lancé ;
+  sinon message clair, aucune invite et pas de pause de 10 s (`assistant_compteur::
+  emplacement_protege`, `protection_windows::emplacement_installe`, contrôle levé seulement en
+  développement). Propriétaire exigé : SYSTEM, Administrateurs ou TrustedInstaller ; si
+  l'UAC est désactivé ou si la stratégie « propriétaire par défaut des objets créés par les
+  administrateurs » vaut « créateur de l'objet », les fichiers installés appartiennent au
+  compte de l'administrateur et le code TOTP ne peut pas être configuré (échec fermé, message
+  « réinstaller dans Program Files » trompeur) : garder l'UAC activé (réglage par défaut).
+  L'assistant restreint la recherche des DLL à System32
+  (`SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`, sinon il sort sans rien faire)
+  avant de charger `tbs.dll`, chargée en différé (`build.rs`, contrôlé par `dumpbin` dans la
+  CI et par le script de signature sur l'exécutable signé, échec fermé). **Cas restant** : les DLL
+  importées normalement par l'exécutable (hors KnownDLLs) sont toujours cherchées d'abord dans
+  son dossier, avant `main` ; ce dossier n'étant modifiable qu'en administrateur (hors du
+  modèle), il n'y a plus de cas non élevé. Un administrateur qui installe dans un dossier que
+  l'utilisateur peut modifier (par exemple `C:\PCR Manager`) ne peut pas configurer le code
+  TOTP (invite refusée), ce qui reste sûr. Limites acceptées : l'index est créé avec l'autorisation vide de la
   hiérarchie propriétaire (vérifiée sur le Dell : `ownerAuthSet` = 0) ; un programme qui tourne sous le compte de l'utilisateur peut
   fabriquer une référence (clé publique du TPM) comme il peut déchiffrer `cle_totp.bin` — hors
   du modèle du TOTP (personne au clavier).
@@ -751,11 +871,25 @@ inversement).
   déchiffrer après coup), et SHA-1 est l'algorithme que toutes les applications
   d'authentification acceptent (`algorithm=SHA1` dans le QR). HMAC-SHA1 reste sûr comme fonction
   pseudo-aléatoire. Pas de passage à SHA-256.
-- **WebView2 jusqu'à W5** (revue sécurité W4) : le remplissage automatique et l'enregistrement
-  des mots de passe de WebView2 sont actifs par défaut (champs saisis gardés en clair dans le
-  profil `EBWebView`, hors SQLCipher), et Crashpad peut écrire un vidage mémoire de la page en
-  cas de plantage. Leur désactivation est prévue au lot W5 (décisions du 15/12/2026) ; aucune
-  version n'est publiée avant la fin du lot W.
+- **Vidages Crashpad de WebView2** (lot W5) : en cas de plantage du moteur d'affichage,
+  WebView2 peut écrire un vidage mémoire (contenu de la page, donc des données affichées) dans
+  `%LOCALAPPDATA%\PCRManager\EBWebView\Crashpad\reports`. **Aucun envoi à Microsoft** : la
+  fenêtre principale est créée par le code (`create: false` dans `tauri.conf.json`,
+  `durcissement::creer_fenetre_principale`) avec un environnement WebView2 en
+  `IsCustomCrashReportingEnabled = true` (revue de sécurité W5, cycle 1 :
+  `WebviewWindowBuilder::with_environment`), mêmes arguments que wry par défaut ; si cet
+  environnement ne peut pas être créé, l'application ne démarre pas (jamais de repli vers
+  l'environnement par défaut). Aucun réglage connu ne désactive l'écriture locale : limite
+  acceptée. Atténuation : le dossier est privé (DACL du lot W1), exclu de l'indexation, sur un
+  disque BitLocker, et ce qu'une exécution précédente a laissé est supprimé au démarrage, sur
+  le fil principal **avant** la création de la vue (rien ne tient alors ces fichiers) :
+  `reports\*.dmp` et tout le contenu de `attachments`, `new`, `pending` et `completed`
+  (fichiers ordinaires, jamais à travers un lien ou une jonction ; suppression ordinaire).
+  À vérifier sur le Dell (plan §5).
+- **Saisie automatique de WebView2** : désactivée au lot W5 (voir « Durcissement propre à
+  Windows »). Les données qu'une version antérieure du lot W aurait enregistrées dans
+  `EBWebView\Default\Web Data` restent jusqu'à « EFFACER » (aucune version publiée avant la fin
+  du lot W).
 - **Enveloppes Windows Hello et TPM classiques** (lot W3, 15/12/2026) : RSA-OAEP du TPM et
   signature Hello (RSA) ne sont pas post-quantiques, et le TPM 2.0 ne propose aucun algorithme
   post-quantique. Raison de l'acceptation : ces enveloppes ne quittent jamais le poste ; pour les

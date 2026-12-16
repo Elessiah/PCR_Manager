@@ -11,12 +11,16 @@
   "app": {
     "windows": [
       {
+        "label": "main",
+        "create": false,
         "title": "PCR Manager",
         "width": 1280,
         "height": 800,
         "resizable": true,
         "maximized": true,
-        "backgroundColor": "#0f172a"
+        "backgroundColor": "#0f172a",
+        "contentProtected": true,
+        "generalAutofillEnabled": false
       }
     ],
     "security": {
@@ -37,9 +41,12 @@
     "windows": {
       "certificateThumbprint": null,
       "digestAlgorithm": "sha256",
-      "timestampUrl": "http://timestamp.digicert.com",
       "webviewInstallMode": {
         "type": "offlineInstaller"
+      },
+      "nsis": {
+        "installMode": "perMachine",
+        "installerHooks": "./windows/hooks.nsh"
       }
     }
   }

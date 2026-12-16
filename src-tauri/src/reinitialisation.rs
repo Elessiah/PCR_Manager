@@ -56,6 +56,8 @@ pub const FICHIERS_ETAT: &[&str] = &[
     // Échecs de code TOTP gardés entre deux lancements (décision utilisateur du 15/12/2026).
     crate::auth_totp::FICHIER_ECHECS_TOTP,
     crate::auth_totp::FICHIER_ECHECS_TOTP_TMP,
+    // Lot W5 : captures d'écran autorisées par l'utilisateur (retour à l'exclusion par défaut).
+    crate::durcissement::FICHIER_CAPTURES_AUTORISEES,
 ];
 
 /// Message affiché au démarrage (et à toute ouverture de la base) tant que la réinitialisation
@@ -333,13 +335,20 @@ pub async fn reinitialiser_application(
     // Secrets effacés de la mémoire (zeroize) avant de toucher au trousseau.
     app.state::<Keychain>().forget();
 
+    // Aucun changement du réglage des captures pendant l'effacement (lot W5).
+    let _captures = crate::durcissement::VERROU_CAPTURES.lock().await;
     let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let resultat = tauri::async_runtime::spawn_blocking(move || {
         let kc = handle.state::<Keychain>();
         effacer_tout(&dir, &kc, crate::auth_mac::supprimer_cle_secure_enclave)
     })
     .await
-    .map_err(|_| "La réinitialisation a été interrompue : relancez-la.".to_string())?
+    .map_err(|_| "La réinitialisation a été interrompue : relancez-la.".to_string())?;
+    // Lot W5 : fenêtre de nouveau exclue des captures (réglage par défaut), sans attendre le
+    // redémarrage, même si l'effacement est incomplet (le marqueur a pu être effacé : l'état
+    // relu est alors « exclue ») ; un échec ne change pas le résultat de l'effacement.
+    let _ = crate::durcissement::appliquer_exclusion_captures(&app, true).await;
+    resultat
 }
 
 #[cfg(test)]
@@ -391,6 +400,7 @@ mod tests {
     fn fichiers_etat_comprennent_les_echecs_totp() {
         assert!(FICHIERS_ETAT.contains(&crate::auth_totp::FICHIER_ECHECS_TOTP));
         assert!(FICHIERS_ETAT.contains(&crate::auth_totp::FICHIER_ECHECS_TOTP_TMP));
+        assert!(FICHIERS_ETAT.contains(&crate::durcissement::FICHIER_CAPTURES_AUTORISEES));
     }
 
     #[test]

@@ -218,7 +218,7 @@ export default function FirstSetupModal() {
               id={`${ID_PREFIX}adresse`}
               type="text"
               placeholder="12 rue de la République"
-              autoComplete="street-address"
+              autoComplete="off"
               value={formData.adresse || ''}
               onChange={e => handleChange('adresse', e.target.value || null)}
             />
@@ -232,7 +232,7 @@ export default function FirstSetupModal() {
                 inputMode="numeric"
                 placeholder="75015"
                 maxLength={6}
-                autoComplete="postal-code"
+                autoComplete="off"
                 className="font-mono"
                 value={formData.code_postal || ''}
                 onChange={e => handleChange('code_postal', e.target.value.replace(/[^\d\s]/g, '') || null)}
@@ -245,7 +245,7 @@ export default function FirstSetupModal() {
                 id={`${ID_PREFIX}ville`}
                 type="text"
                 placeholder="Lyon"
-                autoComplete="address-level2"
+                autoComplete="off"
                 value={formData.ville || ''}
                 onChange={e => handleChange('ville', e.target.value || null)}
               />
@@ -268,7 +268,7 @@ export default function FirstSetupModal() {
             <Input
               id={`${ID_PREFIX}email`}
               type="email"
-              autoComplete="email"
+              autoComplete="off"
               placeholder="contact@clinique.fr"
               value={formData.email || ''}
               onChange={e => handleChange('email', e.target.value || null)}

@@ -71,6 +71,7 @@ windows = { version = "0.62.2", features = [
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Cryptography",
+    "Win32_System_ErrorReporting",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_System_RemoteDesktop",
@@ -84,6 +85,9 @@ windows = { version = "0.62.2", features = [
     "Win32_System_WinRT",
     "Win32_UI_Shell",
 ] }
+# Lot W5 : réglages de la vue WebView2 (saisie automatique, mots de passe, SmartScreen). Même
+# version que celle déjà tirée par wry (Cargo.lock) : aucune crate nouvelle.
+webview2-com = "0.39.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "2"

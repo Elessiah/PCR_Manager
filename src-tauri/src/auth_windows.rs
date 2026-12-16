@@ -90,6 +90,13 @@ impl Drop for CreationEnCours {
 pub(crate) const PAUSE_APRES_ECHEC_CREATION: std::time::Duration = std::time::Duration::from_secs(10);
 static DERNIER_ECHEC_CREATION: parking_lot::Mutex<Option<std::time::Instant>> = parking_lot::Mutex::new(None);
 
+/// Un échec de création met la demande en pause, sauf l'exécutable hors de Program Files
+/// (lot W5) : aucune invite n'a été affichée et réessayer n'y change rien ; sans pause, le
+/// conseil de réinstallation reste affiché à chaque essai.
+pub(crate) fn echec_met_en_pause(message: &str) -> bool {
+    message != crate::auth_totp::MESSAGE_EMPLACEMENT_NON_PROTEGE
+}
+
 /// Vrai si la dernière demande refusée ou échouée date de moins de `PAUSE_APRES_ECHEC_CREATION`.
 pub(crate) fn creation_en_pause(dernier_echec: Option<std::time::Instant>, maintenant: std::time::Instant) -> bool {
     dernier_echec.is_some_and(|d| maintenant.saturating_duration_since(d) < PAUSE_APRES_ECHEC_CREATION)
@@ -143,7 +150,9 @@ pub async fn compteur_totp_creer(
     let cree = match resultat {
         Ok(c) => c,
         Err(e) => {
-            *DERNIER_ECHEC_CREATION.lock() = Some(std::time::Instant::now());
+            if echec_met_en_pause(&e) {
+                *DERNIER_ECHEC_CREATION.lock() = Some(std::time::Instant::now());
+            }
             return Err(e);
         }
     };
@@ -495,6 +504,13 @@ mod tests {
     }
 
     // ── Revue de sécurité, cycle 3 ──
+
+    #[test]
+    fn echec_met_en_pause_sauf_hors_program_files() {
+        assert!(echec_met_en_pause(crate::auth_totp::MESSAGE_UAC_REFUSE));
+        assert!(echec_met_en_pause(crate::auth_totp::MESSAGE_CREATION_COMPTEUR_ECHEC));
+        assert!(!echec_met_en_pause(crate::auth_totp::MESSAGE_EMPLACEMENT_NON_PROTEGE));
+    }
 
     #[test]
     fn creation_en_pause_aucun_echec_faux() {

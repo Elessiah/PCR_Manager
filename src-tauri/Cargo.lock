@@ -3257,6 +3257,7 @@ dependencies = [
  "tempfile",
  "thiserror 1.0.69",
  "uuid",
+ "webview2-com",
  "windows",
  "zeroize",
  "zip",

@@ -1,4 +1,4 @@
-//! Page « Paramètres » (lot W2) : rappel de sauvegarde.
+//! Page « Paramètres » (lot W2) : rappel de sauvegarde ; captures d'écran (lot W5).
 //!
 //! « Dernière sauvegarde : il y a N jours » et avertissement non bloquant au-delà de
 //! `JOURS_RAPPEL` jours, ou de `MODIFICATIONS_RAPPEL` créations / modifications / suppressions
@@ -181,6 +181,66 @@ pub async fn sauvegarde_etat(
     lire_etat(&conn).map_err(|e| e.to_string())
 }
 
+pub const MESSAGE_CAPTURES_NON_ENREGISTRE: &str =
+    "Le réglage des captures d'écran n'a pas pu être enregistré : il reste tel qu'il était.";
+
+/// Lot W5 : vrai si la fenêtre est exclue des captures d'écran (réglage par défaut). État relu
+/// sur la fenêtre (Windows) ; si elle ne correspond pas au réglage, il est appliqué de nouveau,
+/// sinon erreur (jamais « exclue » affiché pour une fenêtre qui ne l'est pas).
+#[tauri::command]
+pub async fn captures_ecran_etat(
+    app: tauri::AppHandle,
+    session: tauri::State<'_, SessionState>,
+) -> Result<bool, String> {
+    let _garde = verrou_captures_authentifie(&session).await?;
+    crate::durcissement::etat_exclusion_captures(&app).await
+}
+
+/// Verrou du réglage des captures, pris seulement pour une session ouverte, vérifiée avant ET
+/// après l'attente : une réinitialisation (qui ferme la session puis prend ce verrou) a pu
+/// passer pendant l'attente ; rien n'est alors lu, écrit ni appliqué.
+async fn verrou_captures_authentifie(
+    session: &SessionState,
+) -> Result<impl Sized + 'static, String> {
+    ensure_authenticated(session)?;
+    let garde = crate::durcissement::VERROU_CAPTURES.lock().await;
+    ensure_authenticated(session)?;
+    Ok(garde)
+}
+
+/// Lot W5 : exclut (`exclure`) ou autorise les captures d'écran de la fenêtre. Appliqué à la
+/// fenêtre et vérifié, puis enregistré pour les lancements suivants ; si l'enregistrement
+/// échoue, la fenêtre revient à l'état précédent. Rend l'état final (vrai : exclue).
+#[tauri::command]
+pub async fn captures_ecran_definir(
+    exclure: bool,
+    app: tauri::AppHandle,
+    session: tauri::State<'_, SessionState>,
+) -> Result<bool, String> {
+    use tauri::Manager;
+    let _garde = verrou_captures_authentifie(&session).await?;
+    let dossier = app.path().app_local_data_dir().map_err(|_| MESSAGE_CAPTURES_NON_ENREGISTRE.to_string())?;
+    let avant = crate::durcissement::exclusion_captures_demandee(Some(&dossier));
+    if let Err(e) = crate::durcissement::appliquer_exclusion_captures(&app, exclure).await {
+        // Délai dépassé ou relecture différente : la fenêtre a pu changer (ou changera quand
+        // la closure en file s'exécutera). L'état enregistré redevient l'état voulu, que toute
+        // closure en file appliquera.
+        let _ = crate::durcissement::appliquer_exclusion_captures(&app, avant).await;
+        return Err(e);
+    }
+    let d = dossier.clone();
+    let enregistre = tauri::async_runtime::spawn_blocking(move || crate::durcissement::enregistrer_exclusion_captures(&d, exclure))
+        .await
+        .map_err(|_| MESSAGE_CAPTURES_NON_ENREGISTRE.to_string())
+        .and_then(|r| r.map_err(|_| MESSAGE_CAPTURES_NON_ENREGISTRE.to_string()));
+    if let Err(e) = enregistre {
+        // Fenêtre remise comme le fichier l'indique (jamais moins protégée que le réglage enregistré).
+        let _ = crate::durcissement::appliquer_exclusion_captures(&app, avant).await;
+        return Err(e);
+    }
+    Ok(exclure)
+}
+
 #[cfg(test)]
 mod tests {
     /// Les tests partagent l'état global (préparations, base courante) : un à la fois.
@@ -191,6 +251,30 @@ mod tests {
         let mut c = Connection::open_in_memory().unwrap();
         crate::db::run_migrations(&mut c).unwrap();
         c
+    }
+
+    #[test]
+    fn verrou_captures_refuse_une_session_fermee_pendant_l_attente() {
+        let _g = VERROU_TESTS.lock();
+        let session = SessionState::new();
+        tauri::async_runtime::block_on(async {
+            // Session fermée : refus immédiat.
+            assert!(verrou_captures_authentifie(&session).await.is_err());
+            *session.authenticated.lock() = true;
+            // Session ouverte : verrou pris puis rendu.
+            drop(verrou_captures_authentifie(&session).await.unwrap());
+            // Une réinitialisation tient le verrou et ferme la session : la commande en attente
+            // est refusée une fois le verrou rendu.
+            let reinit = crate::durcissement::VERROU_CAPTURES.lock().await;
+            let session = std::sync::Arc::new(session);
+            let s2 = session.clone();
+            let attente = tauri::async_runtime::spawn(async move { verrou_captures_authentifie(&s2).await.map(drop) });
+            // Laisse la commande passer le premier contrôle et attendre le verrou.
+            tauri::async_runtime::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_millis(100))).await.unwrap();
+            *session.authenticated.lock() = false;
+            drop(reinit);
+            assert!(attente.await.unwrap().is_err());
+        });
     }
 
     #[test]

@@ -229,7 +229,8 @@ jobs:
 
   # ── Rust : Windows (plateforme cible depuis le lot W) ─────────────────────
   # clippy, tests (dont ceux des DACL et des liens / jonctions, propres à Windows), puis
-  # installeur NSIS non signé (la signature arrive au lot W5), publié comme artefact du run.
+  # installeur NSIS non signé, publié comme artefact du run (jamais signé en CI : la clé de
+  # signature reste sur le PC de signature, scripts/signature-windows.ps1, lot W5).
   # OpenSSL (SQLCipher « vendored ») se compile avec le Perl de Strawberry, préinstallé sur
   # les runners Windows (le Perl de Git Bash est incomplet) ; sans NASM, `openssl-src` passe
   # seul en `no-asm` (le dossier `C:\Strawberry\c\bin`, avec gcc, n'est pas ajouté au PATH).
@@ -279,6 +280,20 @@ jobs:
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
       - name: Installeur NSIS non signé
         run: npx tauri build --bundles nsis -- --locked
+      # Lot W5 : tbs.dll chargée en différé (build.rs) ; l'éditeur de liens ne fait qu'avertir
+      # (LNK4199) s'il ignore /DELAYLOAD : contrôle sur l'exécutable publié.
+      - name: tbs.dll en chargement différé
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          if (-not $dumpbin) { Write-Error 'dumpbin introuvable'; exit 1 }
+          $imports = & $dumpbin.FullName /IMPORTS src-tauri\target\release\pcr-manager.exe | Out-String
+          $differe = $imports.IndexOf('delay load imports')
+          if ($differe -lt 0 -or $imports.IndexOf('tbs.dll', $differe) -lt 0) { Write-Error 'tbs.dll absente des imports différés'; exit 1 }
+          if ($imports.Substring(0, $differe) -match '(?im)^\s+tbs\.dll\s*$') { Write-Error 'tbs.dll importée normalement'; exit 1 }
+          Write-Host 'tbs.dll : chargement différé'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: pcr-manager-windows-nsis

@@ -112,6 +112,9 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
   ({ className, invalid, ...props }, ref) => (
     <input
       ref={ref}
+      // Saisie automatique de WebView2 désactivée par défaut (lot W5) : rien n'est gardé en
+      // clair dans le profil (`EBWebView\Default\Web Data`), hors SQLCipher.
+      autoComplete="off"
       className={cn('h-9 px-3', controlBase, invalid ? controlInvalid : controlOk, className)}
       {...props}
     />
@@ -144,6 +147,7 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
   ({ className, invalid, ...props }, ref) => (
     <textarea
       ref={ref}
+      autoComplete="off"
       className={cn('px-3 py-2', controlBase, invalid ? controlInvalid : controlOk, className)}
       {...props}
     />

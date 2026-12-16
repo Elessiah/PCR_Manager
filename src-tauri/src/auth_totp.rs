@@ -329,6 +329,9 @@ pub(crate) const MESSAGE_UAC_REFUSE: &str =
 /// Création du compteur impossible pour une autre raison (TPM, assistant).
 pub(crate) const MESSAGE_CREATION_COMPTEUR_ECHEC: &str =
     "Windows n'a pas pu créer le compteur de tentatives dans la puce de sécurité (TPM) : le code TOTP n'est pas configuré. Redémarrez le poste puis réessayez, ou utilisez Windows Hello.";
+/// Exécutable hors de Program Files (lot W5) : la confirmation de Windows n'est pas demandée.
+pub(crate) const MESSAGE_EMPLACEMENT_NON_PROTEGE: &str =
+    "La demande de confirmation de Windows n'est proposée que si PCR Manager est installé dans le dossier « Program Files » (protégé) : le compteur de tentatives de la puce de sécurité (TPM) n'a pas été créé et le code TOTP n'est pas configuré. Réinstallez PCR Manager avec son installeur, dans le dossier proposé, ou utilisez Windows Hello.";
 /// Une demande de confirmation de Windows est déjà affichée.
 pub(crate) const MESSAGE_CREATION_EN_COURS: &str =
     "Une demande de confirmation de Windows est déjà en cours : répondez-y d'abord.";
@@ -481,6 +484,9 @@ fn creation_echouee(e: crate::protection_cle::ErreurProtection) -> String {
     eprintln!("[totp] création du compteur du TPM : {}", e.0);
     if e.0 == crate::assistant_compteur::ERREUR_UAC_REFUSEE {
         return MESSAGE_UAC_REFUSE.into();
+    }
+    if e.0 == crate::assistant_compteur::ERREUR_EMPLACEMENT_NON_PROTEGE {
+        return MESSAGE_EMPLACEMENT_NON_PROTEGE.into();
     }
     MESSAGE_CREATION_COMPTEUR_ECHEC.into()
 }
@@ -1689,6 +1695,17 @@ mod tests {
         assert_eq!(*poste.p.cle_hello.lock(), hello, "Windows Hello intact");
         // La configuration du code reste impossible (message clair).
         assert_eq!(compteur_pret(poste.p.as_ref()), Err(MESSAGE_COMPTEUR_BLOQUE.to_string()));
+    }
+
+    #[test]
+    fn preparer_compteur_hors_program_files_message_clair_rien_cree_ni_ecrit() {
+        let poste = Poste::new(false).sans_index();
+        *poste.p.uac.lock() = FauxUac::HorsProgramFiles;
+        assert_eq!(preparer_compteur(poste.p.as_ref(), 0), Err(MESSAGE_EMPLACEMENT_NON_PROTEGE.to_string()));
+        assert_eq!(poste.p.compteur_etat(), Ok(EtatIndex::Absent));
+        assert_eq!(poste.fichiers(), 0, "rien d'écrit");
+        // Passe le filtre de l'interface (message Rust affiché tel quel).
+        assert!(MESSAGE_EMPLACEMENT_NON_PROTEGE.contains("puce de sécurité (TPM)"));
     }
 
     #[test]

@@ -159,7 +159,96 @@ function Confirmation({ methodes, action, onConfirme, onAnnuler }: {
   );
 }
 
-/** Page « Paramètres » (lot W2) : méthodes de connexion et rappel de sauvegarde. */
+/**
+ * Section « Écran » (lot W5) : fenêtre exclue des captures et du partage d'écran, activé par
+ * défaut. Le réglage n'est affiché qu'une fois lu (jamais un état supposé).
+ */
+function CapturesEcran() {
+  const qc = useQueryClient();
+  const [enCours, setEnCours] = useState(false);
+  const [erreur, setErreur] = useState<string | null>(null);
+  const { data: exclure, error: erreurLecture, isFetching, refetch } = useQuery({
+    queryKey: ['captures-ecran'],
+    queryFn: () => api.parametres.capturesEcranEtat(),
+    staleTime: 0,
+  });
+
+  // Une lecture réussie rend l'état réel : l'erreur d'une écriture précédente n'a plus lieu d'être.
+  useEffect(() => {
+    if (exclure !== undefined && !erreurLecture) setErreur(null);
+  }, [exclure, erreurLecture]);
+
+  // La case reste active pendant l'écriture (un `disabled` ferait perdre le focus clavier) :
+  // un second changement est simplement ignoré.
+  const changer = async (valeur: boolean) => {
+    if (enCours) return;
+    setEnCours(true);
+    setErreur(null);
+    try {
+      const applique = await api.parametres.capturesEcranDefinir(valeur);
+      qc.setQueryData(['captures-ecran'], applique);
+      // Le retour « autorisé » est annoncé par l'avertissement persistant ci-dessous.
+      if (applique) toast.success("PCR Manager est masqué dans les captures et le partage d'écran.");
+    } catch (e) {
+      setErreur(typeof e === 'string' && e ? e : "Le réglage des captures d'écran n'a pas pu être enregistré : il reste tel qu'il était.");
+      await qc.invalidateQueries({ queryKey: ['captures-ecran'] });
+    } finally {
+      setEnCours(false);
+    }
+  };
+
+  return (
+    <section aria-labelledby="parametres-ecran" aria-busy={exclure === undefined && !erreurLecture} className="bg-surface border border-border rounded-lg p-5 space-y-3">
+      <h2 id="parametres-ecran" className="text-base font-semibold">Écran</h2>
+      {exclure === undefined && !erreurLecture && (
+        <p className="text-sm text-textSoft">Chargement du réglage…</p>
+      )}
+      {erreurLecture && exclure === undefined && (
+        <div className="flex items-center gap-3">
+          <p role="alert" className="text-danger text-sm">Impossible de lire le réglage des captures d'écran.</p>
+          <button
+            type="button"
+            onClick={() => { void refetch(); }}
+            disabled={isFetching}
+            className="px-3 py-1.5 text-sm border border-border rounded-md hover:bg-surface2 disabled:opacity-50"
+          >
+            Réessayer
+          </button>
+        </div>
+      )}
+      {exclure !== undefined && (
+        <>
+          <label className="flex items-start gap-3 text-sm cursor-pointer">
+            <input
+              type="checkbox"
+              checked={exclure}
+              aria-busy={enCours}
+              onChange={e => { void changer(e.target.checked); }}
+              aria-describedby="captures-ecran-aide"
+              className="mt-0.5 w-4 h-4 accent-accent cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            />
+            <span className="font-medium">Masquer PCR Manager dans les captures et le partage d'écran (recommandé)</span>
+          </label>
+          <p id="captures-ecran-aide" className="text-xs text-textSoft">
+            Les captures d'écran, l'Outil Capture, les enregistrements et le partage d'écran (Teams, assistance à
+            distance…) n'affichent pas le contenu de cette fenêtre. Désactivez seulement le temps d'une capture
+            nécessaire, puis réactivez.
+          </p>
+          <div aria-live="polite">
+            {!exclure && (
+              <p className="text-sm text-warn bg-warnBg border border-warnBorder rounded-md px-3 py-2">
+                Les captures et le partage d'écran montrent les données affichées par PCR Manager.
+              </p>
+            )}
+          </div>
+        </>
+      )}
+      {erreur && <p role="alert" className="text-danger text-sm">{erreur}</p>}
+    </section>
+  );
+}
+
+/** Page « Paramètres » (lot W2) : méthodes de connexion, rappel de sauvegarde, écran (lot W5). */
 export default function ParametresPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -335,8 +424,9 @@ export default function ParametresPage() {
             </p>
           </>
         )}
-        {/* Place réservée à l'option de capture d'écran (lot W5). */}
       </section>
+
+      <CapturesEcran />
 
       {action && methodes && (
         <Confirmation

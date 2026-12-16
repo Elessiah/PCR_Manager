@@ -566,7 +566,7 @@ function EtablissementPage() {
                   onChange={e => handleChange('email', e.target.value || null)}
                   onBlur={() => handleBlur('email')}
                   type="email"
-                  autoComplete="email"
+                  autoComplete="off"
                   placeholder="contact@clinique.fr"
                 />
               </FormField>
@@ -613,7 +613,7 @@ function EtablissementPage() {
                   value={formData.adresse || ''}
                   onChange={e => handleChange('adresse', e.target.value || null)}
                   placeholder="12 rue de la République"
-                  autoComplete="street-address"
+                  autoComplete="off"
                 />
               </FormField>
             ) : (
@@ -633,7 +633,7 @@ function EtablissementPage() {
                   inputMode="numeric"
                   maxLength={6}
                   placeholder="75015"
-                  autoComplete="postal-code"
+                  autoComplete="off"
                   className="font-mono"
                 />
               </FormField>
@@ -651,7 +651,7 @@ function EtablissementPage() {
                   value={formData.ville || ''}
                   onChange={e => handleChange('ville', e.target.value || null)}
                   placeholder="Lyon"
-                  autoComplete="address-level2"
+                  autoComplete="off"
                 />
               </FormField>
             ) : (

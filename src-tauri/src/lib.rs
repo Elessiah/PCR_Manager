@@ -14,6 +14,7 @@ mod models;
 mod commands;
 mod validators;
 mod reinitialisation;
+mod durcissement;
 
 use tauri::Manager;
 
@@ -46,6 +47,8 @@ pub fn run() {
             // Échecs de code TOTP comptés par le TPM : un redémarrage ne les remet pas à zéro.
             auth_totp::charger_echecs(&session, app.path().app_local_data_dir().ok().as_deref(), protecteur.clone());
             app.manage(session);
+            // Lot W5 : rapports d'erreurs Windows exclus avant la création de la vue.
+            durcissement::exclure_des_rapports_wer();
             app.manage(commands::import_travailleurs_excel::ImportExcelState::default());
             // Construction sans lecture : le trousseau n'est lu qu'au premier besoin.
             // Dossier de données inconnu : jamais le dossier courant (trousseau ni lu ni écrit).
@@ -81,10 +84,30 @@ pub fn run() {
             // SYSTEM ; échec journalisé sans chemin). Fil à part : la première pose propage les
             // droits à tous les fichiers existants et ne doit pas retarder la fenêtre.
             let dossier_donnees = app.path().app_local_data_dir().ok();
-            std::thread::spawn(move || fichiers_prives::proteger_au_demarrage(dossier_donnees.as_deref()));
+            // Puis (lot W5) : dossier exclu de l'indexation.
+            std::thread::spawn(move || {
+                fichiers_prives::proteger_au_demarrage(dossier_donnees.as_deref());
+                durcissement::au_demarrage(dossier_donnees.as_deref());
+            });
             // Sauvegardes en cours d'une exécution précédente : supprimées (dossier seul, sans
             // trousseau ni base).
             commands::sauvegarde_flux::purger_au_demarrage(app.path().app_local_data_dir().ok().as_deref());
+
+            // Lot W5 : fenêtre principale créée en dernier (tous les états gérés avant que la page
+            // n'appelle une commande), exclue des captures dès sa création (`contentProtected`),
+            // avec un environnement WebView2 qui n'envoie aucun rapport de plantage ; puis
+            // réglage des captures enregistré et saisie automatique de WebView2 désactivée, avant
+            // tout affichage de données.
+            // Vidages d'une exécution précédente (WebView2 du profil, WER de l'exécutable)
+            // supprimés avant la création de la vue, quand rien ne les tient ouverts.
+            durcissement::purger_vidages_au_demarrage(
+                app.path().app_local_data_dir().ok().as_deref(),
+                app.path().local_data_dir().ok().as_deref(),
+            );
+            durcissement::creer_fenetre_principale(app)?;
+            durcissement::appliquer_exclusion_au_demarrage(app);
+            // Échec fermé : sans ces réglages, l'application s'arrête.
+            durcissement::configurer_webview(app)?;
 
             Ok(())
         })
@@ -177,6 +200,8 @@ pub fn run() {
             commands::export_import::choose_save_path,
             commands::export_import::save_export_file,
             commands::parametres::sauvegarde_etat,
+            commands::parametres::captures_ecran_etat,
+            commands::parametres::captures_ecran_definir,
             commands::export_import::data_export_abandonner,
             commands::export_import::data_import_fichier_debut,
             commands::export_import::data_import_fichier_ajouter,
