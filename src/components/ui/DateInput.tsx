@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Calendar } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import { isoToFr, isValidIsoDate, maskFrDate, normalizeDateValue, parseFrDate } from '../../lib/dates';
@@ -56,21 +56,38 @@ export const DateInput = React.forwardRef<HTMLInputElement, DateInputProps>(
     // Dernier texte remonté au parent : une saisie en cours (« 2016/11/2 ») n'est pas une valeur héritée.
     const emitted = useRef<string | null>(null);
 
-    // Synchronise quand la valeur change de l'extérieur (reset du formulaire, préremplissage…).
-    useEffect(() => {
+    // Synchronise quand la valeur change de l'extérieur (reset du formulaire, préremplissage…),
+    // pendant le rendu et non dans un effet : le texte affiché suit la valeur dès le même rendu.
+    // Avec un effet, une frappe arrivée entre le rendu et l'effet (ex. juste après l'ouverture
+    // d'une fenêtre qui préremplit la date du jour) était remplacée par la valeur préremplie.
+    // Le rendu ne lit et n'écrit que l'état (`text`) : la référence suit le texte affiché après
+    // chaque commit (effet de mise en page ci-dessous), jamais un rendu abandonné.
+    const [valeurVue, setValeurVue] = useState(value);
+    if (value !== valeurVue) {
+      setValeurVue(value);
+      let suivant: string | null = null;
       if (isValidIsoDate(value)) {
-        if (parseFrDate(texteRef.current) !== value) changerTexte(isoToFr(value));
+        if (parseFrDate(text) !== value) suivant = isoToFr(value);
       } else if (!value) {
-        if (texteRef.current !== '') changerTexte('');
+        if (text !== '') suivant = '';
       } else if (value !== emitted.current) {
         // Valeur enregistrée dans un ancien format (« 2016/11/02 », « 1976-04-12 00:00:00 ») :
-        // affichée en JJ/MM/AAAA et remontée en ISO, pour que l'enregistrement l'accepte.
+        // affichée en JJ/MM/AAAA (remontée en ISO par l'effet ci-dessous).
         // Une saisie en cours (texte émis par ce champ) n'est jamais concernée.
         const n = normalizeDateValue(value);
-        if (n) {
-          changerTexte(isoToFr(n));
-          onChange(n);
-        }
+        if (n) suivant = isoToFr(n);
+      }
+      if (suivant !== null) setText(suivant);
+    }
+    useLayoutEffect(() => {
+      texteRef.current = text;
+    }, [text]);
+
+    // Valeur dans un ancien format : remontée en ISO, pour que l'enregistrement l'accepte.
+    useEffect(() => {
+      if (value && !isValidIsoDate(value) && value !== emitted.current) {
+        const n = normalizeDateValue(value);
+        if (n) onChange(n);
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [value]);

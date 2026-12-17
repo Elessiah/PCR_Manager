@@ -336,24 +336,14 @@ export async function waitForFieldValue(page: Page, label: string, expected: str
 }
 
 /**
- * Saisit une date (JJ/MM/AAAA) et s'assure qu'elle reste affichée. À l'ouverture d'une modale, le
- * DateInput se resynchronise sur sa valeur initiale dans un effet différé : sur une machine chargée,
- * ce reset peut survenir après la frappe et effacer la saisie (la modale enregistre alors une date
- * vide). On vérifie donc que la valeur tient 300 ms, et on ressaisit sinon.
+ * Saisit une date (JJ/MM/AAAA) et attend qu'elle soit affichée telle quelle (sinon échec explicite).
+ * Le DateInput met son texte à jour pendant le rendu quand sa valeur change, et les modales
+ * d'habilitation préremplissent leur date avant le premier affichage (effet de mise en page) :
+ * une frappe n'est pas remplacée par le préremplissage, il n'y a rien à ressaisir.
  */
 export async function fillDate(page: Page, label: string, iso: string): Promise<void> {
-  const expected = isoToFr(iso);
-  for (let attempt = 0; attempt < 5; attempt++) {
-    await fill(page, label, isoToKeys(iso));
-    const start = Date.now();
-    let ok = true;
-    while (Date.now() - start < 300) {
-      if ((await fieldValue(page, label).catch(() => '')) !== expected) { ok = false; break; }
-      await new Promise(r => setTimeout(r, 50));
-    }
-    if (ok) return;
-  }
-  await waitForFieldValue(page, label, expected);
+  await fill(page, label, isoToKeys(iso));
+  await waitForFieldValue(page, label, isoToFr(iso));
 }
 
 /** Entrée dans le champ : soumet le formulaire. */
