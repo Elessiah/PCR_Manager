@@ -233,12 +233,26 @@ pub fn creer_fenetre_principale(app: &tauri::App) -> Result<(), Box<dyn std::err
         })?;
         constructeur.with_environment(environnement)
     };
-    constructeur.build()?;
+    let fenetre = constructeur.build();
+    // Même raison : un échec de la fenêtre ou de la vue (contrôleur WebView2) est montré avant
+    // l'arrêt. Message fixe : le texte de l'erreur n'est pas maîtrisé ici.
+    #[cfg(target_os = "windows")]
+    if fenetre.is_err() {
+        windows_impl::message_erreur(MESSAGE_FENETRE_ECHEC);
+    }
+    fenetre?;
     Ok(())
 }
 
+/// Message montré (puis arrêt) si la fenêtre principale ou sa vue WebView2 ne peuvent pas être
+/// créées après l'environnement.
+#[cfg(any(target_os = "windows", test))]
+pub const MESSAGE_FENETRE_ECHEC: &str = "PCR Manager ne peut pas créer sa fenêtre (WebView2) : \
+l'application s'arrête. Mettez Windows à jour (WebView2), puis relancez PCR Manager.";
+
 /// Message montré (puis arrêt) si l'environnement WebView2 ne peut pas être créé ; `detail`
 /// ne contient qu'un code d'erreur (HRESULT), jamais de chemin ni de donnée.
+#[cfg(any(target_os = "windows", test))]
 pub fn message_environnement_echec(detail: &str) -> String {
     format!(
         "PCR Manager ne peut pas démarrer WebView2 ({detail}) : l'application s'arrête. \
@@ -1077,12 +1091,17 @@ mod tests {
         // `windows-latest`) ; profil temporaire, rien n'est envoyé (rapports personnalisés).
         #[test]
         fn environnement_webview2_cree_sur_un_fil_sans_com() {
-            let dir = tempfile::tempdir().unwrap();
-            let dossier = dir.path().to_path_buf();
-            let resultat = std::thread::spawn(move || environnement_webview2(&dossier).map(|_| ()))
-                .join()
-                .unwrap();
+            let dossier = tempfile::tempdir().unwrap().keep();
+            let d = dossier.clone();
+            let resultat = std::thread::spawn(move || environnement_webview2(&d).map(|_| ())).join().unwrap();
             assert_eq!(resultat, Ok(()));
+            // Environnement libéré : WebView2 lâche le profil ; il est supprimé (rien ne reste
+            // dans %TEMP%), en laissant au processus de WebView2 le temps de s'arrêter.
+            let fin = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while std::fs::remove_dir_all(&dossier).is_err() && std::time::Instant::now() < fin {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            assert!(!dossier.exists(), "profil WebView2 temporaire non supprimé");
         }
 
         #[test]
@@ -1326,6 +1345,12 @@ mod tests {
         assert!(m.contains("(HRESULT 0x800401f0)"));
         assert!(m.starts_with("PCR Manager ne peut pas démarrer WebView2"));
         assert!(m.ends_with("relancez PCR Manager."));
+    }
+
+    #[test]
+    fn message_fenetre_echec_sans_detail() {
+        assert!(MESSAGE_FENETRE_ECHEC.starts_with("PCR Manager ne peut pas créer sa fenêtre"));
+        assert!(!MESSAGE_FENETRE_ECHEC.contains('\\') && !MESSAGE_FENETRE_ECHEC.contains("HRESULT"));
     }
 
     #[test]

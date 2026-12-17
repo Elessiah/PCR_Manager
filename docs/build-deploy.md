@@ -398,9 +398,11 @@ signé contient un `pcr-manager.exe` non signé).
    WebView2 en cache, `tbs.dll` en chargement différé) sont faits par la CI sur l'installeur non
    signé : prendre l'artefact de la CI verte du tag.
 
-**Renouvellement** (avant l'expiration affichée à la création, 3 ans) : créer un nouveau
-certificat (étape 1, après avoir retiré ou laissé expirer l'ancien du magasin), l'importer sur le
-Dell (étape 3), re-signer et réinstaller la version courante (étape 4), puis retirer l'ancien
+**Renouvellement** (avant l'expiration affichée à la création, 3 ans ; numéros d'étape de la
+procédure du PC de signature, ceux de la signature sur le Dell entre parenthèses) : créer un
+nouveau certificat (étape 1 ; Dell : 1, après avoir retiré ou laissé expirer l'ancien du magasin),
+l'importer sur le Dell (étape 3 ; Dell : 2), re-signer et réinstaller la version courante
+(étape 4 ; Dell : 3 et 4), puis retirer l'ancien
 certificat du Dell (`Remove-Item Cert:\LocalMachine\Root\<ancienne empreinte>` et de même dans
 `TrustedPublisher`). Sans horodatage, une signature n'est plus valide après l'expiration du
 certificat.
