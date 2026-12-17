@@ -224,8 +224,13 @@ pub fn creer_fenetre_principale(app: &tauri::App) -> Result<(), Box<dyn std::err
     let constructeur = {
         // Même dossier de profil que celui que Tauri impose sous Windows (dossier local de
         // l'application), créé comme Tauri le fait avant la vue.
-        let dossier = app.path().app_local_data_dir()?;
-        std::fs::create_dir_all(&dossier)?;
+        // Échec : boîte de message fixe (aucun chemin) avant l'arrêt, comme plus bas.
+        let dossier = app
+            .path()
+            .app_local_data_dir()
+            .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))
+            .and_then(|d| std::fs::create_dir_all(&d).map(|()| d).map_err(Into::into))
+            .inspect_err(|_| windows_impl::message_erreur(MESSAGE_DOSSIER_ECHEC))?;
         let environnement = windows_impl::environnement_webview2(&dossier).inspect_err(|e| {
             // Échec fermé, mais visible : sans cette boîte, l'application se fermerait sans rien
             // afficher (panique de `setup`). Le message ne porte qu'un code d'erreur.
@@ -243,6 +248,12 @@ pub fn creer_fenetre_principale(app: &tauri::App) -> Result<(), Box<dyn std::err
     fenetre?;
     Ok(())
 }
+
+/// Message montré (puis arrêt) si le dossier local de l'application (profil WebView2) ne peut
+/// pas être trouvé ou créé. Texte fixe : jamais le chemin (nom du compte Windows).
+#[cfg(any(target_os = "windows", test))]
+pub const MESSAGE_DOSSIER_ECHEC: &str = "PCR Manager ne peut pas ouvrir son dossier de données : \
+l'application s'arrête. Vérifiez l'espace disque et les droits du compte, puis relancez PCR Manager.";
 
 /// Message montré (puis arrêt) si la fenêtre principale ou sa vue WebView2 ne peuvent pas être
 /// créées après l'environnement.
@@ -1345,6 +1356,13 @@ mod tests {
         assert!(m.contains("(HRESULT 0x800401f0)"));
         assert!(m.starts_with("PCR Manager ne peut pas démarrer WebView2"));
         assert!(m.ends_with("relancez PCR Manager."));
+    }
+
+    #[test]
+    fn message_dossier_echec_sans_chemin() {
+        assert!(MESSAGE_DOSSIER_ECHEC.starts_with("PCR Manager ne peut pas ouvrir son dossier"));
+        assert!(!MESSAGE_DOSSIER_ECHEC.contains('\\'));
+        assert!(!MESSAGE_DOSSIER_ECHEC.contains("PCRManager") && !MESSAGE_DOSSIER_ECHEC.contains("AppData"));
     }
 
     #[test]

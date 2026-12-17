@@ -55,6 +55,18 @@ describe('tauri.conf.json (lot W5)', () => {
     expect(lire('src-tauri/src/lib.rs')).toContain('durcissement::creer_fenetre_principale(app)?;');
   });
 
+  it('fenetre_echecDuDossierMontreUnMessageFixe', () => {
+    // Revue de sécurité du lot W-fix : un échec du dossier local (avant l'environnement)
+    // fermait l'application sans rien afficher. Message fixe, sans chemin.
+    const durcissement = lire('src-tauri/src/durcissement.rs');
+    const message = durcissement.indexOf('.inspect_err(|_| windows_impl::message_erreur(MESSAGE_DOSSIER_ECHEC))?;');
+    const environnement = durcissement.indexOf('let environnement = windows_impl::environnement_webview2(&dossier)');
+
+    expect(durcissement.indexOf('std::fs::create_dir_all(&d)')).toBeGreaterThan(-1);
+    expect(message).toBeGreaterThan(durcissement.indexOf('std::fs::create_dir_all(&d)'));
+    expect(environnement).toBeGreaterThan(message);
+  });
+
   it('fenetre_saisieAutomatiqueDeWebView2Desactivee', () => {
     expect(CONFIG.app.windows[0].generalAutofillEnabled).toBe(false);
   });

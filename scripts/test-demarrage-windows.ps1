@@ -38,13 +38,27 @@ function Stop-Erreur([string]$Message) {
 }
 
 # -- Garde : runner jetable, aucune donnée existante ------------------------------------------
-if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+# Variables posées par GitHub sur ses runners hébergés (ImageOS : image Windows du runner,
+# RUNNER_TEMP : dossier temporaire du job, qui doit exister). Elles peuvent être posées à la
+# main : les contrôles suivants (données, éléments du Gestionnaire d'identifiants) restent.
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+    "$env:ImageOS" -notlike 'win*' -or -not $env:RUNNER_TEMP -or
+    -not (Test-Path -LiteralPath $env:RUNNER_TEMP -PathType Container)) {
     Stop-Erreur 'Refusé : ce test lance la vraie application ; runner GitHub hébergé (jetable) seulement.'
 }
 $dossierLocal = [Environment]::GetFolderPath('LocalApplicationData')
 $dossierRoaming = [Environment]::GetFolderPath('ApplicationData')
 foreach ($d in @((Join-Path $dossierLocal 'PCRManager'), (Join-Path $dossierRoaming 'PCRManager'))) {
-    if (Test-Path -LiteralPath $d) { Stop-Erreur "Refusé : un dossier de données PCR Manager existe déjà ($d)." }
+    if (Test-Path -LiteralPath $d) { Stop-Erreur 'Refusé : un dossier de données PCR Manager existe déjà.' }
+}
+# Éléments « *.PCRManager » du Gestionnaire d'identifiants (secrets_v2, anciens éléments) : ils
+# peuvent exister sans le dossier. Seuls les noms sont lus (cmdkey n'affiche aucun secret) ; un
+# échec de lecture compte comme présent. La clé Windows Hello « PCRManager » n'existe jamais
+# sans `cle_hello.bin` dans le dossier de données.
+$identifiants = & cmdkey.exe /list 2>$null | Out-String
+if ($LASTEXITCODE -ne 0) { Stop-Erreur "Refusé : liste du Gestionnaire d'identifiants illisible." }
+if ($identifiants -match 'PCRManager') {
+    Stop-Erreur "Refusé : un élément PCR Manager existe dans le Gestionnaire d'identifiants."
 }
 if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { Stop-Erreur "Exécutable introuvable : $Exe" }
 

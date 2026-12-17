@@ -353,21 +353,37 @@ verrouillée, BitLocker, compte non partagé.
 
 **Signature sur le Dell** (procédure choisie par l'utilisateur le 17/12/2026, à la place du PC de
 signature ci-dessus) : aucun outil de développement sur le Dell, seulement Windows PowerShell
-5.1. Le certificat est créé dans le **TPM du Dell** et l'installeur **non signé** (artefact
-`pcr-manager-windows-nsis` de la CI du tag, ou build du PC de développement, copié par clé USB)
-est signé par `Set-AuthenticodeSignature`, puis l'exécutable installé l'est à son tour (l'installeur
-signé contient un `pcr-manager.exe` non signé).
+5.1. Le certificat est créé dans le **TPM du Dell** et l'installeur **non signé** est signé par
+`Set-AuthenticodeSignature`, puis l'exécutable installé l'est à son tour (l'installeur signé
+contient un `pcr-manager.exe` non signé).
+
+**Seul installeur admis : l'artefact `pcr-manager-windows-nsis` d'un run vert de la CI lancé sur
+le tag de la version** (Actions › CI › « Run workflow », « Use workflow from » = le tag `vX.Y.Z`,
+ou `gh workflow run ci.yml --ref vX.Y.Z` ; artefact gardé 14 jours). Ce run (job « Rust ·
+Windows ») fait les contrôles que `-Action Signer` fait sur le PC de signature : signature
+Authenticode Microsoft de l'installeur WebView2 embarqué (`-Action VerifierWebView2`, échec
+fermé), `tbs.dll` en chargement différé, démarrage réel de l'application ; il affiche l'empreinte
+SHA-256 de l'installeur (journal de l'étape « Empreinte SHA-256 de l'installeur non signé » et
+résumé du run). Jamais un build du PC de développement ni un artefact d'un autre run : ces
+contrôles n'y sont pas faits.
 
 1. **Créer** (PowerShell **normal** de l'utilisateur, pas en administrateur) :
-   `... -Action Creer -WhatIf`, puis `... -Action Creer` ; noter l'empreinte affichée, puis
-   `... -Action ExporterPublic -Sortie $env:USERPROFILE\Documents`.
+   `... -Action Creer -WhatIf`, puis `... -Action Creer` ; noter l'empreinte affichée et la
+   poser pour l'utilisateur :
+   `[Environment]::SetEnvironmentVariable('PCR_SIGNATURE_EMPREINTE', '<empreinte>', 'User')`.
+   **Ouvrir un nouveau PowerShell normal** (la variable n'est pas visible dans celui déjà
+   ouvert), puis `... -Action ExporterPublic -Sortie $env:USERPROFILE\Documents` (partie
+   publique seule).
 2. **Approuver** (PowerShell « Exécuter en tant qu'administrateur ») :
    `... -Action ImporterSurDell -Cer $env:USERPROFILE\Documents\PCR-Manager-signature.cer`
    (empreinte comparée à celle de l'étape 1).
 3. **Signer l'installeur** (PowerShell **normal** : la clé est dans le TPM au nom de
    l'utilisateur ; un PowerShell administrateur ne la trouve pas, erreur « Aucun fournisseur
-   n'a été spécifié pour le magasin ou l'objet ») :
+   n'a été spécifié pour le magasin ou l'objet »). D'abord comparer l'empreinte SHA-256 du
+   fichier copié à celle affichée par le run de la CI ; **différente : ne pas signer** (fichier
+   modifié ou d'un autre run) :
    ```powershell
+   (Get-FileHash .\PCR.Manager_X.Y.Z_x64-setup.exe).Hash   # identique à celle du run de la CI
    $cert = Get-Item Cert:\CurrentUser\My\<empreinte>
    Set-AuthenticodeSignature -FilePath .\PCR.Manager_X.Y.Z_x64-setup.exe -Certificate $cert -HashAlgorithm SHA256
    Get-AuthenticodeSignature .\PCR.Manager_X.Y.Z_x64-setup.exe   # Status : Valid
@@ -376,27 +392,29 @@ signé contient un `pcr-manager.exe` non signé).
    Puis installer.
 4. **Signer l'exécutable installé** : PCR Manager fermé. Dans le PowerShell **normal**, signer
    une **copie** (le dossier `C:\Program Files\PCR Manager` n'est modifiable qu'en
-   administrateur) et noter son empreinte SHA-256 :
+   administrateur) dans un dossier local non synchronisé (pas `Documents`, que OneDrive peut
+   déplacer ou synchroniser) et noter son empreinte SHA-256 :
    ```powershell
-   Copy-Item "C:\Program Files\PCR Manager\pcr-manager.exe" $env:USERPROFILE\Documents\pcr-manager.exe
-   Set-AuthenticodeSignature -FilePath $env:USERPROFILE\Documents\pcr-manager.exe -Certificate $cert -HashAlgorithm SHA256
-   Get-AuthenticodeSignature $env:USERPROFILE\Documents\pcr-manager.exe   # Valid
-   (Get-FileHash $env:USERPROFILE\Documents\pcr-manager.exe).Hash
+   $copie = Join-Path $env:LOCALAPPDATA 'Temp\pcr-manager.exe'
+   Copy-Item "C:\Program Files\PCR Manager\pcr-manager.exe" $copie
+   Set-AuthenticodeSignature -FilePath $copie -Certificate $cert -HashAlgorithm SHA256
+   Get-AuthenticodeSignature $copie   # Valid
+   (Get-FileHash $copie).Hash
    ```
    Puis, en **administrateur**, remettre la copie en place et vérifier que c'est bien elle :
    ```powershell
-   Copy-Item C:\Users\<utilisateur>\Documents\pcr-manager.exe "C:\Program Files\PCR Manager\pcr-manager.exe" -Force
+   Copy-Item C:\Users\<utilisateur>\AppData\Local\Temp\pcr-manager.exe "C:\Program Files\PCR Manager\pcr-manager.exe" -Force
    (Get-FileHash "C:\Program Files\PCR Manager\pcr-manager.exe").Hash   # identique à l'étape précédente
    Get-AuthenticodeSignature "C:\Program Files\PCR Manager\pcr-manager.exe"   # Valid
    ```
-   Supprimer ensuite la copie des Documents. À refaire après chaque installation ou mise à jour.
+   Supprimer ensuite la copie. À refaire après chaque installation ou mise à jour.
 5. **Limites** (acceptées, `security.md`) : la clé de signature vit dans le TPM du poste qui
    contient les données ; `uninstall.exe` reste **non signé** (NSIS l'écrit à l'installation à
    partir de l'installeur : il ne peut être signé qu'au build, par la commande de signature de
    Tauri, et `Set-AuthenticodeSignature` le refuse après coup, « n'est pas une application
-   Win32 valide »). Les contrôles faits par `-Action Signer` sur le PC de signature (installeur
-   WebView2 en cache, `tbs.dll` en chargement différé) sont faits par la CI sur l'installeur non
-   signé : prendre l'artefact de la CI verte du tag.
+   Win32 valide ») ; les contrôles de `-Action Signer` (WebView2, `tbs.dll`) sont faits par le
+   runner GitHub de la CI, pas sur un poste de l'utilisateur, et seule l'empreinte SHA-256
+   relie ce run au fichier signé.
 
 **Renouvellement** (avant l'expiration affichée à la création, 3 ans ; numéros d'étape de la
 procédure du PC de signature, ceux de la signature sur le Dell entre parenthèses) : créer un

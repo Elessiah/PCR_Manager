@@ -385,7 +385,14 @@ l'environnement WebView2 et les réglages de saisie automatique (échec fermé, 
   build (commande de signature de Tauri, absente du Dell). (3) La signature de l'exécutable
   installé se fait sur une copie dans la session normale (la clé du TPM est au nom de
   l'utilisateur, invisible d'un PowerShell administrateur), remise en place en administrateur
-  après comparaison de l'empreinte SHA-256.
+  après comparaison de l'empreinte SHA-256. (4) Les contrôles que `-Action Signer` fait avant de
+  signer (signature Authenticode Microsoft de l'installeur WebView2 embarqué, `tbs.dll` en
+  chargement différé) ne sont pas refaits sur le Dell (aucun outil de développement) : ils sont
+  faits par la CI (job « Rust · Windows », runner GitHub hébergé) sur l'installeur non signé, et
+  le Dell ne signe que l'artefact d'un run vert lancé sur le tag dont l'empreinte SHA-256
+  (affichée par ce run) est identique à celle du fichier copié. La confiance repose donc sur
+  GitHub (runner et artefact) et sur cette comparaison faite par l'utilisateur ; un build du PC
+  de développement n'est pas admis.
 
 ## Clé de la base sous Windows : Windows Hello et TPM (lot W2, 15/12/2026)
 

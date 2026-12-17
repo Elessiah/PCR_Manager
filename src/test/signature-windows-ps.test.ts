@@ -140,6 +140,63 @@ describe('scripts/test-demarrage-windows.ps1 (lot W-fix)', () => {
     expect(r.stdout).toMatch(/^::error::Refus.*\(jetable\) seulement\./);
   });
 
+  /** Lance le script avec ces variables (les autres variables du runner retirées). */
+  function lancerDemarrage(variables: Record<string, string>) {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const nom of ['GITHUB_ACTIONS', 'RUNNER_ENVIRONMENT', 'ImageOS', 'IMAGEOS', 'RUNNER_TEMP']) delete env[nom];
+    return spawnSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT_DEMARRAGE,
+        '-Exe', join(tmpdir(), 'absent-pcr-manager.exe')],
+      { encoding: 'utf-8', timeout: 60_000, env: { ...env, ...variables } },
+    );
+  }
+
+  it.skipIf(!SOUS_WINDOWS)('scriptDemarrage_variablesGitHubSansImageOS_refuse', () => {
+    const r = lancerDemarrage({
+      GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted', RUNNER_TEMP: tmpdir(),
+    });
+
+    expect(r.status).toBe(1);
+    expect(r.stdout).toMatch(/^::error::Refus.*\(jetable\) seulement\./);
+  });
+
+  it.skipIf(!SOUS_WINDOWS)('scriptDemarrage_runnerTempInexistant_refuse', () => {
+    const r = lancerDemarrage({
+      GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted', ImageOS: 'win25',
+      RUNNER_TEMP: join(tmpdir(), 'pcr-runner-temp-absent'),
+    });
+
+    expect(r.status).toBe(1);
+    expect(r.stdout).toMatch(/^::error::Refus.*\(jetable\) seulement\./);
+  });
+
+  // Gardes du runner passées : le script lit la liste du Gestionnaire d'identifiants (noms
+  // seulement) ; seulement sur le runner jetable de la CI, jamais sur un poste de l'utilisateur.
+  it.skipIf(!SOUS_WINDOWS || process.env.GITHUB_ACTIONS !== 'true')(
+    'scriptDemarrage_gardesEnvPassees_continueJusquauControleSuivant',
+    () => {
+      const r = lancerDemarrage({
+        GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted', ImageOS: 'win25',
+        RUNNER_TEMP: tmpdir(),
+      });
+
+      expect(r.status).toBe(1);
+      expect(r.stdout).not.toMatch(/\(jetable\) seulement/);
+      expect(r.stdout).toMatch(/^::error::(Ex.cutable introuvable|Refus.*(donn.es|identifiants))/);
+    },
+  );
+
+  it('scriptDemarrage_gardesIdentifiantsPresentes', () => {
+    const texte = lire('scripts/test-demarrage-windows.ps1');
+
+    expect(texte).toContain('$identifiants = & cmdkey.exe /list 2>$null | Out-String');
+    expect(texte).toContain('if ($LASTEXITCODE -ne 0) { Stop-Erreur');
+    expect(texte).toContain("if ($identifiants -match 'PCRManager') {");
+    expect(texte).toContain("Stop-Erreur 'Refusé : un dossier de données PCR Manager existe déjà.'");
+    expect(texte).toContain('"$env:ImageOS" -notlike \'win*\'');
+  });
+
   it('scriptDemarrage_bomEtGardesPresentes', () => {
     const octets = readFileSync(SCRIPT_DEMARRAGE);
     const texte = lire('scripts/test-demarrage-windows.ps1');
@@ -158,5 +215,68 @@ describe('scripts/test-demarrage-windows.ps1 (lot W-fix)', () => {
     expect(build).toBeGreaterThan(-1);
     expect(demarrage).toBeGreaterThan(build);
     expect(ci).toContain('npx vitest run src/test/signature-windows-ps.test.ts');
+  });
+
+  it('ci_verifieWebView2ApresLeBuild', () => {
+    const ci = lire('.github/workflows/ci.yml');
+    const build = ci.indexOf('npx tauri build --bundles nsis');
+    const webview2 = ci.indexOf('./scripts/signature-windows.ps1 -Action VerifierWebView2');
+
+    expect(build).toBeGreaterThan(-1);
+    expect(webview2).toBeGreaterThan(build);
+  });
+
+  it('ci_empreinteSha256AvantLArtefact', () => {
+    const ci = lire('.github/workflows/ci.yml');
+    const empreinte = ci.indexOf('Get-FileHash -Algorithm SHA256 -LiteralPath $installeurs[0].FullName');
+    const resume = ci.indexOf('$env:GITHUB_STEP_SUMMARY', empreinte);
+    const artefact = ci.indexOf('name: pcr-manager-windows-nsis');
+
+    expect(empreinte).toBeGreaterThan(ci.indexOf('npx tauri build --bundles nsis'));
+    expect(resume).toBeGreaterThan(empreinte);
+    expect(artefact).toBeGreaterThan(resume);
+  });
+});
+
+describe('Signature sur le Dell : documentation (lot W-fix)', () => {
+  const section = (() => {
+    const doc = lire('docs/build-deploy.md');
+    const debut = doc.indexOf('**Signature sur le Dell**');
+    return doc.slice(debut, doc.indexOf('**Renouvellement**', debut));
+  })();
+
+  it('buildDeploy_signatureDell_artefactDuTagSeulement', () => {
+    expect(section).toContain("**Seul installeur admis : l'artefact `pcr-manager-windows-nsis` d'un run vert de la CI lancé sur\nle tag de la version**");
+    expect(section).toContain('gh workflow run ci.yml --ref vX.Y.Z');
+    expect(section).toContain('Jamais un build du PC de développement');
+  });
+
+  it('buildDeploy_signatureDell_empreinteCompareeAvantLaSignature', () => {
+    const comparaison = section.indexOf('(Get-FileHash .\\PCR.Manager_X.Y.Z_x64-setup.exe).Hash');
+    const signature = section.indexOf('Set-AuthenticodeSignature -FilePath .\\PCR.Manager_X.Y.Z_x64-setup.exe');
+
+    expect(comparaison).toBeGreaterThan(-1);
+    expect(signature).toBeGreaterThan(comparaison);
+  });
+
+  it('buildDeploy_signatureDell_variableEmpreinteEtNouveauPowerShell', () => {
+    const variable = section.indexOf("[Environment]::SetEnvironmentVariable('PCR_SIGNATURE_EMPREINTE', '<empreinte>', 'User')");
+    const exporter = section.indexOf('-Action ExporterPublic');
+
+    expect(variable).toBeGreaterThan(-1);
+    expect(section).toContain('**Ouvrir un nouveau PowerShell normal**');
+    expect(exporter).toBeGreaterThan(variable);
+  });
+
+  it('buildDeploy_signatureDell_copieDeLExecutableHorsDocuments', () => {
+    expect(section).toContain("$copie = Join-Path $env:LOCALAPPDATA 'Temp\\pcr-manager.exe'");
+    expect(section).not.toContain('Documents\\pcr-manager.exe');
+  });
+
+  it('security_limiteControlesFaitsParLaCI', () => {
+    const securite = lire('docs/security.md');
+
+    expect(securite).toContain('(4) Les contrôles que `-Action Signer` fait avant de\n  signer');
+    expect(securite).toContain("un build du PC\n  de développement n'est pas admis.");
   });
 });
