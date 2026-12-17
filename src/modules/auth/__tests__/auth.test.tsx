@@ -224,7 +224,8 @@ describe('LoginPage — Windows Hello et premier lancement (lot W2)', () => {
   it('LoginPage_helloActif_focusSurLeBoutonHello', async () => {
     setupCmds({ hello: true, totp: true });
     renderWithProviders(<LoginPage />, { route: '/login' });
-    expect(await screen.findByRole('button', { name: 'Se connecter avec Windows Hello' })).toHaveFocus();
+    const bouton = await screen.findByRole('button', { name: 'Se connecter avec Windows Hello' });
+    await waitFor(() => expect(bouton).toHaveFocus());
   });
 
   it('LoginPage_deuxMethodesCodeFaux_refocusLeChampDuCode', async () => {
