@@ -1,0 +1,162 @@
+// @vitest-environment node
+// Lot W-fix (17/12/2026) : `scripts/signature-windows.ps1 -Action Creer` s'arrêtait sur le Dell
+// après la création du certificat (« La propriété « Count » est introuvable », StrictMode) :
+// `Test-CertificatConforme` rend `@()`, que PowerShell déroule en `$null`. Les fonctions du
+// script sont exécutées par Windows PowerShell 5.1 (celui du Dell) sur un certificat créé en
+// mémoire (aucun magasin touché) ; ces cas ne tournent que sous Windows (job `rust-windows` de
+// la CI). Garde aussi le test de démarrage de l'application (`scripts/test-demarrage-windows.ps1`).
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+const ROOT = resolve(__dirname, '../..');
+const SCRIPT_SIGNATURE = resolve(ROOT, 'scripts/signature-windows.ps1');
+const SCRIPT_DEMARRAGE = resolve(ROOT, 'scripts/test-demarrage-windows.ps1');
+const lire = (chemin: string) => readFileSync(resolve(ROOT, chemin), 'utf-8');
+const SOUS_WINDOWS = process.platform === 'win32';
+
+/**
+ * Charge, depuis l'arbre syntaxique du script (sans l'exécuter), les constantes et les deux
+ * fonctions du contrôle de certificat, sous StrictMode 3 comme le script ; crée un certificat
+ * en mémoire (partie publique seule) puis évalue `$Expression`. Rend `{ ok, valeur }` ou
+ * `{ ok: false, erreur }` en JSON.
+ */
+const HARNAIS = String.raw`
+param([string]$Script, [string]$Usage, [string]$Expression)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 3
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$null)
+$constantes = 'TailleCleMinimale', 'TailleCleLogicielle', 'FournisseurTpm', 'OidSignatureCode', 'DureeAnnees'
+foreach ($a in $ast.EndBlock.Statements) {
+    if ($a -is [System.Management.Automation.Language.AssignmentStatementAst] -and $constantes -contains $a.Left.VariablePath.UserPath) {
+        . ([scriptblock]::Create($a.Extent.Text))
+    }
+    if ($a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and @('Test-CertificatConforme', 'Get-FournisseurCle') -contains $a.Name) {
+        . ([scriptblock]::Create($a.Extent.Text))
+    }
+}
+$rsa = New-Object System.Security.Cryptography.RSACng 3072
+$demande = New-Object System.Security.Cryptography.X509Certificates.CertificateRequest('CN=Test', $rsa,
+    [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+$usages = New-Object System.Security.Cryptography.OidCollection
+$usages.Add((New-Object System.Security.Cryptography.Oid($Usage))) | Out-Null
+$demande.CertificateExtensions.Add((New-Object System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension($usages, $false)))
+$demande.CertificateExtensions.Add((New-Object System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension($false, $false, 0, $true)))
+$debut = (Get-Date).AddMinutes(-5)
+$avecCle = $demande.CreateSelfSigned($debut, $debut.AddYears(3))
+$certificat = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2(,$avecCle.RawData)
+try {
+    $valeur = Invoke-Expression $Expression
+    [pscustomobject]@{ ok = $true; valeur = $valeur } | ConvertTo-Json -Compress
+} catch {
+    [pscustomobject]@{ ok = $false; erreur = $_.FullyQualifiedErrorId } | ConvertTo-Json -Compress
+}
+`;
+
+const OID_SIGNATURE_CODE = '1.3.6.1.5.5.7.3.3';
+const OID_AUTHENTIFICATION_SERVEUR = '1.3.6.1.5.5.7.3.1';
+
+interface Resultat {
+  ok: boolean;
+  valeur?: unknown;
+  erreur?: string;
+}
+
+let dossier = '';
+let harnais = '';
+
+function evaluer(usage: string, expression: string): Resultat {
+  const sortie = execFileSync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harnais,
+      '-Script', SCRIPT_SIGNATURE, '-Usage', usage, '-Expression', expression],
+    { encoding: 'utf-8', timeout: 60_000 },
+  );
+  return JSON.parse(sortie.trim()) as Resultat;
+}
+
+describe.skipIf(!SOUS_WINDOWS)('Test-CertificatConforme sous Windows PowerShell (StrictMode)', () => {
+  beforeAll(() => {
+    dossier = mkdtempSync(join(tmpdir(), 'pcr-signature-'));
+    harnais = join(dossier, 'harnais.ps1');
+    writeFileSync(harnais, HARNAIS, 'utf-8');
+  });
+  afterAll(() => {
+    rmSync(dossier, { recursive: true, force: true });
+  });
+
+  it('testCertificatConforme_certificatConformeSousStrictMode_rendTableauVide', () => {
+    const resultat = evaluer(OID_SIGNATURE_CODE, '@(Test-CertificatConforme $certificat).Count');
+
+    expect(resultat).toEqual({ ok: true, valeur: 0 });
+  });
+
+  it('testCertificatConforme_formeSansTableau_echoueSousStrictMode', () => {
+    const resultat = evaluer(OID_SIGNATURE_CODE, '(Test-CertificatConforme $certificat).Count');
+
+    expect(resultat.ok).toBe(false);
+    expect(resultat.erreur).toMatch(/^PropertyNotFoundStrict,/);
+  });
+
+  it('testCertificatConforme_unSeulProbleme_compteUn', () => {
+    const resultat = evaluer(
+      OID_AUTHENTIFICATION_SERVEUR,
+      '$p = @(Test-CertificatConforme $certificat); "$($p.Count)|$($p[0])"',
+    );
+
+    expect(resultat.ok).toBe(true);
+    expect(resultat.valeur).toMatch(/^1\|.*signature de code/);
+  });
+});
+
+describe('scripts/signature-windows.ps1 : appels de Test-CertificatConforme', () => {
+  it('scriptSignature_chaqueAppelEnveloppeDansUnTableau', () => {
+    const appels = lire('scripts/signature-windows.ps1')
+      .split('\n')
+      .filter((l) => l.includes('Test-CertificatConforme') && !l.startsWith('function '));
+
+    expect(appels).toHaveLength(4);
+    for (const appel of appels) expect(appel).toContain('= @(Test-CertificatConforme $certificat)');
+  });
+});
+
+describe('scripts/test-demarrage-windows.ps1 (lot W-fix)', () => {
+  it.skipIf(!SOUS_WINDOWS)('scriptDemarrage_refuseHorsRunnerJetable', () => {
+    const env = { ...process.env };
+    delete env.GITHUB_ACTIONS;
+    delete env.RUNNER_ENVIRONMENT;
+
+    const r = spawnSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT_DEMARRAGE,
+        '-Exe', join(tmpdir(), 'absent-pcr-manager.exe')],
+      { encoding: 'utf-8', timeout: 60_000, env },
+    );
+
+    expect(r.status).toBe(1);
+    // Sortie dans la page de code de la console : seule la partie ASCII est comparée.
+    expect(r.stdout).toMatch(/^::error::Refus.*\(jetable\) seulement\./);
+  });
+
+  it('scriptDemarrage_bomEtGardesPresentes', () => {
+    const octets = readFileSync(SCRIPT_DEMARRAGE);
+    const texte = lire('scripts/test-demarrage-windows.ps1');
+
+    expect([...octets.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    expect(texte).toContain("$env:RUNNER_ENVIRONMENT -ne 'github-hosted'");
+    expect(texte).toContain("Join-Path $dossierLocal 'PCRManager'");
+    expect(texte).toContain('taskkill.exe /T /F /PID');
+  });
+
+  it('ci_lanceLeTestDeDemarrageApresLeBuild', () => {
+    const ci = lire('.github/workflows/ci.yml');
+    const build = ci.indexOf('npx tauri build --bundles nsis');
+    const demarrage = ci.indexOf('./scripts/test-demarrage-windows.ps1 -Exe src-tauri\\target\\release\\pcr-manager.exe');
+
+    expect(build).toBeGreaterThan(-1);
+    expect(demarrage).toBeGreaterThan(build);
+    expect(ci).toContain('npx vitest run src/test/signature-windows-ps.test.ts');
+  });
+});

@@ -232,7 +232,14 @@ d'une release.
 Windows (lot W1) : le job **Rust · Windows** (`windows-latest`) lance clippy (`-D warnings`),
 `cargo test` (dont les tests des DACL et des jonctions) puis construit un installeur NSIS **non
 signé** (artefact `pcr-manager-windows-nsis`, 14 jours ; jamais signé en CI, la clé ne quitte
-pas le PC de signature).
+pas le PC de signature). Depuis le 17/12/2026 (la 2.0.0 s'arrêtait au démarrage sur le Dell sans
+qu'aucun test ne le voie), il lance aussi l'exécutable publié sur le runner jetable
+(`scripts/test-demarrage-windows.ps1`) : la fenêtre principale et la vue WebView2 doivent être
+créées et l'application rester en vie, sans boîte d'erreur. Le script refuse de tourner hors
+d'un runner GitHub hébergé ou si un dossier de données PCR Manager existe (Tauri trouve ce
+dossier par l'API des dossiers connus de Windows, pas par `LOCALAPPDATA` : un profil
+temporaire ne l'isolerait pas). Il exécute aussi les fonctions de `signature-windows.ps1` sous
+Windows PowerShell 5.1 (`src/test/signature-windows-ps.test.ts`).
 OpenSSL se compile avec le Strawberry Perl du runner (`PERL`), sans NASM (`no-asm`). Le fuseau
 du runner est mis sur Europe/Paris (`tzutil`). Toute la CI macOS est retirée (lots W1 et W4 :
 clippy et tests Rust, build `.dmg`, binaire macOS de l'outil de diagnostic) ; les tests Rust
@@ -343,6 +350,53 @@ verrouillée, BitLocker, compte non partagé.
 5. **Contrôle sur le Dell** : `Get-AuthenticodeSignature <installeur>` et
    `Get-AuthenticodeSignature "C:\Program Files\PCR Manager\pcr-manager.exe"` renvoient
    `Valid` (plan §5).
+
+**Signature sur le Dell** (procédure choisie par l'utilisateur le 17/12/2026, à la place du PC de
+signature ci-dessus) : aucun outil de développement sur le Dell, seulement Windows PowerShell
+5.1. Le certificat est créé dans le **TPM du Dell** et l'installeur **non signé** (artefact
+`pcr-manager-windows-nsis` de la CI du tag, ou build du PC de développement, copié par clé USB)
+est signé par `Set-AuthenticodeSignature`, puis l'exécutable installé l'est à son tour (l'installeur
+signé contient un `pcr-manager.exe` non signé).
+
+1. **Créer** (PowerShell **normal** de l'utilisateur, pas en administrateur) :
+   `... -Action Creer -WhatIf`, puis `... -Action Creer` ; noter l'empreinte affichée, puis
+   `... -Action ExporterPublic -Sortie $env:USERPROFILE\Documents`.
+2. **Approuver** (PowerShell « Exécuter en tant qu'administrateur ») :
+   `... -Action ImporterSurDell -Cer $env:USERPROFILE\Documents\PCR-Manager-signature.cer`
+   (empreinte comparée à celle de l'étape 1).
+3. **Signer l'installeur** (PowerShell **normal** : la clé est dans le TPM au nom de
+   l'utilisateur ; un PowerShell administrateur ne la trouve pas, erreur « Aucun fournisseur
+   n'a été spécifié pour le magasin ou l'objet ») :
+   ```powershell
+   $cert = Get-Item Cert:\CurrentUser\My\<empreinte>
+   Set-AuthenticodeSignature -FilePath .\PCR.Manager_X.Y.Z_x64-setup.exe -Certificate $cert -HashAlgorithm SHA256
+   Get-AuthenticodeSignature .\PCR.Manager_X.Y.Z_x64-setup.exe   # Status : Valid
+   ```
+   Aucun `-TimestampServer` (aucun appel réseau, d'où le renouvellement avant expiration).
+   Puis installer.
+4. **Signer l'exécutable installé** : PCR Manager fermé. Dans le PowerShell **normal**, signer
+   une **copie** (le dossier `C:\Program Files\PCR Manager` n'est modifiable qu'en
+   administrateur) et noter son empreinte SHA-256 :
+   ```powershell
+   Copy-Item "C:\Program Files\PCR Manager\pcr-manager.exe" $env:USERPROFILE\Documents\pcr-manager.exe
+   Set-AuthenticodeSignature -FilePath $env:USERPROFILE\Documents\pcr-manager.exe -Certificate $cert -HashAlgorithm SHA256
+   Get-AuthenticodeSignature $env:USERPROFILE\Documents\pcr-manager.exe   # Valid
+   (Get-FileHash $env:USERPROFILE\Documents\pcr-manager.exe).Hash
+   ```
+   Puis, en **administrateur**, remettre la copie en place et vérifier que c'est bien elle :
+   ```powershell
+   Copy-Item C:\Users\<utilisateur>\Documents\pcr-manager.exe "C:\Program Files\PCR Manager\pcr-manager.exe" -Force
+   (Get-FileHash "C:\Program Files\PCR Manager\pcr-manager.exe").Hash   # identique à l'étape précédente
+   Get-AuthenticodeSignature "C:\Program Files\PCR Manager\pcr-manager.exe"   # Valid
+   ```
+   Supprimer ensuite la copie des Documents. À refaire après chaque installation ou mise à jour.
+5. **Limites** (acceptées, `security.md`) : la clé de signature vit dans le TPM du poste qui
+   contient les données ; `uninstall.exe` reste **non signé** (NSIS l'écrit à l'installation à
+   partir de l'installeur : il ne peut être signé qu'au build, par la commande de signature de
+   Tauri, et `Set-AuthenticodeSignature` le refuse après coup, « n'est pas une application
+   Win32 valide »). Les contrôles faits par `-Action Signer` sur le PC de signature (installeur
+   WebView2 en cache, `tbs.dll` en chargement différé) sont faits par la CI sur l'installeur non
+   signé : prendre l'artefact de la CI verte du tag.
 
 **Renouvellement** (avant l'expiration affichée à la création, 3 ans) : créer un nouveau
 certificat (étape 1, après avoir retiré ou laissé expirer l'ancien du magasin), l'importer sur le

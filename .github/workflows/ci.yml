@@ -294,6 +294,16 @@ jobs:
           if ($differe -lt 0 -or $imports.IndexOf('tbs.dll', $differe) -lt 0) { Write-Error 'tbs.dll absente des imports différés'; exit 1 }
           if ($imports.Substring(0, $differe) -match '(?im)^\s+tbs\.dll\s*$') { Write-Error 'tbs.dll importée normalement'; exit 1 }
           Write-Host 'tbs.dll : chargement différé'
+      # Lot W-fix (17/12/2026) : la 2.0.0 s'arrêtait au démarrage (environnement WebView2 créé
+      # sans COM) sans qu'aucun test ne le voie. L'exécutable publié est lancé pour de vrai sur
+      # ce runner jetable : fenêtre principale et vue WebView2 créées, application stable, puis
+      # arrêtée. Le script refuse de tourner ailleurs (vraies données).
+      - name: Démarrage de l'application (fenêtre et WebView2)
+        shell: pwsh
+        run: ./scripts/test-demarrage-windows.ps1 -Exe src-tauri\target\release\pcr-manager.exe
+      # Fonctions du script de signature exécutées par Windows PowerShell 5.1 (celui du Dell).
+      - name: Script de signature (Windows PowerShell)
+        run: npx vitest run src/test/signature-windows-ps.test.ts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: pcr-manager-windows-nsis

@@ -375,6 +375,17 @@ l'environnement WebView2 et les réglages de saisie automatique (échec fermé, 
   logicielle RSA 3072. La règle « 3072 pour une clé logicielle » n'est vérifiable que sur le
   PC de signature : sur le Dell, un `.cer` ne dit pas où vit la clé, seuls RSA 2048 au moins et
   l'empreinte (à comparer) sont contrôlés.
+  **Signature sur le Dell** (procédure choisie par l'utilisateur le 17/12/2026, `build-deploy.md`) :
+  **limites acceptées** : (1) la clé de signature est dans le TPM du poste qui contient les
+  données, et ce poste approuve le certificat (racines et éditeurs approuvés) : un programme
+  malveillant qui tourne dans la session de l'utilisateur peut faire signer, donc approuver,
+  n'importe quel exécutable sur ce poste (il pourrait de toute façon lire ce que voit
+  l'utilisateur) ; la clé reste non exportable, la session doit rester verrouillée. (2)
+  `uninstall.exe` n'est pas signé : NSIS l'écrit à l'installation, il ne peut être signé qu'au
+  build (commande de signature de Tauri, absente du Dell). (3) La signature de l'exécutable
+  installé se fait sur une copie dans la session normale (la clé du TPM est au nom de
+  l'utilisateur, invisible d'un PowerShell administrateur), remise en place en administrateur
+  après comparaison de l'empreinte SHA-256.
 
 ## Clé de la base sous Windows : Windows Hello et TPM (lot W2, 15/12/2026)
 
@@ -836,7 +847,11 @@ inversement).
   `IsCustomCrashReportingEnabled = true` (revue de sécurité W5, cycle 1 :
   `WebviewWindowBuilder::with_environment`), mêmes arguments que wry par défaut ; si cet
   environnement ne peut pas être créé, l'application ne démarre pas (jamais de repli vers
-  l'environnement par défaut). Aucun réglage connu ne désactive l'écriture locale : limite
+  l'environnement par défaut ; boîte de message avec le code d'erreur seul, puis arrêt). COM
+  est initialisé en appartement monothread (STA) sur le fil principal avant cette création,
+  comme wry le fait pour son propre environnement (correctif du 17/12/2026 : la 2.0.0
+  s'arrêtait au démarrage, `CO_E_NOTINITIALIZED`) ; test Rust de création réelle et test de
+  démarrage de l'exécutable publié en CI (`scripts/test-demarrage-windows.ps1`). Aucun réglage connu ne désactive l'écriture locale : limite
   acceptée. Atténuation : le dossier est privé (DACL du lot W1), exclu de l'indexation, sur un
   disque BitLocker, et ce qu'une exécution précédente a laissé est supprimé au démarrage, sur
   le fil principal **avant** la création de la vue (rien ne tient alors ces fichiers) :

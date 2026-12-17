@@ -48,7 +48,10 @@ describe('tauri.conf.json (lot W5)', () => {
     expect(CONFIG.app.windows[0].create).toBe(false);
     const durcissement = lire('src-tauri/src/durcissement.rs');
     expect(durcissement).toContain('options.set_is_custom_crash_reporting_enabled(true);');
-    expect(durcissement).toContain('.with_environment(windows_impl::environnement_webview2(&dossier)?)');
+    expect(durcissement).toContain('let environnement = windows_impl::environnement_webview2(&dossier)');
+    expect(durcissement).toContain('constructeur.with_environment(environnement)');
+    // Correctif du 17/12/2026 : COM en STA avant la création (sinon CO_E_NOTINITIALIZED).
+    expect(durcissement).toMatch(/fn environnement_webview2\([\s\S]*?\n {8}initialiser_com_sta\(\)\?;/);
     expect(lire('src-tauri/src/lib.rs')).toContain('durcissement::creer_fenetre_principale(app)?;');
   });
 
