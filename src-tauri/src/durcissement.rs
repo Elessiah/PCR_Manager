@@ -224,12 +224,51 @@ pub fn creer_fenetre_principale(app: &tauri::App) -> Result<(), Box<dyn std::err
     let constructeur = {
         // Même dossier de profil que celui que Tauri impose sous Windows (dossier local de
         // l'application), créé comme Tauri le fait avant la vue.
-        let dossier = app.path().app_local_data_dir()?;
-        std::fs::create_dir_all(&dossier)?;
-        constructeur.with_environment(windows_impl::environnement_webview2(&dossier)?)
+        // Échec : boîte de message fixe (aucun chemin) avant l'arrêt, comme plus bas.
+        let dossier = app
+            .path()
+            .app_local_data_dir()
+            .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))
+            .and_then(|d| std::fs::create_dir_all(&d).map(|()| d).map_err(Into::into))
+            .inspect_err(|_| windows_impl::message_erreur(MESSAGE_DOSSIER_ECHEC))?;
+        let environnement = windows_impl::environnement_webview2(&dossier).inspect_err(|e| {
+            // Échec fermé, mais visible : sans cette boîte, l'application se fermerait sans rien
+            // afficher (panique de `setup`). Le message ne porte qu'un code d'erreur.
+            windows_impl::message_erreur(&message_environnement_echec(e));
+        })?;
+        constructeur.with_environment(environnement)
     };
-    constructeur.build()?;
+    let fenetre = constructeur.build();
+    // Même raison : un échec de la fenêtre ou de la vue (contrôleur WebView2) est montré avant
+    // l'arrêt. Message fixe : le texte de l'erreur n'est pas maîtrisé ici.
+    #[cfg(target_os = "windows")]
+    if fenetre.is_err() {
+        windows_impl::message_erreur(MESSAGE_FENETRE_ECHEC);
+    }
+    fenetre?;
     Ok(())
+}
+
+/// Message montré (puis arrêt) si le dossier local de l'application (profil WebView2) ne peut
+/// pas être trouvé ou créé. Texte fixe : jamais le chemin (nom du compte Windows).
+#[cfg(any(target_os = "windows", test))]
+pub const MESSAGE_DOSSIER_ECHEC: &str = "PCR Manager ne peut pas ouvrir son dossier de données : \
+l'application s'arrête. Vérifiez l'espace disque et les droits du compte, puis relancez PCR Manager.";
+
+/// Message montré (puis arrêt) si la fenêtre principale ou sa vue WebView2 ne peuvent pas être
+/// créées après l'environnement.
+#[cfg(any(target_os = "windows", test))]
+pub const MESSAGE_FENETRE_ECHEC: &str = "PCR Manager ne peut pas créer sa fenêtre (WebView2) : \
+l'application s'arrête. Mettez Windows à jour (WebView2), puis relancez PCR Manager.";
+
+/// Message montré (puis arrêt) si l'environnement WebView2 ne peut pas être créé ; `detail`
+/// ne contient qu'un code d'erreur (HRESULT), jamais de chemin ni de donnée.
+#[cfg(any(target_os = "windows", test))]
+pub fn message_environnement_echec(detail: &str) -> String {
+    format!(
+        "PCR Manager ne peut pas démarrer WebView2 ({detail}) : l'application s'arrête. \
+Mettez Windows à jour (WebView2), puis relancez PCR Manager."
+    )
 }
 
 /// Arguments de WebView2 : ceux que wry pose par défaut (mini-menu, menu PDF et SmartScreen
@@ -556,14 +595,44 @@ pub(crate) mod windows_impl {
         options
     }
 
+    /// COM en appartement monothread (STA) sur le fil courant, comme wry le fait avant de créer
+    /// son propre environnement (`CoInitializeEx(COINIT_APARTMENTTHREADED)`, wry
+    /// `webview2::InnerWebView::new_in_hwnd`) : WebView2 l'exige (sinon `CO_E_NOTINITIALIZED`,
+    /// 0x800401F0, panne de la 2.0.0). `S_OK` ou `S_FALSE` (déjà en STA) : réussi. Jamais
+    /// équilibré par `CoUninitialize` : l'environnement et la vue vivent sur ce fil (le fil
+    /// principal) jusqu'à la fin de l'application, et wry ni tao n'équilibrent non plus leurs
+    /// propres appels ; libérer COM ici pourrait le fermer avant que la vue ne soit créée.
+    /// Fil déjà en multithread (`RPC_E_CHANGED_MODE`) : erreur (WebView2 ne fonctionne pas en
+    /// MTA ; échec fermé).
+    pub(crate) fn initialiser_com_sta() -> Result<(), String> {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        // SAFETY : appel sans pointeur sur le fil courant. Mêmes options que wry (STA seul),
+        // compatibles avec l'`OleInitialize` que tao fait ensuite sur ce fil.
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        resultat_com(hr)
+    }
+
+    /// Interprétation du résultat de `CoInitializeEx` (séparée pour les tests).
+    pub(crate) fn resultat_com(hr: windows::core::HRESULT) -> Result<(), String> {
+        if hr.is_ok() {
+            Ok(())
+        } else if hr == windows::Win32::Foundation::RPC_E_CHANGED_MODE {
+            Err(format!("COM déjà initialisé en multithread : HRESULT {:#010x}", hr.0 as u32))
+        } else {
+            Err(format!("COM non initialisé : HRESULT {:#010x}", hr.0 as u32))
+        }
+    }
+
     /// Crée l'environnement WebView2 (profil dans `dossier`) avec `options_environnement`.
-    /// Fil principal (pompe de messages pendant la création, comme wry).
+    /// Fil principal (COM en STA initialisé ici, pompe de messages pendant la création, comme
+    /// wry).
     pub(crate) fn environnement_webview2(
         dossier: &Path,
     ) -> Result<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment, String> {
         use webview2_com::Microsoft::Web::WebView2::Win32::{
             CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2EnvironmentOptions,
         };
+        initialiser_com_sta()?;
         let (tx, rx) = std::sync::mpsc::channel();
         let options = ICoreWebView2EnvironmentOptions::from(options_environnement());
         // SAFETY: chaînes et options vivantes pendant l'appel ; le gestionnaire ne fait
@@ -1027,6 +1096,57 @@ mod tests {
             std::fs::symlink_metadata(chemin).unwrap().file_attributes() & NON_INDEXE != 0
         }
 
+        // Panne de la 2.0.0 (17/12/2026) : environnement créé sur un fil sans COM →
+        // CO_E_NOTINITIALIZED (0x800401F0), panique de `setup`. Fil neuf, comme le fil principal
+        // au moment de `setup`. Exige le runtime WebView2 (présent sur Windows 11 et sur
+        // `windows-latest`) ; profil temporaire, rien n'est envoyé (rapports personnalisés).
+        #[test]
+        fn environnement_webview2_cree_sur_un_fil_sans_com() {
+            let dossier = tempfile::tempdir().unwrap().keep();
+            let d = dossier.clone();
+            let resultat = std::thread::spawn(move || environnement_webview2(&d).map(|_| ())).join().unwrap();
+            assert_eq!(resultat, Ok(()));
+            // Environnement libéré : WebView2 lâche le profil ; il est supprimé (rien ne reste
+            // dans %TEMP%), en laissant au processus de WebView2 le temps de s'arrêter.
+            let fin = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while std::fs::remove_dir_all(&dossier).is_err() && std::time::Instant::now() < fin {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            assert!(!dossier.exists(), "profil WebView2 temporaire non supprimé");
+        }
+
+        #[test]
+        fn com_sta_initialise_puis_deja_initialise_reussit() {
+            let r = std::thread::spawn(|| (initialiser_com_sta(), initialiser_com_sta())).join().unwrap();
+            assert_eq!(r, (Ok(()), Ok(())));
+        }
+
+        #[test]
+        fn com_sur_un_fil_multithread_refuse_sans_creer_l_environnement() {
+            use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+            let dir = tempfile::tempdir().unwrap();
+            let dossier = dir.path().to_path_buf();
+            let (com, env) = std::thread::spawn(move || {
+                // SAFETY : appel sans pointeur sur ce fil de test.
+                let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                (initialiser_com_sta(), environnement_webview2(&dossier).map(|_| ()))
+            })
+            .join()
+            .unwrap();
+            assert!(com.unwrap_err().contains("0x80010106"));
+            assert!(env.unwrap_err().contains("multithread"));
+        }
+
+        #[test]
+        fn resultat_com_s_ok_et_s_false_reussis_le_reste_refuse() {
+            use windows::Win32::Foundation::{E_OUTOFMEMORY, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+            assert_eq!(resultat_com(S_OK), Ok(()));
+            assert_eq!(resultat_com(S_FALSE), Ok(()));
+            assert!(resultat_com(RPC_E_CHANGED_MODE).unwrap_err().contains("multithread"));
+            let e = resultat_com(E_OUTOFMEMORY).unwrap_err();
+            assert!(e.contains("0x8007000e") && !e.contains("multithread"));
+        }
+
         #[test]
         fn environnement_webview2_sans_envoi_des_rapports_de_plantage() {
             let options = options_environnement();
@@ -1229,6 +1349,27 @@ mod tests {
 
     /// Les tests qui changent l'état voulu global (`EXCLUSION_VOULUE`) : un à la fois.
     static VERROU_ETAT_VOULU: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+    #[test]
+    fn message_environnement_echec_porte_le_code_seul() {
+        let m = message_environnement_echec("HRESULT 0x800401f0");
+        assert!(m.contains("(HRESULT 0x800401f0)"));
+        assert!(m.starts_with("PCR Manager ne peut pas démarrer WebView2"));
+        assert!(m.ends_with("relancez PCR Manager."));
+    }
+
+    #[test]
+    fn message_dossier_echec_sans_chemin() {
+        assert!(MESSAGE_DOSSIER_ECHEC.starts_with("PCR Manager ne peut pas ouvrir son dossier"));
+        assert!(!MESSAGE_DOSSIER_ECHEC.contains('\\'));
+        assert!(!MESSAGE_DOSSIER_ECHEC.contains("PCRManager") && !MESSAGE_DOSSIER_ECHEC.contains("AppData"));
+    }
+
+    #[test]
+    fn message_fenetre_echec_sans_detail() {
+        assert!(MESSAGE_FENETRE_ECHEC.starts_with("PCR Manager ne peut pas créer sa fenêtre"));
+        assert!(!MESSAGE_FENETRE_ECHEC.contains('\\') && !MESSAGE_FENETRE_ECHEC.contains("HRESULT"));
+    }
 
     #[test]
     fn etat_voulu_note_puis_relu() {

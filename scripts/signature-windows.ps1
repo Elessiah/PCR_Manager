@@ -215,7 +215,7 @@ function Invoke-Creer {
             "Option (décision de l'utilisateur) : -SansTpm (clé logicielle RSA $TailleCleLogicielle exportée dans un .pfx " +
             "chiffré gardé hors ligne). Une clé matérielle (carte à puce, jeton PIV) n'est pas gérée par ce script. Voir docs/build-deploy.md.")
     }
-    $problemes = Test-CertificatConforme $certificat
+    $problemes = @(Test-CertificatConforme $certificat)
     if ($problemes.Count -gt 0) {
         Remove-Item -Path "Cert:\CurrentUser\My\$($certificat.Thumbprint)" -DeleteKey
         Stop-Erreur ("certificat créé non conforme, supprimé : " + ($problemes -join ' ; '))
@@ -251,7 +251,7 @@ function Invoke-ExporterPublic {
     $chemin = "Cert:\CurrentUser\My\$empreinte"
     if (-not (Test-Path $chemin)) { Stop-Erreur "certificat $empreinte absent du magasin de l'utilisateur." }
     $certificat = Get-Item $chemin
-    $problemes = Test-CertificatConforme $certificat
+    $problemes = @(Test-CertificatConforme $certificat)
     if ($problemes.Count -gt 0) { Stop-Erreur ("certificat non conforme : " + ($problemes -join ' ; ')) }
     $fichier = Join-Path $Sortie 'PCR-Manager-signature.cer'
     if ($PSCmdlet.ShouldProcess($fichier, 'Exporter la partie publique (sans clé privée)')) {
@@ -269,7 +269,7 @@ function Invoke-ImporterSurDell {
     $certificat = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (Resolve-Path $Cer).Path
     if ($certificat.HasPrivateKey) { Stop-Erreur 'ce fichier contient une clé privée : seule la partie publique (.cer) doit aller sur le Dell.' }
     if ($certificat.Subject -ne $Sujet) { Stop-Erreur "sujet inattendu : $($certificat.Subject)." }
-    $problemes = Test-CertificatConforme $certificat
+    $problemes = @(Test-CertificatConforme $certificat)
     if ($problemes.Count -gt 0) { Stop-Erreur ("certificat non conforme : " + ($problemes -join ' ; ')) }
     Write-Host "Empreinte du certificat à importer : $($certificat.Thumbprint) (la comparer à celle notée sur le PC de signature)."
     # Un .cer ne dit pas où vit la clé privée : la règle « RSA 3072 pour une clé logicielle »
@@ -353,7 +353,7 @@ function Invoke-Signer {
         if (-not (Test-Path $chemin)) { Stop-Erreur "certificat $empreinte absent du magasin de l'utilisateur." }
         $certificat = Get-Item $chemin
         if (-not $certificat.HasPrivateKey) { Stop-Erreur "clé privée du certificat $empreinte absente." }
-        $problemes = Test-CertificatConforme $certificat
+        $problemes = @(Test-CertificatConforme $certificat)
         if ($problemes.Count -gt 0) { Stop-Erreur ("certificat non conforme : " + ($problemes -join ' ; ')) }
 
         # Empreinte passée par un fichier de configuration local hors du dépôt suivi

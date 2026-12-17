@@ -317,6 +317,17 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
         return b?.getAttribute('aria-pressed') ?? null;
       }, texte);
 
+    // L'adresse change avant le rendu (transition de React Router) : avant un nouveau clic,
+    // attendre l'état du bouton (rendu), pas seulement l'adresse. Sinon le clic suivant part des
+    // filtres de l'ancien rendu et en perd un (`?categorie=appareils` au lieu de
+    // `?statut=en_retard&categorie=appareils`, échec intermittent de la CI du 17/12/2026).
+    const etat = (texte: string, valeur: string) =>
+      page.waitForFunction((t: string, v: string) => {
+        const norm = (x: string | null) => (x ?? '').replace(/\s+/g, ' ').trim();
+        const b = Array.from(document.querySelectorAll('button[aria-pressed]')).find(x => norm(x.textContent).startsWith(t));
+        return b?.getAttribute('aria-pressed') === v;
+      }, {}, texte, valeur);
+
     await goto(page, '/actions');
     await page.waitForFunction((t: string) => document.body.innerText.includes(t), {}, APPAREIL);
     await settle(page);
@@ -324,6 +335,7 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
     // Statut ET catégorie : en retard parmi les appareils.
     await clickButton(page, 'En retard');
     await recherche('?statut=en_retard');
+    await etat('En retard', 'true');
     await clickButton(page, 'Appareils');
     await recherche('?statut=en_retard&categorie=appareils');
     // L'adresse change avant le rendu (transition de React Router) : attendre le tableau filtré.
@@ -346,13 +358,6 @@ describe('Cohérence Actions ↔ tableau de bord (E2E)', { timeout: 240_000 }, (
     await lignes(2);
 
     // Second clic sur un filtre actif : il se désactive ; « Tout » / « Toutes » actifs : sans effet.
-    // L'adresse change avant le rendu (transition) : attendre l'état du bouton, pas seulement l'adresse.
-    const etat = (texte: string, valeur: string) =>
-      page.waitForFunction((t: string, v: string) => {
-        const norm = (x: string | null) => (x ?? '').replace(/\s+/g, ' ').trim();
-        const b = Array.from(document.querySelectorAll('button[aria-pressed]')).find(x => norm(x.textContent).startsWith(t));
-        return b?.getAttribute('aria-pressed') === v;
-      }, {}, texte, valeur);
     await clickButton(page, 'Appareils');
     await recherche('?statut=en_retard');
     await etat('Appareils', 'false');
