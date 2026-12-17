@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { DateInput } from '../DateInput';
@@ -119,7 +119,7 @@ describe('DateInput — calendrier et synchronisation', () => {
     const input = screen.getByLabelText('date');
     expect(input).toHaveValue('15/03/2024');
 
-    // La resynchronisation passe par un useEffect (un rendu plus tard) : on attend.
+    // La resynchronisation se fait pendant le rendu (voir « synchronisation dans le rendu » plus bas).
     await userEvent.click(screen.getByRole('button', { name: 'reset' }));
     await waitFor(() => expect(input).toHaveValue(''));
 
@@ -786,5 +786,78 @@ describe('DateInput — calendrier : clic sous Safari macOS (hors lot, 07/12/202
     // Seules les listes tolèrent une perte de focus pendant la pression.
     deplacerFocusSafari(screen.getByRole('button', { name: 'autre' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('DateInput — synchronisation dans le rendu (préremplissage puis frappe immédiate)', () => {
+  // Lit le texte affiché dans un effet de mise en page : il s'exécute dans le même commit que le
+  // changement de valeur, avant que le navigateur ne puisse traiter une frappe.
+  function Sonde({ value, onLu }: { value: string; onLu: (texte: string) => void }) {
+    useLayoutEffect(() => {
+      onLu((screen.getByLabelText('date') as HTMLInputElement).value);
+    }, [value, onLu]);
+    return null;
+  }
+
+  function SondeHarness({ value, onLu }: { value: string; onLu: (texte: string) => void }) {
+    return (
+      <>
+        <DateInput aria-label="date" value={value} onChange={() => {}} />
+        <Sonde value={value} onLu={onLu} />
+      </>
+    );
+  }
+
+  it('DateInput_valeurChangeeDeLExterieur_texteAJourDansLeMemeCommit', () => {
+    const onLu = vi.fn();
+    const { rerender } = render(<SondeHarness value="" onLu={onLu} />);
+
+    rerender(<SondeHarness value="2026-12-17" onLu={onLu} />);
+
+    expect(onLu.mock.calls).toEqual([[''], ['17/12/2026']]);
+  });
+
+  it('DateInput_videeDeLExterieur_texteVideDansLeMemeCommit', () => {
+    const onLu = vi.fn();
+    const { rerender } = render(<SondeHarness value="2024-03-15" onLu={onLu} />);
+
+    rerender(<SondeHarness value="" onLu={onLu} />);
+
+    expect(onLu.mock.calls).toEqual([['15/03/2024'], ['']]);
+  });
+
+  it('DateInput_saisieApresPreremplissage_remplaceLePreremplissage', async () => {
+    // Comme une modale qui préremplit la date du jour dans un effet à l'ouverture.
+    function PrefillHarness() {
+      const [v, setV] = useState('');
+      useEffect(() => setV('2026-12-17'), []);
+      return (
+        <>
+          <DateInput aria-label="date" value={v} onChange={setV} />
+          <output data-testid="value">{v}</output>
+        </>
+      );
+    }
+    render(<PrefillHarness />);
+    const input = screen.getByLabelText('date');
+    expect(input).toHaveValue('17/12/2026');
+
+    await userEvent.clear(input);
+    await userEvent.type(input, '17102026');
+    fireEvent.blur(input);
+
+    expect(input).toHaveValue('17/10/2026');
+    expect(screen.getByTestId('value')).toHaveTextContent('2026-10-17');
+  });
+
+  it('DateInput_valeurHeriteeRecueApresMontage_afficheeEtRemonteeEnIso', () => {
+    const onChange = vi.fn();
+    const { rerender } = render(<DateInput aria-label="date" value="" onChange={onChange} />);
+
+    rerender(<DateInput aria-label="date" value="2016/11/02" onChange={onChange} />);
+
+    expect(screen.getByLabelText('date')).toHaveValue('02/11/2016');
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith('2016-11-02');
   });
 });

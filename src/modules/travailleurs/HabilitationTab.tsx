@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef, useId } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useCallback, useRef, useId } from 'react';
 import { useFocusTrap } from '../../lib/useFocusTrap';
 import { useNavigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -606,9 +606,10 @@ export function EditModalDosimetrie({
   const [isSaving, setIsSaving] = useState(false);
 
   // Initialisation à l'ouverture seulement : un rafraîchissement des données en arrière-plan
-  // ne doit pas écraser la saisie en cours.
+  // ne doit pas écraser la saisie en cours. Effet de mise en page : la date préremplie est en
+  // place avant le premier affichage, aucune frappe ne peut la précéder.
   const wasOpen = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const opening = isOpen && !wasOpen.current;
     wasOpen.current = isOpen;
     if (opening) {
@@ -745,7 +746,8 @@ function EditModalDateItem({
   const [saveError, setSaveError] = useState<string | null>(null);
   const current = config.current;
 
-  useEffect(() => {
+  // Effet de mise en page : la date est en place avant le premier affichage de la fenêtre.
+  useLayoutEffect(() => {
     if (isOpen) {
       setDate(current || '');
       setDelai(String(effectiveDelay));

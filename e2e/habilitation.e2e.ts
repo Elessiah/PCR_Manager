@@ -19,6 +19,7 @@ import {
   expectedStatus,
   waitForFieldValue,
   fill,
+  fillDate,
   goto,
   isoToFr,
   isoToKeys,
@@ -157,7 +158,9 @@ describe('Habilitation — items, échéances et badges (E2E)', { timeout: 180_0
   it("inscrit aux dosimétries avec date d'inscription et numéro → « Inscrit », sans échéance", async () => {
     for (const d of Object.values(DOSIMETRIES)) {
       await openItem(page, d.title);
-        await fill(page, "Date d'inscription", isoToKeys(d.date));
+      // Nouvelle inscription : date du jour préremplie, puis remplacée par la date saisie.
+      await waitForFieldValue(page, "Date d'inscription", isoToFr(todayIso()));
+      await fillDate(page, "Date d'inscription", d.date);
       await fill(page, d.numeroLabel, d.numero);
       await pressEnterIn(page, "Date d'inscription");
       await waitForModalClosed(page);
