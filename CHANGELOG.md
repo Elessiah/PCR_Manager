@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.0.1](https://github.com/Elessiah/PCR_Manager/compare/v2.0.0...v2.0.1) (2026-12-17)
+
+
+### Corrections
+
+* **dates:** une frappe juste après le préremplissage n'est plus remplacée ([#170](https://github.com/Elessiah/PCR_Manager/issues/170)) ([80b30b2](https://github.com/Elessiah/PCR_Manager/commit/80b30b2deeee414d5be9e51e5f99475b316c4491))
+* **windows:** démarrage de l'application (COM avant WebView2) et signature sur le Dell ([#168](https://github.com/Elessiah/PCR_Manager/issues/168)) ([d371bb1](https://github.com/Elessiah/PCR_Manager/commit/d371bb10a626ec1a048854423cbc2eab34d78e58))
+
 ## [2.0.0](https://github.com/Elessiah/PCR_Manager/compare/v1.9.0...v2.0.0) (2026-12-16)
 
 
