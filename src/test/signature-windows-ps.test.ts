@@ -192,9 +192,39 @@ describe('scripts/test-demarrage-windows.ps1 (lot W-fix)', () => {
 
     expect(texte).toContain('$identifiants = & cmdkey.exe /list 2>$null | Out-String');
     expect(texte).toContain('if ($LASTEXITCODE -ne 0) { Stop-Erreur');
-    expect(texte).toContain("if ($identifiants -match 'PCRManager') {");
+    expect(texte).toContain('if (Test-IdentifiantsPcr $identifiants) {');
     expect(texte).toContain("Stop-Erreur 'Refusé : un dossier de données PCR Manager existe déjà.'");
     expect(texte).toContain('"$env:ImageOS" -notlike \'win*\'');
+  });
+
+  /** Évalue `Test-IdentifiantsPcr` (extraite de l'arbre syntaxique) sur une sortie de cmdkey. */
+  function identifiantsPcr(liste: string): string {
+    const commande = [
+      "$ErrorActionPreference = 'Stop'; Set-StrictMode -Version 3",
+      '$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:SCRIPT_PCR, [ref]$null, [ref]$null)',
+      "$f = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-IdentifiantsPcr' }, $false) | Select-Object -First 1",
+      '. ([scriptblock]::Create($f.Extent.Text))',
+      'Test-IdentifiantsPcr $env:LISTE_PCR',
+    ].join('; ');
+    return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', commande], {
+      encoding: 'utf-8', timeout: 60_000, env: { ...process.env, SCRIPT_PCR: SCRIPT_DEMARRAGE, LISTE_PCR: liste },
+    }).trim();
+  }
+
+  it.skipIf(!SOUS_WINDOWS)('testIdentifiantsPcr_elementDeLApplication_present', () => {
+    const liste = 'Currently stored credentials:\r\n\r\n    Target: LegacyGeneric:target=secrets_v2.PCRManager\r\n    Type: Generic\r\n';
+
+    expect(identifiantsPcr(liste)).toBe('True');
+  });
+
+  it.skipIf(!SOUS_WINDOWS)('testIdentifiantsPcr_elementsDesTestsRustSeulement_absent', () => {
+    const liste = '    Cible : LegacyGeneric:target=test-0f3c.PCRManagerTestsW1\r\n    Type : Générique\r\n';
+
+    expect(identifiantsPcr(liste)).toBe('False');
+  });
+
+  it.skipIf(!SOUS_WINDOWS)('testIdentifiantsPcr_listeVide_absent', () => {
+    expect(identifiantsPcr('Currently stored credentials:\r\n\r\n* NONE *\r\n')).toBe('False');
   });
 
   it('scriptDemarrage_bomEtGardesPresentes', () => {

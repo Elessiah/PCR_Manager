@@ -51,13 +51,18 @@ $dossierRoaming = [Environment]::GetFolderPath('ApplicationData')
 foreach ($d in @((Join-Path $dossierLocal 'PCRManager'), (Join-Path $dossierRoaming 'PCRManager'))) {
     if (Test-Path -LiteralPath $d) { Stop-Erreur 'Refusé : un dossier de données PCR Manager existe déjà.' }
 }
-# Éléments « *.PCRManager » du Gestionnaire d'identifiants (secrets_v2, anciens éléments) : ils
-# peuvent exister sans le dossier. Seuls les noms sont lus (cmdkey n'affiche aucun secret) ; un
-# échec de lecture compte comme présent. La clé Windows Hello « PCRManager » n'existe jamais
-# sans `cle_hello.bin` dans le dossier de données.
+# Éléments de l'application dans le Gestionnaire d'identifiants : cible « <compte>.PCRManager »
+# (service `PCRManager` de keychain.rs : secrets_v2, anciens éléments), qui peuvent exister
+# sans le dossier. Ceux des tests Rust (service `PCRManagerTestsW1`, runner seulement) ne
+# comptent pas. Seuls les noms sont lus (cmdkey n'affiche aucun secret) ; un échec de lecture
+# compte comme présent. La clé Windows Hello « PCRManager » n'existe jamais sans
+# `cle_hello.bin` dans le dossier de données.
+function Test-IdentifiantsPcr([string]$Liste) {
+    return [bool]($Liste -match '(?m)\.PCRManager\s*$')
+}
 $identifiants = & cmdkey.exe /list 2>$null | Out-String
 if ($LASTEXITCODE -ne 0) { Stop-Erreur "Refusé : liste du Gestionnaire d'identifiants illisible." }
-if ($identifiants -match 'PCRManager') {
+if (Test-IdentifiantsPcr $identifiants) {
     Stop-Erreur "Refusé : un élément PCR Manager existe dans le Gestionnaire d'identifiants."
 }
 if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { Stop-Erreur "Exécutable introuvable : $Exe" }
