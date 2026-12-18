@@ -375,24 +375,22 @@ l'environnement WebView2 et les réglages de saisie automatique (échec fermé, 
   logicielle RSA 3072. La règle « 3072 pour une clé logicielle » n'est vérifiable que sur le
   PC de signature : sur le Dell, un `.cer` ne dit pas où vit la clé, seuls RSA 2048 au moins et
   l'empreinte (à comparer) sont contrôlés.
-  **Signature sur le Dell** (procédure choisie par l'utilisateur le 17/12/2026, `build-deploy.md`) :
-  **limites acceptées** : (1) la clé de signature est dans le TPM du poste qui contient les
-  données, et ce poste approuve le certificat (racines et éditeurs approuvés) : un programme
-  malveillant qui tourne dans la session de l'utilisateur peut faire signer, donc approuver,
-  n'importe quel exécutable sur ce poste (il pourrait de toute façon lire ce que voit
-  l'utilisateur) ; la clé reste non exportable, la session doit rester verrouillée. (2)
-  `uninstall.exe` n'est pas signé : NSIS l'écrit à l'installation, il ne peut être signé qu'au
-  build (commande de signature de Tauri, absente du Dell). (3) La signature de l'exécutable
-  installé se fait sur une copie dans la session normale (la clé du TPM est au nom de
-  l'utilisateur, invisible d'un PowerShell administrateur), remise en place en administrateur
-  après comparaison de l'empreinte SHA-256. (4) Les contrôles que `-Action Signer` fait avant de
-  signer (signature Authenticode Microsoft de l'installeur WebView2 embarqué, `tbs.dll` en
-  chargement différé) ne sont pas refaits sur le Dell (aucun outil de développement) : ils sont
-  faits par la CI (job « Rust · Windows », runner GitHub hébergé) sur l'installeur non signé, et
-  le Dell ne signe que l'artefact d'un run vert lancé sur le tag dont l'empreinte SHA-256
-  (affichée par ce run) est identique à celle du fichier copié. La confiance repose donc sur
-  GitHub (runner et artefact) et sur cette comparaison faite par l'utilisateur ; un build du PC
-  de développement n'est pas admis.
+  **Signature au build sur le PC de signature** (décision utilisateur du 17/12/2026, qui
+  remplace la signature sur le Dell ; `build-deploy.md`) : **limites acceptées** : (1) la clé
+  de signature est **non exportable** dans le TPM du PC de signature (le PC de développement) ;
+  un programme malveillant qui tourne dans la session de l'utilisateur sur ce PC peut faire
+  signer, donc approuver sur le Dell, n'importe quel exécutable : session verrouillée,
+  BitLocker, compte non partagé. Le Dell, qui contient les données, n'a que la partie publique
+  (`.cer`, racines et éditeurs approuvés de l'ordinateur) et ne signe plus rien. (2) Le lien
+  entre le fichier signé et le fichier installé repose sur la signature Authenticode (`Valid`
+  exigé sur le Dell, installeur et `pcr-manager.exe` installé) et sur l'empreinte SHA-256
+  affichée par `-Action Signer`, transmise par un autre canal que la clé USB et comparée par
+  l'utilisateur avant d'installer. (3) Les contrôles de `-Action Signer` (Authenticode
+  Microsoft de l'installeur WebView2 embarqué, `tbs.dll` en chargement différé, signature) sont
+  faits sur le PC de signature, sur l'exécutable **extrait de l'installeur** (Tauri remet dans
+  `target\release` un exécutable non signé après l'empaquetage), échec fermé : installeur
+  supprimé. (4) `uninstall.exe` : signé au build par Tauri ; s'il apparaît non signé sur le
+  Dell, c'est accepté (il ne fait que désinstaller).
 
 ## Clé de la base sous Windows : Windows Hello et TPM (lot W2, 15/12/2026)
 
@@ -569,7 +567,7 @@ Gestionnaire d'identifiants (DPAPI seul), mais enveloppé dans un fichier par m�
   L'assistant restreint la recherche des DLL à System32
   (`SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`, sinon il sort sans rien faire)
   avant de charger `tbs.dll`, chargée en différé (`build.rs`, contrôlé par `dumpbin` dans la
-  CI et par le script de signature sur l'exécutable signé, échec fermé). **Cas restant** : les DLL
+  CI et par le script de signature sur l'exécutable signé extrait de l'installeur, échec fermé). **Cas restant** : les DLL
   importées normalement par l'exécutable (hors KnownDLLs) sont toujours cherchées d'abord dans
   son dossier, avant `main` ; ce dossier n'étant modifiable qu'en administrateur (hors du
   modèle), il n'y a plus de cas non élevé. Un administrateur qui installe dans un dossier que
