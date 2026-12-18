@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.2](https://github.com/Elessiah/PCR_Manager/compare/v2.0.1...v2.0.2) (2026-12-18)
+
+
+### Corrections
+
+* **signature:** contrôle de l'exécutable livré dans l'installeur, signature au build ([#172](https://github.com/Elessiah/PCR_Manager/issues/172)) ([efad227](https://github.com/Elessiah/PCR_Manager/commit/efad227d4bf8b99dfd7e568543887088a6941890))
+
 ## [2.0.1](https://github.com/Elessiah/PCR_Manager/compare/v2.0.0...v2.0.1) (2026-12-17)
 
 
