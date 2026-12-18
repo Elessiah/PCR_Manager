@@ -22,8 +22,14 @@
 #   VerifierWebView2 vérifie la signature Authenticode (Microsoft) de l'installeur WebView2
 #                   gardé en cache par Tauri ; échoue si absent ou non valide.
 #   Signer          VerifierWebView2, puis build NSIS signé (empreinte lue dans la variable
-#                   d'environnement locale PCR_SIGNATURE_EMPREINTE), puis contrôle des
-#                   signatures. Aucun horodatage en ligne (aucun appel réseau à la signature).
+#                   d'environnement locale PCR_SIGNATURE_EMPREINTE), puis VerifierInstalleur
+#                   sur l'installeur produit (supprimé en cas d'échec). Aucun horodatage en
+#                   ligne (aucun appel réseau à la signature).
+#   VerifierInstalleur  contrôle de ce qui est livré (-Installeur) : installeur signé par le
+#                   certificat, et pcr-manager.exe EXTRAIT de l'installeur (pas celui de
+#                   target\release, que Tauri remet non signé après l'empaquetage) signé par
+#                   le certificat, avec tbs.dll en chargement différé. À lancer sur le PC de
+#                   signature juste après le build (compare au pcr-manager.exe de ce build).
 #
 # Le certificat, sa clé et le mot de passe d'un .pfx ne sont JAMAIS dans le dépôt.
 # ============================================================
@@ -31,7 +37,7 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('Creer', 'ExporterPublic', 'ImporterSurDell', 'VerifierWebView2', 'Signer')]
+    [ValidateSet('Creer', 'ExporterPublic', 'ImporterSurDell', 'VerifierWebView2', 'Signer', 'VerifierInstalleur')]
     [string]$Action,
     # Creer -SansTpm : chemin du .pfx chiffré à écrire (clé USB gardée hors ligne).
     # Signer : .pfx à importer le temps de la signature (cas sans TPM).
@@ -40,7 +46,9 @@ param(
     # ExporterPublic : dossier où écrire PCR-Manager-signature.cer.
     [string]$Sortie,
     # ImporterSurDell : fichier .cer à importer.
-    [string]$Cer
+    [string]$Cer,
+    # VerifierInstalleur : installeur NSIS signé à contrôler.
+    [string]$Installeur
 )
 
 $ErrorActionPreference = 'Stop'
@@ -286,8 +294,8 @@ function Invoke-ImporterSurDell {
 
 # tbs.dll doit être chargée en différé dans l'exécutable publié (lot W5, build.rs) : sinon
 # elle serait résolue avant main, avant SetDefaultDllDirectories. Même contrôle que la CI
-# (dumpbin /IMPORTS), sur l'exécutable qui sera signé. Rend le problème, ou $null si conforme ;
-# échec fermé (vswhere, dumpbin ou sortie absents).
+# (dumpbin /IMPORTS), sur l'exécutable extrait de l'installeur (Test-InstalleurLivre). Rend le
+# problème, ou $null si conforme ; échec fermé (vswhere, dumpbin ou sortie absents).
 function Test-TbsDiffere([string]$exe) {
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     if (-not (Test-Path $vswhere)) { return 'vswhere introuvable (Visual Studio Build Tools requis)' }
@@ -301,6 +309,386 @@ function Test-TbsDiffere([string]$exe) {
     if ($differe -lt 0 -or $imports.IndexOf('tbs.dll', $differe) -lt 0) { return 'tbs.dll absente des imports différés' }
     if ($imports.Substring(0, $differe) -match '(?im)^\s+tbs\.dll\s*$') { return 'tbs.dll importée normalement' }
     return $null
+}
+
+# Extraction, en lecture seule, de pcr-manager.exe tel qu'il est livré dans l'installeur NSIS
+# de Tauri (données « solides » en LZMA, `SetCompressor /SOLID lzma`) : .NET n'a pas de
+# décodeur LZMA, d'où ce décodeur compilé à la demande (Add-Type). Rend l'unique bloc égal au
+# pcr-manager.exe du build (au marqueur de type de paquet de Tauri, à la somme de contrôle et
+# à l'entrée « sécurité » de l'en-tête PE près) suivi de sa table de certificats ; sinon
+# exception (format inattendu, archive tronquée, exécutable absent ou en double).
+$SourceExtraction = @'
+using System;
+using System.IO;
+
+// Extraction en lecture seule de pcr-manager.exe depuis l'installeur NSIS de Tauri (données
+// « solides » compressées en LZMA). Aucun fichier écrit : rend les octets de l'exécutable.
+public static class PcrNsis
+{
+    sealed class Entree
+    {
+        readonly Stream flux; long restant;
+        public Entree(Stream f, long longueur) { flux = f; restant = longueur; }
+        public byte Octet()
+        {
+            if (restant <= 0) throw new InvalidDataException("flux LZMA tronqué");
+            int b = flux.ReadByte();
+            if (b < 0) throw new InvalidDataException("flux LZMA tronqué");
+            restant--;
+            return (byte)b;
+        }
+    }
+
+    // Découpe la sortie décompressée en blocs [u32 taille][données] ; garde le premier bloc
+    // (en-tête NSIS, pour sa taille) et les blocs de taille candidate (exécutable signé).
+    sealed class Blocs
+    {
+        readonly long tailleMin, tailleMax;
+        byte[] tete = new byte[4]; int nTete;
+        long resteBloc; byte[] courant; int posCourant;
+        public int Nombre; public long PremierBloc = -1;
+        public System.Collections.Generic.List<byte[]> Candidats = new System.Collections.Generic.List<byte[]>();
+        public Blocs(long min, long max) { tailleMin = min; tailleMax = max; }
+        public bool EntreBlocs { get { return resteBloc == 0 && nTete == 0; } }
+        public void Ajouter(byte b)
+        {
+            if (resteBloc == 0)
+            {
+                tete[nTete++] = b;
+                if (nTete < 4) return;
+                nTete = 0;
+                uint n = BitConverter.ToUInt32(tete, 0);
+                // Bit de poids fort : bloc compressé à part (archive non solide) : refusé.
+                if ((n & 0x80000000u) != 0) throw new InvalidDataException("bloc NSIS non solide");
+                Nombre++;
+                if (PremierBloc < 0) PremierBloc = n;
+                resteBloc = n;
+                courant = (n >= tailleMin && n <= tailleMax) ? new byte[n] : null;
+                posCourant = 0;
+                return;
+            }
+            if (courant != null) courant[posCourant++] = b;
+            resteBloc--;
+            if (resteBloc == 0 && courant != null) { Candidats.Add(courant); courant = null; }
+        }
+    }
+
+    sealed class Lzma
+    {
+        const int kNumStates = 12;
+        readonly Entree e; readonly Blocs sortie;
+        uint range = 0xFFFFFFFFu, code;
+        readonly byte[] fenetre; int posFenetre; long total;
+        readonly int lc, lp, pb;
+        readonly ushort[] litteraux, isMatch, isRep, isRepG0, isRepG1, isRepG2, isRep0Long, posSpec, align;
+        readonly ushort[][] posSlot;
+        readonly Longueur longueur, longueurRep;
+
+        sealed class Longueur
+        {
+            ushort choix = 1024, choix2 = 1024;
+            readonly ushort[][] bas, milieu; readonly ushort[] haut = Init(256);
+            public Longueur(int nPos)
+            {
+                bas = new ushort[nPos][]; milieu = new ushort[nPos][];
+                for (int i = 0; i < nPos; i++) { bas[i] = Init(8); milieu[i] = Init(8); }
+            }
+            public uint Lire(Lzma d, int posState)
+            {
+                if (d.Bit(ref choix) == 0) return d.Arbre(bas[posState], 3);
+                if (d.Bit(ref choix2) == 0) return 8 + d.Arbre(milieu[posState], 3);
+                return 16 + d.Arbre(haut, 8);
+            }
+        }
+
+        static ushort[] Init(int n) { ushort[] t = new ushort[n]; for (int i = 0; i < n; i++) t[i] = 1024; return t; }
+
+        public Lzma(Entree entree, Blocs blocs, byte proprietes, uint dictionnaire)
+        {
+            e = entree; sortie = blocs;
+            if (proprietes >= 9 * 5 * 5) throw new InvalidDataException("propriétés LZMA invalides");
+            lc = proprietes % 9; int r = proprietes / 9; lp = r % 5; pb = r / 5;
+            if (dictionnaire < 4096) dictionnaire = 4096;
+            if (dictionnaire > (1u << 27)) throw new InvalidDataException("dictionnaire LZMA trop grand");
+            fenetre = new byte[dictionnaire];
+            litteraux = Init(0x300 << (lc + lp));
+            isMatch = Init(kNumStates << 4); isRep = Init(kNumStates); isRepG0 = Init(kNumStates);
+            isRepG1 = Init(kNumStates); isRepG2 = Init(kNumStates); isRep0Long = Init(kNumStates << 4);
+            posSpec = Init(1 + 128 - 14); align = Init(16);
+            posSlot = new ushort[4][]; for (int i = 0; i < 4; i++) posSlot[i] = Init(64);
+            longueur = new Longueur(1 << pb); longueurRep = new Longueur(1 << pb);
+            if (e.Octet() != 0) throw new InvalidDataException("flux LZMA invalide");
+            for (int i = 0; i < 4; i++) code = (code << 8) | e.Octet();
+            if (code == range) throw new InvalidDataException("flux LZMA invalide");
+        }
+
+        void Normaliser() { if (range < (1u << 24)) { range <<= 8; code = (code << 8) | e.Octet(); } }
+
+        public uint Bit(ref ushort p)
+        {
+            uint borne = (range >> 11) * p;
+            uint bit;
+            if (code < borne) { range = borne; p = (ushort)(p + ((2048 - p) >> 5)); bit = 0; }
+            else { range -= borne; code -= borne; p = (ushort)(p - (p >> 5)); bit = 1; }
+            Normaliser();
+            return bit;
+        }
+
+        public uint Arbre(ushort[] probas, int nBits)
+        {
+            uint m = 1;
+            for (int i = 0; i < nBits; i++) m = (m << 1) + Bit(ref probas[m]);
+            return m - (1u << nBits);
+        }
+
+        uint ArbreInverse(ushort[] probas, int decalage, int nBits)
+        {
+            uint m = 1, symbole = 0;
+            for (int i = 0; i < nBits; i++)
+            {
+                uint bit = Bit(ref probas[decalage + m]);
+                m = (m << 1) + bit; symbole |= bit << i;
+            }
+            return symbole;
+        }
+
+        uint BitsDirects(int n)
+        {
+            uint res = 0;
+            do
+            {
+                range >>= 1; code -= range;
+                uint t = 0u - (code >> 31);
+                code += range & t;
+                if (code == range) throw new InvalidDataException("flux LZMA corrompu");
+                Normaliser();
+                res = (res << 1) + (t + 1);
+            } while (--n > 0);
+            return res;
+        }
+
+        void Ecrire(byte b)
+        {
+            fenetre[posFenetre++] = b;
+            if (posFenetre == fenetre.Length) posFenetre = 0;
+            total++;
+            sortie.Ajouter(b);
+        }
+
+        byte Octet(uint distance)
+        {
+            int i = posFenetre - (int)distance;
+            if (i < 0) i += fenetre.Length;
+            return fenetre[i];
+        }
+
+        uint Distance(uint len)
+        {
+            uint etat = len > 3 ? 3 : len;
+            uint slot = Arbre(posSlot[etat], 6);
+            if (slot < 4) return slot;
+            int nBits = (int)(slot >> 1) - 1;
+            uint dist = (2 | (slot & 1)) << nBits;
+            if (slot < 14) return dist + ArbreInverse(posSpec, (int)(dist - slot), nBits);
+            dist += BitsDirects(nBits - 4) << 4;
+            return dist + ArbreInverse(align, 0, 4);
+        }
+
+        // Décode jusqu'au marqueur de fin (exigé : NSIS l'écrit).
+        public void Decoder()
+        {
+            uint rep0 = 0, rep1 = 0, rep2 = 0, rep3 = 0; int etat = 0;
+            int masquePos = (1 << pb) - 1, masqueLit = (1 << lp) - 1;
+            while (true)
+            {
+                int posState = (int)(total & masquePos);
+                if (Bit(ref isMatch[(etat << 4) + posState]) == 0)
+                {
+                    byte precedent = total > 0 ? Octet(1) : (byte)0;
+                    int baseLit = 0x300 * ((((int)total & masqueLit) << lc) + (precedent >> (8 - lc)));
+                    uint s = 1;
+                    if (etat >= 7)
+                    {
+                        if (rep0 + 1 > total) throw new InvalidDataException("flux LZMA corrompu");
+                        uint octetMatch = Octet(rep0 + 1);
+                        do
+                        {
+                            uint bitMatch = (octetMatch >> 7) & 1; octetMatch <<= 1;
+                            uint bit = Bit(ref litteraux[baseLit + (int)(((1 + bitMatch) << 8) + s)]);
+                            s = (s << 1) | bit;
+                            if (bitMatch != bit) break;
+                        } while (s < 0x100);
+                    }
+                    while (s < 0x100) s = (s << 1) | Bit(ref litteraux[baseLit + (int)s]);
+                    Ecrire((byte)s);
+                    etat = etat < 4 ? 0 : (etat < 10 ? etat - 3 : etat - 6);
+                    continue;
+                }
+                uint len;
+                if (Bit(ref isRep[etat]) == 0)
+                {
+                    rep3 = rep2; rep2 = rep1; rep1 = rep0;
+                    len = longueur.Lire(this, posState);
+                    etat = etat < 7 ? 7 : 10;
+                    rep0 = Distance(len);
+                    if (rep0 == 0xFFFFFFFFu) return; // marqueur de fin
+                }
+                else
+                {
+                    if (total == 0) throw new InvalidDataException("flux LZMA corrompu");
+                    if (Bit(ref isRepG0[etat]) == 0)
+                    {
+                        if (Bit(ref isRep0Long[(etat << 4) + posState]) == 0)
+                        {
+                            etat = etat < 7 ? 9 : 11;
+                            Ecrire(Octet(rep0 + 1));
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        uint dist;
+                        if (Bit(ref isRepG1[etat]) == 0) dist = rep1;
+                        else
+                        {
+                            if (Bit(ref isRepG2[etat]) == 0) dist = rep2;
+                            else { dist = rep3; rep3 = rep2; }
+                            rep2 = rep1;
+                        }
+                        rep1 = rep0; rep0 = dist;
+                    }
+                    len = longueurRep.Lire(this, posState);
+                    etat = etat < 7 ? 8 : 11;
+                }
+                if (rep0 + 1 > total || rep0 + 1 > fenetre.Length) throw new InvalidDataException("flux LZMA corrompu");
+                for (uint i = 0; i < len + 2; i++) Ecrire(Octet(rep0 + 1));
+            }
+        }
+    }
+
+    // Rend l'unique exécutable de l'installeur qui est pcr-manager.exe du build (octets de
+    // exeCible, au marqueur de type de paquet de Tauri près) suivi de sa table de certificats.
+    public static byte[] ExtraireExecutable(string installeur, string exeCible)
+    {
+        byte[] cible = File.ReadAllBytes(exeCible);
+        using (FileStream f = new FileStream(installeur, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20))
+        {
+            long debut = -1; byte[] h = new byte[28];
+            for (long o = 0; o + 28 <= f.Length; o += 512)
+            {
+                f.Position = o;
+                if (f.Read(h, 0, 28) != 28) break;
+                if (BitConverter.ToUInt32(h, 4) == 0xDEADBEEFu && h[8] == (byte)'N' && System.Text.Encoding.ASCII.GetString(h, 8, 12) == "NullsoftInst") { debut = o; break; }
+            }
+            if (debut < 0) throw new InvalidDataException("en-tête NSIS introuvable");
+            uint tailleEntete = BitConverter.ToUInt32(h, 20);
+            uint tailleArchive = BitConverter.ToUInt32(h, 24);
+            if (debut + tailleArchive > f.Length || tailleArchive < 28 + 5) throw new InvalidDataException("taille d'archive NSIS invalide");
+            f.Position = debut + 28;
+            Entree entree = new Entree(f, tailleArchive - 28);
+            byte prop = entree.Octet();
+            uint dico = 0; for (int i = 0; i < 4; i++) dico |= (uint)entree.Octet() << (8 * i);
+            Blocs blocs = new Blocs(cible.Length + 8, cible.Length + 65536);
+            new Lzma(entree, blocs, prop, dico).Decoder();
+            if (!blocs.EntreBlocs) throw new InvalidDataException("archive NSIS tronquée");
+            if (blocs.PremierBloc != tailleEntete) throw new InvalidDataException("en-tête NSIS incohérent");
+            byte[] trouve = null; int n = 0;
+            foreach (byte[] b in blocs.Candidats)
+            {
+                if (Correspond(b, cible)) { trouve = b; n++; }
+            }
+            if (n != 1) throw new InvalidDataException("pcr-manager.exe du build trouvé " + n + " fois dans l'installeur (1 attendu)");
+            return trouve;
+        }
+    }
+
+    static readonly byte[] MarqueurInconnu = System.Text.Encoding.ASCII.GetBytes("__TAURI_BUNDLE_TYPE_VAR_UNK");
+    static readonly byte[] MarqueurNsis = System.Text.Encoding.ASCII.GetBytes("__TAURI_BUNDLE_TYPE_VAR_NSS");
+
+    // Vrai si b = cible (marqueur UNK éventuellement remplacé par NSS, somme de contrôle et
+    // entrée « sécurité » de l'en-tête PE mises à jour) + table de certificats qui commence
+    // juste après les octets de la cible et va jusqu'à la fin du fichier.
+    static bool Correspond(byte[] b, byte[] cible)
+    {
+        if (b.Length <= cible.Length || cible.Length < 0x40) return false;
+        int pe = BitConverter.ToInt32(cible, 0x3C);
+        if (pe < 0 || pe + 24 + 2 > cible.Length) return false;
+        ushort magic = BitConverter.ToUInt16(cible, pe + 24);
+        int repertoires = pe + 24 + (magic == 0x20B ? 112 : 96);
+        int somme = pe + 24 + 64, securite = repertoires + 4 * 8;
+        if (securite + 8 > cible.Length) return false;
+        if (BitConverter.ToUInt32(b, securite) != (uint)cible.Length) return false;
+        if (BitConverter.ToUInt32(b, securite + 4) != (uint)(b.Length - cible.Length)) return false;
+        int marqueur = Chercher(cible, MarqueurInconnu);
+        for (int i = 0; i < cible.Length; i++)
+        {
+            if (b[i] == cible[i]) continue;
+            if (i >= somme && i < somme + 4) continue;
+            if (i >= securite && i < securite + 8) continue;
+            if (marqueur >= 0 && i >= marqueur && i < marqueur + MarqueurNsis.Length && b[i] == MarqueurNsis[i - marqueur]) continue;
+            return false;
+        }
+        return true;
+    }
+
+    static int Chercher(byte[] d, byte[] motif)
+    {
+        for (int i = 0; i + motif.Length <= d.Length; i++)
+        {
+            if (d[i] != motif[0]) continue;
+            int j = 1;
+            while (j < motif.Length && d[i + j] == motif[j]) j++;
+            if (j == motif.Length) return i;
+        }
+        return -1;
+    }
+}
+'@
+
+# Signature d'un fichier par CE certificat ; rend le problème, rien si conforme. Sur ce PC la
+# racine n'est pas forcément approuvée (UnknownError) ; « Valid » est exigé sur le Dell.
+function Test-SignatureAttendue($signature, [string]$nom, [string]$empreinte) {
+    if (-not $signature.SignerCertificate -or $signature.SignerCertificate.Thumbprint -ne $empreinte) {
+        return "$nom n'est pas signé par le certificat $empreinte."
+    }
+    if ($signature.Status -notin 'Valid', 'UnknownError') { return "signature de $nom : $($signature.Status)." }
+    Write-Host "$nom : signé ($($signature.Status) sur ce PC ; Valid attendu sur le Dell)." -ForegroundColor Green
+}
+
+# Contrôle de ce qui est livré. Tauri signe pcr-manager.exe le temps de l'empaqueter, puis remet
+# dans target\release l'original non signé (tauri-bundler, bundle.rs : « Restore unsigned and
+# unpatched binary », même avec --no-binary-patching) : le contrôle porte donc sur l'exécutable
+# extrait de l'installeur, jamais sur target\release\pcr-manager.exe. Rend la liste des
+# problèmes (vide : conforme) ; échec fermé (extraction impossible = problème).
+function Test-InstalleurLivre([string]$installeur, [string]$exeCible, [string]$empreinte) {
+    $problemes = @()
+    $nomInstalleur = Split-Path -Leaf $installeur
+    $problemes += @(Test-SignatureAttendue (Get-AuthenticodeSignature -FilePath $installeur) $nomInstalleur $empreinte)
+    if (-not (Test-Path -LiteralPath $exeCible -PathType Leaf)) {
+        return @($problemes + "pcr-manager.exe du build introuvable ($exeCible) : impossible de reconnaître l'exécutable livré.")
+    }
+    if (-not ('PcrNsis' -as [type])) { Add-Type -TypeDefinition $SourceExtraction -Language CSharp }
+    try {
+        $octets = [PcrNsis]::ExtraireExecutable($installeur, $exeCible)
+    } catch {
+        $erreur = $_.Exception
+        if ($erreur.InnerException) { $erreur = $erreur.InnerException }
+        return @($problemes + "pcr-manager.exe non extrait de $nomInstalleur : $($erreur.Message)")
+    }
+    $dossier = Join-Path ([IO.Path]::GetTempPath()) ('pcr-signature-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $dossier | Out-Null
+    try {
+        $exe = Join-Path $dossier 'pcr-manager.exe'
+        [IO.File]::WriteAllBytes($exe, $octets)
+        $nomExe = "pcr-manager.exe (extrait de $nomInstalleur)"
+        $problemes += @(Test-SignatureAttendue (Get-AuthenticodeSignature -FilePath $exe) $nomExe $empreinte)
+        $tbs = Test-TbsDiffere $exe
+        if ($tbs) { $problemes += "$nomExe : $tbs" }
+        else { Write-Host "$nomExe : tbs.dll en chargement différé (vérifié)." -ForegroundColor Green }
+    } finally {
+        Remove-Item -LiteralPath $dossier -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    return $problemes
 }
 
 # Installeur WebView2 hors ligne en cache (Tauri, %LOCALAPPDATA%\tauri) : chaque copie doit
@@ -388,30 +776,25 @@ function Invoke-Signer {
             Write-Host 'Cache WebView2 modifié pendant le build (copie téléchargée) : nouvelle copie vérifiée, signée par Microsoft.' -ForegroundColor Yellow
         }
 
-        # tbs.dll en chargement différé dans l'exécutable signé (comme dans la CI) ; sinon
-        # installeur produit supprimé, échec.
-        $probleme = Test-TbsDiffere (Join-Path $cible 'release\pcr-manager.exe')
-        if ($probleme) {
-            Get-ChildItem (Join-Path $cible 'release\bundle\nsis') -Filter "*_$($version)_*-setup.exe" -ErrorAction SilentlyContinue | Remove-Item -Force
-            Stop-Erreur "chargement différé de tbs.dll non vérifié, installeur signé supprimé : $probleme."
-        }
-        Write-Host 'tbs.dll : chargement différé (vérifié).' -ForegroundColor Green
-
-        # Contrôle : installeur de CETTE version et exécutable signés par CE certificat. Sur ce
-        # PC la racine n'est pas forcément approuvée (UnknownError) ; « Valid » est exigé sur
-        # le Dell.
+        # Contrôle de ce qui est livré : installeur de CETTE version signé par CE certificat, et
+        # pcr-manager.exe extrait de l'installeur signé par CE certificat, avec tbs.dll en
+        # chargement différé. Sinon installeur produit supprimé, échec.
         $installeurs = @(Get-ChildItem (Join-Path $cible 'release\bundle\nsis') -Filter "*_$($version)_*-setup.exe" -ErrorAction SilentlyContinue)
         if ($installeurs.Count -ne 1) { Stop-Erreur "installeur de la version $version introuvable (ou en plusieurs exemplaires) sous $cible." }
-        $exe = Join-Path $cible 'release\pcr-manager.exe'
-        if (-not (Test-Path $exe)) { Stop-Erreur "pcr-manager.exe introuvable sous $cible." }
-        foreach ($f in @($installeurs[0].FullName, $exe)) {
-            $signature = Get-AuthenticodeSignature -FilePath $f
-            if (-not $signature.SignerCertificate -or $signature.SignerCertificate.Thumbprint -ne $empreinte) {
-                Stop-Erreur "$(Split-Path -Leaf $f) n'est pas signé par le certificat $empreinte."
-            }
-            if ($signature.Status -notin 'Valid', 'UnknownError') { Stop-Erreur "signature de $(Split-Path -Leaf $f) : $($signature.Status)." }
-            Write-Host "$(Split-Path -Leaf $f) : signé ($($signature.Status) sur ce PC ; Valid attendu sur le Dell)." -ForegroundColor Green
+        # Toute exception du contrôle (compilation du décodeur, fichier temporaire, signature
+        # illisible…) compte comme un échec : jamais d'installeur signé laissé sans contrôle.
+        try {
+            $problemes = @(Test-InstalleurLivre $installeurs[0].FullName (Join-Path $cible 'release\pcr-manager.exe') $empreinte)
+        } catch {
+            $problemes = @("contrôle interrompu : $($_.Exception.Message)")
         }
+        if ($problemes.Count -gt 0) {
+            Remove-Item -LiteralPath $installeurs[0].FullName -Force -ErrorAction SilentlyContinue
+            $etat = if (Test-Path -LiteralPath $installeurs[0].FullName) { "NON supprimé, à supprimer à la main : $($installeurs[0].FullName)" } else { 'supprimé' }
+            Stop-Erreur ("installeur signé $etat ; " + ($problemes -join ' ; '))
+        }
+        Write-Host "Installeur à livrer : $($installeurs[0].FullName)" -ForegroundColor Green
+        Write-Host "SHA-256 (à transmettre au Dell par un autre canal) : $((Get-FileHash -Algorithm SHA256 -LiteralPath $installeurs[0].FullName).Hash)"
     } finally {
         # Chaque certificat importé est retiré, même si le retrait d'un autre échoue ; ceux qui
         # restent sont nommés.
@@ -425,10 +808,21 @@ function Invoke-Signer {
     }
 }
 
+function Invoke-VerifierInstalleur {
+    if (-not $Installeur) { Stop-Erreur '-Installeur (installeur NSIS signé à contrôler) requis.' }
+    $empreinte = Get-EmpreinteLocale
+    $chemin = Get-CheminComplet $Installeur
+    if (-not (Test-Path -LiteralPath $chemin -PathType Leaf)) { Stop-Erreur "installeur introuvable : $chemin." }
+    $problemes = @(Test-InstalleurLivre $chemin (Join-Path (Get-DossierCible) 'release\pcr-manager.exe') $empreinte)
+    if ($problemes.Count -gt 0) { Stop-Erreur ($problemes -join ' ; ') }
+    Write-Host "Installeur conforme. SHA-256 : $((Get-FileHash -Algorithm SHA256 -LiteralPath $chemin).Hash)" -ForegroundColor Green
+}
+
 switch ($Action) {
     'Creer' { Invoke-Creer }
     'ExporterPublic' { Invoke-ExporterPublic }
     'ImporterSurDell' { Invoke-ImporterSurDell }
     'VerifierWebView2' { Invoke-VerifierWebView2 | Out-Null }
     'Signer' { Invoke-Signer }
+    'VerifierInstalleur' { Invoke-VerifierInstalleur }
 }

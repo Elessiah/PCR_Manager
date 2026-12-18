@@ -285,8 +285,11 @@ pas concerné : un push sur `main` n'y lance que release-please.
 ### Signature de l'application
 
 Lot W5 (décisions utilisateur du 15/12/2026) : l'installeur NSIS est signé **en local**, avec
-un certificat **auto-signé** réservé à la signature de code. La CI ne construit qu'un NSIS non
-signé. Toutes les étapes sont faites **par l'utilisateur** ; le script
+un certificat **auto-signé** réservé à la signature de code (gratuit ; un certificat d'une
+autorité publique est jugé inutile pour un seul poste). La CI ne construit qu'un NSIS non
+signé. **Depuis le 17/12/2026 (décision utilisateur), la signature se fait au build, sur le PC
+de signature** (le PC de développement) : le Dell n'importe que la partie publique (`.cer`),
+une fois, puis installe des versions déjà signées ; plus aucune signature sur le Dell. Toutes les étapes sont faites **par l'utilisateur** ; le script
 `scripts/signature-windows.ps1` les automatise et accepte `-WhatIf` (simulation : rien n'est
 créé, importé ni signé). Le certificat, sa clé, un éventuel `.pfx` et son mot de passe ne sont
 **jamais** dans le dépôt.
@@ -310,8 +313,8 @@ RSA 2048 plutôt que 3072 est une limite acceptée (`security.md`). Le contrôle
 ou une partie publique seule (`.cer`), RSA 3072 pour une clé logicielle (`.pfx`) ; un `.cer`
 ne dit pas où vit la clé : sur le Dell, n'importer que celui exporté par `ExporterPublic`
 (empreinte comparée). `Signer` vérifie aussi, comme la CI, que `tbs.dll` est chargée en
-différé dans l'exécutable signé (`dumpbin /IMPORTS`, outils MSVC requis ; sinon installeur
-supprimé, échec). Quiconque utilise
+différé dans l'exécutable livré, extrait de l'installeur (`dumpbin /IMPORTS`, outils MSVC
+requis ; sinon installeur supprimé, échec). Quiconque utilise
 cette clé peut faire accepter n'importe quel programme sur le Dell : session Windows
 verrouillée, BitLocker, compte non partagé.
 
@@ -335,95 +338,72 @@ verrouillée, BitLocker, compte non partagé.
    (`Cert:\LocalMachine\TrustedPublisher`). Sans le script :
    `Import-Certificate -FilePath E:\PCR-Manager-signature.cer -CertStoreLocation Cert:\LocalMachine\Root`
    puis la même commande avec `Cert:\LocalMachine\TrustedPublisher`.
-4. **Signer** (PC de signature, depuis le tag de la version) : d'abord un build non signé
-   (`npx tauri build --bundles nsis`) si le cache WebView2 est vide, puis
-   `... -Action Signer` (`-Pfx E:\…pfx` dans le cas sans TPM : importé le temps de la
-   signature, retiré ensuite). Le script vérifie l'installeur WebView2 en cache (Authenticode
-   Microsoft, échec fermé), contrôle le certificat (RSA 2048 au moins dans le TPM, 3072 pour une clé logicielle, SHA-256, usage seul, validité),
-   lance `npx tauri build --bundles nsis` avec `certificateThumbprint` passé par un fichier de
+   **Une seule fois** (et à chaque renouvellement), pas à chaque version.
+4. **Signer** (PC de signature, à chaque version, depuis un worktree propre sur le tag
+   `vX.Y.Z`) : d'abord un build non signé (`npx tauri build --bundles nsis`) si le cache
+   WebView2 est vide, puis `... -Action Signer` (`-Pfx E:\…pfx` dans le cas sans TPM : importé
+   le temps de la signature, retiré ensuite). Le script vérifie l'installeur WebView2 en cache
+   (Authenticode Microsoft, échec fermé), contrôle le certificat (RSA 2048 au moins dans le
+   TPM, 3072 pour une clé logicielle, SHA-256, usage seul, validité), lance
+   `npx tauri build --bundles nsis` avec `certificateThumbprint` passé par un fichier de
    configuration temporaire dans `src-tauri/target` (ignoré par git, supprimé ensuite), puis
-   vérifie que `pcr-manager.exe` et l'installeur de la version de `tauri.conf.json` (dans
-   `CARGO_TARGET_DIR` s'il est posé) portent bien ce certificat (statut
-   `UnknownError` normal sur le PC de signature si la racine n'y est pas approuvée).
+   contrôle **ce qui est livré** : l'installeur de la version de `tauri.conf.json` (dans
+   `CARGO_TARGET_DIR` s'il est posé) et le `pcr-manager.exe` **extrait de cet installeur**
+   portent ce certificat, et `tbs.dll` y est chargée en différé. Tauri signe `pcr-manager.exe`
+   le temps de l'empaqueter, puis remet dans `target\release` l'original **non signé**
+   (tauri-bundler, même avec `--no-binary-patching`) : le contrôle ne lit donc jamais
+   `target\release\pcr-manager.exe` comme exécutable livré, il le sert seulement à reconnaître,
+   dans l'installeur, l'exécutable de ce build (décodeur LZMA embarqué dans le script, aucun
+   outil à installer). Un contrôle en échec (extraction comprise) supprime l'installeur et
+   arrête le script. Statut `UnknownError` normal sur le PC de signature si la racine n'y est
+   pas approuvée ; `Valid` est exigé sur le Dell. Le script affiche enfin le chemin et
+   l'empreinte **SHA-256** de l'installeur. `... -Action VerifierInstalleur -Installeur <setup.exe>`
+   refait ce contrôle sur un installeur déjà produit, tant que `target\release` contient
+   encore le `pcr-manager.exe` du même build.
    `tauri.conf.json` garde `certificateThumbprint: null` et **aucun `timestampUrl`** : pas
    d'horodatage en ligne (aucun appel réseau), d'où le renouvellement avant expiration.
-5. **Contrôle sur le Dell** : `Get-AuthenticodeSignature <installeur>` et
-   `Get-AuthenticodeSignature "C:\Program Files\PCR Manager\pcr-manager.exe"` renvoient
-   `Valid` (plan §5).
-
-**Signature sur le Dell** (procédure choisie par l'utilisateur le 17/12/2026, à la place du PC de
-signature ci-dessus) : aucun outil de développement sur le Dell, seulement Windows PowerShell
-5.1. Le certificat est créé dans le **TPM du Dell** et l'installeur **non signé** est signé par
-`Set-AuthenticodeSignature`, puis l'exécutable installé l'est à son tour (l'installeur signé
-contient un `pcr-manager.exe` non signé).
-
-**Seul installeur admis : l'artefact `pcr-manager-windows-nsis` d'un run vert de la CI lancé sur
-le tag de la version** (Actions › CI › « Run workflow », « Use workflow from » = le tag `vX.Y.Z`,
-ou `gh workflow run ci.yml --ref vX.Y.Z` ; artefact gardé 14 jours). Ce run (job « Rust ·
-Windows ») fait les contrôles que `-Action Signer` fait sur le PC de signature : signature
-Authenticode Microsoft de l'installeur WebView2 embarqué (`-Action VerifierWebView2`, échec
-fermé), `tbs.dll` en chargement différé, démarrage réel de l'application ; il affiche l'empreinte
-SHA-256 de l'installeur (journal de l'étape « Empreinte SHA-256 de l'installeur non signé » et
-résumé du run). Jamais un build du PC de développement ni un artefact d'un autre run : ces
-contrôles n'y sont pas faits.
-
-1. **Créer** (PowerShell **normal** de l'utilisateur, pas en administrateur) :
-   `... -Action Creer -WhatIf`, puis `... -Action Creer` ; noter l'empreinte affichée et la
-   poser pour l'utilisateur :
-   `[Environment]::SetEnvironmentVariable('PCR_SIGNATURE_EMPREINTE', '<empreinte>', 'User')`.
-   **Ouvrir un nouveau PowerShell normal** (la variable n'est pas visible dans celui déjà
-   ouvert), puis `... -Action ExporterPublic -Sortie $env:USERPROFILE\Documents` (partie
-   publique seule).
-2. **Approuver** (PowerShell « Exécuter en tant qu'administrateur ») :
-   `... -Action ImporterSurDell -Cer $env:USERPROFILE\Documents\PCR-Manager-signature.cer`
-   (empreinte comparée à celle de l'étape 1).
-3. **Signer l'installeur** (PowerShell **normal** : la clé est dans le TPM au nom de
-   l'utilisateur ; un PowerShell administrateur ne la trouve pas, erreur « Aucun fournisseur
-   n'a été spécifié pour le magasin ou l'objet »). D'abord comparer l'empreinte SHA-256 du
-   fichier copié à celle affichée par le run de la CI ; **différente : ne pas signer** (fichier
-   modifié ou d'un autre run) :
+5. **Transmettre** : copier l'installeur sur le Dell (clé USB) et noter l'empreinte SHA-256
+   affichée par `Signer` par **un autre canal** (papier, téléphone), pas sur la même clé USB.
+6. **Installer sur le Dell** (à chaque version, Windows PowerShell 5.1, aucun outil de
+   développement) :
    ```powershell
-   (Get-FileHash .\PCR.Manager_X.Y.Z_x64-setup.exe).Hash   # identique à celle du run de la CI
-   $cert = Get-Item Cert:\CurrentUser\My\<empreinte>
-   Set-AuthenticodeSignature -FilePath .\PCR.Manager_X.Y.Z_x64-setup.exe -Certificate $cert -HashAlgorithm SHA256
-   Get-AuthenticodeSignature .\PCR.Manager_X.Y.Z_x64-setup.exe   # Status : Valid
+   (Get-FileHash .\PCR.Manager_X.Y.Z_x64-setup.exe -Algorithm SHA256).Hash   # identique à celle notée
+   Get-AuthenticodeSignature .\PCR.Manager_X.Y.Z_x64-setup.exe               # Status : Valid
    ```
-   Aucun `-TimestampServer` (aucun appel réseau, d'où le renouvellement avant expiration).
-   Puis installer.
-4. **Signer l'exécutable installé** : PCR Manager fermé. Dans le PowerShell **normal**, signer
-   une **copie** (le dossier `C:\Program Files\PCR Manager` n'est modifiable qu'en
-   administrateur) dans un dossier local non synchronisé (pas `Documents`, que OneDrive peut
-   déplacer ou synchroniser) et noter son empreinte SHA-256 :
+   Empreinte différente ou statut autre que `Valid` : **ne pas installer**. Sinon installer
+   (dossier proposé `C:\Program Files\PCR Manager`), puis :
    ```powershell
-   $copie = Join-Path $env:LOCALAPPDATA 'Temp\pcr-manager.exe'
-   Copy-Item "C:\Program Files\PCR Manager\pcr-manager.exe" $copie
-   Set-AuthenticodeSignature -FilePath $copie -Certificate $cert -HashAlgorithm SHA256
-   Get-AuthenticodeSignature $copie   # Valid
-   (Get-FileHash $copie).Hash
+   Get-AuthenticodeSignature "C:\Program Files\PCR Manager\pcr-manager.exe"   # Status : Valid
    ```
-   Puis, en **administrateur**, remettre la copie en place et vérifier que c'est bien elle :
-   ```powershell
-   Copy-Item C:\Users\<utilisateur>\AppData\Local\Temp\pcr-manager.exe "C:\Program Files\PCR Manager\pcr-manager.exe" -Force
-   (Get-FileHash "C:\Program Files\PCR Manager\pcr-manager.exe").Hash   # identique à l'étape précédente
-   Get-AuthenticodeSignature "C:\Program Files\PCR Manager\pcr-manager.exe"   # Valid
-   ```
-   Supprimer ensuite la copie. À refaire après chaque installation ou mise à jour.
-5. **Limites** (acceptées, `security.md`) : la clé de signature vit dans le TPM du poste qui
-   contient les données ; `uninstall.exe` reste **non signé** (NSIS l'écrit à l'installation à
-   partir de l'installeur : il ne peut être signé qu'au build, par la commande de signature de
-   Tauri, et `Set-AuthenticodeSignature` le refuse après coup, « n'est pas une application
-   Win32 valide ») ; les contrôles de `-Action Signer` (WebView2, `tbs.dll`) sont faits par le
-   runner GitHub de la CI, pas sur un poste de l'utilisateur, et seule l'empreinte SHA-256
-   relie ce run au fichier signé.
+   Plus rien n'est signé sur le Dell (ni `Set-AuthenticodeSignature`, ni copie d'un exécutable
+   signé en administrateur).
+7. **Limites** (acceptées, `security.md`) : `uninstall.exe` est écrit par NSIS à
+   l'installation ; Tauri le signe au build (`!uninstfinalize`, constaté dans l'installeur de
+   la 2.0.1), mais s'il apparaît non signé sur le Dell, c'est accepté (il ne fait que
+   désinstaller, en administrateur). L'artefact non signé de la CI (`pcr-manager-windows-nsis`,
+   contrôles WebView2, `tbs.dll` et démarrage réel sur le runner) reste une **référence** pour
+   vérifier qu'une version démarre ; il n'est plus installé sur le Dell.
 
-**Renouvellement** (avant l'expiration affichée à la création, 3 ans ; numéros d'étape de la
-procédure du PC de signature, ceux de la signature sur le Dell entre parenthèses) : créer un
-nouveau certificat (étape 1 ; Dell : 1, après avoir retiré ou laissé expirer l'ancien du magasin),
-l'importer sur le Dell (étape 3 ; Dell : 2), re-signer et réinstaller la version courante
-(étape 4 ; Dell : 3 et 4), puis retirer l'ancien
-certificat du Dell (`Remove-Item Cert:\LocalMachine\Root\<ancienne empreinte>` et de même dans
-`TrustedPublisher`). Sans horodatage, une signature n'est plus valide après l'expiration du
-certificat.
+**Ancien certificat créé sur le Dell** (procédure du 17/12/2026, remplacée) : une fois le
+certificat du PC de signature importé (étape 3) et une version signée par lui installée et
+vérifiée (étape 6), retirer l'ancien du Dell, en administrateur pour les deux premiers
+magasins, puis dans le PowerShell **normal** de l'utilisateur pour la clé du TPM :
+```powershell
+Remove-Item Cert:\LocalMachine\Root\<ancienne empreinte>
+Remove-Item Cert:\LocalMachine\TrustedPublisher\<ancienne empreinte>
+Remove-Item Cert:\CurrentUser\My\<ancienne empreinte> -DeleteKey   # PowerShell normal
+[Environment]::SetEnvironmentVariable('PCR_SIGNATURE_EMPREINTE', $null, 'User')
+```
+Ne retirer que l'empreinte de l'**ancien** certificat (comparer avec `Get-ChildItem
+Cert:\LocalMachine\Root | Where-Object Subject -eq 'CN=PCR Manager - signature de code'`).
+
+**Renouvellement** (avant l'expiration affichée à la création, 3 ans) : créer un nouveau
+certificat sur le PC de signature (étape 1, après avoir retiré l'ancien de
+`Cert:\CurrentUser\My` avec `-DeleteKey` ou l'avoir laissé expirer), exporter et importer sa
+partie publique sur le Dell (étapes 2 et 3), signer et installer la version courante (étapes
+4 à 6), puis retirer l'ancien certificat du Dell (`Remove-Item Cert:\LocalMachine\Root\<ancienne
+empreinte>` et de même dans `TrustedPublisher`). Sans horodatage, une signature n'est plus
+valide après l'expiration du certificat.
 
 **Contrôle intelligent des applications (Smart App Control)** : il peut bloquer un exécutable
 signé par un certificat auto-signé (il s'appuie sur la réputation Microsoft et les autorités

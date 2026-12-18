@@ -270,8 +270,8 @@ describe('scripts/signature-windows.ps1 (lot W5)', () => {
     const build = signer.indexOf('npx tauri build');
     const apres = signer.indexOf('$cacheApres = Test-WebView2EnCache');
     expect(apres).toBeGreaterThan(build);
-    expect(apres).toBeLessThan(signer.indexOf('Get-AuthenticodeSignature -FilePath $f'));
-    const controle = signer.slice(apres, signer.indexOf('# Contrôle : installeur de CETTE version'));
+    expect(apres).toBeLessThan(signer.indexOf('Test-InstalleurLivre $installeurs[0].FullName'));
+    const controle = signer.slice(apres, signer.indexOf('# Contrôle de ce qui est livré'));
     expect(controle).toMatch(/if \(\$cacheApres\.Problemes\.Count -gt 0\) \{\s+Get-ChildItem[^\n]+-setup\.exe"[^\n]+\| Remove-Item -Force\s+Stop-Erreur/);
     expect(controle).toContain('$cacheApres.Empreintes -ne $cacheAvant.Empreintes');
     // Chaque copie : signature Authenticode valide ET éditeur Microsoft, sinon problème.
@@ -294,12 +294,15 @@ describe('scripts/signature-windows.ps1 (lot W5)', () => {
     expect(test).toMatch(/return 'tbs\.dll importée normalement' \}\s+return \$null\s+\}/);
   });
 
-  it('signer_tbsVerifieApresLeBuild_installeurSupprimeAvantLesSignatures', () => {
-    const signer = SCRIPT.slice(SCRIPT.indexOf('function Invoke-Signer'));
-    const appel = signer.indexOf("$probleme = Test-TbsDiffere (Join-Path $cible 'release\\pcr-manager.exe')");
+  // 18/12/2026 : tbs.dll vérifiée sur l'exécutable extrait de l'installeur (Tauri remet dans
+  // target\release un exécutable non signé), installeur supprimé en cas d'échec.
+  it('signer_tbsVerifieSurLExecutableLivre_installeurSupprimeSiEchec', () => {
+    const signer = SCRIPT.slice(SCRIPT.indexOf('function Invoke-Signer'), SCRIPT.indexOf('function Invoke-VerifierInstalleur'));
+    const appel = signer.indexOf('Test-InstalleurLivre $installeurs[0].FullName');
     expect(appel).toBeGreaterThan(signer.indexOf('npx tauri build'));
-    expect(appel).toBeLessThan(signer.indexOf('Get-AuthenticodeSignature -FilePath $f'));
-    expect(signer.slice(appel)).toMatch(/if \(\$probleme\) \{\s+Get-ChildItem[^\n]+-setup\.exe"[^\n]+\| Remove-Item -Force\s+Stop-Erreur/);
+    expect(signer.slice(appel)).toMatch(/if \(\$problemes\.Count -gt 0\) \{\s+Remove-Item -LiteralPath \$installeurs\[0\]\.FullName -Force[^\n]*\s+[^\n]+\s+Stop-Erreur/);
+    const livre = SCRIPT.slice(SCRIPT.indexOf('function Test-InstalleurLivre'), SCRIPT.indexOf('# Installeur WebView2 hors ligne en cache'));
+    expect(livre.indexOf('$tbs = Test-TbsDiffere $exe')).toBeGreaterThan(livre.indexOf('[IO.File]::WriteAllBytes($exe, $octets)'));
   });
 
   it('creer_messageTpm_sansOptionCleMaterielle', () => {

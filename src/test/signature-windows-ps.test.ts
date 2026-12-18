@@ -122,6 +122,112 @@ describe('scripts/signature-windows.ps1 : appels de Test-CertificatConforme', ()
   });
 });
 
+// Correctif du 18/12/2026 : Tauri remet dans target\release un pcr-manager.exe NON signé après
+// l'empaquetage ; le script contrôle donc l'exécutable extrait de l'installeur NSIS (décodeur
+// LZMA en C# embarqué dans le script). Installeurs factices : src/test/fixtures (générés par
+// generer-nsis-signature.py, aucune vraie signature).
+const FIXTURES = resolve(__dirname, 'fixtures');
+const SHA256_EXECUTABLE_LIVRE = 'A1655F64E89B2BFC1BDD62197CC86619790FC3EED91CD318A361D4EDC18E91E0';
+
+/** Compile `$SourceExtraction` (lu dans l'arbre syntaxique du script) et extrait l'exécutable. */
+function extraire(installeur: string, cible: string): Resultat {
+  const commande = [
+    "$ErrorActionPreference = 'Stop'; Set-StrictMode -Version 3",
+    '[Console]::OutputEncoding = [Text.Encoding]::UTF8',
+    '$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:SCRIPT_PCR, [ref]$null, [ref]$null)',
+    "$a = $ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and $_.Left.VariablePath.UserPath -eq 'SourceExtraction' }",
+    '. ([scriptblock]::Create($a.Extent.Text))',
+    'Add-Type -TypeDefinition $SourceExtraction -Language CSharp',
+    'try { $o = [PcrNsis]::ExtraireExecutable($env:INSTALLEUR_PCR, $env:CIBLE_PCR); $h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($o)) -replace "-", ""; [pscustomobject]@{ ok = $true; valeur = $h } | ConvertTo-Json -Compress }' +
+      ' catch { $e = $_.Exception; if ($e.InnerException) { $e = $e.InnerException }; [pscustomobject]@{ ok = $false; erreur = $e.Message } | ConvertTo-Json -Compress }',
+  ].join('; ');
+  const sortie = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', commande], {
+    encoding: 'utf-8', timeout: 60_000,
+    env: { ...process.env, SCRIPT_PCR: SCRIPT_SIGNATURE, INSTALLEUR_PCR: installeur, CIBLE_PCR: cible },
+  });
+  return JSON.parse(sortie.trim()) as Resultat;
+}
+
+describe.skipIf(!SOUS_WINDOWS)('PcrNsis.ExtraireExecutable (installeurs NSIS factices)', () => {
+  let temp = '';
+  beforeAll(() => {
+    temp = mkdtempSync(join(tmpdir(), 'pcr-nsis-'));
+  });
+  afterAll(() => {
+    rmSync(temp, { recursive: true, force: true });
+  });
+
+  it('extraireExecutable_installeurValide_rendLExecutableSigneSeul', () => {
+    const resultat = extraire(join(FIXTURES, 'nsis-valide.bin'), join(FIXTURES, 'nsis-cible.bin'));
+
+    expect(resultat).toEqual({ ok: true, valeur: SHA256_EXECUTABLE_LIVRE });
+  });
+
+  it('extraireExecutable_executableEnDouble_echoue', () => {
+    const resultat = extraire(join(FIXTURES, 'nsis-double.bin'), join(FIXTURES, 'nsis-cible.bin'));
+
+    expect(resultat.ok).toBe(false);
+    expect(resultat.erreur).toMatch(/2 fois/);
+  });
+
+  it('extraireExecutable_cibleDUnAutreBuild_echoue', () => {
+    const autreBuild = Buffer.from(readFileSync(join(FIXTURES, 'nsis-cible.bin')));
+    autreBuild[10_000] ^= 0xff;
+    const cible = join(temp, 'autre-build.bin');
+    writeFileSync(cible, autreBuild);
+
+    const resultat = extraire(join(FIXTURES, 'nsis-valide.bin'), cible);
+
+    expect(resultat.ok).toBe(false);
+    expect(resultat.erreur).toMatch(/0 fois/);
+  });
+
+  it('extraireExecutable_installeurTronque_echoue', () => {
+    const installeur = join(temp, 'tronque.bin');
+    writeFileSync(installeur, readFileSync(join(FIXTURES, 'nsis-valide.bin')).subarray(0, 12_000));
+
+    const resultat = extraire(installeur, join(FIXTURES, 'nsis-cible.bin'));
+
+    expect(resultat.ok).toBe(false);
+    expect(resultat.erreur).toMatch(/taille d'archive NSIS invalide|tronqu/);
+  });
+
+  it('extraireExecutable_sansEnTeteNsis_echoue', () => {
+    const resultat = extraire(join(FIXTURES, 'nsis-cible.bin'), join(FIXTURES, 'nsis-cible.bin'));
+
+    expect(resultat).toEqual({ ok: false, erreur: 'en-tête NSIS introuvable' });
+  });
+});
+
+describe('scripts/signature-windows.ps1 : contrôle de ce qui est livré', () => {
+  const script = lire('scripts/signature-windows.ps1');
+  const signer = script.slice(script.indexOf('function Invoke-Signer'), script.indexOf('function Invoke-VerifierInstalleur'));
+
+  it('scriptSignature_signerControleLExecutableExtraitApresLeBuild', () => {
+    const build = signer.indexOf('& npx tauri build --bundles nsis --config $config');
+    const controle = signer.indexOf("$problemes = @(Test-InstalleurLivre $installeurs[0].FullName (Join-Path $cible 'release\\pcr-manager.exe') $empreinte)");
+
+    expect(build).toBeGreaterThan(-1);
+    expect(controle).toBeGreaterThan(build);
+    expect(signer).not.toContain('Get-AuthenticodeSignature');
+    expect(signer).toContain('$problemes = @("contrôle interrompu : $($_.Exception.Message)")');
+    expect(signer).toContain('Remove-Item -LiteralPath $installeurs[0].FullName -Force');
+    expect(signer).toContain('Stop-Erreur ("installeur signé $etat ; " + ($problemes -join \' ; \'))');
+  });
+
+  it('scriptSignature_tbsVerifieSurLExecutableExtraitSeulement', () => {
+    const appels = script.split('\n').filter((l) => l.includes('Test-TbsDiffere') && !l.startsWith('function ') && !l.startsWith('#'));
+
+    expect(appels).toEqual(['        $tbs = Test-TbsDiffere $exe']);
+    expect(script).toContain('[IO.File]::WriteAllBytes($exe, $octets)');
+  });
+
+  it('scriptSignature_verifierInstalleurDansLeValidateSet', () => {
+    expect(script).toContain("[ValidateSet('Creer', 'ExporterPublic', 'ImporterSurDell', 'VerifierWebView2', 'Signer', 'VerifierInstalleur')]");
+    expect(script).toContain("'VerifierInstalleur' { Invoke-VerifierInstalleur }");
+  });
+});
+
 describe('scripts/test-demarrage-windows.ps1 (lot W-fix)', () => {
   it.skipIf(!SOUS_WINDOWS)('scriptDemarrage_refuseHorsRunnerJetable', () => {
     const env = { ...process.env };
@@ -268,45 +374,46 @@ describe('scripts/test-demarrage-windows.ps1 (lot W-fix)', () => {
   });
 });
 
-describe('Signature sur le Dell : documentation (lot W-fix)', () => {
+describe('Signature au build sur le PC de signature : documentation (18/12/2026)', () => {
   const section = (() => {
     const doc = lire('docs/build-deploy.md');
-    const debut = doc.indexOf('**Signature sur le Dell**');
-    return doc.slice(debut, doc.indexOf('**Renouvellement**', debut));
+    const debut = doc.indexOf('### Signature de l\'application');
+    return doc.slice(debut, doc.indexOf('**Contrôle intelligent des applications', debut));
   })();
 
-  it('buildDeploy_signatureDell_artefactDuTagSeulement', () => {
-    expect(section).toContain("**Seul installeur admis : l'artefact `pcr-manager-windows-nsis` d'un run vert de la CI lancé sur\nle tag de la version**");
-    expect(section).toContain('gh workflow run ci.yml --ref vX.Y.Z');
-    expect(section).toContain('Jamais un build du PC de développement');
+  it('buildDeploy_signature_plusAucuneSignatureSurLeDell', () => {
+    expect(section).toContain('**Depuis le 17/12/2026 (décision utilisateur), la signature se fait au build, sur le PC\nde signature**');
+    expect(section).not.toMatch(/Set-AuthenticodeSignature -FilePath/);
+    expect(section).not.toContain("Join-Path $env:LOCALAPPDATA 'Temp\\pcr-manager.exe'");
   });
 
-  it('buildDeploy_signatureDell_empreinteCompareeAvantLaSignature', () => {
-    const comparaison = section.indexOf('(Get-FileHash .\\PCR.Manager_X.Y.Z_x64-setup.exe).Hash');
-    const signature = section.indexOf('Set-AuthenticodeSignature -FilePath .\\PCR.Manager_X.Y.Z_x64-setup.exe');
-
-    expect(comparaison).toBeGreaterThan(-1);
-    expect(signature).toBeGreaterThan(comparaison);
+  it('buildDeploy_signature_controleDeLExecutableExtraitDeLInstalleur', () => {
+    expect(section).toContain('le `pcr-manager.exe` **extrait de cet installeur**');
+    expect(section).toContain('`... -Action VerifierInstalleur -Installeur <setup.exe>`');
   });
 
-  it('buildDeploy_signatureDell_variableEmpreinteEtNouveauPowerShell', () => {
-    const variable = section.indexOf("[Environment]::SetEnvironmentVariable('PCR_SIGNATURE_EMPREINTE', '<empreinte>', 'User')");
-    const exporter = section.indexOf('-Action ExporterPublic');
+  it('buildDeploy_dell_empreinteEtValidAvantPuisApresInstallation', () => {
+    const empreinte = section.indexOf('(Get-FileHash .\\PCR.Manager_X.Y.Z_x64-setup.exe -Algorithm SHA256).Hash');
+    const installeur = section.indexOf('Get-AuthenticodeSignature .\\PCR.Manager_X.Y.Z_x64-setup.exe');
+    const installe = section.indexOf('Get-AuthenticodeSignature "C:\\Program Files\\PCR Manager\\pcr-manager.exe"');
 
-    expect(variable).toBeGreaterThan(-1);
-    expect(section).toContain('**Ouvrir un nouveau PowerShell normal**');
-    expect(exporter).toBeGreaterThan(variable);
+    expect(empreinte).toBeGreaterThan(-1);
+    expect(installeur).toBeGreaterThan(empreinte);
+    expect(installe).toBeGreaterThan(installeur);
+    expect(section).toContain('par **un autre canal**');
   });
 
-  it('buildDeploy_signatureDell_copieDeLExecutableHorsDocuments', () => {
-    expect(section).toContain("$copie = Join-Path $env:LOCALAPPDATA 'Temp\\pcr-manager.exe'");
-    expect(section).not.toContain('Documents\\pcr-manager.exe');
+  it('buildDeploy_ancienCertificatDuDell_retireDesTroisMagasins', () => {
+    expect(section).toContain('Remove-Item Cert:\\LocalMachine\\Root\\<ancienne empreinte>\n');
+    expect(section).toContain('Remove-Item Cert:\\LocalMachine\\TrustedPublisher\\<ancienne empreinte>\n');
+    expect(section).toContain('Remove-Item Cert:\\CurrentUser\\My\\<ancienne empreinte> -DeleteKey');
   });
 
-  it('security_limiteControlesFaitsParLaCI', () => {
+  it('security_limitesDeLaSignatureAuBuild', () => {
     const securite = lire('docs/security.md');
 
-    expect(securite).toContain('(4) Les contrôles que `-Action Signer` fait avant de\n  signer');
-    expect(securite).toContain("un build du PC\n  de développement n'est pas admis.");
+    expect(securite).toContain('**Signature au build sur le PC de signature**');
+    expect(securite).toContain('de signature est **non exportable** dans le TPM du PC de signature');
+    expect(securite).not.toContain('**Signature sur le Dell**');
   });
 });
