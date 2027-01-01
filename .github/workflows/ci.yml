@@ -398,7 +398,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
       - name: npm audit (dépendances embarquées, sévérité haute et plus)
         run: npm audit --omit=dev --audit-level=high
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
           tool: cargo-audit
       - name: cargo audit (vulnérabilités ; exceptions justifiées dans src-tauri/.cargo/audit.toml)
